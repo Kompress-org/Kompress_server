@@ -555,6 +555,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let plan = crate::table_definition::plan_profile_blueprint_import(
         &db,
         common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+            keep_existing_tables: vec![],
             target_profile_name: "sales_import".into(),
             blueprint_json: exported.blueprint_json.clone(),
         },
@@ -565,6 +566,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     crate::table_definition::import_profile_blueprint(
         &db,
         common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+            keep_existing_tables: vec![],
             target_profile_name: "sales_import".into(),
             blueprint_json: exported.blueprint_json,
             expected_plan_sha256: plan.plan_sha256,

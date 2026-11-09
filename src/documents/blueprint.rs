@@ -1148,6 +1148,7 @@ fn action(
 ) -> ActionRecord {
     ActionRecord {
         action: kind,
+        differences: None,
         resource: resource.into(),
         detail: detail.into(),
     }

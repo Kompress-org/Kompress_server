@@ -11,6 +11,7 @@ use common::money::MoneyRounding;
 #[cfg(test)]
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_definition::{
+    BlueprintColumnDifference, BlueprintTableDifferences, BlueprintTablePart, BlueprintTableRef,
     ExportProfileBlueprintRequest, ExportProfileBlueprintResponse, ImportProfileBlueprintRequest,
     ImportProfileBlueprintResponse, PlanProfileBlueprintImportRequest,
     PlanProfileBlueprintImportResponse, ProfileBlueprintImportAction,
@@ -68,6 +69,7 @@ enum TableImportOperation {
     },
     Conflict {
         detail: String,
+        differences: Option<BlueprintTableDifferences>,
     },
 }
 
@@ -76,6 +78,7 @@ struct Plan {
     modules: Vec<ModuleImportPlan>,
     module_tables: Vec<BlueprintStep<ModuleTableOperation>>,
     tables: Vec<TableImportOperation>,
+    kept_tables: Vec<bool>,
     actions: Vec<ActionRecord>,
     can_import: bool,
     hash: String,
@@ -226,7 +229,7 @@ pub async fn plan_profile_blueprint_import(
         .execute(&mut *tx)
         .await
         .map_err(internal("Failed to make blueprint preflight read-only"))?;
-    let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
+    let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
     tx.commit()
         .await
         .map_err(internal("Failed to finish blueprint preflight"))?;
@@ -276,7 +279,7 @@ pub async fn import_profile_blueprint(
          ORDER BY definition.id FOR UPDATE OF definition",
     ).bind(names).bind(&target).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
     crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
-    let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
+    let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
     if !plan.can_import {
         return Err(Status::failed_precondition(crate::i18n::text(
             "server-extra-b3b1ed9d7874",
@@ -288,7 +291,7 @@ pub async fn import_profile_blueprint(
         )));
     }
     let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
-    verify_applied_tables(&mut tx, &target, &blueprint).await?;
+    verify_applied_tables(&mut tx, &target, &blueprint, &plan).await?;
     schema_change
         .commit(tx)
         .await
@@ -1379,10 +1382,58 @@ async fn load_profile_contract(
     })
 }
 
+/// Whether anything in the blueprint besides plain row links depends on the
+/// columns of `kept`. Deliberately conservative: scripts, settings, reports and
+/// module tables that mention the table, or a link column pointing to it, count
+/// as reading it.
+fn blueprint_reads_table_columns(blueprint: &Blueprint, kept: &TableContract) -> Result<bool, Status> {
+    use crate::capabilities::contracts::PortableSourceKind;
+    use crate::column_types::row_currency::RowCurrency;
+
+    let is_kept = |global: bool, name: &str| {
+        global == kept.global
+            && common::alias::canonical_table_name(name) == common::alias::canonical_table_name(&kept.name)
+    };
+    let mut names = vec![common::alias::canonical_alias(&kept.name)];
+    let mut mentions = Vec::new();
+    for table in &blueprint.tables {
+        if is_kept(table.global, &table.name) {
+            continue;
+        }
+        let links = table.links.iter()
+            .filter(|link| is_kept(link.target_global, &link.target_table))
+            .map(|link| link.physical_column.as_str())
+            .collect::<Vec<_>>();
+        let reads_through_link = table.projections.iter().any(|projection| links.contains(&projection.link_physical_column.as_str()))
+            || table.conversions.iter().any(|conversion| links.contains(&conversion.link_physical_column.as_str()))
+            || table.columns.iter().any(|column| matches!(&column.row_currency, RowCurrency::Currency { fill }
+                if fill.source().is_some_and(|source| links.contains(&source.link_column.as_str()))));
+        let reads_as_source = table.value_sources.iter().any(|source| {
+            matches!(&source.source, PortableSourceKind::Table { global, table, .. } if is_kept(*global, table))
+        });
+        if reads_through_link || reads_as_source {
+            return Ok(true);
+        }
+        names.extend(table.columns.iter()
+            .filter(|column| links.contains(&column.physical_name.as_str()))
+            .map(|column| common::alias::canonical_alias(&column.display_name)));
+        mentions.push(serde_json::to_value((&table.scripts, &table.settings)));
+    }
+    mentions.push(serde_json::to_value((&blueprint.profile, &blueprint.reports, &blueprint.module_tables)));
+    for value in mentions {
+        let text = common::alias::canonical_alias(&value.map_err(crate::error::internal)?.to_string());
+        if names.iter().any(|name| text.contains(name.as_str())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 async fn plan_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     blueprint: &Blueprint,
+    keep_existing_tables: &[BlueprintTableRef],
 ) -> Result<Plan, Status> {
     let target_schema_id = get_schema_id(tx, target).await?;
     let current = crate::capabilities::for_profile_on(&mut **tx, target).await?;
@@ -1428,6 +1479,7 @@ async fn plan_in_tx(
     }
 
     let mut table_operations = Vec::new();
+    let mut kept_tables = Vec::new();
     for table in &blueprint.tables {
         let scope_name = if table.global {
             crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME
@@ -1454,6 +1506,7 @@ async fn plan_in_tx(
         } else {
             None
         };
+        let mut kept = false;
         let operation = if let Some(id) = existing {
             let actual = load_table_contract(tx, id, false).await?;
             if can_complete_existing_table(table, &actual) {
@@ -1472,9 +1525,24 @@ async fn plan_in_tx(
                         .cloned()
                         .collect(),
                 }
+            } else if keep_existing_tables.iter().any(|entry| {
+                entry.global == table.global
+                    && common::alias::canonical_table_name(&entry.name)
+                        == common::alias::canonical_table_name(&table.name)
+            }) {
+                if blueprint_reads_table_columns(blueprint, table)? {
+                    TableImportOperation::Conflict {
+                        detail: "other tables in the blueprint read columns of this table, so it must match the blueprint".into(),
+                        differences: None,
+                    }
+                } else {
+                    kept = true;
+                    TableImportOperation::Reuse { id, validations: vec![], scripts: vec![] }
+                }
             } else {
                 TableImportOperation::Conflict {
                     detail: contract_difference(table, &actual),
+                    differences: Some(table_differences(table, &actual)),
                 }
             }
         } else if table.global {
@@ -1484,6 +1552,7 @@ async fn plan_in_tx(
             if local_conflict {
                 TableImportOperation::Conflict {
                     detail: "a local table already uses this globally reserved name".into(),
+                    differences: None,
                 }
             } else {
                 TableImportOperation::Create
@@ -1491,10 +1560,12 @@ async fn plan_in_tx(
         } else if !table.create {
             TableImportOperation::Conflict {
                 detail: "required unselected local dependency is missing".into(),
+                differences: None,
             }
         } else if find_global_table(tx, &table.name).await?.is_some() {
             TableImportOperation::Conflict {
                 detail: "a global table already uses this name".into(),
+                differences: None,
             }
         } else {
             TableImportOperation::Create
@@ -1509,14 +1580,18 @@ async fn plan_in_tx(
                 BlueprintActionKind::Reuse,
                 "table definition matches; missing scripts and validations will be imported",
             ),
+            TableImportOperation::Reuse { .. } if kept => (
+                BlueprintActionKind::Reuse,
+                "existing table kept; the blueprint's version of it is not imported",
+            ),
             TableImportOperation::Reuse { .. } => {
                 (BlueprintActionKind::Reuse, "semantic contract is identical")
             }
-            TableImportOperation::Conflict { detail } => {
+            TableImportOperation::Conflict { detail, .. } => {
                 (BlueprintActionKind::Conflict, detail.as_str())
             }
         };
-        actions.push(action(
+        let mut table_action = action(
             kind,
             if table.global {
                 format!("global/{}", table.name)
@@ -1524,8 +1599,13 @@ async fn plan_in_tx(
                 format!("profile/{target}/{}", table.name)
             },
             detail,
-        ));
+        );
+        if let TableImportOperation::Conflict { differences, .. } = &operation {
+            table_action.differences = differences.clone();
+        }
+        actions.push(table_action);
         table_operations.push(operation);
+        kept_tables.push(kept);
     }
 
     let created_tables = blueprint
@@ -1608,6 +1688,7 @@ async fn plan_in_tx(
     let hash = sha256_hex(&operations);
     Ok(Plan {
         tables: table_operations,
+        kept_tables,
         enable_modules,
         modules,
         module_tables,
@@ -1690,6 +1771,74 @@ fn can_complete_existing_table(expected: &TableContract, actual: &TableContract)
     completed.scripts = expected.scripts.clone();
     completed.validations = expected.validations.clone();
     completed == *expected
+}
+
+fn table_differences(expected: &TableContract, actual: &TableContract) -> BlueprintTableDifferences {
+    fn other_settings(column: &ColumnContract, table: &TableContract) -> ColumnContract {
+        let mut settings = column.clone();
+        settings.ordinal = 0;
+        settings.physical_name.clear();
+        settings.display_name.clear();
+        settings.field_type = FieldType::Text;
+        settings.option_aliases.clear();
+        settings.generated_from_physical_column = column.generated_from_physical_column.as_ref().map(|physical| {
+            table.columns.iter().find(|parent| &parent.physical_name == physical)
+                .map(|parent| common::alias::canonical_alias(&parent.display_name))
+                .unwrap_or_else(|| physical.clone())
+        });
+        settings
+    }
+
+    let mut differences = BlueprintTableDifferences::default();
+    for column in &expected.columns {
+        let canonical = common::alias::canonical_alias(&column.display_name);
+        let Some(stored) = actual.columns.iter().find(|stored| {
+            common::alias::canonical_alias(&stored.display_name) == canonical
+        }) else {
+            differences.only_in_blueprint.push(column.display_name.clone());
+            continue;
+        };
+        differences.column_order_differs |= column.physical_name != stored.physical_name
+            || column.ordinal != stored.ordinal;
+        let type_differs = column.field_type != stored.field_type;
+        let options_differ = column.option_aliases != stored.option_aliases;
+        let other_settings_differ = other_settings(column, expected) != other_settings(stored, actual);
+        if type_differs || options_differ || other_settings_differ {
+            differences.changed_columns.push(BlueprintColumnDifference {
+                column: column.display_name.clone(),
+                blueprint_type: type_differs.then(|| column.field_type.to_string()),
+                stored_type: type_differs.then(|| stored.field_type.to_string()),
+                options_differ,
+                other_settings_differ,
+            });
+        }
+    }
+    for column in &actual.columns {
+        let canonical = common::alias::canonical_alias(&column.display_name);
+        if !expected.columns.iter().any(|expected| {
+            common::alias::canonical_alias(&expected.display_name) == canonical
+        }) {
+            differences.only_stored.push(column.display_name.clone());
+        }
+    }
+    for (differs, part) in [
+        (expected.links != actual.links, BlueprintTablePart::Links),
+        (expected.projections != actual.projections, BlueprintTablePart::Projections),
+        (expected.value_sources != actual.value_sources, BlueprintTablePart::ValueSources),
+        (expected.conversions != actual.conversions, BlueprintTablePart::Conversions),
+        (expected.validations != actual.validations, BlueprintTablePart::Validations),
+        (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
+        (expected.indexes_json != actual.indexes_json, BlueprintTablePart::Indexes),
+        (expected.settings != actual.settings, BlueprintTablePart::Settings),
+        (expected.root_table != actual.root_table
+            || expected.row_display_columns != actual.row_display_columns
+            || expected.default_currency != actual.default_currency, BlueprintTablePart::Presentation),
+    ] {
+        if differs {
+            differences.other_parts.push(part as i32);
+        }
+    }
+    differences
 }
 
 fn contract_difference(expected: &TableContract, actual: &TableContract) -> String {
@@ -1834,6 +1983,7 @@ fn action(
         action,
         resource: resource.into(),
         detail: detail.into(),
+        differences: None,
     }
 }
 
@@ -1848,6 +1998,7 @@ fn plan_response(plan: Plan) -> PlanProfileBlueprintImportResponse {
                 action: item.action.as_str().to_owned(),
                 resource: item.resource,
                 detail: item.detail,
+                differences: item.differences,
             })
             .collect(),
     }
@@ -2192,6 +2343,7 @@ async fn verify_applied_tables(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     blueprint: &Blueprint,
+    plan: &Plan,
 ) -> Result<(), Status> {
     let target_schema_id = get_schema_id(tx, target)
         .await?
@@ -2208,7 +2360,10 @@ async fn verify_applied_tables(
             ));
         }
     }
-    for expected in &blueprint.tables {
+    for (expected, kept) in blueprint.tables.iter().zip(&plan.kept_tables) {
+        if *kept {
+            continue;
+        }
         let actual_id = if expected.global {
             find_global_table(tx, &expected.name).await?
         } else {
@@ -2575,11 +2730,13 @@ mod tests {
         for profile in ["company_source_first", "company_source_second"] {
             let plan = plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
                 target_profile_name: profile.into(), blueprint_json: json.clone(),
+                keep_existing_tables: vec![],
             }).await.unwrap();
             assert!(plan.can_import, "{:?}", plan.actions);
             assert!(import_profile_blueprint(&db, ImportProfileBlueprintRequest {
                 target_profile_name: profile.into(), blueprint_json: json,
                 expected_plan_sha256: plan.plan_sha256,
+                keep_existing_tables: vec![],
             }, uuid::Uuid::nil()).await.unwrap().success);
             if profile == "company_source_first" {
                 use common::proto::komp_ac::common::{CellValue, LinkValue, cell_value::Kind};
@@ -2684,6 +2841,52 @@ mod tests {
             scripts: Vec::new(),
             settings: Default::default(),
         }
+    }
+
+    #[test]
+    fn blueprint_reads_table_columns_allows_plain_links() {
+        let mut kept = table("Directory", false);
+        kept.global = true;
+        let mut other = table("orders", true);
+        other.links.push(LinkContract {
+            physical_column: "1".into(), target_global: true, target_table: "directory".into(),
+        });
+        assert!(!blueprint_reads_table_columns(&blueprint(vec![kept.clone(), other]), &kept).unwrap());
+    }
+
+    #[test]
+    fn blueprint_reads_table_columns_refuses_projections() {
+        let mut kept = table("Directory", false);
+        kept.global = true;
+        let mut other = table("orders", true);
+        other.links.push(LinkContract {
+            physical_column: "1".into(), target_global: true, target_table: "directory".into(),
+        });
+        other.projections.push(ProjectionContract {
+            output_physical_column: "2".into(), link_physical_column: "1".into(), source_physical_column: "1".into(),
+        });
+        assert!(blueprint_reads_table_columns(&blueprint(vec![kept.clone(), other]), &kept).unwrap());
+    }
+
+    #[test]
+    fn blueprint_reads_table_columns_refuses_scripts_naming_the_link() {
+        let mut kept = table("Directory", false);
+        kept.global = true;
+        let mut other = table("orders", true);
+        other.columns.push(ColumnContract {
+            ordinal: 1, physical_name: "1".into(), display_name: "Supplier".into(), field_type: FieldType::Link("directory".into()),
+            rounding: MoneyRounding::default(), currency: None, row_currency: Default::default(),
+            generated_from_physical_column: None, generated_role: None, hidden_from_forms: false,
+            invoice_template_managed: false, quantity_ledger: false, boolean_ledger: 0, option_aliases: Vec::new(),
+        });
+        other.links.push(LinkContract {
+            physical_column: "1".into(), target_global: true, target_table: "directory".into(),
+        });
+        other.scripts.push(ScriptContract {
+            target_column: "2".into(), target_column_type: FieldType::Text,
+            script: "(get-column \"supplier\" \"name\")".into(), description: None,
+        });
+        assert!(blueprint_reads_table_columns(&blueprint(vec![kept.clone(), other]), &kept).unwrap());
     }
 
     #[test]
@@ -2853,6 +3056,58 @@ mod tests {
         let mut global = table("orders", false);
         global.global = true;
         assert!(!can_complete_existing_table(&expected, &global));
+    }
+
+    #[test]
+    fn table_differences_match_columns_by_name_after_insertion() {
+        let column = |name: &str, position: i32, field_type| ColumnContract {
+            ordinal: position,
+            physical_name: position.to_string(),
+            display_name: name.into(),
+            field_type,
+            rounding: MoneyRounding::default(),
+            currency: None,
+            row_currency: Default::default(),
+            generated_from_physical_column: None,
+            generated_role: None,
+            hidden_from_forms: false,
+            invoice_template_managed: false,
+            quantity_ledger: false,
+            boolean_ledger: 0,
+            option_aliases: Vec::new(),
+        };
+        let mut expected = table("companies", true);
+        expected.columns = ["Firma", "KZ", "DRC", "Ulica"].iter().enumerate()
+            .map(|(index, name)| column(name, index as i32 + 1, FieldType::Text))
+            .collect();
+        let mut actual = table("companies", false);
+        let mut source = column("Firma source", 2, FieldType::CompanySource);
+        source.generated_from_physical_column = Some("1".into());
+        source.generated_role = Some("source".into());
+        source.option_aliases.push(OptionAliasContract {
+            canonical_value: "directory".into(),
+            display_alias: "Directory".into(),
+        });
+        actual.columns = vec![
+            column("Firma", 1, FieldType::Link("company_directory".into())),
+            source,
+            column("KZ", 3, FieldType::Text),
+            column("DRC", 4, FieldType::Text),
+            column("Banka", 5, FieldType::Text),
+        ];
+
+        let differences = table_differences(&expected, &actual);
+        assert_eq!(differences.only_in_blueprint, vec!["Ulica"]);
+        assert_eq!(differences.only_stored, vec!["Firma source", "Banka"]);
+        assert_eq!(differences.changed_columns, vec![BlueprintColumnDifference {
+            column: "Firma".into(),
+            blueprint_type: Some("text".into()),
+            stored_type: Some("link(company_directory)".into()),
+            options_differ: false,
+            other_settings_differ: false,
+        }]);
+        assert!(differences.column_order_differs);
+        assert!(differences.other_parts.is_empty());
     }
 
     #[test]

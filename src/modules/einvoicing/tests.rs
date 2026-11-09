@@ -575,6 +575,7 @@ mod database {
         let plan = crate::table_definition::plan_profile_blueprint_import(
             db,
             td::PlanProfileBlueprintImportRequest {
+                keep_existing_tables: vec![],
                 target_profile_name: profile.into(),
                 blueprint_json: json.into(),
             },
@@ -585,6 +586,7 @@ mod database {
         crate::table_definition::import_profile_blueprint(
             db,
             td::ImportProfileBlueprintRequest {
+                keep_existing_tables: vec![],
                 target_profile_name: profile.into(),
                 blueprint_json: json.into(),
                 expected_plan_sha256: plan.plan_sha256,

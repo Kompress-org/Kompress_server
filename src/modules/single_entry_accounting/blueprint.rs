@@ -548,6 +548,7 @@ impl BlueprintOperation for SingleEntryOperation {
         let contract = match self {
             Self::SetCurrency(currency) => {
                 return BlueprintAction {
+                    differences: None,
                     action: BlueprintActionKind::Add,
                     resource: "profile/accounting_currency".into(),
                     detail: format!("keep the books in {currency}"),
@@ -556,6 +557,7 @@ impl BlueprintOperation for SingleEntryOperation {
             Self::Import(contract) => contract,
         };
         BlueprintAction {
+            differences: None,
             action: BlueprintActionKind::Add,
             resource: "profile/single-entry-setup".into(),
             detail: format!(

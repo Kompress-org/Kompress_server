@@ -348,6 +348,7 @@ impl BlueprintOperation for EinvoicingOperation {
     fn action(&self) -> BlueprintAction {
         match self {
             Self::Format(format) => BlueprintAction {
+                differences: None,
                 action: BlueprintActionKind::Create,
                 resource: format!("einvoicing/format/{}", format.name),
                 detail: format!(
@@ -356,6 +357,7 @@ impl BlueprintOperation for EinvoicingOperation {
                 ),
             },
             Self::Channel(channel) => BlueprintAction {
+                differences: None,
                 action: BlueprintActionKind::Create,
                 resource: format!("einvoicing/channel/{}", channel.name),
                 detail: {

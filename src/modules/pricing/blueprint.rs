@@ -178,7 +178,7 @@ impl BlueprintOperation for PricingOperation {
         BlueprintImportPhase::AfterTables
     }
     fn action(&self) -> BlueprintAction {
-        BlueprintAction { action: BlueprintActionKind::Create, resource: "pricing/setup".into(),
+        BlueprintAction { differences: None, action: BlueprintActionKind::Create, resource: "pricing/setup".into(),
             detail: "Copy pricing mappings and policies; create draft list headers. Transfer price entries and customer assignments separately, then publish. Sale decisions and published history are not copied.".into() }
     }
     async fn execute(

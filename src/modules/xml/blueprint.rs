@@ -306,6 +306,7 @@ impl BlueprintOperation for XmlMappingOperation {
 
     fn action(&self) -> BlueprintAction {
         BlueprintAction {
+            differences: None,
             action: BlueprintActionKind::Create,
             resource: format!("xml/{}", self.mapping.name),
             detail: format!("Create the XML mapping for table '{}'", self.mapping.table),

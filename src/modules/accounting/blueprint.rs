@@ -618,6 +618,7 @@ fn action(
     detail: impl Into<String>,
 ) -> BlueprintAction {
     BlueprintAction {
+        differences: None,
         action,
         resource: resource.into(),
         detail: detail.into(),

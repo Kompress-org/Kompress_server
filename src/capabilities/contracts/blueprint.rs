@@ -81,6 +81,7 @@ pub(crate) struct BlueprintAction {
     pub action: BlueprintActionKind,
     pub resource: String,
     pub detail: String,
+    pub differences: Option<common::proto::komp_ac::table_definition::BlueprintTableDifferences>,
 }
 
 pub(crate) trait BlueprintOperation: Serialize + Sync {
@@ -105,11 +106,13 @@ impl<T: BlueprintOperation> BlueprintStep<T> {
         match self {
             Self::Execute(operation) => operation.action(),
             Self::Reuse { resource, detail } => BlueprintAction {
+                differences: None,
                 action: BlueprintActionKind::Reuse,
                 resource: resource.clone(),
                 detail: detail.clone(),
             },
             Self::Conflict { resource, detail } => BlueprintAction {
+                differences: None,
                 action: BlueprintActionKind::Conflict,
                 resource: resource.clone(),
                 detail: detail.clone(),

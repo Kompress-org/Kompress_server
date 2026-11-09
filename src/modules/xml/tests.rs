@@ -1134,6 +1134,7 @@ pub(crate) mod database {
         let plan = crate::table_definition::plan_profile_blueprint_import(
             &db,
             common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+                keep_existing_tables: vec![],
                 target_profile_name: "xml_copy".into(),
                 blueprint_json: exported.blueprint_json.clone(),
             },
@@ -1144,6 +1145,7 @@ pub(crate) mod database {
         crate::table_definition::import_profile_blueprint(
             &db,
             common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+                keep_existing_tables: vec![],
                 target_profile_name: "xml_copy".into(),
                 blueprint_json: exported.blueprint_json,
                 expected_plan_sha256: plan.plan_sha256,

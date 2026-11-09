@@ -1354,6 +1354,7 @@ async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaul
     let plan = crate::table_definition::plan_profile_blueprint_import(
         &db,
         PlanProfileBlueprintImportRequest {
+            keep_existing_tables: vec![],
             target_profile_name: "imported".into(),
             blueprint_json: blueprint.blueprint_json.clone(),
         },
@@ -1364,6 +1365,7 @@ async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaul
     crate::table_definition::import_profile_blueprint(
         &db,
         ImportProfileBlueprintRequest {
+            keep_existing_tables: vec![],
             target_profile_name: "imported".into(),
             blueprint_json: blueprint.blueprint_json,
             expected_plan_sha256: plan.plan_sha256,
@@ -1534,6 +1536,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     let existing_plan = crate::table_definition::plan_profile_blueprint_import(
         &db,
         PlanProfileBlueprintImportRequest {
+            keep_existing_tables: vec![],
             target_profile_name: "second".into(),
             blueprint_json: blueprint.blueprint_json.clone(),
         },
@@ -1544,6 +1547,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     crate::table_definition::import_profile_blueprint(
         &db,
         ImportProfileBlueprintRequest {
+            keep_existing_tables: vec![],
             target_profile_name: "second".into(),
             blueprint_json: blueprint.blueprint_json.clone(),
             expected_plan_sha256: existing_plan.plan_sha256,
@@ -1580,6 +1584,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         exported["profile"]["foreign_currency_defaults"]
     );
     let plan_request = PlanProfileBlueprintImportRequest {
+        keep_existing_tables: vec![],
         target_profile_name: "imported".into(),
         blueprint_json: blueprint.blueprint_json.clone(),
     };
@@ -1591,6 +1596,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         |action| action.resource == "profile-currency-source/USD/ecb" && action.action == "add"
     ));
     let mut import = ImportProfileBlueprintRequest {
+        keep_existing_tables: vec![],
         target_profile_name: "imported".into(),
         blueprint_json: blueprint.blueprint_json,
         expected_plan_sha256: plan.plan_sha256,

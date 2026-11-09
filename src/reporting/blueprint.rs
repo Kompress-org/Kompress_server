@@ -226,6 +226,7 @@ pub(crate) async fn plan(
             ),
         };
         actions.push(crate::capabilities::BlueprintAction {
+            differences: None,
             action,
             resource: format!(
                 "profile/{target}/report/{} ({})",

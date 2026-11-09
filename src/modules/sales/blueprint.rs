@@ -466,6 +466,7 @@ impl BlueprintOperation for SalesOperation {
     }
     fn action(&self) -> BlueprintAction {
         BlueprintAction {
+            differences: None,
             action: BlueprintActionKind::Create,
             resource: format!("sales/{}", self.0.table),
             detail: "Attach Sales rules to ordinary document and line tables".into(),
