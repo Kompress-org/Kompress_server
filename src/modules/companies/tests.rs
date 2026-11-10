@@ -66,23 +66,14 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         columns: vec![td::ColumnDefinition {
             name: "Buyer".into(), field_type: "link(company_directory)".into(), ..Default::default()
         }],
-        generated_aliases: vec![td::GeneratedColumnAlias {
-            generated_name: "Buyer source".into(), alias: "Search in".into(),
-        }],
         ..Default::default()
     }).await.unwrap();
     let details = crate::table_definition::get_profile_details(&pool, authenticated(actor,
         td::GetProfileDetailsRequest { profile_name: "company_test".into() },
     )).await.unwrap().into_inner();
     let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
-    assert_eq!(orders.column_behaviors["Buyer"].sourced_by, "Search in");
-    let selector = &orders.column_behaviors["Search in"];
-    assert!(!selector.read_only);
-    assert_eq!(selector.value_source_options.len(), 3);
-    let manual = selector.value_source_options.iter().find(|option|
-        option.directory == CompanyDirectory::Manual as i32).unwrap();
-    assert_eq!(manual.kind, td::ValueSourceKind::Company as i32);
-    assert_eq!(manual.value, "Manual entry");
+    assert_eq!(orders.columns.len(), 1);
+    assert!(orders.column_behaviors["Buyer"].sourced_by.is_empty());
     let payload = serde_json::json!({"id": 123, "identifiers": [{"value": "00123456"}],
         "fullNames": [{"value": "Server verified company"}], "extra": {"preserved": true}});
     let record = common::company_registry::parse_record(payload.clone()).unwrap();

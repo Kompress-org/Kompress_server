@@ -450,7 +450,7 @@ pub(crate) async fn enrich(
                     .map_err(crate::error::internal)?,
             }),
             pb::ValueSourceKind::Manual => None,
-            pb::ValueSourceKind::Unspecified | pb::ValueSourceKind::Company => {
+            pb::ValueSourceKind::Unspecified => {
                 return Err(crate::error::internal("Invalid stored value source kind"));
             }
         };
@@ -546,7 +546,6 @@ pub(crate) async fn details(
         let output: String = row.try_get("output").map_err(crate::error::internal)?;
         let selector: String = row.try_get("selector").map_err(crate::error::internal)?;
         let option = pb::ValueSourceOption {
-            directory: 0,
             kind: row.try_get("kind").map_err(crate::error::internal)?,
             value: row.try_get("value").map_err(crate::error::internal)?,
             table: row
@@ -627,7 +626,7 @@ pub(crate) async fn export(
                             .map_err(crate::error::internal)?,
                         link: row.try_get("link").map_err(crate::error::internal)?,
                     },
-                    pb::ValueSourceKind::Unspecified | pb::ValueSourceKind::Company => {
+                    pb::ValueSourceKind::Unspecified => {
                         return Err(crate::error::internal("Invalid stored value source kind"));
                     }
                 },

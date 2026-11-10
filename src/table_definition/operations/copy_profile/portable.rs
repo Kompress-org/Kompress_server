@@ -455,8 +455,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 )
             })?;
         // A global table's modules are the global scope's, not this profile's.
-        if !table.global && stored.iter().any(|column| crate::modules::company_directory::is_company_link(&column.field_type)
-            || column.field_type == FieldType::CompanySource)
+        if !table.global && stored.iter().any(|column| crate::modules::company_directory::is_company_link(&column.field_type))
         {
             selected.require_modules(&[common::company_registry::DIRECTORY_MODULE])?;
         }
@@ -543,35 +542,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             .iter()
             .map(|column| column.physical_name.as_str())
             .collect::<HashSet<_>>();
-        for link in table
-            .columns
-            .iter()
-            .filter(|column| crate::modules::company_directory::is_company_link(&column.field_type))
-        {
-            let companions = table
-                .columns
-                .iter()
-                .filter(|column| {
-                    column.field_type == FieldType::CompanySource
-                        && column.generated_from_physical_column.as_deref()
-                            == Some(link.physical_name.as_str())
-                })
-                .count();
-            if companions != 1 {
-                return Err(Status::invalid_argument(
-                    "Every company link needs exactly one company source companion",
-                ));
-            }
-        }
         for column in &table.columns {
-            if column.field_type == FieldType::CompanySource
-                && (column.generated_role.as_deref() != Some(crate::table_definition::models::companion_role::SOURCE)
-                    || !table.columns.iter().any(|parent|
-                        Some(parent.physical_name.as_str()) == column.generated_from_physical_column.as_deref()
-                            && crate::modules::company_directory::is_company_link(&parent.field_type)))
-            {
-                return Err(Status::invalid_argument("Company source must be a recorded companion of a company link"));
-            }
             if column
                 .generated_from_physical_column
                 .as_ref()
@@ -2693,120 +2664,6 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 mod tests {
     use super::*;
 
-    const COMPANY_BLUEPRINT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../profile_export1/company_lookup_demo/company_lookup_demo3.komp-ac-profile.json"));
-
-    #[test]
-    fn company_source_blueprint_preserves_companions_and_rejects_missing_ones() {
-        let original = parse_blueprint(COMPANY_BLUEPRINT).unwrap();
-        let json = serde_json::to_string(&original).unwrap();
-        assert_eq!(parse_blueprint(&json).unwrap(), original);
-        let source = original.tables[0]
-            .columns
-            .iter()
-            .find(|column| column.field_type == FieldType::CompanySource)
-            .unwrap();
-        assert_eq!(source.generated_from_physical_column.as_deref(), Some("1"));
-        assert_eq!(source.generated_role.as_deref(), Some("source"));
-
-        let mut without_companion = serde_json::from_str::<serde_json::Value>(COMPANY_BLUEPRINT).unwrap();
-        let table = &mut without_companion["tables"][0];
-        for key in ["columns", "columns_json"] {
-            let columns = table[key].as_array_mut().unwrap();
-            columns.retain(|column| {
-                column["field_type"] != "company_source" && column["field_type"] != "CompanySource"
-            });
-        }
-        assert!(parse_blueprint(&without_companion.to_string()).is_err());
-    }
-
-    #[sqlx::test(migrations = false)]
-    #[serial_test::serial]
-    async fn company_source_export_import_round_trip_verifies_applied_tables(pool: sqlx::PgPool) {
-        crate::db::migrate(&pool).await.unwrap();
-        let db = DatabaseContext::uncached(pool);
-        let mut json = COMPANY_BLUEPRINT.to_string();
-        let mut expected = None;
-        for profile in ["company_source_first", "company_source_second"] {
-            let plan = plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
-                target_profile_name: profile.into(), blueprint_json: json.clone(),
-                keep_existing_tables: vec![],
-            }).await.unwrap();
-            assert!(plan.can_import, "{:?}", plan.actions);
-            assert!(import_profile_blueprint(&db, ImportProfileBlueprintRequest {
-                target_profile_name: profile.into(), blueprint_json: json,
-                expected_plan_sha256: plan.plan_sha256,
-                keep_existing_tables: vec![],
-            }, uuid::Uuid::nil()).await.unwrap().success);
-            if profile == "company_source_first" {
-                use common::proto::komp_ac::common::{CellValue, LinkValue, cell_value::Kind};
-                use common::proto::komp_ac::table_definition::{ColumnPresentation, SetColumnPresentationRequest};
-                use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
-                let (table_id, version) = sqlx::query_as::<_, (i64, i64)>(
-                    "SELECT td.id, td.row_revision FROM table_definitions td JOIN schemas s ON s.id = td.schema_id WHERE s.name = $1 AND td.table_name = 'parties'",
-                ).bind(profile).fetch_one(db.pool()).await.unwrap();
-                let columns = sqlx::query_as::<_, (i64, String)>(
-                    "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
-                ).bind(table_id).fetch_all(db.pool()).await.unwrap();
-                crate::table_definition::set_column_presentation(&db, SetColumnPresentationRequest {
-                    profile_name: profile.into(), table_name: "parties".into(), expected_row_version: version,
-                    columns: columns.into_iter().map(|(id, name)| ColumnPresentation {
-                        column_id: id,
-                        alias: match name.as_str() {
-                            "Company" => "Partner".into(), "Company source" => "Search in".into(),
-                            _ => name,
-                        },
-                    }).collect(),
-                }).await.unwrap();
-                let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-                let text = |value: &str| CellValue { kind: Some(Kind::Text(value.into())) };
-                let manual = crate::tables_data::post_table_data(db.pool(), PostTableDataRequest {
-                    profile_name: profile.into(), table_name: "company_directory".into(),
-                    data: HashMap::from([("name".into(), text("Manual partner")), ("country_code".into(), text("SK"))]),
-                }, &indexer).await.unwrap();
-                let link = CellValue { kind: Some(Kind::Link(LinkValue { id: manual.inserted_id, version: None })) };
-                let inserted = crate::tables_data::post_table_data(db.pool(), PostTableDataRequest {
-                    profile_name: profile.into(), table_name: "parties".into(),
-                    data: HashMap::from([("Partner".into(), link.clone())]),
-                }, &indexer).await.unwrap();
-                let stored: String = sqlx::query_scalar("SELECT \"2\" FROM company_source_first.parties WHERE id = $1")
-                    .bind(inserted.inserted_id).fetch_one(db.pool()).await.unwrap();
-                assert_eq!(stored, "manual");
-                let mismatch = crate::tables_data::post_table_data(db.pool(), PostTableDataRequest {
-                    profile_name: profile.into(), table_name: "parties".into(),
-                    data: HashMap::from([("Partner".into(), link), ("Search in".into(), text("International (GLEIF)"))]),
-                }, &indexer).await.unwrap_err();
-                assert_eq!(mismatch.code(), tonic::Code::InvalidArgument);
-                assert_eq!(mismatch.message(), crate::i18n::text("server-company-source-mismatch"));
-                let mismatch = crate::tables_data::put_table_data(db.pool(), PutTableDataRequest {
-                    profile_name: profile.into(), table_name: "parties".into(), id: inserted.inserted_id,
-                    expected_revision: inserted.row_revision,
-                    data: HashMap::from([("Search in".into(), text("International (GLEIF)"))]),
-                }, &indexer).await.unwrap_err();
-                assert_eq!(mismatch.message(), crate::i18n::text("server-company-source-mismatch"));
-                crate::tables_data::put_table_data(db.pool(), PutTableDataRequest {
-                    profile_name: profile.into(), table_name: "parties".into(), id: inserted.inserted_id,
-                    expected_revision: inserted.row_revision,
-                    data: HashMap::from([("Search in".into(), CellValue { kind: Some(Kind::Empty(Default::default())) })]),
-                }, &indexer).await.unwrap();
-                let stored: String = sqlx::query_scalar("SELECT \"2\" FROM company_source_first.parties WHERE id = $1")
-                    .bind(inserted.inserted_id).fetch_one(db.pool()).await.unwrap();
-                assert_eq!(stored, "manual");
-            }
-            let exported = export_profile_blueprint(&db, ExportProfileBlueprintRequest {
-                profile_name: profile.into(), table_names: vec!["parties".into()],
-            }).await.unwrap();
-            let restored = parse_blueprint(&exported.blueprint_json).unwrap();
-            let table = &restored.tables[0];
-            assert_eq!(table.columns.iter().filter(|column| column.field_type == FieldType::CompanySource).count(), 1);
-            if let Some(expected) = &expected {
-                assert_eq!(table, expected);
-            }
-            expected = Some(table.clone());
-            json = exported.blueprint_json;
-        }
-    }
-
     fn blueprint(tables: Vec<TableContract>) -> Blueprint {
         Blueprint {
             module_tables: Vec::new(),
@@ -2841,6 +2698,33 @@ mod tests {
             scripts: Vec::new(),
             settings: Default::default(),
         }
+    }
+
+    #[test]
+    fn company_link_blueprints_round_trip_without_source_companions() {
+        let field_type = FieldType::Link("company_directory".into());
+        let mut parties = table("parties", true);
+        parties.columns_json = serde_json::to_value(vec![
+            ColumnDeclaration::new("Buyer", field_type.clone()),
+        ]).unwrap();
+        parties.columns.push(ColumnContract {
+            ordinal: 1, physical_name: "1".into(), display_name: "Buyer".into(), field_type,
+            rounding: MoneyRounding::default(), currency: None, row_currency: Default::default(),
+            generated_from_physical_column: None, generated_role: None, hidden_from_forms: false,
+            invoice_template_managed: false, quantity_ledger: false, boolean_ledger: 0, option_aliases: Vec::new(),
+        });
+        parties.links.push(LinkContract {
+            physical_column: "1".into(), target_global: true, target_table: "company_directory".into(),
+        });
+        let mut original = blueprint(vec![parties]);
+        original.modules.push("company_directory".into());
+        let restored = parse_blueprint(&serde_json::to_string(&original).unwrap()).unwrap();
+        assert_eq!(restored.tables[0].columns.len(), 1);
+        assert_eq!(restored.tables[0].columns, original.tables[0].columns);
+        assert!(restored.tables[0].value_sources.is_empty());
+        assert_eq!(parse_blueprint(&serde_json::to_string(&restored).unwrap()).unwrap(), restored);
+        original.modules.retain(|module| module != "company_directory");
+        assert!(parse_blueprint(&serde_json::to_string(&original).unwrap()).is_err());
     }
 
     #[test]
@@ -3081,16 +2965,9 @@ mod tests {
             .map(|(index, name)| column(name, index as i32 + 1, FieldType::Text))
             .collect();
         let mut actual = table("companies", false);
-        let mut source = column("Firma source", 2, FieldType::CompanySource);
-        source.generated_from_physical_column = Some("1".into());
-        source.generated_role = Some("source".into());
-        source.option_aliases.push(OptionAliasContract {
-            canonical_value: "directory".into(),
-            display_alias: "Directory".into(),
-        });
         actual.columns = vec![
             column("Firma", 1, FieldType::Link("company_directory".into())),
-            source,
+            column("Note", 2, FieldType::Text),
             column("KZ", 3, FieldType::Text),
             column("DRC", 4, FieldType::Text),
             column("Banka", 5, FieldType::Text),
@@ -3098,7 +2975,7 @@ mod tests {
 
         let differences = table_differences(&expected, &actual);
         assert_eq!(differences.only_in_blueprint, vec!["Ulica"]);
-        assert_eq!(differences.only_stored, vec!["Firma source", "Banka"]);
+        assert_eq!(differences.only_stored, vec!["Note", "Banka"]);
         assert_eq!(differences.changed_columns, vec![BlueprintColumnDifference {
             column: "Firma".into(),
             blueprint_type: Some("text".into()),

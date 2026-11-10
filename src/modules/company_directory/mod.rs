@@ -3,7 +3,7 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use common::company_registry::{DIRECTORY_MODULE, DIRECTORY_TABLE};
-use common::proto::komp_ac::companies::{CompanyDirectory, CompanySource, CompanyStatus};
+use common::proto::komp_ac::companies::{CompanySource, CompanyStatus};
 use common::field_type::FieldType;
 use sqlx::PgPool;
 use tonic::Status;
@@ -26,15 +26,7 @@ impl Capability for CompanyDirectoryCapability {
     }
 
     fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {
-        request.columns.iter().any(|column| is_company_link(&column.field_type)
-            || column.field_type == FieldType::CompanySource)
-    }
-
-    fn intrinsic_options(&self, field_type: &FieldType) -> Option<crate::capabilities::IntrinsicOptions> {
-        (*field_type == FieldType::CompanySource).then_some(crate::capabilities::IntrinsicOptions {
-            values: CompanyDirectory::VALUES,
-            case_insensitive: false,
-        })
+        request.columns.iter().any(|column| is_company_link(&column.field_type))
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
@@ -177,115 +169,43 @@ pub(crate) fn is_company_link(field_type: &FieldType) -> bool {
         common::alias::canonical_table_name(target) == DIRECTORY_TABLE)
 }
 
-pub(crate) fn source_aliases() -> Vec<crate::capabilities::OptionAliasContract> {
-    [
-        ("international", "International (GLEIF)"),
-        ("manual", "Manual entry"),
-        ("sk_cz", "SK/CZ (RPO / ARES)"),
-    ]
-        .into_iter()
-        .map(|(value, label)| crate::capabilities::OptionAliasContract {
-            canonical_value: value.into(),
-            display_alias: label.into(),
-        })
-        .collect()
-}
-
-fn source_error(key: &'static str) -> Status {
-    crate::i18n::status(tonic::Code::InvalidArgument, key)
-}
-
-pub(crate) fn source_options(
-    aliases: Option<&std::collections::HashMap<String, String>>,
-) -> Vec<common::proto::komp_ac::table_definition::ValueSourceOption> {
-    [
-        (CompanyDirectory::SkCz, "sk_cz"),
-        (CompanyDirectory::International, "international"),
-        (CompanyDirectory::Manual, "manual"),
-    ].into_iter().map(|(directory, value)| {
-        common::proto::komp_ac::table_definition::ValueSourceOption {
-            kind: common::proto::komp_ac::table_definition::ValueSourceKind::Company.into(),
-            directory: directory.into(),
-            value: aliases.and_then(|aliases| aliases.get(value)).cloned()
-                .unwrap_or_else(|| value.into()),
-            ..Default::default()
-        }
-    }).collect()
-}
-
-fn read_source(value: Option<&Cell>) -> Result<Option<CompanyDirectory>, Status> {
-    match value {
-        None | Some(Cell::Empty) => Ok(None),
-        Some(Cell::Text(value)) if value.is_empty() => Ok(None),
-        Some(Cell::Text(value)) => CompanyDirectory::from_value(value)
-            .map(Some)
-            .map_err(|_| source_error("server-company-source-invalid")),
-        _ => Err(source_error("server-company-source-invalid")),
-    }
-}
-
-fn resolve_source(
-    chosen: Option<CompanyDirectory>,
-    linked: Option<CompanyDirectory>,
-    enabled: &crate::capabilities::CapabilityRegistry,
-) -> Result<Option<CompanyDirectory>, Status> {
-    if let (Some(chosen), Some(linked)) = (chosen, linked) {
-        if chosen != linked {
-            return Err(source_error("server-company-source-mismatch"));
-        }
-    }
-    let source = chosen.or(linked);
-    if let Some(source) = source {
-        if !source.provider_module().is_some_and(|module| enabled.contains(module)) {
-            return Err(source_error("server-company-source-disabled"));
-        }
-    }
-    Ok(source)
-}
-
-pub(crate) async fn enrich_company_sources(
+/// company_directory is shared by every profile, so the foreign key alone
+/// cannot stop a link to another profile's company.
+pub(crate) async fn check_company_links(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_id: i64,
     schema_id: i64,
     logical_types: &std::collections::HashMap<String, FieldType>,
-    companions: &crate::catalog::shared::column_mapping::CompanionColumns,
-    data: &mut PhysicalRow<Cell>,
-    previous: Option<&PhysicalRow<Cell>>,
+    data: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     if !logical_types.values().any(is_company_link) {
         return Ok(());
     }
-    let enabled = crate::capabilities::for_table_on(&mut **tx, table_id).await?;
-    enabled.require_modules(&[DIRECTORY_MODULE])?;
-    for (parent, field_type) in logical_types {
+    crate::capabilities::for_table_on(&mut **tx, table_id).await?
+        .require_modules(&[DIRECTORY_MODULE])?;
+    for (column, field_type) in logical_types {
         if !is_company_link(field_type) {
             continue;
         }
-        let companion = companions.of(parent, crate::table_definition::models::companion_role::SOURCE)
-            .ok_or_else(|| crate::error::internal("Company link has no recorded source companion"))?;
-        let value = |name: &str| data.get(name).or_else(|| previous.and_then(|row| row.get(name)));
-        let chosen = read_source(value(companion))?;
-        let linked = match value(parent) {
-            None | Some(Cell::Empty) => None,
-            Some(Cell::Link { id, .. }) => {
-                let source = sqlx::query_scalar::<_, i32>(
-                    "SELECT source FROM company_directory WHERE schema_id = $1 AND id = $2 FOR SHARE",
-                )
-                .bind(schema_id).bind(id).fetch_optional(&mut **tx).await
-                .map_err(crate::error::internal)?
-                .ok_or_else(|| source_error("server-company-source-invalid-link"))?;
-                Some(CompanySource::try_from(source).ok().and_then(CompanyDirectory::from_source)
-                    .ok_or_else(|| source_error("server-company-source-invalid-link"))?)
-            }
-            _ => return Err(source_error("server-company-source-invalid-link")),
+        let id = match data.get(column) {
+            None | Some(Cell::Empty) => continue,
+            Some(Cell::Link { id, .. }) => *id,
+            Some(_) => return Err(invalid_company_link()),
         };
-        if let Some(source) = resolve_source(chosen, linked, &enabled)? {
-            if chosen.is_none() {
-                data.insert(companion.to_string(), Cell::Text(source.value().ok_or_else(|| source_error("server-company-source-invalid-link"))?.into()));
-            }
+        let found: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM company_directory WHERE schema_id = $1 AND id = $2 FOR SHARE",
+        )
+        .bind(schema_id).bind(id).fetch_optional(&mut **tx).await
+        .map_err(crate::error::internal)?;
+        if found.is_none() {
+            return Err(invalid_company_link());
         }
     }
     Ok(())
+}
+
+fn invalid_company_link() -> Status {
+    crate::i18n::status(tonic::Code::InvalidArgument, "server-company-link-invalid")
 }
 
 fn validate_fields(data: &PhysicalRow<Cell>) -> Result<(), Status> {
@@ -354,69 +274,4 @@ fn validate_fields(data: &PhysicalRow<Cell>) -> Result<(), Status> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod source_tests {
-    use super::*;
-
-    #[test]
-    fn source_metadata_preserves_enum_identity_when_options_are_renamed() {
-        let aliases = std::collections::HashMap::from([("sk_cz".into(), "Local registers".into())]);
-        let options = source_options(Some(&aliases));
-        assert_eq!(options[0].kind, common::proto::komp_ac::table_definition::ValueSourceKind::Company as i32);
-        assert_eq!(options[0].directory, CompanyDirectory::SkCz as i32);
-        assert_eq!(options[0].value, "Local registers");
-        assert_eq!(options[1].directory, CompanyDirectory::International as i32);
-        assert_eq!(options[1].value, "international");
-    }
-
-    #[test]
-    fn sources_are_typed_optional_and_have_intrinsic_choices() {
-        assert_eq!(read_source(None).unwrap(), None);
-        assert_eq!(read_source(Some(&Cell::Empty)).unwrap(), None);
-        assert_eq!(read_source(Some(&Cell::Text(String::new()))).unwrap(), None);
-        for value in CompanyDirectory::VALUES {
-            let source = read_source(Some(&Cell::Text((*value).into()))).unwrap().unwrap();
-            assert_eq!(source.value(), Some(*value));
-        }
-        for value in [Cell::Text("SK/CZ".into()), Cell::Text("unknown".into()), Cell::Integer(1)] {
-            assert!(read_source(Some(&value)).is_err());
-        }
-        let validation = crate::table_validation::config::default_field_validation(
-            "renamed_source".into(), &FieldType::CompanySource, false,
-        );
-        let options = validation.allowed_values.unwrap();
-        assert_eq!(options.values, CompanyDirectory::VALUES);
-        assert!(options.allow_empty);
-        assert!(!options.case_insensitive);
-        assert!(!validation.required);
-    }
-
-    #[test]
-    fn linked_sources_fill_empty_choices_and_reject_mismatches() {
-        let enabled = crate::capabilities::registry();
-        for (provider, source) in [
-            (CompanySource::SlovakRpo, CompanyDirectory::SkCz),
-            (CompanySource::CzechAres, CompanyDirectory::SkCz),
-            (CompanySource::Gleif, CompanyDirectory::International),
-            (CompanySource::Manual, CompanyDirectory::Manual),
-        ] {
-            let linked = CompanyDirectory::from_source(provider);
-            assert_eq!(resolve_source(None, linked, &enabled).unwrap(), Some(source));
-            assert_eq!(resolve_source(Some(source), linked, &enabled).unwrap(), Some(source));
-            let other = if source == CompanyDirectory::Manual { CompanyDirectory::SkCz } else { CompanyDirectory::Manual };
-            assert_eq!(resolve_source(Some(other), linked, &enabled).unwrap_err().code(), tonic::Code::InvalidArgument);
-        }
-    }
-
-    #[test]
-    fn every_choice_requires_its_provider_even_without_a_link() {
-        for source in [CompanyDirectory::SkCz, CompanyDirectory::International, CompanyDirectory::Manual] {
-            let modules = if source == CompanyDirectory::Manual { vec![] } else { vec![DIRECTORY_MODULE.into()] };
-            let disabled = crate::capabilities::registry().selected(&modules).unwrap();
-            assert!(resolve_source(Some(source), None, &disabled).is_err());
-            assert!(resolve_source(None, Some(source), &disabled).is_err());
-        }
-    }
 }

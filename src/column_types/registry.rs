@@ -183,7 +183,6 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable(FieldType::Currency),
     ColumnTypeSpec::generated(FieldType::PhoneExtension),
     ColumnTypeSpec::generated(FieldType::ValueSource),
-    ColumnTypeSpec::generated(FieldType::CompanySource).requiring_modules(&["company_directory"]),
     ColumnTypeSpec::generated(FieldType::PhoneType),
     ColumnTypeSpec::generated(FieldType::PhoneCountry),
     ColumnTypeSpec::generated(FieldType::PhoneCallingCode),

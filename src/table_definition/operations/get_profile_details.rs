@@ -427,21 +427,13 @@ pub async fn get_profile_details(
                                 table: option.table.clone(), column: option.column.clone(),
                             }),
                             ValueSourceKind::Manual => Ok(crate::table_definition::models::ValueSource::Manual),
-                            ValueSourceKind::Unspecified | ValueSourceKind::Company => Err(crate::error::internal("Invalid stored value source kind")),
+                            ValueSourceKind::Unspecified => Err(crate::error::internal("Invalid stored value source kind")),
                         }
                     }).collect::<Result<_, tonic::Status>>()?);
                 }
             }
             let generated_from = generated_from_by_table.get(&rec.id);
             let stored_behaviors = column_behaviors_by_table.get(&rec.id);
-            for column in columns.iter().filter(|column| column.field_type == common::field_type::FieldType::CompanySource) {
-                let parent = generated_from.and_then(|parents| parents.get(&column.name))
-                    .ok_or_else(|| crate::error::internal("Company source has no recorded parent"))?;
-                let aliases = stored_behaviors.and_then(|behaviors| behaviors.get(&column.name))
-                    .and_then(|(column_id, _)| option_alias_overrides_by_column.get(column_id));
-                value_sources.insert(parent.clone(), (column.name.clone(),
-                    crate::modules::company_directory::source_options(aliases)));
-            }
             let mut column_semantics_by_name = columns
                 .iter()
                 .map(|column| {
