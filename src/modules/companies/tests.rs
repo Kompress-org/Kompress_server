@@ -25,10 +25,11 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         .execute(&pool).await.unwrap();
     sqlx::raw_sql("INSERT INTO cz_legal_forms (code, name) VALUES ('121', 'Akciová společnost');
         INSERT INTO cz_sync (feed, applied_through) VALUES ('file', DATE '2026-10-31');
-        INSERT INTO cz_registry (ico, name, legal_form, address, street, postal_code, city, established_on, payload, updated_on)
-            VALUES ('00000123', 'Verified provider', '121', 'Address', 'Street 1', '11000', 'Town', DATE '2003-08-26', '{}', DATE '2026-10-31'),
-                ('00123456', 'Server verified company', '', '', '', '', '', NULL, '{}', DATE '2026-10-31'),
-                ('00000999', 'Old name', '121', '', '', '', '', NULL, '{}', DATE '2026-10-31')")
+        INSERT INTO cz_registry (ico, name, legal_form, address, street, postal_code, city, established_on, terminated_on, payload, updated_on)
+            VALUES ('00000123', 'Verified provider', '121', 'Address', 'Street 1', '11000', 'Town', DATE '2003-08-26', NULL, '{}', DATE '2026-10-31'),
+                ('00123456', 'Server verified company', '', '', '', '', '', NULL, NULL, '{}', DATE '2026-10-31'),
+                ('00000999', 'Old name', '121', '', '', '', '', NULL, NULL, '{}', DATE '2026-10-31'),
+                ('00000777', 'Closed company', '121', '', '', '', '', NULL, DATE '2026-10-30', '{}', DATE '2026-10-31')")
         .execute(&pool).await.unwrap();
     match rbac::init_rbac(&pool).await {
         Ok(()) => {}
@@ -303,6 +304,36 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         ("New name", "CZ00000999", "Akciová společnost"));
     pick.preview = Some(shown);
     assert!(service.select_company(authenticated(actor, pick)).await.unwrap().into_inner().id > 0);
+    // Terminated after the user searched: shown as terminated for confirmation and saved so.
+    let closed = RegistryRecord {
+        key: CompanyKey { source: CompanySource::CzechAres.into(), id: "00000777".into() },
+        details: CompanyDetails {
+            name: "Closed company".into(), registration_number: "00000777".into(), country_code: "CZ".into(),
+            legal_form: "121".into(), status: CompanyStatus::Terminated.into(), ..Default::default()
+        },
+        payload: serde_json::json!({}),
+    };
+    service.recent.lock().unwrap().push_back((Instant::now(), closed.clone()));
+    let searched = CompanyDetails {
+        status: CompanyStatus::Active.into(),
+        terminated_on: String::new(),
+        ..crate::modules::companies_cz::detail(&pool, "00000777").await.unwrap().unwrap()
+    };
+    let mut pick = SelectCompanyRequest {
+        profile_name: "company_test".into(),
+        directory: CompanyDirectory::Cz.into(),
+        key: Some(closed.key.clone()),
+        preview: Some(searched),
+    };
+    let shown = service.select_company(authenticated(actor, pick.clone())).await.unwrap().into_inner();
+    assert!(shown.preview_changed);
+    let shown = shown.details.unwrap();
+    assert_eq!((shown.status, shown.terminated_on.as_str()), (CompanyStatus::Terminated as i32, "2026-10-30"));
+    pick.preview = Some(shown);
+    let saved = service.select_company(authenticated(actor, pick)).await.unwrap().into_inner();
+    let status: i32 = sqlx::query_scalar("SELECT status FROM company_directory WHERE id = $1")
+        .bind(saved.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(status, CompanyStatus::Terminated as i32);
     selection.key.as_mut().unwrap().source = 100;
     assert_eq!(
         service

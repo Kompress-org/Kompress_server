@@ -46,13 +46,15 @@ fn suggestion(row: &sqlx::postgres::PgRow) -> Result<CompanySuggestion, Status> 
     let date = |name: &str| row.try_get::<Option<jiff_sqlx::Date>, _>(name)
         .map(|date| date.map(|date| date.to_jiff().to_string()).unwrap_or_default()).map_err(crate::error::internal);
     let ico = text("ico")?;
+    let terminated_on = date("terminated_on")?;
+    let status = if terminated_on.is_empty() { CompanyStatus::Active } else { CompanyStatus::Terminated };
     Ok(CompanySuggestion {
         key: Some(CompanyKey { source: CompanySource::CzechAres.into(), id: ico.clone() }),
         details: Some(CompanyDetails {
             name: text("name")?, registration_number: ico, country_code: "CZ".into(),
             address: text("address")?, street: text("street")?, postal_code: text("postal_code")?, city: text("city")?,
-            legal_form: text("legal_form")?, established_on: date("established_on")?, terminated_on: date("terminated_on")?,
-            status: CompanyStatus::Active.into(), ..Default::default()
+            legal_form: text("legal_form")?, established_on: date("established_on")?, terminated_on,
+            status: status.into(), ..Default::default()
         }),
     })
 }
