@@ -3,6 +3,8 @@ CREATE TABLE registry (
     source INTEGER NOT NULL,
     source_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    -- Folded name the company field searches (see company_search_fold).
+    name_search TEXT GENERATED ALWAYS AS (company_search_fold(name)) STORED,
     registration_number TEXT NOT NULL,
     country_code TEXT NOT NULL,
     address TEXT NOT NULL,

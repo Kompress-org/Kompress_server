@@ -8,7 +8,9 @@ use common::company_registry::{
 };
 use common::proto::komp_ac::companies::{companies_server::Companies, *};
 use jiff_sqlx::ToSqlx;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, QueryBuilder, Row};
+
+use super::search::CompanySearch;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac::{
@@ -121,54 +123,55 @@ impl Companies for CompaniesService {
                 registry_unavailable: false,
             }));
         }
-        let pattern = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let search = CompanySearch::new(&self.pool, query).await?;
+        if search.is_empty() {
+            return Ok(Response::new(SearchCompaniesResponse {
+                suggestions: Vec::new(),
+                registry_unavailable: false,
+            }));
+        }
         if directory == CompanyDirectory::Sk {
             // The local copy of RPO is complete once loaded, so there is no remote fallback to try.
             if !crate::modules::companies_sk::ready(&self.pool).await? {
                 return Err(crate::i18n::status(tonic::Code::Unavailable, "server-af0b8892dd35"));
             }
-            // `pattern` is `%query%`; dropping the leading `%` leaves the IČO prefix pattern.
-            let suggestions = crate::modules::companies_sk::search(&self.pool, &pattern, &pattern[1..]).await?;
+            let suggestions = crate::modules::companies_sk::search(&self.pool, &search).await?;
             return Ok(Response::new(SearchCompaniesResponse {
                 suggestions,
                 registry_unavailable: false,
             }));
         }
-        let rows = if directory == CompanyDirectory::Manual {
-            sqlx::query(
+        let mut sql = if directory == CompanyDirectory::Manual {
+            let mut sql = QueryBuilder::new(
                 "SELECT id::TEXT AS source_id, name, registration_number, country_code, address,
                         street, postal_code, city, vat_id, tax_id, legal_form, status, established_on, terminated_on,
                         headquarters_address, registration_authority, source
-                 FROM company_directory WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
-                   AND COALESCE(source, 2) = $3 AND deleted = FALSE AND (name ILIKE $2 OR registration_number ILIKE $2)
-                 ORDER BY name, id LIMIT 20",
-            )
-            .bind(&input.profile_name)
-            .bind(&pattern)
-            .bind(CompanySource::Manual as i32)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db)?
+                 FROM company_directory WHERE schema_id = (SELECT id FROM schemas WHERE name = ",
+            );
+            sql.push_bind(&input.profile_name)
+                .push(") AND COALESCE(source, 2) = ")
+                .push_bind(CompanySource::Manual as i32)
+                .push(" AND deleted = FALSE AND ");
+            search.push_filter(&mut sql, "name_search", &["registration_number"]);
+            sql.push(" ORDER BY ");
+            search.push_rank(&mut sql, "name_search", &["registration_number"]);
+            sql.push(", name, id LIMIT 20");
+            sql
         } else {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
+            let mut sql = QueryBuilder::new(format!(
                 "SELECT source_id, name, registration_number, country_code, address, street, postal_code, city, vat_id,
                         '' AS tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, source
-                 FROM {} WHERE source = ANY($2) AND (name ILIKE $1 OR registration_number ILIKE $1 OR source_id ILIKE $1)
-                 ORDER BY name, source, source_id LIMIT 20",
+                 FROM {} WHERE source = ANY(",
                 scope_registry_table(directory).expect("validated registry scope"),
-            )))
-            .bind(&pattern)
-            .bind(scope_sources(directory))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db)?
+            ));
+            sql.push_bind(scope_sources(directory)).push(") AND ");
+            search.push_filter(&mut sql, "name_search", &["registration_number", "source_id"]);
+            sql.push(" ORDER BY ");
+            search.push_rank(&mut sql, "name_search", &["registration_number", "source_id"]);
+            sql.push(", name, source, source_id LIMIT 20");
+            sql
         };
+        let rows = sql.build().fetch_all(&self.pool).await.map_err(db)?;
         let mut suggestions = rows
             .iter()
             .map(|row| {

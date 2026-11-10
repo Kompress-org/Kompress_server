@@ -22,22 +22,17 @@ const SELECT: &str = "SELECT r.rpo_id, r.ico, r.name, r.address, r.street, r.pos
     LEFT JOIN sk_vat v ON v.ico = r.ico
     LEFT JOIN sk_tax t ON t.ico = r.ico";
 
-/// `pattern` is the escaped `%query%` used for names; `ico_prefix` the escaped `query%`.
 pub(crate) async fn search(
     pool: &sqlx::PgPool,
-    pattern: &str,
-    ico_prefix: &str,
+    search: &crate::modules::companies::search::CompanySearch,
 ) -> Result<Vec<CompanySuggestion>, Status> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{SELECT}
-         WHERE r.removed_on IS NULL AND r.terminated_on IS NULL AND (r.ico LIKE $2 OR r.name ILIKE $1)
-         ORDER BY r.name, r.rpo_id LIMIT 20"
-    )))
-    .bind(pattern)
-    .bind(ico_prefix)
-    .fetch_all(pool)
-    .await
-    .map_err(crate::error::internal)?;
+    let mut query = sqlx::QueryBuilder::new(SELECT);
+    query.push(" WHERE r.removed_on IS NULL AND r.terminated_on IS NULL AND ");
+    search.push_filter(&mut query, "r.name_search", &["r.ico"]);
+    query.push(" ORDER BY ");
+    search.push_rank(&mut query, "r.name_search", &["r.ico"]);
+    query.push(", r.name, r.rpo_id LIMIT 20");
+    let rows = query.build().fetch_all(pool).await.map_err(crate::error::internal)?;
     rows.iter().map(suggestion).collect()
 }
 

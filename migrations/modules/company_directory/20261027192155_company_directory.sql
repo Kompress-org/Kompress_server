@@ -4,6 +4,8 @@ CREATE TABLE company_directory (
     source INTEGER DEFAULT 2,
     source_id TEXT DEFAULT '',
     name TEXT NOT NULL,
+    -- Folded name the company field searches (see company_search_fold).
+    name_search TEXT GENERATED ALWAYS AS (company_search_fold(name)) STORED,
     registration_number TEXT DEFAULT '',
     country_code TEXT NOT NULL,
     address TEXT DEFAULT '',

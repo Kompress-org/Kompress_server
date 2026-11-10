@@ -1,4 +1,5 @@
 pub mod grpc;
+pub(crate) mod search;
 
 use crate::capabilities::contracts::Capability;
 use crate::catalog::module_tables::exposure::ExposedTable;

@@ -7,6 +7,8 @@ CREATE TABLE sk_registry (
     -- NULL when RPO lists no current name or IČO; such records are kept but never suggested.
     ico TEXT,
     name TEXT,
+    -- Folded name the company field searches (see company_search_fold).
+    name_search TEXT GENERATED ALWAYS AS (company_search_fold(name)) STORED,
     address TEXT NOT NULL,
     street TEXT NOT NULL,
     postal_code TEXT NOT NULL,
@@ -26,7 +28,9 @@ CREATE TABLE sk_registry (
 );
 
 CREATE INDEX sk_registry_ico ON sk_registry (ico text_pattern_ops);
-CREATE INDEX sk_registry_name ON sk_registry USING gin (name gin_trgm_ops);
+CREATE INDEX sk_registry_name ON sk_registry USING gin (name_search gin_trgm_ops);
+-- Short queries match only the start of the name.
+CREATE INDEX sk_registry_name_prefix ON sk_registry (name_search text_pattern_ops);
 
 -- Finančná správa lists, replaced whole whenever a new publication appears.
 -- Every published item with all its fields, exactly as listed.
