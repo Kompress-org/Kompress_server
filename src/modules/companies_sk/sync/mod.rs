@@ -55,14 +55,14 @@ impl std::str::FromStr for SyncStep {
     }
 }
 async fn progress(pool: &PgPool, feed: Feed, step: SyncStep, done: i32, total: i32) {
-    if let Err(error) = sqlx::query("INSERT INTO sk_sync (feed, progress_step, progress_done, progress_total) VALUES ($1, $2, $3, $4) ON CONFLICT (feed) DO UPDATE SET progress_step = EXCLUDED.progress_step, progress_done = EXCLUDED.progress_done, progress_total = EXCLUDED.progress_total")
+    if let Err(error) = sqlx::query("INSERT INTO sk_sync (feed, progress_step, progress_done, progress_total) VALUES ($1, $2, $3, $4) ON CONFLICT (feed) DO UPDATE SET progress_step = EXCLUDED.progress_step, progress_done = EXCLUDED.progress_done, progress_total = EXCLUDED.progress_total, progress_at = now()")
         .bind(feed.as_str()).bind(step.as_str()).bind(done).bind(total).execute(pool).await
     {
         tracing::error!(feed = feed.as_str(), %error, "Failed to store company sync progress");
     }
 }
 async fn idle(pool: &PgPool, feed: Feed) {
-    if let Err(error) = sqlx::query("UPDATE sk_sync SET progress_step = NULL, progress_done = 0, progress_total = 0, started_at = NULL WHERE feed = $1")
+    if let Err(error) = sqlx::query("UPDATE sk_sync SET progress_step = NULL, progress_done = 0, progress_total = 0, started_at = NULL, progress_at = NULL WHERE feed = $1")
         .bind(feed.as_str()).execute(pool).await
     {
         tracing::error!(feed = feed.as_str(), %error, "Failed to clear company sync progress");

@@ -77,6 +77,8 @@ CREATE TABLE sk_sync (
     ambiguous BIGINT NOT NULL DEFAULT 0,
     -- Start of the attempt in progress.
     started_at TIMESTAMPTZ,
+    -- Last progress of the attempt in progress; a long silence means it is stuck.
+    progress_at TIMESTAMPTZ,
     -- Current operation, NULL while idle.
     progress_step TEXT,
     -- Completed parts, files or items.

@@ -106,7 +106,7 @@ pub(crate) async fn status(
     pool: &sqlx::PgPool,
     show_errors: bool,
 ) -> Result<Option<common::proto::komp_ac::backup::CompanySyncStatus>, sqlx::Error> {
-    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep, CompanyUnreadableRecord};
+    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncState, CompanySyncStatus, CompanySyncStep, CompanyUnreadableRecord};
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
         .bind(MODULE).fetch_one(pool).await?
     {
@@ -114,7 +114,7 @@ pub(crate) async fn status(
     }
     let rows = sqlx::query("SELECT feed, applied_through, full_export_on, succeeded_at, failed_at, error,
             records, lookup_rows, removed, unnamed, unreadable, invalid, ambiguous,
-            started_at, progress_step, progress_done, progress_total
+            started_at, progress_at, progress_step, progress_done, progress_total
         FROM sk_sync")
         .fetch_all(pool).await?;
     let mut feeds = Vec::new();
@@ -125,6 +125,7 @@ pub(crate) async fn status(
         let mut status = CompanyFeedStatus { feed: feed.into(), ..Default::default() };
         let mut succeeded = None;
         let mut failed = None;
+        let mut activity = None;
         if let Some(row) = rows.iter().find(|row| row.get::<String, _>("feed") == name) {
             let date = |column: &str| -> Result<Option<jiff::civil::Date>, sqlx::Error> {
                 Ok(row.try_get::<Option<jiff_sqlx::Date>, _>(column)?.map(|date| date.to_jiff()))
@@ -138,6 +139,8 @@ pub(crate) async fn status(
             status.full_export_on = date("full_export_on")?.map(|date| date.to_string()).unwrap_or_default();
             succeeded = timestamp("succeeded_at")?;
             failed = timestamp("failed_at")?;
+            // `started_at` is set for the whole attempt; progress may not have been reported yet.
+            activity = timestamp("progress_at")?.or(timestamp("started_at")?);
             status.succeeded_at = succeeded.map(|at| at.to_string());
             status.failed_at = failed.map(|at| at.to_string());
             if show_errors { status.error = row.try_get("error")?; }
@@ -181,51 +184,102 @@ pub(crate) async fn status(
             }
         }
         unreadable += status.unreadable;
-        health.push((succeeded, failed));
+        health.push(FeedHealth { succeeded, failed, activity });
         feeds.push(status);
     }
+    let now = jiff::Zoned::now();
+    let error = health
+        .iter()
+        .zip(&feeds)
+        .find(|(feed, _)| feed.has_failed())
+        .map(|(_, status)| status.error.clone())
+        .unwrap_or_default();
     Ok(Some(CompanySyncStatus {
-        healthy: unreadable == 0 && healthy(&health, through, jiff::Zoned::now().date()),
+        state: state(&health, through, unreadable, now.timestamp(), now.date()).into(),
         feeds,
+        last_activity_at: health.iter().filter_map(|feed| feed.activity).max().map(|at| at.to_string()),
+        error,
     }))
 }
 
-fn healthy(
-    feeds: &[(Option<jiff::Timestamp>, Option<jiff::Timestamp>)],
+struct FeedHealth {
+    succeeded: Option<jiff::Timestamp>,
+    failed: Option<jiff::Timestamp>,
+    /// Last sign of work; `Some` only while an attempt runs.
+    activity: Option<jiff::Timestamp>,
+}
+
+impl FeedHealth {
+    /// The last attempt failed: there is no success after it.
+    fn has_failed(&self) -> bool {
+        self.failed.is_some_and(|failed| self.succeeded.is_none_or(|succeeded| failed > succeeded))
+    }
+}
+
+/// A running sync reports progress at least after every part, which takes minutes.
+const STUCK_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_mins(30);
+
+/// What the admin should do, checked in order: a running sync decides alone, then failures,
+/// a first load still missing, stale data, and finally set-aside records.
+fn state(
+    feeds: &[FeedHealth],
     applied_through: Option<jiff::civil::Date>,
+    unreadable: i64,
+    now: jiff::Timestamp,
     today: jiff::civil::Date,
-) -> bool {
-    feeds.len() == 3 && feeds.iter().all(|(success, failure)| {
-        success.is_some_and(|success| failure.is_none_or(|failure| failure <= success))
-    }) && applied_through.is_some_and(|date| {
-        today.checked_sub(jiff::Span::new().days(2)).is_ok_and(|oldest| date >= oldest)
-    })
+) -> common::proto::komp_ac::backup::CompanySyncState {
+    use common::proto::komp_ac::backup::CompanySyncState;
+    if let Some(activity) = feeds.iter().filter_map(|feed| feed.activity).max() {
+        return if now.duration_since(activity) > STUCK_AFTER {
+            CompanySyncState::Stuck
+        } else {
+            CompanySyncState::Working
+        };
+    }
+    if feeds.iter().any(FeedHealth::has_failed) {
+        return CompanySyncState::Failed;
+    }
+    let Some(through) = applied_through.filter(|_| feeds.iter().all(|feed| feed.succeeded.is_some())) else {
+        return CompanySyncState::NotLoaded;
+    };
+    if today.checked_sub(jiff::Span::new().days(2)).is_ok_and(|oldest| through < oldest) {
+        return CompanySyncState::Outdated;
+    }
+    if unreadable > 0 {
+        return CompanySyncState::Unreadable;
+    }
+    CompanySyncState::Ok
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn company_sync_health() {
+    fn company_sync_state() {
+        use common::proto::komp_ac::backup::CompanySyncState as S;
         let today = jiff::civil::date(2026, 11, 10);
-        let success: jiff::Timestamp = "2026-11-10T10:00:00Z".parse().unwrap();
-        let earlier = "2026-11-10T09:00:00Z".parse().unwrap();
-        let later = "2026-11-10T11:00:00Z".parse().unwrap();
-        let mut feeds = [(Some(success), None); 3];
-        assert!(healthy(&feeds, Some(today), today));
-        assert!(healthy(&feeds, Some(jiff::civil::date(2026, 11, 8)), today));
-        assert!(!healthy(&feeds, Some(jiff::civil::date(2026, 11, 7)), today));
-        assert!(!healthy(&feeds, None, today));
-        for index in 0..3 {
-            feeds[index] = (None, None);
-            assert!(!healthy(&feeds, Some(today), today));
-            feeds[index] = (Some(success), Some(later));
-            assert!(!healthy(&feeds, Some(today), today));
-            feeds[index] = (Some(success), Some(earlier));
-            assert!(healthy(&feeds, Some(today), today));
-            feeds[index] = (Some(success), Some(success));
-            assert!(healthy(&feeds, Some(today), today));
-        }
-        assert!(!healthy(&[], Some(today), today));
+        let now: jiff::Timestamp = "2026-11-10T12:00:00Z".parse().unwrap();
+        let at = |time: &str| Some(format!("2026-11-10T{time}:00Z").parse().unwrap());
+        let ok = || FeedHealth { succeeded: at("10:00"), failed: None, activity: None };
+        let mut feeds = [ok(), ok(), ok()];
+        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Ok);
+        assert_eq!(state(&feeds, Some(jiff::civil::date(2026, 11, 8)), 0, now, today), S::Ok);
+        assert_eq!(state(&feeds, Some(jiff::civil::date(2026, 11, 7)), 0, now, today), S::Outdated);
+        assert_eq!(state(&feeds, None, 0, now, today), S::NotLoaded);
+        assert_eq!(state(&feeds, Some(today), 3, now, today), S::Unreadable);
+        feeds[1].failed = at("09:00");
+        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Ok);
+        feeds[1].failed = at("11:00");
+        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Failed);
+        // A running attempt decides alone, whatever happened before.
+        feeds[0].activity = at("11:45");
+        assert_eq!(state(&feeds, None, 0, now, today), S::Working);
+        feeds[0].activity = at("11:15");
+        assert_eq!(state(&feeds, None, 0, now, today), S::Stuck);
+        feeds = [ok(), ok(), ok()];
+        feeds[2].succeeded = None;
+        assert_eq!(state(&feeds, Some(today), 0, now, today), S::NotLoaded);
+        feeds[2].failed = at("11:00");
+        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Failed);
     }
 }
