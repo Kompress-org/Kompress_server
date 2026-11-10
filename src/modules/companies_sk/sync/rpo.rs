@@ -211,7 +211,8 @@ pub(super) async fn sync(pool: &PgPool, connection: &mut PgConnection, client: &
         &complete.keys().copied().collect::<Vec<_>>(),
         &daily.keys().copied().collect::<Vec<_>>(),
     );
-    let applied = plan.full.is_some() || !plan.dailies.is_empty();
+    let reread_any = reread(connection).await?;
+    let applied = reread_any || plan.full.is_some() || !plan.dailies.is_empty();
     if let Some(date) = plan.full {
         let total = i32::try_from(complete[&date].len())?;
         progress(pool, Feed::Rpo, SyncStep::FullExport, 0, total).await;
@@ -247,12 +248,13 @@ pub(super) async fn sync(pool: &PgPool, connection: &mut PgConnection, client: &
         progress(pool, Feed::Rpo, SyncStep::DailyFiles, i32::try_from(index + 1)?, total).await;
     }
     sqlx::query("UPDATE sk_sync
-        SET records = c.records, lookup_rows = c.lookup_rows, removed = c.removed, unnamed = c.unnamed
+        SET records = c.records, lookup_rows = c.lookup_rows, removed = c.removed, unnamed = c.unnamed, unreadable = c.unreadable
         FROM (
             SELECT count(*) AS records,
                 count(*) FILTER (WHERE name IS NOT NULL AND ico IS NOT NULL AND removed_on IS NULL AND terminated_on IS NULL) AS lookup_rows,
                 count(*) FILTER (WHERE removed_on IS NOT NULL) AS removed,
-                count(*) FILTER (WHERE name IS NULL) AS unnamed
+                count(*) FILTER (WHERE name IS NULL AND parse_error IS NULL) AS unnamed,
+                count(*) FILTER (WHERE parse_error IS NOT NULL) AS unreadable
             FROM sk_registry
         ) c
         WHERE feed = 'rpo' AND ($1 OR sk_sync.records = 0)")
@@ -347,6 +349,31 @@ fn stream(file: impl Read, date: Date, sender: mpsc::Sender<Value>) -> Result<()
     deserializer.end()?;
     Ok(())
 }
+/// Reads set-aside records again from their stored payload, so a fixed parser resolves them
+/// without waiting for RPO to send them again. Returns whether there were any.
+async fn reread(connection: &mut PgConnection) -> Result<bool> {
+    let stored: Vec<(sqlx::types::Json<Value>, jiff_sqlx::Date)> = sqlx::query_as(
+        "SELECT payload, exported_on FROM sk_registry WHERE parse_error IS NOT NULL AND removed_on IS NULL",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    if stored.is_empty() {
+        return Ok(false);
+    }
+    let mut by_date: BTreeMap<Date, Vec<Value>> = BTreeMap::new();
+    for (payload, date) in stored {
+        by_date.entry(date.to_jiff()).or_default().push(payload.0);
+    }
+    let mut tx = connection.begin().await?;
+    for (date, records) in by_date {
+        for chunk in records.chunks(1000) {
+            write_batch(&mut tx, &mut chunk.to_vec(), date).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Writes one file inside the caller's transaction and returns how many records it held.
 async fn apply_file(
     connection: &mut PgConnection,
@@ -385,6 +412,8 @@ async fn apply_file(
 struct Row {
     payload: Value,
     company: Option<(CompanyDetails, Option<Date>, Option<Date>)>,
+    /// Why the record could not be read; it is set aside instead of stopping the sync.
+    parse_error: Option<String>,
 }
 
 /// Returns how many records had no current name or IČO.
@@ -403,20 +432,25 @@ async fn write_batch(
                 let details = record.details;
                 let established = optional_date(&details.established_on)?;
                 let terminated = optional_date(&details.terminated_on)?;
-                rows.insert(id, Row { payload, company: Some((details, established, terminated)) });
+                rows.insert(id, Row { payload, company: Some((details, established, terminated)), parse_error: None });
             }
             Err(RecordError::NoCurrentIdentity { id }) => {
                 unnamed += 1;
-                rows.insert(id, Row { payload, company: None });
+                rows.insert(id, Row { payload, company: None, parse_error: None });
             }
-            Err(RecordError::Invalid(error)) => bail!("Unexpected RPO record: {error}"),
+            Err(RecordError::Invalid { id, error }) => {
+                tracing::warn!(rpo_id = id, %error, "Set aside unreadable RPO record");
+                rows.insert(id, Row { payload, company: None, parse_error: Some(error) });
+            }
+            // Without an ID the record cannot be stored or identified, which means the format changed.
+            Err(RecordError::NoId) => bail!("RPO record without a valid ID"),
         }
     }
     if rows.is_empty() {
         return Ok(unnamed);
     }
     let mut query = QueryBuilder::<Postgres>::new(
-        "INSERT INTO sk_registry (rpo_id, ico, name, address, street, postal_code, city, legal_form, established_on, terminated_on, registration_authority, exported_on, removed_on, payload) ",
+        "INSERT INTO sk_registry (rpo_id, ico, name, address, street, postal_code, city, legal_form, established_on, terminated_on, registration_authority, exported_on, removed_on, parse_error, payload) ",
     );
     // Records without a current name or IČO store empty lookup text; their data stays in the payload.
     let empty = CompanyDetails::default();
@@ -437,9 +471,10 @@ async fn write_batch(
             .push_bind(&details.registration_authority)
             .push_bind(date.to_sqlx())
             .push_bind(None::<jiff_sqlx::Date>)
+            .push_bind(row.parse_error.as_deref())
             .push_bind(sqlx::types::Json(&row.payload));
     });
-    query.push(" ON CONFLICT (rpo_id) DO UPDATE SET ico = EXCLUDED.ico, name = EXCLUDED.name, address = EXCLUDED.address, street = EXCLUDED.street, postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, legal_form = EXCLUDED.legal_form, established_on = EXCLUDED.established_on, terminated_on = EXCLUDED.terminated_on, registration_authority = EXCLUDED.registration_authority, exported_on = EXCLUDED.exported_on, removed_on = NULL, payload = EXCLUDED.payload");
+    query.push(" ON CONFLICT (rpo_id) DO UPDATE SET ico = EXCLUDED.ico, name = EXCLUDED.name, address = EXCLUDED.address, street = EXCLUDED.street, postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, legal_form = EXCLUDED.legal_form, established_on = EXCLUDED.established_on, terminated_on = EXCLUDED.terminated_on, registration_authority = EXCLUDED.registration_authority, exported_on = EXCLUDED.exported_on, removed_on = NULL, parse_error = EXCLUDED.parse_error, payload = EXCLUDED.payload");
     query.build().execute(connection).await?;
     Ok(unnamed)
 }

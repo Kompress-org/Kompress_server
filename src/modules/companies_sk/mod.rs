@@ -111,20 +111,21 @@ pub(crate) async fn status(
     pool: &sqlx::PgPool,
     show_errors: bool,
 ) -> Result<Option<common::proto::komp_ac::backup::CompanySyncStatus>, sqlx::Error> {
-    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep};
+    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep, CompanyUnreadableRecord};
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
         .bind(MODULE).fetch_one(pool).await?
     {
         return Ok(None);
     }
     let rows = sqlx::query("SELECT feed, applied_through, full_export_on, succeeded_at, failed_at, error,
-            records, lookup_rows, removed, unnamed, invalid, ambiguous,
+            records, lookup_rows, removed, unnamed, unreadable, invalid, ambiguous,
             started_at, progress_step, progress_done, progress_total
         FROM sk_sync")
         .fetch_all(pool).await?;
     let mut feeds = Vec::new();
     let mut health = Vec::new();
     let mut through = None;
+    let mut unreadable = 0;
     for (name, feed) in [("rpo", CompanyFeed::Rpo), ("vat", CompanyFeed::Vat), ("tax", CompanyFeed::Tax)] {
         let mut status = CompanyFeedStatus { feed: feed.into(), ..Default::default() };
         let mut succeeded = None;
@@ -149,6 +150,24 @@ pub(crate) async fn status(
             status.lookup_rows = row.try_get("lookup_rows")?;
             status.removed = row.try_get("removed")?;
             status.unnamed = row.try_get("unnamed")?;
+            status.unreadable = row.try_get("unreadable")?;
+            if feed == CompanyFeed::Rpo && show_errors && status.unreadable > 0 {
+                let rows = sqlx::query(
+                    "SELECT rpo_id, exported_on, parse_error FROM sk_registry WHERE parse_error IS NOT NULL ORDER BY rpo_id LIMIT 50",
+                )
+                .fetch_all(pool)
+                .await?;
+                status.unreadable_records = rows
+                    .iter()
+                    .map(|row| -> Result<_, sqlx::Error> {
+                        Ok(CompanyUnreadableRecord {
+                            rpo_id: row.try_get("rpo_id")?,
+                            exported_on: row.try_get::<jiff_sqlx::Date, _>("exported_on")?.to_jiff().to_string(),
+                            error: row.try_get("parse_error")?,
+                        })
+                    })
+                    .collect::<Result<_, _>>()?;
+            }
             status.invalid = row.try_get("invalid")?;
             status.ambiguous = row.try_get("ambiguous")?;
             if let Some(step) = row.try_get::<Option<String>, _>("progress_step")? {
@@ -166,11 +185,12 @@ pub(crate) async fn status(
                 });
             }
         }
+        unreadable += status.unreadable;
         health.push((succeeded, failed));
         feeds.push(status);
     }
     Ok(Some(CompanySyncStatus {
-        healthy: healthy(&health, through, jiff::Zoned::now().date()),
+        healthy: unreadable == 0 && healthy(&health, through, jiff::Zoned::now().date()),
         feeds,
     }))
 }

@@ -19,6 +19,9 @@ CREATE TABLE sk_registry (
     exported_on DATE NOT NULL,
     -- Date of the first full export that no longer contained this record; it is kept but not suggested.
     removed_on DATE,
+    -- Why the record could not be read, NULL when it could. Such a record is kept but not suggested,
+    -- shown in server operations, and read again on every sync until it succeeds.
+    parse_error TEXT,
     payload JSONB NOT NULL
 );
 
@@ -62,6 +65,8 @@ CREATE TABLE sk_sync (
     removed BIGINT NOT NULL DEFAULT 0,
     -- RPO records without a name.
     unnamed BIGINT NOT NULL DEFAULT 0,
+    -- RPO records that could not be read.
+    unreadable BIGINT NOT NULL DEFAULT 0,
     -- Invalid tax items.
     invalid BIGINT NOT NULL DEFAULT 0,
     -- Conflicting tax lookup keys.
