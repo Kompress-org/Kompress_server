@@ -529,6 +529,15 @@ pub async fn get_profile_details(
                             sourced_by: value_sources.get(&column_name).map(|(selector, _)| selector.clone()).unwrap_or_default(),
                             value_source_options: value_sources.values().find(|(selector, _)| selector == &column_name)
                                 .map(|(_, options)| options.clone()).unwrap_or_default(),
+                            company_source_options: if columns.iter().any(|column|
+                                column.name == column_name && column.field_type == common::field_type::FieldType::CompanySource)
+                            {
+                                crate::modules::company_directory::source_options(
+                                    option_alias_overrides_by_column.get(&column_id),
+                                )
+                            } else {
+                                Vec::new()
+                            },
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {

@@ -489,8 +489,10 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
         data::PostTableDataRequest {
             profile_name: "global".into(),
             table_name: "partners".into(),
+            // The GUI sends the chosen source together with the company.
             data: HashMap::from([
                 ("Company".into(), crate::test_support::link_cell(selection.id)),
+                ("Company source".into(), text("Manual entry")),
             ]),
         },
         &indexer,

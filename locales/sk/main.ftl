@@ -2593,7 +2593,10 @@ server-cell-money-currency = Peňažná hodnota pre stĺpec „{ $v0 }“ musí 
 
 server-company-directory-immutable = Snímky registrových firiem a identity zdrojov nemožno upravovať
 server-company-directory-invalid-status = Neplatný stav firmy
-server-company-link-invalid = Prepojená firma v tomto profile neexistuje
+server-company-source-invalid = Vyberte platný zdroj firmy
+server-company-source-mismatch = Prepojená firma nepatrí do vybraného zdroja
+server-company-source-disabled = Modul poskytovateľa vybraného zdroja firiem nie je v tomto profile zapnutý
+server-company-source-invalid-link = Prepojená firma v tomto profile neexistuje alebo má neplatný zdroj
 
 server-template-c5f60a2e91d8 = Pre túto sumu v { $v0 } treba zvoliť kurz; server ho nevyberá sám
 server-row-currency-locked = Mena v stĺpci „{ $v0 }“ pochádza zo zdroja a nedá sa zmeniť ručne.

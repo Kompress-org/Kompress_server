@@ -72,7 +72,9 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         td::GetProfileDetailsRequest { profile_name: "company_test".into() },
     )).await.unwrap().into_inner();
     let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
-    assert_eq!(orders.columns.len(), 1);
+    assert_eq!(orders.columns.len(), 2);
+    assert_eq!(orders.column_behaviors["Buyer source"].company_source_options.len(), 3);
+    assert!(orders.column_behaviors["Buyer source"].value_source_options.is_empty());
     assert!(orders.column_behaviors["Buyer"].sourced_by.is_empty());
     let payload = serde_json::json!({"id": 123, "identifiers": [{"value": "00123456"}],
         "fullNames": [{"value": "Server verified company"}], "extra": {"preserved": true}});

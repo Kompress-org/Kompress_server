@@ -698,6 +698,16 @@ pub(crate) async fn execute_add_columns(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;
 
+        if column.field_type == FieldType::CompanySource {
+            for alias in crate::modules::company_directory::source_aliases() {
+                sqlx::query("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) SELECT id, $3, $4, $5 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2")
+                    .bind(table_def.id).bind(&column.physical_name)
+                    .bind(&alias.canonical_value).bind(&alias.display_alias)
+                    .bind(canonical_alias(&alias.display_alias))
+                    .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            }
+        }
+
         let validation = default_field_validation(
             column.physical_name.clone(),
             &column.field_type,
@@ -895,21 +905,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adding_company_links_keeps_plain_links() {
+    fn adding_company_links_generates_one_source_for_each_link() {
         let prepared = prepare_add_columns(AddTableColumnsRequest {
             profile_name: "source_test".into(), table_name: "parties".into(),
             columns: ["Customer", "Supplier"].into_iter().map(|name| ColumnDefinition {
                 name: name.into(), field_type: "link(company_directory)".into(),
                 ..Default::default()
             }).collect(),
+            generated_aliases: vec![common::proto::komp_ac::table_definition::GeneratedColumnAlias {
+                generated_name: "Customer source".into(), alias: "Customer search".into(),
+            }],
             ..Default::default()
         }).unwrap();
-        assert_eq!(prepared.columns.len(), 2);
-        for column in &prepared.columns {
-            assert_eq!(column.field_type, FieldType::Link("company_directory".into()));
-            assert!(column.generated_from.is_none());
-            assert!(column.generated_role.is_none());
-        }
+        assert_eq!(prepared.columns.len(), 4);
+        assert_eq!(prepared.columns[1].field_type, FieldType::CompanySource);
+        assert_eq!(prepared.columns[1].display_name, "Customer search");
+        assert_eq!(prepared.columns[1].generated_from.as_deref(), Some("Customer"));
+        assert_eq!(prepared.columns[1].generated_role, Some("source"));
+        assert_eq!(prepared.columns[3].generated_from.as_deref(), Some("Supplier"));
         assert!(prepared.required_modules.contains(&"company_directory"));
     }
 

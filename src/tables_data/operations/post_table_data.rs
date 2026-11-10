@@ -675,6 +675,11 @@ async fn post_table_data_attempt(
         &mut *tx, table_def.id, &mut data, None, restores_snapshots,
     ).await?;
     let mut script_data = data.clone();
+
+    crate::modules::company_directory::check_company_sources(
+        &mut *tx, table_def.id, schema_id, &logical_types, &companions, &data, None,
+    ).await?;
+
     let capability_state = crate::capabilities::registry()
         .prepare_write(
             &mut *tx,
@@ -893,8 +898,8 @@ async fn post_table_data_attempt(
     let mut placeholders = Vec::new();
     let mut param_idx = 1;
 
-    crate::modules::company_directory::check_company_links(
-        &mut *tx, table_def.id, schema_id, &logical_types, &data,
+    crate::modules::company_directory::check_company_sources(
+        &mut *tx, table_def.id, schema_id, &logical_types, &companions, &data, None,
     ).await?;
 
     crate::capabilities::registry()
