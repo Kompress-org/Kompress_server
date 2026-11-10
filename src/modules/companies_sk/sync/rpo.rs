@@ -1,6 +1,7 @@
 use super::download;
 use anyhow::{Context, Result, bail};
 use common::company_registry::RecordError;
+use common::proto::komp_ac::companies::CompanyDetails;
 use flate2::read::GzDecoder;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -219,7 +220,8 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Resu
                 bail!("RPO file {part} contains zero records");
             }
         }
-        sqlx::query("DELETE FROM sk_registry WHERE exported_on < $1")
+        // Records this export no longer contains are kept, marked with the date they disappeared.
+        sqlx::query("UPDATE sk_registry SET removed_on = $1 WHERE exported_on < $1 AND removed_on IS NULL")
             .bind(date.to_sqlx())
             .execute(&mut *tx)
             .await?;
@@ -336,18 +338,18 @@ async fn apply_file(
     let (sender, mut receiver) = mpsc::channel(128);
     let parser = tokio::task::spawn_blocking(move || stream(file, date, sender));
     let mut count = 0;
-    let mut removed = 0;
+    let mut unnamed = 0;
     let result: Result<()> = async {
         let mut batch = Vec::with_capacity(1000);
         while let Some(value) = receiver.recv().await {
             batch.push(value);
             if batch.len() == 1000 {
-                removed += write_batch(connection, &mut batch, date).await?;
+                unnamed += write_batch(connection, &mut batch, date).await?;
                 count += 1000;
             }
         }
         count += batch.len();
-        removed += write_batch(connection, &mut batch, date).await?;
+        unnamed += write_batch(connection, &mut batch, date).await?;
         Ok(())
     }
     .await;
@@ -355,78 +357,71 @@ async fn apply_file(
     let parsed = parser.await?;
     result?;
     parsed?;
-    tracing::info!(
-        file = name,
-        rows = count - removed,
-        removed,
-        "Applied RPO file"
-    );
+    tracing::info!(file = name, records = count, unnamed, "Applied RPO file");
     Ok(count)
 }
+/// One RPO record as stored: always the whole record, plus lookup columns when it has a
+/// current name and IČO.
+struct Row {
+    payload: Value,
+    company: Option<(CompanyDetails, Option<Date>, Option<Date>)>,
+}
+
+/// Returns how many records had no current name or IČO.
 async fn write_batch(
     connection: &mut PgConnection,
     batch: &mut Vec<Value>,
     date: Date,
 ) -> Result<usize> {
-    // Retain the last operation for repeated IDs, including deletions, within a batch.
-    let mut operations = BTreeMap::new();
-    let mut removed = 0;
-    for value in batch.drain(..) {
-        match common::company_registry::parse_record(value) {
+    // Retain the last record for repeated IDs within a batch.
+    let mut rows = BTreeMap::new();
+    let mut unnamed = 0;
+    for payload in batch.drain(..) {
+        match common::company_registry::parse_record(payload.clone()) {
             Ok(record) => {
                 let id: i64 = record.key.id.parse()?;
                 let details = record.details;
                 let established = optional_date(&details.established_on)?;
                 let terminated = optional_date(&details.terminated_on)?;
-                operations.insert(id, Some((details, established, terminated)));
+                rows.insert(id, Row { payload, company: Some((details, established, terminated)) });
             }
             Err(RecordError::NoCurrentIdentity { id }) => {
-                removed += 1;
-                operations.insert(id, None);
+                unnamed += 1;
+                rows.insert(id, Row { payload, company: None });
             }
             Err(RecordError::Invalid(error)) => bail!("Unexpected RPO record: {error}"),
         }
     }
-    let deletes: Vec<_> = operations
-        .iter()
-        .filter(|(_, row)| row.is_none())
-        .map(|(id, _)| *id)
-        .collect();
-    if !deletes.is_empty() {
-        sqlx::query("DELETE FROM sk_registry WHERE rpo_id = ANY($1)")
-            .bind(deletes)
-            .execute(&mut *connection)
-            .await?;
+    if rows.is_empty() {
+        return Ok(unnamed);
     }
-    let rows: Vec<_> = operations
-        .into_iter()
-        .filter_map(|(id, row)| row.map(|row| (id, row)))
-        .collect();
-    if !rows.is_empty() {
-        let mut query = QueryBuilder::<Postgres>::new(
-            "INSERT INTO sk_registry (rpo_id, ico, name, address, street, postal_code, city, legal_form, established_on, terminated_on, registration_authority, exported_on) ",
-        );
-        query.push_values(
-            &rows,
-            |mut row, (id, (details, established, terminated))| {
-                row.push_bind(*id)
-                    .push_bind(&details.registration_number)
-                    .push_bind(&details.name)
-                    .push_bind(&details.address)
-                    .push_bind(&details.street)
-                    .push_bind(&details.postal_code)
-                    .push_bind(&details.city)
-                    .push_bind(&details.legal_form)
-                    .push_bind(established.map(|d| d.to_sqlx()))
-                    .push_bind(terminated.map(|d| d.to_sqlx()))
-                    .push_bind(&details.registration_authority)
-                    .push_bind(date.to_sqlx());
-            },
-        );
-        query.push(" ON CONFLICT (rpo_id) DO UPDATE SET ico = EXCLUDED.ico, name = EXCLUDED.name, address = EXCLUDED.address, street = EXCLUDED.street, postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, legal_form = EXCLUDED.legal_form, established_on = EXCLUDED.established_on, terminated_on = EXCLUDED.terminated_on, registration_authority = EXCLUDED.registration_authority, exported_on = EXCLUDED.exported_on");
-        query.build().execute(connection).await?;
-    }
-    Ok(removed)
+    let mut query = QueryBuilder::<Postgres>::new(
+        "INSERT INTO sk_registry (rpo_id, ico, name, address, street, postal_code, city, legal_form, established_on, terminated_on, registration_authority, exported_on, removed_on, payload) ",
+    );
+    // Records without a current name or IČO store empty lookup text; their data stays in the payload.
+    let empty = CompanyDetails::default();
+    query.push_values(&rows, |mut values, (id, row)| {
+        let company = row.company.as_ref();
+        let details = company.map_or(&empty, |(details, _, _)| details);
+        values
+            .push_bind(*id)
+            .push_bind(company.map(|_| details.registration_number.as_str()))
+            .push_bind(company.map(|_| details.name.as_str()))
+            .push_bind(&details.address)
+            .push_bind(&details.street)
+            .push_bind(&details.postal_code)
+            .push_bind(&details.city)
+            .push_bind(&details.legal_form)
+            .push_bind(company.and_then(|(_, established, _)| established.map(|d| d.to_sqlx())))
+            .push_bind(company.and_then(|(_, _, terminated)| terminated.map(|d| d.to_sqlx())))
+            .push_bind(&details.registration_authority)
+            .push_bind(date.to_sqlx())
+            .push_bind(None::<jiff_sqlx::Date>)
+            .push_bind(sqlx::types::Json(&row.payload));
+    });
+    query.push(" ON CONFLICT (rpo_id) DO UPDATE SET ico = EXCLUDED.ico, name = EXCLUDED.name, address = EXCLUDED.address, street = EXCLUDED.street, postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, legal_form = EXCLUDED.legal_form, established_on = EXCLUDED.established_on, terminated_on = EXCLUDED.terminated_on, registration_authority = EXCLUDED.registration_authority, exported_on = EXCLUDED.exported_on, removed_on = NULL, payload = EXCLUDED.payload");
+    query.build().execute(connection).await?;
+    Ok(unnamed)
 }
 fn optional_date(text: &str) -> Result<Option<Date>> {
     if text.is_empty() {

@@ -85,7 +85,7 @@ impl Capability for CompaniesCapability {
         match self.0 {
             RegistryProvider::Gleif => &["registry"],
             RegistryProvider::Cz => &["cz_registry"],
-            RegistryProvider::Sk => &["sk_registry", "sk_vat", "sk_tax", "sk_sync"],
+            RegistryProvider::Sk => &["sk_registry", "sk_vat_items", "sk_tax_items", "sk_vat", "sk_tax", "sk_sync"],
         }
     }
 }

@@ -30,7 +30,7 @@ pub(crate) async fn search(
 ) -> Result<Vec<CompanySuggestion>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{SELECT}
-         WHERE r.terminated_on IS NULL AND (r.ico LIKE $2 OR r.name ILIKE $1)
+         WHERE r.removed_on IS NULL AND r.terminated_on IS NULL AND (r.ico LIKE $2 OR r.name ILIKE $1)
          ORDER BY r.name, r.rpo_id LIMIT 20"
     )))
     .bind(pattern)
@@ -52,12 +52,13 @@ pub(crate) async fn ready(pool: &sqlx::PgPool) -> Result<bool, Status> {
     .map_err(crate::error::internal)
 }
 
-/// The company as lookup shows it, including terminated ones; `None` when RPO has no such record.
+/// The company as lookup shows it, including terminated and removed ones; `None` when there is
+/// no such record or it has no current name or IČO.
 pub(crate) async fn detail(
     executor: impl sqlx::PgExecutor<'_>,
     rpo_id: i64,
 ) -> Result<Option<CompanySuggestion>, Status> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE r.rpo_id = $1")))
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE r.rpo_id = $1 AND r.name IS NOT NULL AND r.ico IS NOT NULL")))
         .bind(rpo_id)
         .fetch_optional(executor)
         .await

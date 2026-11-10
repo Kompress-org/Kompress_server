@@ -1,13 +1,15 @@
 use super::{Feed, response_file};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use quick_xml::{Reader, events::Event};
+use serde_json::{Map, Value};
 use reqwest::{
     Client, StatusCode,
     header::{ETAG, IF_NONE_MATCH},
 };
 use sqlx::{Connection, PgConnection, Postgres, QueryBuilder};
+use tokio::sync::mpsc;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
@@ -17,36 +19,48 @@ use std::{
 struct Publication {
     date: Date,
     rows: BTreeMap<String, String>,
+    items: usize,
     invalid: usize,
     ambiguous: usize,
 }
+struct TaxList {
+    url: &'static str,
+    /// The item field holding the number.
+    element: &'static str,
+    items: &'static str,
+    table: &'static str,
+    column: &'static str,
+}
 impl Feed {
-    fn tax_source(self) -> Result<(&'static str, &'static str, &'static str, &'static str)> {
+    fn tax_list(self) -> Result<TaxList> {
         Ok(match self {
-            Self::Vat => (
-                "https://report.financnasprava.sk/ds_dphs.zip",
-                "IC_DPH",
-                "sk_vat",
-                "vat_id",
-            ),
-            Self::Tax => (
-                "https://report.financnasprava.sk/ds_dsrdp.zip",
-                "DIC",
-                "sk_tax",
-                "tax_id",
-            ),
+            Self::Vat => TaxList {
+                url: "https://report.financnasprava.sk/ds_dphs.zip",
+                element: "IC_DPH",
+                items: "sk_vat_items",
+                table: "sk_vat",
+                column: "vat_id",
+            },
+            Self::Tax => TaxList {
+                url: "https://report.financnasprava.sk/ds_dsrdp.zip",
+                element: "DIC",
+                items: "sk_tax_items",
+                table: "sk_tax",
+                column: "tax_id",
+            },
             Self::Rpo => bail!("RPO is not a tax feed"),
         })
     }
 }
+const BATCH: usize = 5000;
 pub(super) async fn sync(connection: &mut PgConnection, client: &Client, feed: Feed) -> Result<()> {
-    let (url, _element, table, column) = feed.tax_source()?;
+    let list = feed.tax_list()?;
     let version: Option<String> =
         sqlx::query_scalar("SELECT source_version FROM sk_sync WHERE feed = $1")
             .bind(feed.as_str())
             .fetch_optional(&mut *connection)
             .await?;
-    let mut request = client.get(url);
+    let mut request = client.get(list.url);
     if let Some(version) = version.filter(|v| !v.is_empty()) {
         request = request.header(IF_NONE_MATCH, version);
     }
@@ -64,21 +78,40 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client, feed: F
         .transpose()?
         .unwrap_or_default();
     let file = response_file(response).await?;
-    let publication = tokio::task::spawn_blocking(move || parse_zip(file, feed)).await??;
+    // The whole publication is replaced in one transaction; items stream in while parsing.
+    let mut tx = connection.begin().await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {}", list.items)))
+        .execute(&mut *tx)
+        .await?;
+    let (sender, mut receiver) = mpsc::channel::<Vec<Value>>(4);
+    let parser = tokio::task::spawn_blocking(move || parse_zip(file, feed, sender));
+    let written: Result<()> = async {
+        while let Some(batch) = receiver.recv().await {
+            let mut query = QueryBuilder::<Postgres>::new(format!("INSERT INTO {} (item) ", list.items));
+            query.push_values(&batch, |mut row, item| {
+                row.push_bind(sqlx::types::Json(item));
+            });
+            query.build().execute(&mut *tx).await?;
+        }
+        Ok(())
+    }
+    .await;
+    drop(receiver);
+    let parsed = parser.await?;
+    written?;
+    let publication = parsed?;
     if publication.rows.is_empty() {
         bail!("Tax publication contains zero valid rows");
     }
-    let mut tx = connection.begin().await?;
-    let delete = match feed {
-        Feed::Vat => "DELETE FROM sk_vat",
-        Feed::Tax => "DELETE FROM sk_tax",
-        Feed::Rpo => bail!("RPO is not a tax feed"),
-    };
-    sqlx::query(delete).execute(&mut *tx).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {}", list.table)))
+        .execute(&mut *tx)
+        .await?;
     let rows: Vec<_> = publication.rows.iter().collect();
-    for batch in rows.chunks(5000) {
-        let mut query =
-            QueryBuilder::<Postgres>::new(format!("INSERT INTO {table} (ico, {column}) "));
+    for batch in rows.chunks(BATCH) {
+        let mut query = QueryBuilder::<Postgres>::new(format!(
+            "INSERT INTO {} (ico, {}) ",
+            list.table, list.column
+        ));
         query.push_values(batch, |mut row, (ico, id)| {
             row.push_bind(*ico).push_bind(*id);
         });
@@ -87,10 +120,10 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client, feed: F
     sqlx::query("INSERT INTO sk_sync (feed, applied_through, source_version, succeeded_at, error) VALUES ($1, $2, $3, now(), '') ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through, source_version = EXCLUDED.source_version, succeeded_at = now(), error = ''")
         .bind(feed.as_str()).bind(publication.date.to_sqlx()).bind(version).execute(&mut *tx).await?;
     tx.commit().await?;
-    tracing::info!(feed = feed.as_str(), rows = publication.rows.len(), invalid = publication.invalid, ambiguous = publication.ambiguous, %url, "Applied tax publication");
+    tracing::info!(feed = feed.as_str(), items = publication.items, rows = publication.rows.len(), invalid = publication.invalid, ambiguous = publication.ambiguous, url = list.url, "Applied tax publication");
     Ok(())
 }
-fn parse_zip(file: File, feed: Feed) -> Result<Publication> {
+fn parse_zip(file: File, feed: Feed, sender: mpsc::Sender<Vec<Value>>) -> Result<Publication> {
     let mut archive = zip::ZipArchive::new(file)?;
     let names: Vec<_> = archive
         .file_names()
@@ -100,25 +133,54 @@ fn parse_zip(file: File, feed: Feed) -> Result<Publication> {
     if names.len() != 1 {
         bail!("Expected exactly one XML file in tax archive");
     }
-    parse_xml(BufReader::new(archive.by_name(&names[0])?), feed)
+    let mut batch = Vec::with_capacity(BATCH);
+    let publication = parse_xml(BufReader::new(archive.by_name(&names[0])?), feed, |item| {
+        batch.push(item);
+        if batch.len() == BATCH {
+            sender
+                .blocking_send(std::mem::take(&mut batch))
+                .map_err(|_| anyhow!("Tax item writer stopped"))?;
+        }
+        Ok(())
+    })?;
+    if !batch.is_empty() {
+        sender
+            .blocking_send(batch)
+            .map_err(|_| anyhow!("Tax item writer stopped"))?;
+    }
+    Ok(publication)
 }
 fn digits(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| b.is_ascii_digit())
 }
-fn parse_xml(reader: impl BufRead, feed: Feed) -> Result<Publication> {
-    let (_, element, _, _) = feed.tax_source()?;
+/// Reads the list, handing every item to `emit` with all its fields, and chooses the lookup:
+/// valid IČO and number, and only IČOs listed with a single number.
+fn parse_xml(
+    reader: impl BufRead,
+    feed: Feed,
+    mut emit: impl FnMut(Value) -> Result<()>,
+) -> Result<Publication> {
+    let element = feed.tax_list()?.element;
     let mut reader = Reader::from_reader(reader);
     reader.config_mut().trim_text(true);
     let mut buffer = Vec::new();
     let mut text = String::new();
-    let mut in_item = false;
-    let (mut ico, mut id) = (String::new(), String::new());
+    // Depth of the open ITEM element and the fields read so far.
+    let mut item: Option<(usize, Map<String, Value>)> = None;
     let mut rows = BTreeMap::new();
     let mut ambiguous = HashSet::new();
+    let mut items = 0;
     let mut invalid = 0;
     let mut date = None;
     let mut depth = 0usize;
     let mut root_seen = false;
+    let field = |fields: &mut Map<String, Value>, name: &[u8], value: String| -> Result<()> {
+        let name = std::str::from_utf8(name)?.to_owned();
+        if fields.insert(name.clone(), Value::String(value)).is_some() {
+            bail!("Tax item repeats field {name}");
+        }
+        Ok(())
+    };
     loop {
         match reader.read_event_into(&mut buffer)? {
             Event::Start(e) => {
@@ -129,46 +191,61 @@ fn parse_xml(reader: impl BufRead, feed: Feed) -> Result<Publication> {
                     root_seen = true;
                 }
                 depth += 1;
-                let field = e.local_name().as_ref().to_vec();
                 text.clear();
-                if field == b"ITEM" {
-                    in_item = true;
-                    ico.clear();
-                    id.clear();
+                match &item {
+                    Some((item_depth, _)) if depth > item_depth + 1 => {
+                        bail!("Unexpected nested element in tax item")
+                    }
+                    Some(_) => {}
+                    None if e.local_name().as_ref() == b"ITEM" => item = Some((depth, Map::new())),
+                    None => {}
+                }
+            }
+            Event::Empty(e) => {
+                if let Some((_, fields)) = &mut item {
+                    field(fields, e.local_name().as_ref(), String::new())?;
                 }
             }
             Event::Text(e) => text.push_str(&e.xml_content()?),
+            Event::GeneralRef(e) => {
+                let escaped = format!("&{};", e.decode()?);
+                text.push_str(&quick_xml::escape::unescape(&escaped)?);
+            }
             Event::CData(e) => text.push_str(&e.decode()?),
             Event::End(e) => {
-                depth = depth.checked_sub(1).context("Unexpected XML closing tag")?;
                 let name = e.local_name();
-                if name.as_ref() == b"DatumAktualizacieZoznamu" {
-                    date = Some(Date::strptime("%d%m%Y", text.trim())?);
-                }
-                if in_item && name.as_ref() == b"ICO" {
-                    ico = text.trim().to_owned();
-                }
-                if in_item && name.as_ref() == element.as_bytes() {
-                    id = text.trim().to_owned();
-                }
-                if name.as_ref() == b"ITEM" {
-                    in_item = false;
-                    let valid_id = if matches!(feed, Feed::Vat) {
-                        id.strip_prefix("SK").is_some_and(|s| digits(s, 10))
-                    } else {
-                        digits(&id, 10)
-                    };
-                    if !digits(&ico, 8) || !valid_id {
-                        invalid += 1;
-                    } else if !ambiguous.contains(&ico) {
-                        if rows.get(&ico).is_some_and(|previous| previous != &id) {
-                            rows.remove(&ico);
-                            ambiguous.insert(ico.clone());
+                match item.take() {
+                    Some((item_depth, fields)) if depth == item_depth => {
+                        items += 1;
+                        let value = |key: &str| fields.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+                        let (ico, id) = (value("ICO"), value(element));
+                        let valid_id = if matches!(feed, Feed::Vat) {
+                            id.strip_prefix("SK").is_some_and(|s| digits(s, 10))
                         } else {
-                            rows.insert(ico.clone(), id.clone());
+                            digits(&id, 10)
+                        };
+                        if !digits(&ico, 8) || !valid_id {
+                            invalid += 1;
+                        } else if !ambiguous.contains(&ico) {
+                            if rows.get(&ico).is_some_and(|previous| previous != &id) {
+                                rows.remove(&ico);
+                                ambiguous.insert(ico);
+                            } else {
+                                rows.insert(ico, id);
+                            }
                         }
+                        emit(Value::Object(fields))?;
                     }
+                    Some((item_depth, mut fields)) => {
+                        field(&mut fields, name.as_ref(), text.trim().to_owned())?;
+                        item = Some((item_depth, fields));
+                    }
+                    None if name.as_ref() == b"DatumAktualizacieZoznamu" => {
+                        date = Some(Date::strptime("%d%m%Y", text.trim())?);
+                    }
+                    None => {}
                 }
+                depth = depth.checked_sub(1).context("Unexpected XML closing tag")?;
                 text.clear();
             }
             Event::Eof => {
@@ -184,6 +261,7 @@ fn parse_xml(reader: impl BufRead, feed: Feed) -> Result<Publication> {
     Ok(Publication {
         date: date.context("Missing tax list date")?,
         rows,
+        items,
         invalid,
         ambiguous: ambiguous.len(),
     })
@@ -194,7 +272,12 @@ mod tests {
     #[test]
     fn tax_xml_validation_and_duplicates() {
         let xml = "<Root><DatumAktualizacieZoznamu>10112026</DatumAktualizacieZoznamu><DS><ITEM><ICO>00123456</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>00123456</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>12345678</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>12345678</ICO><DIC>1020000136</DIC></ITEM><ITEM><ICO>12345678</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>123</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>99999999</ICO><DIC>bad</DIC></ITEM></DS></Root>";
-        let result = parse_xml(xml.as_bytes(), Feed::Tax).unwrap();
+        let mut items = Vec::new();
+        let result = parse_xml(xml.as_bytes(), Feed::Tax, |item| Ok(items.push(item))).unwrap();
+        // Every item is kept, including invalid and conflicting ones.
+        assert_eq!(items.len(), 7);
+        assert_eq!(result.items, 7);
+        assert_eq!(items[5], serde_json::json!({"ICO": "123", "DIC": "1020000135"}));
         assert_eq!(result.date, jiff::civil::date(2026, 11, 10));
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.rows["00123456"], "1020000135");
@@ -204,7 +287,7 @@ mod tests {
     #[test]
     fn vat_requires_sk_and_ten_digits() {
         let xml = "<Root><DatumAktualizacieZoznamu>10112026</DatumAktualizacieZoznamu><ITEM><ICO>36151475</ICO><IC_DPH>SK1020000135</IC_DPH></ITEM><ITEM><ICO>12345678</ICO><IC_DPH>1020000135</IC_DPH></ITEM></Root>";
-        let result = parse_xml(xml.as_bytes(), Feed::Vat).unwrap();
+        let result = parse_xml(xml.as_bytes(), Feed::Vat, |_| Ok(())).unwrap();
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.invalid, 1);
     }
