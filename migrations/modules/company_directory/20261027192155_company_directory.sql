@@ -11,6 +11,7 @@ CREATE TABLE company_directory (
     postal_code TEXT DEFAULT '',
     city TEXT DEFAULT '',
     vat_id TEXT DEFAULT '',
+    tax_id TEXT DEFAULT '',
     legal_form TEXT DEFAULT '',
     status INTEGER DEFAULT 0,
     established_on DATE,

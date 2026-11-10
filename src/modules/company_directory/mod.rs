@@ -54,6 +54,7 @@ impl Capability for CompanyDirectoryCapability {
                     "postal_code",
                     "city",
                     "vat_id",
+                    "tax_id",
                     "legal_form",
                     "status",
                     "established_on",
@@ -109,6 +110,7 @@ impl Capability for CompanyDirectoryCapability {
             "postal_code",
             "city",
             "vat_id",
+            "tax_id",
             "legal_form",
             "headquarters_address",
             "registration_authority",
@@ -179,9 +181,10 @@ pub(crate) fn is_company_link(field_type: &FieldType) -> bool {
 
 pub(crate) fn source_aliases() -> Vec<crate::capabilities::OptionAliasContract> {
     [
+        ("cz", "Czechia (ARES)"),
         ("international", "International (GLEIF)"),
         ("manual", "Manual entry"),
-        ("sk_cz", "SK/CZ (RPO / ARES)"),
+        ("sk", "Slovakia (RPO)"),
     ]
         .into_iter()
         .map(|(value, label)| crate::capabilities::OptionAliasContract {
@@ -199,7 +202,8 @@ pub(crate) fn source_options(
     aliases: Option<&std::collections::HashMap<String, String>>,
 ) -> Vec<common::proto::komp_ac::table_definition::CompanySourceOption> {
     [
-        (CompanyDirectory::SkCz, "sk_cz"),
+        (CompanyDirectory::Sk, "sk"),
+        (CompanyDirectory::Cz, "cz"),
         (CompanyDirectory::International, "international"),
         (CompanyDirectory::Manual, "manual"),
     ].into_iter().map(|(directory, value)| {
@@ -315,6 +319,7 @@ fn validate_fields(data: &PhysicalRow<Cell>) -> Result<(), Status> {
                 | "postal_code"
                 | "city"
                 | "vat_id"
+                | "tax_id"
                 | "legal_form"
                 | "headquarters_address"
                 | "registration_authority"
@@ -360,12 +365,12 @@ mod source_tests {
 
     #[test]
     fn source_metadata_preserves_enum_identity_when_options_are_renamed() {
-        let aliases = std::collections::HashMap::from([("sk_cz".into(), "Local registers".into())]);
+        let aliases = std::collections::HashMap::from([("sk".into(), "Local registers".into())]);
         let options = source_options(Some(&aliases));
-        assert_eq!(options[0].directory, CompanyDirectory::SkCz as i32);
+        assert_eq!(options[0].directory, CompanyDirectory::Sk as i32);
         assert_eq!(options[0].value, "Local registers");
-        assert_eq!(options[1].directory, CompanyDirectory::International as i32);
-        assert_eq!(options[1].value, "international");
+        assert_eq!(options[1].directory, CompanyDirectory::Cz as i32);
+        assert_eq!(options[1].value, "cz");
     }
 
     #[test]
@@ -377,7 +382,7 @@ mod source_tests {
             let source = read_source(Some(&Cell::Text((*value).into()))).unwrap().unwrap();
             assert_eq!(source.value(), Some(*value));
         }
-        for value in [Cell::Text("SK/CZ".into()), Cell::Text("unknown".into()), Cell::Integer(1)] {
+        for value in [Cell::Text("SK".into()), Cell::Text("unknown".into()), Cell::Integer(1)] {
             assert!(read_source(Some(&value)).is_err());
         }
         let validation = crate::table_validation::config::default_field_validation(
@@ -394,22 +399,22 @@ mod source_tests {
     fn empty_choices_stay_empty_and_chosen_sources_reject_mismatches() {
         let enabled = crate::capabilities::registry();
         for (provider, source) in [
-            (CompanySource::SlovakRpo, CompanyDirectory::SkCz),
-            (CompanySource::CzechAres, CompanyDirectory::SkCz),
+            (CompanySource::SlovakRpo, CompanyDirectory::Sk),
+            (CompanySource::CzechAres, CompanyDirectory::Cz),
             (CompanySource::Gleif, CompanyDirectory::International),
             (CompanySource::Manual, CompanyDirectory::Manual),
         ] {
             let linked = CompanyDirectory::from_source(provider);
             assert_eq!(resolve_source(None, linked, &enabled).unwrap(), None);
             assert_eq!(resolve_source(Some(source), linked, &enabled).unwrap(), Some(source));
-            let other = if source == CompanyDirectory::Manual { CompanyDirectory::SkCz } else { CompanyDirectory::Manual };
+            let other = if source == CompanyDirectory::Manual { CompanyDirectory::Sk } else { CompanyDirectory::Manual };
             assert_eq!(resolve_source(Some(other), linked, &enabled).unwrap_err().code(), tonic::Code::InvalidArgument);
         }
     }
 
     #[test]
     fn every_choice_requires_its_provider_even_without_a_link() {
-        for source in [CompanyDirectory::SkCz, CompanyDirectory::International, CompanyDirectory::Manual] {
+        for source in [CompanyDirectory::Sk, CompanyDirectory::Cz, CompanyDirectory::International, CompanyDirectory::Manual] {
             let modules = if source == CompanyDirectory::Manual { vec![] } else { vec![DIRECTORY_MODULE.into()] };
             let disabled = crate::capabilities::registry().selected(&modules).unwrap();
             let error = resolve_source(Some(source), None, &disabled).unwrap_err();

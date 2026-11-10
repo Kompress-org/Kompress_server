@@ -82,7 +82,7 @@ impl Companies for CompaniesService {
         rbac::authorize(&self.pool, &request, &table_object(profile, DIRECTORY_TABLE), action::READ).await?;
         let enabled = crate::capabilities::runtime::selection::for_profile(&self.pool, profile).await?;
         enabled.require_modules(&[DIRECTORY_MODULE])?;
-        let directories = [CompanyDirectory::SkCz, CompanyDirectory::International, CompanyDirectory::Manual]
+        let directories = [CompanyDirectory::Sk, CompanyDirectory::Cz, CompanyDirectory::International, CompanyDirectory::Manual]
             .into_iter()
             .filter(|directory| required_modules(*directory).iter().all(|module| enabled.contains(module)))
             .map(i32::from)
@@ -128,10 +128,19 @@ impl Companies for CompaniesService {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
+        if directory == CompanyDirectory::Sk {
+            // The local copy of RPO is complete, so there is no remote fallback to try.
+            // `pattern` is `%query%`; dropping the leading `%` leaves the IČO prefix pattern.
+            let suggestions = crate::modules::companies_sk::search(&self.pool, &pattern, &pattern[1..]).await?;
+            return Ok(Response::new(SearchCompaniesResponse {
+                suggestions,
+                registry_unavailable: false,
+            }));
+        }
         let rows = if directory == CompanyDirectory::Manual {
             sqlx::query(
                 "SELECT id::TEXT AS source_id, name, registration_number, country_code, address,
-                        street, postal_code, city, vat_id, legal_form, status, established_on, terminated_on,
+                        street, postal_code, city, vat_id, tax_id, legal_form, status, established_on, terminated_on,
                         headquarters_address, registration_authority, source
                  FROM company_directory WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
                    AND COALESCE(source, 2) = $3 AND deleted = FALSE AND (name ILIKE $2 OR registration_number ILIKE $2)
@@ -146,7 +155,7 @@ impl Companies for CompaniesService {
         } else {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT source_id, name, registration_number, country_code, address, street, postal_code, city, vat_id,
-                        legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, source
+                        '' AS tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, source
                  FROM {} WHERE source = ANY($2) AND (name ILIKE $1 OR registration_number ILIKE $1 OR source_id ILIKE $1)
                  ORDER BY name, source, source_id LIMIT 20",
                 scope_registry_table(directory).expect("validated registry scope"),
@@ -218,10 +227,10 @@ impl Companies for CompaniesService {
         .await?;
         // Reading company_directory grants the registry caches it is filled from.
         self.enabled(&input.profile_name, directory).await?;
-        let remote = if source != CompanySource::Manual {
-            Some(self.detail(key).await?)
-        } else {
-            None
+        let remote = match directory {
+            CompanyDirectory::Cz | CompanyDirectory::International => Some(self.detail(key).await?),
+            CompanyDirectory::Sk | CompanyDirectory::Manual => None,
+            CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
@@ -234,9 +243,15 @@ impl Companies for CompaniesService {
             .map_err(db)?;
         let company = if let Some(record) = &remote {
             record.details.clone()
+        } else if directory == CompanyDirectory::Sk {
+            let rpo_id = key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?;
+            crate::modules::companies_sk::detail(&mut *tx, rpo_id)
+                .await?
+                .and_then(|suggestion| suggestion.details)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?
         } else {
             let row = sqlx::query("SELECT name, registration_number, country_code, address,
-                    street, postal_code, city, vat_id, legal_form, status, established_on, terminated_on,
+                    street, postal_code, city, vat_id, tax_id, legal_form, status, established_on, terminated_on,
                     headquarters_address, registration_authority FROM company_directory
                 WHERE id = $1 AND schema_id = $2 AND COALESCE(source, 2) = $3 AND deleted = FALSE FOR SHARE")
                 .bind(key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?)
@@ -291,6 +306,7 @@ impl Companies for CompaniesService {
                 &company.postal_code,
                 &company.city,
                 &company.vat_id,
+                &company.tax_id,
                 &company.legal_form,
                 &company.status.to_string(),
                 &company.established_on,
@@ -302,13 +318,13 @@ impl Companies for CompaniesService {
         );
         let inserted: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
-                city, vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
              ON CONFLICT (schema_id, source, source_id, content_hash) WHERE source <> 2 DO NOTHING RETURNING id",
             DIRECTORY_TABLE,
         ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
             .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
-            .bind(&company.vat_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
+            .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
             .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&hash).fetch_optional(&mut *tx).await.map_err(db)?;
         // A concurrent selector can win the unique index. Read again in a new statement
         // so its committed snapshot is visible without updating an immutable row.
@@ -330,7 +346,8 @@ impl Companies for CompaniesService {
 
 fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {
     match directory {
-        CompanyDirectory::SkCz => &[DIRECTORY_MODULE, "companies_sk_cz"],
+        CompanyDirectory::Sk => &[DIRECTORY_MODULE, crate::modules::companies_sk::MODULE],
+        CompanyDirectory::Cz => &[DIRECTORY_MODULE, "companies_cz"],
         CompanyDirectory::International => &[DIRECTORY_MODULE, "companies"],
         CompanyDirectory::Manual => &[DIRECTORY_MODULE],
         CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
@@ -339,16 +356,17 @@ fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {
 
 fn scope_registry_table(directory: CompanyDirectory) -> Option<&'static str> {
     match directory {
-        CompanyDirectory::SkCz => registry_table(CompanySource::SlovakRpo),
+        CompanyDirectory::Cz => registry_table(CompanySource::CzechAres),
         CompanyDirectory::International => registry_table(CompanySource::Gleif),
-        CompanyDirectory::Manual => None,
+        CompanyDirectory::Sk | CompanyDirectory::Manual => None,
         CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
     }
 }
 
 fn scope_sources(directory: CompanyDirectory) -> Vec<i32> {
     match directory {
-        CompanyDirectory::SkCz => vec![CompanySource::SlovakRpo as i32, CompanySource::CzechAres as i32],
+        CompanyDirectory::Sk => vec![CompanySource::SlovakRpo as i32],
+        CompanyDirectory::Cz => vec![CompanySource::CzechAres as i32],
         CompanyDirectory::International => vec![CompanySource::Gleif as i32],
         CompanyDirectory::Manual => vec![CompanySource::Manual as i32],
         CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
@@ -365,6 +383,7 @@ fn details(row: &sqlx::postgres::PgRow) -> Result<CompanyDetails, Status> {
         postal_code: row.try_get::<Option<String>, _>("postal_code").map_err(db)?.unwrap_or_default(),
         city: row.try_get::<Option<String>, _>("city").map_err(db)?.unwrap_or_default(),
         vat_id: row.try_get::<Option<String>, _>("vat_id").map_err(db)?.unwrap_or_default(),
+        tax_id: row.try_get::<Option<String>, _>("tax_id").map_err(db)?.unwrap_or_default(),
         legal_form: row.try_get::<Option<String>, _>("legal_form").map_err(db)?.unwrap_or_default(),
         status: row.try_get::<Option<i32>, _>("status").map_err(db)?.unwrap_or_default(),
         established_on: date_text(row.try_get("established_on").map_err(db)?),

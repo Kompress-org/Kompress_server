@@ -1,0 +1,530 @@
+use super::download;
+use anyhow::{Context, Result, bail};
+use flate2::read::GzDecoder;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
+use quick_xml::{Reader, events::Event};
+use reqwest::Client;
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
+use sqlx::{Connection, PgConnection, Postgres, QueryBuilder};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::{BufRead, BufReader, Read},
+};
+use tokio::sync::mpsc;
+
+const BUCKET: &str =
+    "https://frkqbrydxwdp.compat.objectstorage.eu-frankfurt-1.oraclecloud.com/susr-rpo";
+#[derive(Debug, PartialEq)]
+struct Plan {
+    full: Option<Date>,
+    dailies: Vec<Date>,
+}
+fn plan(
+    full_export_on: Option<Date>,
+    applied_through: Option<Date>,
+    complete_full: &[Date],
+    dailies: &[Date],
+) -> Plan {
+    let full = complete_full
+        .iter()
+        .copied()
+        .max()
+        .filter(|latest| full_export_on.is_none_or(|old| *latest > old));
+    let mut next = if let Some(full) = full {
+        Some(full)
+    } else if full_export_on.is_some() {
+        applied_through.and_then(|day| day.tomorrow().ok())
+    } else {
+        None
+    };
+    let available: BTreeSet<_> = dailies.iter().copied().collect();
+    let mut days = Vec::new();
+    while let Some(day) = next {
+        if !available.contains(&day) {
+            break;
+        }
+        days.push(day);
+        next = day.tomorrow().ok();
+    }
+    Plan {
+        full,
+        dailies: days,
+    }
+}
+#[derive(Debug, PartialEq)]
+enum Key {
+    Part(Date),
+    List(Date),
+    Daily(Date),
+}
+fn key(text: &str) -> Option<Key> {
+    if let Some(name) = text.strip_prefix("batch-init/init_") {
+        let date = name.get(..10)?.parse().ok()?;
+        let suffix = name.get(10..)?;
+        if suffix == "_list.txt" {
+            return Some(Key::List(date));
+        }
+        let part = suffix.strip_prefix('_')?.strip_suffix(".json.gz")?;
+        if part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(Key::Part(date));
+        }
+    }
+    if let Some(name) = text
+        .strip_prefix("batch-daily/actual_")
+        .and_then(|s| s.strip_suffix(".json.gz"))
+    {
+        return name.parse().ok().map(Key::Daily);
+    }
+    None
+}
+struct Listing {
+    keys: Vec<String>,
+    next: Option<String>,
+}
+fn parse_listing(input: impl BufRead) -> Result<Listing> {
+    let mut reader = Reader::from_reader(input);
+    let mut buffer = Vec::new();
+    let mut field = Vec::new();
+    let mut text = String::new();
+    let mut keys = Vec::new();
+    let mut next = None;
+    let mut truncated = false;
+    loop {
+        match reader.read_event_into(&mut buffer)? {
+            Event::Start(e) => {
+                field = e.local_name().as_ref().to_vec();
+                text.clear();
+            }
+            Event::Text(e) => text.push_str(&quick_xml::escape::unescape(&e.xml_content()?)?),
+            Event::GeneralRef(e) => {
+                let name = e.decode()?;
+                let escaped = format!("&{name};");
+                text.push_str(&quick_xml::escape::unescape(&escaped)?);
+            }
+            Event::End(_) => {
+                match field.as_slice() {
+                    b"Key" => {
+                        if key(&text).is_some() {
+                            keys.push(text.clone());
+                        }
+                    }
+                    b"IsTruncated" => truncated = text.trim() == "true",
+                    b"NextContinuationToken" => next = Some(text.clone()),
+                    _ => {}
+                }
+                field.clear();
+                text.clear();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    if truncated && next.as_ref().is_none_or(|s| s.is_empty()) {
+        bail!("Truncated S3 listing has no continuation token");
+    }
+    Ok(Listing {
+        keys,
+        next: if truncated { next } else { None },
+    })
+}
+fn complete_parts(date: Date, manifest: &str, keys: &BTreeSet<String>) -> Option<Vec<String>> {
+    let parts: Vec<_> = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("batch-init/{s}"))
+        .collect();
+    if !keys.contains(&format!("batch-init/init_{date}_list.txt")) || parts.is_empty() {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    parts
+        .iter()
+        .all(|part| key(part) == Some(Key::Part(date)) && keys.contains(part) && seen.insert(part))
+        .then_some(parts)
+}
+async fn listing(client: &Client, prefix: &str) -> Result<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut next = None;
+    let mut tokens = BTreeSet::new();
+    loop {
+        let mut request = client
+            .get(format!("{BUCKET}/"))
+            .query(&[("list-type", "2"), ("prefix", prefix)]);
+        if let Some(token) = &next {
+            request = request.query(&[("continuation-token", token)]);
+        }
+        let file = super::response_file(request.send().await?).await?;
+        let page =
+            tokio::task::spawn_blocking(move || parse_listing(BufReader::new(file))).await??;
+        keys.extend(page.keys);
+        next = page.next;
+        match &next {
+            None => break,
+            Some(token) if !tokens.insert(token.clone()) => bail!("Repeated S3 continuation token"),
+            _ => {}
+        }
+    }
+    Ok(keys)
+}
+pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Result<()> {
+    let state: Option<(Option<jiff_sqlx::Date>, Option<jiff_sqlx::Date>)> =
+        sqlx::query_as("SELECT full_export_on, applied_through FROM sk_sync WHERE feed = 'rpo'")
+            .fetch_optional(&mut *connection)
+            .await?;
+    let (full, through) = state.unwrap_or_default();
+    let full = full.map(Date::from);
+    let through = through.map(Date::from);
+    let mut keys: BTreeSet<_> = listing(client, "batch-init/").await?.into_iter().collect();
+    keys.extend(listing(client, "batch-daily/").await?);
+    let mut complete = BTreeMap::new();
+    let mut daily = BTreeMap::new();
+    for name in &keys {
+        match key(name) {
+            Some(Key::List(date)) if full.is_none_or(|old| date > old) => {
+                let file = download(client, &format!("{BUCKET}/{name}")).await?;
+                let manifest = tokio::task::spawn_blocking(move || {
+                    let mut text = String::new();
+                    BufReader::new(file).read_to_string(&mut text)?;
+                    Ok::<_, anyhow::Error>(text)
+                })
+                .await??;
+                if let Some(parts) = complete_parts(date, &manifest, &keys) {
+                    complete.insert(date, parts);
+                }
+            }
+            Some(Key::Daily(date)) => {
+                daily.insert(date, name.clone());
+            }
+            _ => {}
+        }
+    }
+    let plan = plan(
+        full,
+        through,
+        &complete.keys().copied().collect::<Vec<_>>(),
+        &daily.keys().copied().collect::<Vec<_>>(),
+    );
+    if let Some(date) = plan.full {
+        for part in &complete[&date] {
+            apply_file(connection, client, part, date, false).await?;
+        }
+        let mut tx = connection.begin().await?;
+        sqlx::query("DELETE FROM sk_registry WHERE exported_on < $1")
+            .bind(date.to_sqlx())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO sk_sync (feed, full_export_on, applied_through) VALUES ('rpo', $1, $2) ON CONFLICT (feed) DO UPDATE SET full_export_on = EXCLUDED.full_export_on, applied_through = EXCLUDED.applied_through")
+            .bind(date.to_sqlx()).bind(date.yesterday()?.to_sqlx()).execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    for date in plan.dailies {
+        apply_file(connection, client, &daily[&date], date, true).await?;
+    }
+    Ok(())
+}
+
+struct Export<'a> {
+    date: Date,
+    sender: &'a mpsc::Sender<Value>,
+}
+impl<'de> DeserializeSeed<'de> for Export<'_> {
+    type Value = ();
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+impl<'de> Visitor<'de> for Export<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("RPO export map")
+    }
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<(), M::Error> {
+        let mut date = None;
+        let mut results = false;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "exportDate" => {
+                    if date.is_some() {
+                        return Err(de::Error::custom("Duplicate exportDate"));
+                    }
+                    date = Some(
+                        map.next_value::<String>()?
+                            .parse::<Date>()
+                            .map_err(de::Error::custom)?,
+                    );
+                    if date != Some(self.date) {
+                        return Err(de::Error::custom("RPO exportDate differs from file name"));
+                    }
+                }
+                "results" => {
+                    if results {
+                        return Err(de::Error::custom("Duplicate results"));
+                    }
+                    map.next_value_seed(Records(self.sender))?;
+                    results = true;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        if date != Some(self.date) || !results {
+            return Err(de::Error::custom("Missing exportDate or results"));
+        }
+        Ok(())
+    }
+}
+struct Records<'a>(&'a mpsc::Sender<Value>);
+impl<'de> DeserializeSeed<'de> for Records<'_> {
+    type Value = ();
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+impl<'de> Visitor<'de> for Records<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("RPO records")
+    }
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<(), S::Error> {
+        while let Some(value) = seq.next_element::<Value>()? {
+            self.0.blocking_send(value).map_err(de::Error::custom)?;
+        }
+        Ok(())
+    }
+}
+fn stream(file: impl Read, date: Date, sender: mpsc::Sender<Value>) -> Result<()> {
+    let mut deserializer =
+        serde_json::Deserializer::from_reader(BufReader::new(GzDecoder::new(file)));
+    Export {
+        date,
+        sender: &sender,
+    }
+    .deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(())
+}
+async fn apply_file(
+    connection: &mut PgConnection,
+    client: &Client,
+    name: &str,
+    date: Date,
+    daily: bool,
+) -> Result<()> {
+    let file = download(client, &format!("{BUCKET}/{name}")).await?;
+    let (sender, mut receiver) = mpsc::channel(128);
+    let parser = tokio::task::spawn_blocking(move || stream(file, date, sender));
+    let mut tx = connection.begin().await?;
+    let mut count = 0;
+    let mut rejected = 0;
+    let result: Result<()> = async {
+        let mut batch = Vec::with_capacity(1000);
+        while let Some(value) = receiver.recv().await {
+            batch.push(value);
+            if batch.len() == 1000 {
+                rejected += write_batch(&mut tx, &mut batch, date).await?;
+                count += 1000;
+            }
+        }
+        count += batch.len();
+        rejected += write_batch(&mut tx, &mut batch, date).await?;
+        Ok(())
+    }
+    .await;
+    drop(receiver);
+    let parsed = parser.await?;
+    result?;
+    parsed?;
+    // A daily file may legitimately list no changes; an empty full-export part may not.
+    if count == 0 && !daily {
+        bail!("RPO file {name} contains zero records");
+    }
+    if daily {
+        sqlx::query("INSERT INTO sk_sync (feed, applied_through) VALUES ('rpo', $1) ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through")
+            .bind(date.to_sqlx()).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    tracing::info!(
+        file = name,
+        rows = count - rejected,
+        rejected,
+        "Applied RPO file"
+    );
+    Ok(())
+}
+async fn write_batch(
+    connection: &mut PgConnection,
+    batch: &mut Vec<Value>,
+    date: Date,
+) -> Result<usize> {
+    // Retain the last operation for repeated IDs, including deletions, within a batch.
+    let mut operations = BTreeMap::new();
+    let mut rejected = 0;
+    for value in batch.drain(..) {
+        let id = value.get("id").and_then(Value::as_i64).filter(|id| *id > 0);
+        match common::company_registry::parse_record(value) {
+            Ok(record) => {
+                let id: i64 = record.key.id.parse()?;
+                let details = record.details;
+                let established = optional_date(&details.established_on)?;
+                let terminated = optional_date(&details.terminated_on)?;
+                operations.insert(id, Some((details, established, terminated)));
+            }
+            Err(_) => {
+                rejected += 1;
+                if let Some(id) = id {
+                    operations.insert(id, None);
+                }
+            }
+        }
+    }
+    let deletes: Vec<_> = operations
+        .iter()
+        .filter(|(_, row)| row.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    if !deletes.is_empty() {
+        sqlx::query("DELETE FROM sk_registry WHERE rpo_id = ANY($1)")
+            .bind(deletes)
+            .execute(&mut *connection)
+            .await?;
+    }
+    let rows: Vec<_> = operations
+        .into_iter()
+        .filter_map(|(id, row)| row.map(|row| (id, row)))
+        .collect();
+    if !rows.is_empty() {
+        let mut query = QueryBuilder::<Postgres>::new(
+            "INSERT INTO sk_registry (rpo_id, ico, name, address, street, postal_code, city, legal_form, established_on, terminated_on, registration_authority, exported_on) ",
+        );
+        query.push_values(
+            &rows,
+            |mut row, (id, (details, established, terminated))| {
+                row.push_bind(*id)
+                    .push_bind(&details.registration_number)
+                    .push_bind(&details.name)
+                    .push_bind(&details.address)
+                    .push_bind(&details.street)
+                    .push_bind(&details.postal_code)
+                    .push_bind(&details.city)
+                    .push_bind(&details.legal_form)
+                    .push_bind(established.map(|d| d.to_sqlx()))
+                    .push_bind(terminated.map(|d| d.to_sqlx()))
+                    .push_bind(&details.registration_authority)
+                    .push_bind(date.to_sqlx());
+            },
+        );
+        query.push(" ON CONFLICT (rpo_id) DO UPDATE SET ico = EXCLUDED.ico, name = EXCLUDED.name, address = EXCLUDED.address, street = EXCLUDED.street, postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, legal_form = EXCLUDED.legal_form, established_on = EXCLUDED.established_on, terminated_on = EXCLUDED.terminated_on, registration_authority = EXCLUDED.registration_authority, exported_on = EXCLUDED.exported_on");
+        query.build().execute(connection).await?;
+    }
+    Ok(rejected)
+}
+fn optional_date(text: &str) -> Result<Option<Date>> {
+    if text.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text.parse().context("Invalid RPO date")?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+    use std::io::Write;
+    #[test]
+    fn planner_cases() {
+        let d = date(2026, 11, 7);
+        let next = d.tomorrow().unwrap();
+        let later = next.tomorrow().unwrap();
+        assert_eq!(
+            plan(None, None, &[d], &[d, next]),
+            Plan {
+                full: Some(d),
+                dailies: vec![d, next]
+            }
+        );
+        assert_eq!(
+            plan(Some(d), Some(d), &[d], &[next, later]),
+            Plan {
+                full: None,
+                dailies: vec![next, later]
+            }
+        );
+        assert_eq!(plan(Some(d), Some(d), &[d], &[later]).dailies, vec![]);
+        assert_eq!(
+            plan(Some(d), Some(later), &[next], &[next, later]),
+            Plan {
+                full: Some(next),
+                dailies: vec![next, later]
+            }
+        );
+        assert_eq!(
+            plan(None, None, &[], &[d]),
+            Plan {
+                full: None,
+                dailies: vec![]
+            }
+        );
+    }
+    #[test]
+    fn listing_and_manifest_completeness() {
+        let xml = b"<ListBucketResult><Contents><Key>batch-init/init_2026-11-07_001.json.gz</Key></Contents><Contents><Key>unrelated</Key></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>a&amp;b</NextContinuationToken></ListBucketResult>";
+        let page = parse_listing(&xml[..]).unwrap();
+        assert_eq!(page.keys.len(), 1);
+        assert_eq!(page.next.as_deref(), Some("a&b"));
+        let d = date(2026, 11, 7);
+        let mut keys: BTreeSet<_> = page.keys.into_iter().collect();
+        assert!(complete_parts(d, "init_2026-11-07_001.json.gz", &keys).is_none());
+        keys.insert("batch-init/init_2026-11-07_list.txt".into());
+        assert!(
+            complete_parts(
+                d,
+                "init_2026-11-07_001.json.gz\ninit_2026-11-07_002.json.gz",
+                &keys
+            )
+            .is_none()
+        );
+        assert_eq!(
+            complete_parts(d, "init_2026-11-07_001.json.gz", &keys)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(key("batch-daily/actual_2026-11-07.json.gz").is_some());
+        assert!(key("batch-init/init_2026-11-07_1.json.gz").is_none());
+    }
+    fn gzip(text: &str) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(text.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    }
+    #[tokio::test]
+    async fn stream_order_and_date_validation() {
+        for (export, valid) in [("2026-11-07", true), ("2026-11-08", false)] {
+            let bytes = gzip(&format!(
+                r#"{{"results":[{{"id":2}},{{"id":1}}],"exportDate":"{export}"}}"#
+            ));
+            let (sender, mut receiver) = mpsc::channel(1);
+            let task =
+                tokio::task::spawn_blocking(move || stream(&bytes[..], date(2026, 11, 7), sender));
+            let mut ids = Vec::new();
+            while let Some(value) = receiver.recv().await {
+                ids.push(value["id"].as_i64().unwrap());
+            }
+            assert_eq!(ids, vec![2, 1]);
+            assert_eq!(task.await.unwrap().is_ok(), valid);
+        }
+    }
+}

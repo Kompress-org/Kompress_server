@@ -12,7 +12,7 @@ full-embed = ["full", "embedded-postgres"]
 datafusion = ["dep:datafusion", "dep:datafusion-table-providers"]
 tantivy = ["common/tantivy", "dep:search", "dep:tantivy"]
 embedded-postgres = ["dep:postgresql_embedded", "postgresql_embedded/bundled"]
-portable-postgres = ["dep:postgresql_embedded", "dep:flate2", "dep:tar", "dep:tempfile"]
+portable-postgres = ["dep:postgresql_embedded", "dep:tar"]
 
 [dependencies]
 ui-guide = { path = "../ui-guide", default-features = false }
@@ -34,9 +34,10 @@ jiff = { version = "0.2.15", default-features = false, features = ["std", "tzdb-
 jiff-sqlx = { version = "0.2.0", features = ["postgres"] }
 phonenumber = "0.3.10"
 postgresql_embedded = { version = "0.21.0", optional = true, default-features = false, features = ["tokio", "tls-rustls-ring"] }
-flate2 = { version = "1.1.9", optional = true }
+flate2 = { version = "1.1.9" }
 tar = { version = "0.4.44", optional = true }
-tempfile = { version = "3.25.0", optional = true }
+tempfile = { version = "3.25.0" }
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2"] }
 iban_validate = "5.0.1"
 email_address = "0.2.9"
 gtin-validate = "1.3.0"

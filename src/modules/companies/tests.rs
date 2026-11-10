@@ -55,7 +55,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
                 scope: Some(td::ModuleScope {
                     target: Some(td::module_scope::Target::ProfileName("company_test".into())),
                 }),
-                enabled_modules: vec!["company_directory".into(), "companies".into(), "companies_sk_cz".into()],
+                enabled_modules: vec!["company_directory".into(), "companies".into(), "companies_sk".into(), "companies_cz".into()],
                 ..Default::default()
             },
         ))
@@ -73,12 +73,19 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     )).await.unwrap().into_inner();
     let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
     assert_eq!(orders.columns.len(), 2);
-    assert_eq!(orders.column_behaviors["Buyer source"].company_source_options.len(), 3);
+    assert_eq!(orders.column_behaviors["Buyer source"].company_source_options.len(), 4);
     assert!(orders.column_behaviors["Buyer source"].value_source_options.is_empty());
     assert!(orders.column_behaviors["Buyer"].sourced_by.is_empty());
-    let payload = serde_json::json!({"id": 123, "identifiers": [{"value": "00123456"}],
-        "fullNames": [{"value": "Server verified company"}], "extra": {"preserved": true}});
-    let record = common::company_registry::parse_record(payload.clone()).unwrap();
+    let payload = serde_json::json!({"ico": "00123456", "obchodniJmeno": "Server verified company",
+        "extra": {"preserved": true}});
+    let record = RegistryRecord {
+        key: CompanyKey { source: CompanySource::CzechAres.into(), id: "00123456".into() },
+        details: CompanyDetails {
+            name: "Server verified company".into(), registration_number: "00123456".into(),
+            country_code: "CZ".into(), ..Default::default()
+        },
+        payload: payload.clone(),
+    };
     let service = CompaniesService::new(pool.clone()).unwrap();
     service
         .recent
@@ -86,7 +93,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         .unwrap()
         .push_back((Instant::now(), record.clone()));
     let mut selection = SelectCompanyRequest {
-        directory: CompanyDirectory::SkCz.into(),
+        directory: CompanyDirectory::Cz.into(),
         profile_name: "company_test".into(),
         key: record.suggestion().key,
         preview: Some(CompanyDetails {
@@ -102,7 +109,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert!(response.preview_changed);
     assert_eq!(response.id, 0);
     assert_eq!(response.details, Some(record.details.clone()));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skcz_registry")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cz_registry")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -134,7 +141,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         record_id: response.id, expected_revision: revision,
     })).await.unwrap_err().code(), tonic::Code::PermissionDenied);
     let stored: serde_json::Value = sqlx::query_scalar(
-        "SELECT payload FROM skcz_registry WHERE source = 1 AND source_id = '123'",
+        "SELECT payload FROM cz_registry WHERE source = 3 AND source_id = '00123456'",
     )
     .fetch_one(&pool)
     .await
@@ -154,7 +161,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert_eq!(unchanged_revision, revision);
     for (directory, source, id, country) in [
         (
-            CompanyDirectory::SkCz,
+            CompanyDirectory::Cz,
             CompanySource::CzechAres,
             "00000123",
             "CZ",
@@ -233,10 +240,10 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
                 .iter()
                 .any(|row| row.key.as_ref() == Some(&record.key))
         );
-        let other_directory = if directory == CompanyDirectory::SkCz {
+        let other_directory = if directory == CompanyDirectory::Cz {
             CompanyDirectory::International
         } else {
-            CompanyDirectory::SkCz
+            CompanyDirectory::Cz
         };
         let error = service
             .select_company(authenticated(

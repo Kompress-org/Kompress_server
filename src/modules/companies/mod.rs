@@ -6,7 +6,8 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 #[derive(Clone, Copy)]
 pub(crate) enum RegistryProvider {
     Gleif,
-    SkCz,
+    Cz,
+    Sk,
 }
 
 #[derive(Clone, Copy)]
@@ -16,7 +17,8 @@ impl CompaniesCapability {
     fn registry_table(self) -> &'static str {
         match self.0 {
             RegistryProvider::Gleif => "registry",
-            RegistryProvider::SkCz => "skcz_registry",
+            RegistryProvider::Cz => "cz_registry",
+            RegistryProvider::Sk => "sk_registry",
         }
     }
 }
@@ -34,18 +36,24 @@ impl Capability for CompaniesCapability {
     fn id(&self) -> &'static str {
         match self.0 {
             RegistryProvider::Gleif => "companies",
-            RegistryProvider::SkCz => "companies_sk_cz",
+            RegistryProvider::Cz => "companies_cz",
+            RegistryProvider::Sk => "companies_sk",
         }
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(match self.0 {
             RegistryProvider::Gleif => sqlx::migrate!("./migrations/modules/companies"),
-            RegistryProvider::SkCz => sqlx::migrate!("./migrations/modules/companies_sk_cz"),
+            RegistryProvider::Cz => sqlx::migrate!("./migrations/modules/companies_cz"),
+            RegistryProvider::Sk => sqlx::migrate!("./migrations/modules/companies_sk"),
         })
     }
 
     fn global_tables(&self) -> Vec<ExposedTable> {
+        // The Slovak mirror holds the whole register; it is read only through company lookup.
+        if matches!(self.0, RegistryProvider::Sk) {
+            return Vec::new();
+        }
         vec![
             ExposedTable::global(self.registry_table())
                 .columns([
@@ -76,7 +84,8 @@ impl Capability for CompaniesCapability {
     fn reserved_tables(&self) -> &'static [&'static str] {
         match self.0 {
             RegistryProvider::Gleif => &["registry"],
-            RegistryProvider::SkCz => &["skcz_registry"],
+            RegistryProvider::Cz => &["cz_registry"],
+            RegistryProvider::Sk => &["sk_registry", "sk_vat", "sk_tax", "sk_sync"],
         }
     }
 }

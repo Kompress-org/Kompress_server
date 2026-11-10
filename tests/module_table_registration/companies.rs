@@ -52,15 +52,25 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         directory: directory.into(),
     };
     assert_eq!(
-        service.search_companies(request(actor, search(CompanyDirectory::SkCz))).await.unwrap_err().code(),
+        service.search_companies(request(actor, search(CompanyDirectory::Sk))).await.unwrap_err().code(),
         Code::FailedPrecondition
     );
-    set_modules(&db, actor, "directories", &["company_directory", "companies", "companies_sk_cz"])
+    assert_eq!(
+        service.search_companies(request(actor, search(CompanyDirectory::Cz))).await.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+    set_modules(&db, actor, "directories", &["company_directory", "companies", "companies_sk"])
+        .await.unwrap();
+    assert_eq!(
+        service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
+        vec![CompanyDirectory::Sk as i32, CompanyDirectory::International as i32, CompanyDirectory::Manual as i32]
+    );
+    set_modules(&db, actor, "directories", &["company_directory", "companies", "companies_sk", "companies_cz"])
         .await
         .unwrap();
     assert_eq!(
         service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
-        vec![CompanyDirectory::SkCz as i32, CompanyDirectory::International as i32, CompanyDirectory::Manual as i32]
+        vec![CompanyDirectory::Sk as i32, CompanyDirectory::Cz as i32, CompanyDirectory::International as i32, CompanyDirectory::Manual as i32]
     );
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
     for country in ["CZ", "DE"] {
@@ -82,7 +92,7 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         .unwrap();
     }
     sqlx::query("UPDATE company_directory SET registration_number = NULL, address = NULL, street = NULL,
-            postal_code = NULL, city = NULL, vat_id = NULL, legal_form = NULL, status = NULL,
+            postal_code = NULL, city = NULL, vat_id = NULL, tax_id = NULL, legal_form = NULL, status = NULL,
             headquarters_address = NULL, registration_authority = NULL")
         .execute(&pool).await.unwrap();
     let found = service.search_companies(request(actor, search(CompanyDirectory::Manual)))
@@ -100,7 +110,7 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         })).await.unwrap().into_inner();
         assert_eq!(selection.id.to_string(), row.key.unwrap().id);
     }
-    for directory in [CompanyDirectory::SkCz, CompanyDirectory::International] {
+    for directory in [CompanyDirectory::Sk, CompanyDirectory::Cz, CompanyDirectory::International] {
         assert!(service.search_companies(request(actor, search(directory)))
             .await.unwrap().into_inner().suggestions.is_empty());
     }
@@ -136,13 +146,21 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
     })).await.unwrap();
     assert_eq!(service.search_companies(request(actor, search(CompanyDirectory::Manual)))
         .await.unwrap().into_inner().suggestions.len(), 1);
-    set_modules(&db, actor, "directories", &["company_directory", "companies_sk_cz"])
+    set_modules(&db, actor, "directories", &["company_directory", "companies_sk", "companies_cz"])
         .await.unwrap();
     assert_eq!(
         service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
-        vec![CompanyDirectory::SkCz as i32, CompanyDirectory::Manual as i32]
+        vec![CompanyDirectory::Sk as i32, CompanyDirectory::Cz as i32, CompanyDirectory::Manual as i32]
     );
     assert_eq!(service.search_companies(request(actor, search(CompanyDirectory::International)))
+        .await.unwrap_err().code(), Code::FailedPrecondition);
+    set_modules(&db, actor, "directories", &["company_directory", "companies_cz"])
+        .await.unwrap();
+    assert_eq!(
+        service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
+        vec![CompanyDirectory::Cz as i32, CompanyDirectory::Manual as i32]
+    );
+    assert_eq!(service.search_companies(request(actor, search(CompanyDirectory::Sk)))
         .await.unwrap_err().code(), Code::FailedPrecondition);
 }
 

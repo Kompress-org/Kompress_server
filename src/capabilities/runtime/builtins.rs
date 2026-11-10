@@ -10,7 +10,8 @@ static MODULES: &[Module] = &[
     Module::Companies(crate::modules::companies::CompaniesCapability(
         crate::modules::companies::RegistryProvider::Gleif,
     )),
-    Module::Companies(crate::modules::companies_sk_cz::CAPABILITY),
+    Module::Companies(crate::modules::companies_cz::CAPABILITY),
+    Module::Companies(crate::modules::companies_sk::CAPABILITY),
     Module::CompanyDirectory(crate::modules::company_directory::CompanyDirectoryCapability),
     Module::Pricing(crate::modules::pricing::PricingCapability),
     Module::InventoryValuation(crate::modules::inventory_valuation::InventoryValuationCapability),

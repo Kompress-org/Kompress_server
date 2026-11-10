@@ -169,6 +169,11 @@ pub async fn run_server(
     } else {
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
+    let _sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
+        None
+    } else {
+        Some(crate::modules::companies_sk::sync::spawn(db_pool.clone()))
+    };
 
     let server = Server::builder()
         .add_service(auth_layer.wrap(common::proto::komp_ac::ui_assistance::ui_assistance_server::UiAssistanceServer::new(

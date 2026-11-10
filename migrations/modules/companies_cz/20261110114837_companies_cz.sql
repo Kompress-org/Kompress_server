@@ -1,4 +1,4 @@
-CREATE TABLE skcz_registry (
+CREATE TABLE cz_registry (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source INTEGER NOT NULL,
     source_id TEXT NOT NULL,
@@ -21,4 +21,4 @@ CREATE TABLE skcz_registry (
     UNIQUE (source, source_id)
 );
 
-CREATE INDEX sk_cz_registry_companies_registration ON skcz_registry (registration_number);
+CREATE INDEX cz_registry_registration ON cz_registry (registration_number);
