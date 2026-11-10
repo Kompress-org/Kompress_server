@@ -54,5 +54,25 @@ CREATE TABLE sk_sync (
     source_version TEXT NOT NULL DEFAULT '',
     succeeded_at TIMESTAMPTZ,
     failed_at TIMESTAMPTZ,
+    -- Stored records (RPO) or published items (tax).
+    records BIGINT NOT NULL DEFAULT 0,
+    -- Companies offered in search or tax lookup rows.
+    lookup_rows BIGINT NOT NULL DEFAULT 0,
+    -- RPO records removed from the export.
+    removed BIGINT NOT NULL DEFAULT 0,
+    -- RPO records without a name.
+    unnamed BIGINT NOT NULL DEFAULT 0,
+    -- Invalid tax items.
+    invalid BIGINT NOT NULL DEFAULT 0,
+    -- Conflicting tax lookup keys.
+    ambiguous BIGINT NOT NULL DEFAULT 0,
+    -- Start of the attempt in progress.
+    started_at TIMESTAMPTZ,
+    -- Current operation, NULL while idle.
+    progress_step TEXT,
+    -- Completed parts, files or items.
+    progress_done INTEGER NOT NULL DEFAULT 0,
+    -- Planned work; zero means unknown.
+    progress_total INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT ''
 );

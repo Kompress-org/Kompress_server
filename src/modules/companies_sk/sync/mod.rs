@@ -28,6 +28,46 @@ impl Feed {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SyncStep {
+    FullExport,
+    DailyFiles,
+    TaxList,
+}
+impl SyncStep {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::FullExport => "full_export",
+            Self::DailyFiles => "daily_files",
+            Self::TaxList => "tax_list",
+        }
+    }
+}
+impl std::str::FromStr for SyncStep {
+    type Err = anyhow::Error;
+    fn from_str(text: &str) -> Result<Self> {
+        match text {
+            "full_export" => Ok(Self::FullExport),
+            "daily_files" => Ok(Self::DailyFiles),
+            "tax_list" => Ok(Self::TaxList),
+            _ => anyhow::bail!("Unknown company sync step: {text}"),
+        }
+    }
+}
+async fn progress(pool: &PgPool, feed: Feed, step: SyncStep, done: i32, total: i32) {
+    if let Err(error) = sqlx::query("INSERT INTO sk_sync (feed, progress_step, progress_done, progress_total) VALUES ($1, $2, $3, $4) ON CONFLICT (feed) DO UPDATE SET progress_step = EXCLUDED.progress_step, progress_done = EXCLUDED.progress_done, progress_total = EXCLUDED.progress_total")
+        .bind(feed.as_str()).bind(step.as_str()).bind(done).bind(total).execute(pool).await
+    {
+        tracing::error!(feed = feed.as_str(), %error, "Failed to store company sync progress");
+    }
+}
+async fn idle(pool: &PgPool, feed: Feed) {
+    if let Err(error) = sqlx::query("UPDATE sk_sync SET progress_step = NULL, progress_done = 0, progress_total = 0, started_at = NULL WHERE feed = $1")
+        .bind(feed.as_str()).execute(pool).await
+    {
+        tracing::error!(feed = feed.as_str(), %error, "Failed to clear company sync progress");
+    }
+}
 pub(crate) fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let client = match Client::builder()
@@ -80,9 +120,17 @@ async fn run(pool: &PgPool, client: &Client) -> Result<bool> {
         return Ok(false);
     }
     for feed in [Feed::Rpo, Feed::Vat, Feed::Tax] {
+        idle(pool, feed).await;
+    }
+    for feed in [Feed::Rpo, Feed::Vat, Feed::Tax] {
+        if let Err(error) = sqlx::query("INSERT INTO sk_sync (feed, started_at) VALUES ($1, now()) ON CONFLICT (feed) DO UPDATE SET started_at = now()")
+            .bind(feed.as_str()).execute(pool).await
+        {
+            tracing::error!(feed = feed.as_str(), %error, "Failed to store company sync start");
+        }
         let result = match feed {
-            Feed::Rpo => rpo::sync(&mut connection, client).await,
-            _ => tax::sync(&mut connection, client, feed).await,
+            Feed::Rpo => rpo::sync(pool, &mut connection, client).await,
+            _ => tax::sync(pool, &mut connection, client, feed).await,
         };
         let status = match result {
             Ok(()) => success(&mut connection, feed).await,
@@ -92,6 +140,7 @@ async fn run(pool: &PgPool, client: &Client) -> Result<bool> {
                     .bind(feed.as_str()).bind(format!("{error:#}").chars().take(2000).collect::<String>()).execute(&mut *connection).await.map(|_| ()).map_err(Into::into)
             }
         };
+        idle(pool, feed).await;
         if let Err(error) = status {
             tracing::error!(feed = feed.as_str(), %error, "Failed to store company feed status");
         }
@@ -117,4 +166,17 @@ async fn response_file(response: reqwest::Response) -> Result<File> {
     }
     file.rewind()?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sync_step_text_round_trip() {
+        for step in [SyncStep::FullExport, SyncStep::DailyFiles, SyncStep::TaxList] {
+            assert_eq!(step.as_str().parse::<SyncStep>().unwrap(), step);
+        }
+        assert!("unknown".parse::<SyncStep>().is_err());
+        assert!("".parse::<SyncStep>().is_err());
+    }
 }

@@ -1,4 +1,4 @@
-use super::{Feed, response_file};
+use super::{Feed, SyncStep, progress, response_file};
 use anyhow::{Context, Result, anyhow, bail};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -8,7 +8,7 @@ use reqwest::{
     Client, StatusCode,
     header::{ETAG, IF_NONE_MATCH},
 };
-use sqlx::{Connection, PgConnection, Postgres, QueryBuilder};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder};
 use tokio::sync::mpsc;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -53,7 +53,8 @@ impl Feed {
     }
 }
 const BATCH: usize = 5000;
-pub(super) async fn sync(connection: &mut PgConnection, client: &Client, feed: Feed) -> Result<()> {
+pub(super) async fn sync(pool: &PgPool, connection: &mut PgConnection, client: &Client, feed: Feed) -> Result<()> {
+    progress(pool, feed, SyncStep::TaxList, 0, 0).await;
     let list = feed.tax_list()?;
     let version: Option<String> =
         sqlx::query_scalar("SELECT source_version FROM sk_sync WHERE feed = $1")
@@ -86,12 +87,15 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client, feed: F
     let (sender, mut receiver) = mpsc::channel::<Vec<Value>>(4);
     let parser = tokio::task::spawn_blocking(move || parse_zip(file, feed, sender));
     let written: Result<()> = async {
+        let mut done = 0i32;
         while let Some(batch) = receiver.recv().await {
             let mut query = QueryBuilder::<Postgres>::new(format!("INSERT INTO {} (item) ", list.items));
             query.push_values(&batch, |mut row, item| {
                 row.push_bind(sqlx::types::Json(item));
             });
             query.build().execute(&mut *tx).await?;
+            done = done.checked_add(i32::try_from(batch.len())?).context("Tax progress overflow")?;
+            progress(pool, feed, SyncStep::TaxList, done, 0).await;
         }
         Ok(())
     }
@@ -117,8 +121,15 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client, feed: F
         });
         query.build().execute(&mut *tx).await?;
     }
-    sqlx::query("INSERT INTO sk_sync (feed, applied_through, source_version, succeeded_at, error) VALUES ($1, $2, $3, now(), '') ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through, source_version = EXCLUDED.source_version, succeeded_at = now(), error = ''")
-        .bind(feed.as_str()).bind(publication.date.to_sqlx()).bind(version).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO sk_sync (feed, applied_through, source_version, records, lookup_rows, invalid, ambiguous, succeeded_at, error)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, now(), '')
+        ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through, source_version = EXCLUDED.source_version,
+            records = EXCLUDED.records, lookup_rows = EXCLUDED.lookup_rows, invalid = EXCLUDED.invalid,
+            ambiguous = EXCLUDED.ambiguous, succeeded_at = now(), error = ''")
+        .bind(feed.as_str()).bind(publication.date.to_sqlx()).bind(version)
+        .bind(i64::try_from(publication.items)?).bind(i64::try_from(rows.len())?)
+        .bind(i64::try_from(publication.invalid)?).bind(i64::try_from(publication.ambiguous)?)
+        .execute(&mut *tx).await?;
     tx.commit().await?;
     tracing::info!(feed = feed.as_str(), items = publication.items, rows = publication.rows.len(), invalid = publication.invalid, ambiguous = publication.ambiguous, url = list.url, "Applied tax publication");
     Ok(())

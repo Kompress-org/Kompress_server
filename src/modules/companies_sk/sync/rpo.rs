@@ -1,4 +1,4 @@
-use super::download;
+use super::{download, progress, Feed, SyncStep};
 use anyhow::{Context, Result, bail};
 use common::company_registry::RecordError;
 use common::proto::komp_ac::companies::CompanyDetails;
@@ -9,7 +9,7 @@ use quick_xml::{Reader, events::Event};
 use reqwest::Client;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
-use sqlx::{Connection, PgConnection, Postgres, QueryBuilder};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -173,7 +173,7 @@ async fn listing(client: &Client, prefix: &str) -> Result<Vec<String>> {
     }
     Ok(keys)
 }
-pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Result<()> {
+pub(super) async fn sync(pool: &PgPool, connection: &mut PgConnection, client: &Client) -> Result<()> {
     let state: Option<(Option<jiff_sqlx::Date>, Option<jiff_sqlx::Date>)> =
         sqlx::query_as("SELECT full_export_on, applied_through FROM sk_sync WHERE feed = 'rpo'")
             .fetch_optional(&mut *connection)
@@ -211,14 +211,18 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Resu
         &complete.keys().copied().collect::<Vec<_>>(),
         &daily.keys().copied().collect::<Vec<_>>(),
     );
+    let applied = plan.full.is_some() || !plan.dailies.is_empty();
     if let Some(date) = plan.full {
+        let total = i32::try_from(complete[&date].len())?;
+        progress(pool, Feed::Rpo, SyncStep::FullExport, 0, total).await;
         // One transaction for the whole export: until it commits, lookup keeps the previous
         // snapshot instead of a mix of parts rolled back to the export date.
         let mut tx = connection.begin().await?;
-        for part in &complete[&date] {
+        for (index, part) in complete[&date].iter().enumerate() {
             if apply_file(&mut tx, client, part, date).await? == 0 {
                 bail!("RPO file {part} contains zero records");
             }
+            progress(pool, Feed::Rpo, SyncStep::FullExport, i32::try_from(index + 1)?, total).await;
         }
         // Records this export no longer contains are kept, marked with the date they disappeared.
         sqlx::query("UPDATE sk_registry SET removed_on = $1 WHERE exported_on < $1 AND removed_on IS NULL")
@@ -229,14 +233,30 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Resu
             .bind(date.to_sqlx()).bind(date.yesterday()?.to_sqlx()).execute(&mut *tx).await?;
         tx.commit().await?;
     }
-    for date in plan.dailies {
+    let total = i32::try_from(plan.dailies.len())?;
+    if total > 0 {
+        progress(pool, Feed::Rpo, SyncStep::DailyFiles, 0, total).await;
+    }
+    for (index, date) in plan.dailies.into_iter().enumerate() {
         // A daily file may legitimately list no changes.
         let mut tx = connection.begin().await?;
         apply_file(&mut tx, client, &daily[&date], date).await?;
         sqlx::query("INSERT INTO sk_sync (feed, applied_through) VALUES ('rpo', $1) ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through")
             .bind(date.to_sqlx()).execute(&mut *tx).await?;
         tx.commit().await?;
+        progress(pool, Feed::Rpo, SyncStep::DailyFiles, i32::try_from(index + 1)?, total).await;
     }
+    sqlx::query("UPDATE sk_sync
+        SET records = c.records, lookup_rows = c.lookup_rows, removed = c.removed, unnamed = c.unnamed
+        FROM (
+            SELECT count(*) AS records,
+                count(*) FILTER (WHERE name IS NOT NULL AND ico IS NOT NULL AND removed_on IS NULL AND terminated_on IS NULL) AS lookup_rows,
+                count(*) FILTER (WHERE removed_on IS NOT NULL) AS removed,
+                count(*) FILTER (WHERE name IS NULL) AS unnamed
+            FROM sk_registry
+        ) c
+        WHERE feed = 'rpo' AND ($1 OR sk_sync.records = 0)")
+        .bind(applied).execute(&mut *connection).await?;
     Ok(())
 }
 

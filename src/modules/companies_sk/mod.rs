@@ -106,3 +106,111 @@ fn suggestion(row: &sqlx::postgres::PgRow) -> Result<CompanySuggestion, Status> 
         }),
     })
 }
+
+pub(crate) async fn status(
+    pool: &sqlx::PgPool,
+    show_errors: bool,
+) -> Result<Option<common::proto::komp_ac::backup::CompanySyncStatus>, sqlx::Error> {
+    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep};
+    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
+        .bind(MODULE).fetch_one(pool).await?
+    {
+        return Ok(None);
+    }
+    let rows = sqlx::query("SELECT feed, applied_through, full_export_on, succeeded_at, failed_at, error,
+            records, lookup_rows, removed, unnamed, invalid, ambiguous,
+            started_at, progress_step, progress_done, progress_total
+        FROM sk_sync")
+        .fetch_all(pool).await?;
+    let mut feeds = Vec::new();
+    let mut health = Vec::new();
+    let mut through = None;
+    for (name, feed) in [("rpo", CompanyFeed::Rpo), ("vat", CompanyFeed::Vat), ("tax", CompanyFeed::Tax)] {
+        let mut status = CompanyFeedStatus { feed: feed.into(), ..Default::default() };
+        let mut succeeded = None;
+        let mut failed = None;
+        if let Some(row) = rows.iter().find(|row| row.get::<String, _>("feed") == name) {
+            let date = |column: &str| -> Result<Option<jiff::civil::Date>, sqlx::Error> {
+                Ok(row.try_get::<Option<jiff_sqlx::Date>, _>(column)?.map(|date| date.to_jiff()))
+            };
+            let timestamp = |column: &str| -> Result<Option<jiff::Timestamp>, sqlx::Error> {
+                Ok(row.try_get::<Option<jiff_sqlx::Timestamp>, _>(column)?.map(|at| at.to_jiff()))
+            };
+            let data_date = date("applied_through")?;
+            if feed == CompanyFeed::Rpo { through = data_date; }
+            status.data_date = data_date.map(|date| date.to_string()).unwrap_or_default();
+            status.full_export_on = date("full_export_on")?.map(|date| date.to_string()).unwrap_or_default();
+            succeeded = timestamp("succeeded_at")?;
+            failed = timestamp("failed_at")?;
+            status.succeeded_at = succeeded.map(|at| at.to_string());
+            status.failed_at = failed.map(|at| at.to_string());
+            if show_errors { status.error = row.try_get("error")?; }
+            status.records = row.try_get("records")?;
+            status.lookup_rows = row.try_get("lookup_rows")?;
+            status.removed = row.try_get("removed")?;
+            status.unnamed = row.try_get("unnamed")?;
+            status.invalid = row.try_get("invalid")?;
+            status.ambiguous = row.try_get("ambiguous")?;
+            if let Some(step) = row.try_get::<Option<String>, _>("progress_step")? {
+                let step = step.parse::<sync::SyncStep>().map_err(|error| sqlx::Error::Decode(error.into()))?;
+                let step = match step {
+                    sync::SyncStep::FullExport => CompanySyncStep::FullExport,
+                    sync::SyncStep::DailyFiles => CompanySyncStep::DailyFiles,
+                    sync::SyncStep::TaxList => CompanySyncStep::TaxList,
+                };
+                status.progress = Some(CompanyFeedProgress {
+                    step: step.into(),
+                    done: u32::try_from(row.try_get::<i32, _>("progress_done")?).map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                    total: u32::try_from(row.try_get::<i32, _>("progress_total")?).map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                    started_at: timestamp("started_at")?.map(|at| at.to_string()).unwrap_or_default(),
+                });
+            }
+        }
+        health.push((succeeded, failed));
+        feeds.push(status);
+    }
+    Ok(Some(CompanySyncStatus {
+        healthy: healthy(&health, through, jiff::Zoned::now().date()),
+        feeds,
+    }))
+}
+
+fn healthy(
+    feeds: &[(Option<jiff::Timestamp>, Option<jiff::Timestamp>)],
+    applied_through: Option<jiff::civil::Date>,
+    today: jiff::civil::Date,
+) -> bool {
+    feeds.len() == 3 && feeds.iter().all(|(success, failure)| {
+        success.is_some_and(|success| failure.is_none_or(|failure| failure <= success))
+    }) && applied_through.is_some_and(|date| {
+        today.checked_sub(jiff::Span::new().days(2)).is_ok_and(|oldest| date >= oldest)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn company_sync_health() {
+        let today = jiff::civil::date(2026, 11, 10);
+        let success: jiff::Timestamp = "2026-11-10T10:00:00Z".parse().unwrap();
+        let earlier = "2026-11-10T09:00:00Z".parse().unwrap();
+        let later = "2026-11-10T11:00:00Z".parse().unwrap();
+        let mut feeds = [(Some(success), None); 3];
+        assert!(healthy(&feeds, Some(today), today));
+        assert!(healthy(&feeds, Some(jiff::civil::date(2026, 11, 8)), today));
+        assert!(!healthy(&feeds, Some(jiff::civil::date(2026, 11, 7)), today));
+        assert!(!healthy(&feeds, None, today));
+        for index in 0..3 {
+            feeds[index] = (None, None);
+            assert!(!healthy(&feeds, Some(today), today));
+            feeds[index] = (Some(success), Some(later));
+            assert!(!healthy(&feeds, Some(today), today));
+            feeds[index] = (Some(success), Some(earlier));
+            assert!(healthy(&feeds, Some(today), today));
+            feeds[index] = (Some(success), Some(success));
+            assert!(healthy(&feeds, Some(today), today));
+        }
+        assert!(!healthy(&[], Some(today), today));
+    }
+}

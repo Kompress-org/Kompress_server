@@ -348,6 +348,13 @@ impl BackupService for BackupServiceImpl {
         };
         let dump_directory = inspect_dump_directory(&self.state.dump_config.dump_dir).await;
         let database_storage = inspect_database_storage(&self.db_pool, &self.state.database).await;
+        let sk_companies = match crate::modules::companies_sk::status(&self.db_pool, can_manage_backup).await {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::error!(%error, "Failed to read Slovak company sync status");
+                None
+            }
+        };
         Ok(Response::new(BackupInfoResponse {
             pgbackrest_enabled: config.settings.enabled,
             pgbackrest_settings: can_manage_backup.then(|| config.settings.response()),
@@ -362,6 +369,7 @@ impl BackupService for BackupServiceImpl {
             database_healthy,
             ecb_healthy,
             ecb_status,
+            sk_companies,
             dump_directory: if can_manage_backup {
                 dump_directory.path
             } else {
