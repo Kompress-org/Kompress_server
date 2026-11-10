@@ -833,6 +833,7 @@ server-15759205f153 = Zdroj firmy nepatrí do tohto adresára
 server-986a41607fba = Neplatný identifikátor ručne zadanej firmy
 server-6b6e54318c85 = Ručne zadaná firma nie je dostupná
 server-af0b8892dd35 = Register slovenských firiem ešte nie je synchronizovaný
+server-company-register-unavailable = Register slovenských firiem je momentálne nedostupný
 server-123ecfbe63e4 = Polia firmy musia byť textové
 server-f6ad71b61310 = Polia firmy smú obsahovať najviac 2048 bajtov tlačiteľných znakov
 server-5006e8423f55 = Názov firmy je povinný

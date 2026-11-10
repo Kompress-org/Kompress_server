@@ -130,8 +130,16 @@ impl DatabaseConfig {
     }
 }
 
+/// Accounting databases the admin may list, create, switch to or restore onto; the data
+/// database is never one of them.
 pub fn is_valid_managed_database_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 63 || RESERVED_DATABASES.contains(&name) {
+    !RESERVED_DATABASES.contains(&name)
+        && name != crate::data_db::name()
+        && is_valid_database_identifier(name)
+}
+
+pub fn is_valid_database_identifier(name: &str) -> bool {
+    if name.is_empty() || name.len() > 63 {
         return false;
     }
     let mut characters = name.chars();

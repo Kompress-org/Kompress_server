@@ -32,8 +32,11 @@ pub async fn list_databases(
     .fetch_all(current_pool)
     .await
     .map_err(crate::error::internal)?;
+    let names = names
+        .into_iter()
+        .filter(|name| *name != crate::data_db::name());
 
-    let mut databases = Vec::with_capacity(names.len());
+    let mut databases = Vec::new();
     for name in names {
         let active = name == config.database_name;
         let candidate_config = config.for_database(name.clone());

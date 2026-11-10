@@ -1,4 +1,17 @@
+-- The data database: big downloaded data, kept beside the accounting database and never dumped.
+
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+-- Same definition as the core migration company_search_fold; a test keeps them identical.
+CREATE FUNCTION company_search_fold(text) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+RETURN btrim(regexp_replace(
+    regexp_replace(
+        translate(lower($1), 'áäàâãåčćçďéěëèêíìîïĺľłňńñóôöőòõŕřšśťúůüűùûýÿžźż', 'aaaaaacccdeeeeeiiiilllnnnoooooorrsstuuuuuuyyzzz'),
+        '[^[:alnum:][:space:]]', '', 'g'
+    ),
+    '[[:space:]]+', ' ', 'g'
+));
 
 -- Slovak RPO, mirrored from the official MV SR export (rpo.minv.sk, CC BY 4.0).
 -- Every record is kept whole in `payload`; the other columns are read from it for lookup.

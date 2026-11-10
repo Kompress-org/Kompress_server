@@ -68,7 +68,8 @@ async fn idle(pool: &PgPool, feed: Feed) {
         tracing::error!(feed = feed.as_str(), %error, "Failed to clear company sync progress");
     }
 }
-pub(crate) fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
+/// `accounting` says whether any profile enables the module; everything else is in `data`.
+pub(crate) fn spawn(accounting: PgPool, data: PgPool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let client = match Client::builder()
             .connect_timeout(Duration::from_secs(30))
@@ -86,7 +87,7 @@ pub(crate) fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
         let mut last_run: Option<Instant> = None;
         loop {
             if last_run.is_none_or(|at| at.elapsed() >= SYNC_EVERY) {
-                match run(&pool, &client).await {
+                match run(&accounting, &data, &client).await {
                     Ok(true) => last_run = Some(Instant::now()),
                     Ok(false) => {}
                     Err(error) => tracing::error!(%error, "Company synchronization failed"),
@@ -99,16 +100,18 @@ pub(crate) fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
 
 /// Returns whether a synchronization ran: false while no profile enables the module or
 /// another server holds the lock.
-async fn run(pool: &PgPool, client: &Client) -> Result<bool> {
-    let mut connection = pool.acquire().await?;
+async fn run(accounting: &PgPool, pool: &PgPool, client: &Client) -> Result<bool> {
     if !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'companies_sk')",
     )
-    .fetch_one(&mut *connection)
+    .fetch_one(accounting)
     .await?
     {
         return Ok(false);
     }
+    crate::data_db::prepare(accounting, pool).await?;
+    let mut connection = pool.acquire().await?;
+    // In the data database, so servers sharing it never sync at the same time.
     const LOCK: i64 = 0x6b6f6d705f736b;
     // Close even if cancellation happens while acquiring the session lock.
     connection.close_on_drop();

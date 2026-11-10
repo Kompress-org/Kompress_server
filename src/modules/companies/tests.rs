@@ -86,7 +86,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         },
         payload: payload.clone(),
     };
-    let service = CompaniesService::new(pool.clone()).unwrap();
+    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
     service
         .recent
         .lock()

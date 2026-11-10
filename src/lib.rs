@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod column_types;
 pub mod connection_management;
 pub mod currency_conversion;
+pub mod data_db;
 pub mod database_admin;
 pub mod db;
 pub mod diagnostics;

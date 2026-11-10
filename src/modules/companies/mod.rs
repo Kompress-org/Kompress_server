@@ -43,11 +43,12 @@ impl Capability for CompaniesCapability {
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
-        Some(match self.0 {
-            RegistryProvider::Gleif => sqlx::migrate!("./migrations/modules/companies"),
-            RegistryProvider::Cz => sqlx::migrate!("./migrations/modules/companies_cz"),
-            RegistryProvider::Sk => sqlx::migrate!("./migrations/modules/companies_sk"),
-        })
+        match self.0 {
+            RegistryProvider::Gleif => Some(sqlx::migrate!("./migrations/modules/companies")),
+            RegistryProvider::Cz => Some(sqlx::migrate!("./migrations/modules/companies_cz")),
+            // The Slovak register lives in the data database (`crate::data_db`).
+            RegistryProvider::Sk => None,
+        }
     }
 
     fn global_tables(&self) -> Vec<ExposedTable> {
@@ -86,7 +87,7 @@ impl Capability for CompaniesCapability {
         match self.0 {
             RegistryProvider::Gleif => &["registry"],
             RegistryProvider::Cz => &["cz_registry"],
-            RegistryProvider::Sk => &["sk_registry", "sk_vat_items", "sk_tax_items", "sk_vat", "sk_tax", "sk_sync"],
+            RegistryProvider::Sk => &[],
         }
     }
 }

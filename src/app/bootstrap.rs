@@ -69,6 +69,11 @@ pub async fn run_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
     let database = crate::db::DatabaseContext::new(db_pool.clone());
+    let data_pool = crate::data_db::connect(db_config)?;
+    // Unreachable or broken data must not stop the server; its readers report it.
+    if let Err(error) = crate::data_db::prepare(&db_pool, &data_pool).await {
+        tracing::error!(%error, "Data database is not ready");
+    }
 
     // Initialize JWT for authentication
     crate::auth::jwt::init_jwt()?;
@@ -124,6 +129,7 @@ pub async fn run_server(
     };
     let backup_service = BackupServiceImpl::new(
         db_pool.clone(),
+        data_pool.clone(),
         db_config,
         postgres_binary_dir,
         database_mode,
@@ -135,7 +141,7 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
     };
     let companies_service =
-        crate::modules::companies::grpc::CompaniesService::new(db_pool.clone())?;
+        crate::modules::companies::grpc::CompaniesService::new(db_pool.clone(), data_pool.clone())?;
     let pricing_service = crate::modules::pricing::grpc::PricingService {
         db_pool: database.clone(),
         indexer_tx: indexer_tx.clone(),
@@ -172,7 +178,7 @@ pub async fn run_server(
     let _sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
         None
     } else {
-        Some(crate::modules::companies_sk::sync::spawn(db_pool.clone()))
+        Some(crate::modules::companies_sk::sync::spawn(db_pool.clone(), data_pool.clone()))
     };
 
     let server = Server::builder()

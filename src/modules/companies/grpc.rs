@@ -21,15 +21,18 @@ use crate::auth::rbac::{
 #[derive(Clone)]
 pub struct CompaniesService {
     pool: PgPool,
+    /// The data database holding the Slovak register.
+    data: PgPool,
     registry: RegistryClient,
     recent: Arc<Mutex<VecDeque<(Instant, RegistryRecord)>>>,
     requests: Arc<tokio::sync::Semaphore>,
 }
 
 impl CompaniesService {
-    pub fn new(pool: PgPool) -> Result<Self, Status> {
+    pub fn new(pool: PgPool, data: PgPool) -> Result<Self, Status> {
         Ok(Self {
             pool,
+            data,
             registry: RegistryClient::new(Duration::from_secs(6)).map_err(Status::internal)?,
             recent: Arc::new(Mutex::new(VecDeque::new())),
             requests: Arc::new(tokio::sync::Semaphore::new(8)),
@@ -132,10 +135,10 @@ impl Companies for CompaniesService {
         }
         if directory == CompanyDirectory::Sk {
             // The local copy of RPO is complete once loaded, so there is no remote fallback to try.
-            if !crate::modules::companies_sk::ready(&self.pool).await? {
+            if !crate::modules::companies_sk::ready(&self.data).await? {
                 return Err(crate::i18n::status(tonic::Code::Unavailable, "server-af0b8892dd35"));
             }
-            let suggestions = crate::modules::companies_sk::search(&self.pool, &search).await?;
+            let suggestions = crate::modules::companies_sk::search(&self.data, &search).await?;
             return Ok(Response::new(SearchCompaniesResponse {
                 suggestions,
                 registry_unavailable: false,
@@ -238,6 +241,19 @@ impl Companies for CompaniesService {
             CompanyDirectory::Sk | CompanyDirectory::Manual => None,
             CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
         };
+        // The register is in the data database, outside the transaction below; the company
+        // is copied into company_directory, so nothing points back into the register.
+        let slovak = if directory == CompanyDirectory::Sk {
+            let rpo_id = key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?;
+            Some(
+                crate::modules::companies_sk::detail(&self.data, rpo_id)
+                    .await?
+                    .and_then(|suggestion| suggestion.details)
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?,
+            )
+        } else {
+            None
+        };
         let mut tx = self.pool.begin().await.map_err(db)?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
@@ -249,12 +265,8 @@ impl Companies for CompaniesService {
             .map_err(db)?;
         let company = if let Some(record) = &remote {
             record.details.clone()
-        } else if directory == CompanyDirectory::Sk {
-            let rpo_id = key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?;
-            crate::modules::companies_sk::detail(&mut *tx, rpo_id)
-                .await?
-                .and_then(|suggestion| suggestion.details)
-                .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?
+        } else if let Some(company) = slovak {
+            company
         } else {
             let row = sqlx::query("SELECT name, registration_number, country_code, address,
                     street, postal_code, city, vat_id, tax_id, legal_form, status, established_on, terminated_on,

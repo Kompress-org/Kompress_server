@@ -32,7 +32,7 @@ pub(crate) async fn search(
     query.push(" ORDER BY ");
     search.push_rank(&mut query, "r.name_search", &["r.ico"]);
     query.push(", r.name, r.rpo_id LIMIT 20");
-    let rows = query.build().fetch_all(pool).await.map_err(crate::error::internal)?;
+    let rows = query.build().fetch_all(pool).await.map_err(unavailable)?;
     rows.iter().map(suggestion).collect()
 }
 
@@ -44,7 +44,7 @@ pub(crate) async fn ready(pool: &sqlx::PgPool) -> Result<bool, Status> {
     )
     .fetch_one(pool)
     .await
-    .map_err(crate::error::internal)
+    .map_err(unavailable)
 }
 
 /// The company as lookup shows it, including terminated and removed ones; `None` when there is
@@ -57,8 +57,14 @@ pub(crate) async fn detail(
         .bind(rpo_id)
         .fetch_optional(executor)
         .await
-        .map_err(crate::error::internal)?;
+        .map_err(unavailable)?;
     row.as_ref().map(suggestion).transpose()
+}
+
+/// The data database could not be read; the company field shows it as unavailable.
+fn unavailable(error: sqlx::Error) -> Status {
+    tracing::error!(%error, "Slovak company register cannot be read");
+    crate::i18n::status(tonic::Code::Unavailable, "server-company-register-unavailable")
 }
 
 fn suggestion(row: &sqlx::postgres::PgRow) -> Result<CompanySuggestion, Status> {
@@ -102,16 +108,34 @@ fn suggestion(row: &sqlx::postgres::PgRow) -> Result<CompanySuggestion, Status> 
     })
 }
 
+/// `None` while no profile enables the module. An unreachable data database is reported as
+/// a state, not an error, so the admin sees it.
 pub(crate) async fn status(
-    pool: &sqlx::PgPool,
+    accounting: &sqlx::PgPool,
+    data: &sqlx::PgPool,
     show_errors: bool,
 ) -> Result<Option<common::proto::komp_ac::backup::CompanySyncStatus>, sqlx::Error> {
-    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncState, CompanySyncStatus, CompanySyncStep, CompanyUnreadableRecord};
+    use common::proto::komp_ac::backup::{CompanySyncState, CompanySyncStatus};
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
-        .bind(MODULE).fetch_one(pool).await?
+        .bind(MODULE).fetch_one(accounting).await?
     {
         return Ok(None);
     }
+    Ok(Some(feeds_status(data, show_errors).await.unwrap_or_else(|error| {
+        tracing::error!(%error, "Failed to read Slovak company sync status");
+        CompanySyncStatus {
+            state: CompanySyncState::Unavailable.into(),
+            error: if show_errors { error.to_string() } else { String::new() },
+            ..Default::default()
+        }
+    })))
+}
+
+async fn feeds_status(
+    pool: &sqlx::PgPool,
+    show_errors: bool,
+) -> Result<common::proto::komp_ac::backup::CompanySyncStatus, sqlx::Error> {
+    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep, CompanyUnreadableRecord};
     let rows = sqlx::query("SELECT feed, applied_through, full_export_on, succeeded_at, failed_at, error,
             records, lookup_rows, removed, unnamed, unreadable, invalid, ambiguous,
             started_at, progress_at, progress_step, progress_done, progress_total
@@ -194,12 +218,12 @@ pub(crate) async fn status(
         .find(|(feed, _)| feed.has_failed())
         .map(|(_, status)| status.error.clone())
         .unwrap_or_default();
-    Ok(Some(CompanySyncStatus {
+    Ok(CompanySyncStatus {
         state: state(&health, through, unreadable, now.timestamp(), now.date()).into(),
         feeds,
         last_activity_at: health.iter().filter_map(|feed| feed.activity).max().map(|at| at.to_string()),
         error,
-    }))
+    })
 }
 
 struct FeedHealth {

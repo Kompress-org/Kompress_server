@@ -28,6 +28,8 @@ use uuid::Uuid;
 pub struct BackupServiceImpl {
     state: Arc<BackupState>,
     db_pool: PgPool,
+    /// Read only for the company sync status; never dumped or restored.
+    data_pool: PgPool,
     database_mode: DatabaseMode,
 }
 
@@ -77,12 +79,14 @@ struct DatabaseStorageDiagnostics {
 impl BackupServiceImpl {
     pub fn new(
         db_pool: PgPool,
+        data_pool: PgPool,
         database: &DatabaseConfig,
         postgres_binary_dir: Option<&Path>,
         database_mode: DatabaseMode,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             db_pool,
+            data_pool,
             database_mode,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
@@ -348,7 +352,7 @@ impl BackupService for BackupServiceImpl {
         };
         let dump_directory = inspect_dump_directory(&self.state.dump_config.dump_dir).await;
         let database_storage = inspect_database_storage(&self.db_pool, &self.state.database).await;
-        let sk_companies = match crate::modules::companies_sk::status(&self.db_pool, can_manage_backup).await {
+        let sk_companies = match crate::modules::companies_sk::status(&self.db_pool, &self.data_pool, can_manage_backup).await {
             Ok(status) => status,
             Err(error) => {
                 tracing::error!(%error, "Failed to read Slovak company sync status");
