@@ -251,12 +251,15 @@ impl Companies for CompaniesService {
         // Czech suggestions come from the local copy, which has no DIČ: keep what the user saw
         // and take the DIČ from ARES. A different name in ARES means the company was renamed
         // since the last sync, so its ARES details are shown for confirmation instead.
+        // `searched` is what the search showed for a same-name company: the local copy, no DIČ.
+        let mut searched = None;
         let czech = if directory == CompanyDirectory::Cz {
             let local = crate::modules::companies_cz::detail(&self.data, &key.id)
                 .await?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
             let mut ares = self.detail(key).await?.details;
             Some(if ares.name == local.name {
+                searched = Some(local.clone());
                 CompanyDetails { vat_id: ares.vat_id, ..local }
             } else {
                 if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &ares.legal_form).await? {
@@ -303,7 +306,10 @@ impl Companies for CompaniesService {
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
             details(&row)?
         };
-        if input.preview.as_ref() != Some(&company) {
+        // The DIČ comes only from ARES, never from the client, so confirming without it is enough.
+        let confirmed = input.preview.as_ref() == Some(&company)
+            || searched.as_ref().is_some_and(|searched| input.preview.as_ref() == Some(searched));
+        if !confirmed {
             return Ok(Response::new(SelectCompanyResponse {
                 id: 0,
                 details: Some(company),

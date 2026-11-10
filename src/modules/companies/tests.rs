@@ -94,7 +94,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         key: CompanyKey { source: CompanySource::CzechAres.into(), id: "00123456".into() },
         details: CompanyDetails {
             name: "Server verified company".into(), registration_number: "00123456".into(),
-            country_code: "CZ".into(), status: CompanyStatus::Active.into(), ..Default::default()
+            country_code: "CZ".into(), vat_id: "CZ00123456".into(), status: CompanyStatus::Active.into(), ..Default::default()
         },
         payload: payload.clone(),
     };
@@ -126,7 +126,13 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         .await
         .unwrap();
     assert_eq!(count, 0);
-    selection.preview = response.details;
+    // The search shows the local copy without a DIČ; a DIČ the client made up is not confirmed.
+    let searched = crate::modules::companies_cz::detail(&pool, "00123456").await.unwrap().unwrap();
+    selection.preview = Some(CompanyDetails { vat_id: "CZ99999999".into(), ..searched.clone() });
+    let response = service.select_company(authenticated(actor, selection.clone())).await.unwrap().into_inner();
+    assert!(response.preview_changed);
+    assert_eq!(response.id, 0);
+    selection.preview = Some(searched);
     let response = service
         .select_company(authenticated(actor, selection.clone()))
         .await
@@ -134,6 +140,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         .into_inner();
     assert!(response.id > 0);
     assert!(!response.preview_changed);
+    assert_eq!(response.details.as_ref().unwrap().vat_id, "CZ00123456");
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
     let rows = crate::tables_data::grpc::TablesDataService {
         db_pool: db.clone(), indexer_tx: indexer,
@@ -208,12 +215,17 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
             profile_name: "company_test".into(),
             directory: directory.into(),
             key: Some(record.key.clone()),
-            // The client confirms what it was shown: Czech legal forms by name.
+            // The client confirms what it was shown: Czech legal forms by name, and no DIČ.
             preview: Some(CompanyDetails {
                 legal_form: if directory == CompanyDirectory::Cz {
                     "Akciová společnost".into()
                 } else {
                     record.details.legal_form.clone()
+                },
+                vat_id: if directory == CompanyDirectory::Cz {
+                    String::new()
+                } else {
+                    record.details.vat_id.clone()
                 },
                 ..record.details.clone()
             }),
@@ -224,6 +236,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
             .unwrap()
             .into_inner();
         assert!(result.id > 0);
+        assert!(!result.preview_changed);
         if directory == CompanyDirectory::International {
             let stored: serde_json::Value = sqlx::query_scalar(
                 "SELECT payload FROM registry WHERE source = $1 AND source_id = $2",
@@ -243,6 +256,10 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
                     .await
                     .unwrap();
             assert_eq!(legal_form, "Akciová společnost");
+            // The DIČ the user did not see is still saved from ARES.
+            let vat_id: String = sqlx::query_scalar("SELECT vat_id FROM company_directory WHERE id = $1")
+                .bind(result.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(vat_id, "VAT123");
         }
         let saved = service
             .search_companies(authenticated(
