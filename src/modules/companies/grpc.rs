@@ -104,9 +104,7 @@ impl Companies for CompaniesService {
             action::READ,
         )
         .await?;
-        if let Some(table) = scope_registry_table(directory) {
-            rbac::authorize(&self.pool, &request, &table_object("global", table), action::READ).await?;
-        }
+        // Reading company_directory grants the registry caches it is filled from.
         self.enabled(profile, directory).await?;
         let input = request.into_inner();
         let mode = RegistryLookup::try_from(input.registry_lookup)
@@ -218,14 +216,7 @@ impl Companies for CompaniesService {
             action::READ,
         )
         .await?;
-        let source_object = match source {
-            CompanySource::Manual => table_object(&input.profile_name, DIRECTORY_TABLE),
-            CompanySource::SlovakRpo | CompanySource::CzechAres | CompanySource::Gleif => {
-                table_object("global", registry_table(source).expect("validated registry source"))
-            }
-            CompanySource::Unspecified => unreachable!(),
-        };
-        rbac::authorize(&self.pool, &request, &source_object, action::READ).await?;
+        // Reading company_directory grants the registry caches it is filled from.
         self.enabled(&input.profile_name, directory).await?;
         let remote = if source != CompanySource::Manual {
             Some(self.detail(key).await?)
