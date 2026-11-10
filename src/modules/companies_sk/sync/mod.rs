@@ -7,8 +7,11 @@ use sqlx::{PgConnection, PgPool};
 use std::{
     fs::File,
     io::{Seek, Write},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const CHECK_EVERY: Duration = Duration::from_secs(300);
+const SYNC_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Copy, Debug)]
 enum Feed {
@@ -39,16 +42,24 @@ pub(crate) fn spawn(pool: PgPool) -> tokio::task::JoinHandle<()> {
                 return;
             }
         };
+        // Checking often notices a newly enabled module soon; downloads still happen hourly.
+        let mut last_run: Option<Instant> = None;
         loop {
-            if let Err(error) = run(&pool, &client).await {
-                tracing::error!(%error, "Company synchronization failed");
+            if last_run.is_none_or(|at| at.elapsed() >= SYNC_EVERY) {
+                match run(&pool, &client).await {
+                    Ok(true) => last_run = Some(Instant::now()),
+                    Ok(false) => {}
+                    Err(error) => tracing::error!(%error, "Company synchronization failed"),
+                }
             }
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+            tokio::time::sleep(CHECK_EVERY).await;
         }
     })
 }
 
-async fn run(pool: &PgPool, client: &Client) -> Result<()> {
+/// Returns whether a synchronization ran: false while no profile enables the module or
+/// another server holds the lock.
+async fn run(pool: &PgPool, client: &Client) -> Result<bool> {
     let mut connection = pool.acquire().await?;
     if !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'companies_sk')",
@@ -56,7 +67,7 @@ async fn run(pool: &PgPool, client: &Client) -> Result<()> {
     .fetch_one(&mut *connection)
     .await?
     {
-        return Ok(());
+        return Ok(false);
     }
     const LOCK: i64 = 0x6b6f6d705f736b;
     // Close even if cancellation happens while acquiring the session lock.
@@ -66,7 +77,7 @@ async fn run(pool: &PgPool, client: &Client) -> Result<()> {
         .fetch_one(&mut *connection)
         .await?
     {
-        return Ok(());
+        return Ok(false);
     }
     for feed in [Feed::Rpo, Feed::Vat, Feed::Tax] {
         let result = match feed {
@@ -89,7 +100,7 @@ async fn run(pool: &PgPool, client: &Client) -> Result<()> {
         .bind(LOCK)
         .execute(&mut *connection)
         .await?;
-    Ok(())
+    Ok(true)
 }
 async fn success(connection: &mut PgConnection, feed: Feed) -> Result<()> {
     sqlx::query("INSERT INTO sk_sync (feed, succeeded_at, error) VALUES ($1, now(), '') ON CONFLICT (feed) DO UPDATE SET succeeded_at = now(), error = ''").bind(feed.as_str()).execute(connection).await?;

@@ -41,6 +41,17 @@ pub(crate) async fn search(
     rows.iter().map(suggestion).collect()
 }
 
+/// Whether the first full RPO export has been loaded; before that an empty search means
+/// "not synchronized yet", not "no such company".
+pub(crate) async fn ready(pool: &sqlx::PgPool) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sk_sync WHERE feed = 'rpo' AND full_export_on IS NOT NULL)",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(crate::error::internal)
+}
+
 /// The company as lookup shows it, including terminated ones; `None` when RPO has no such record.
 pub(crate) async fn detail(
     executor: impl sqlx::PgExecutor<'_>,

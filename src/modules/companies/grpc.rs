@@ -129,7 +129,10 @@ impl Companies for CompaniesService {
                 .replace('_', "\\_")
         );
         if directory == CompanyDirectory::Sk {
-            // The local copy of RPO is complete, so there is no remote fallback to try.
+            // The local copy of RPO is complete once loaded, so there is no remote fallback to try.
+            if !crate::modules::companies_sk::ready(&self.pool).await? {
+                return Err(crate::i18n::status(tonic::Code::Unavailable, "server-af0b8892dd35"));
+            }
             // `pattern` is `%query%`; dropping the leading `%` leaves the IČO prefix pattern.
             let suggestions = crate::modules::companies_sk::search(&self.pool, &pattern, &pattern[1..]).await?;
             return Ok(Response::new(SearchCompaniesResponse {

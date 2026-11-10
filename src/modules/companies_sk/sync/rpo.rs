@@ -1,5 +1,6 @@
 use super::download;
 use anyhow::{Context, Result, bail};
+use common::company_registry::RecordError;
 use flate2::read::GzDecoder;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -210,10 +211,14 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Resu
         &daily.keys().copied().collect::<Vec<_>>(),
     );
     if let Some(date) = plan.full {
-        for part in &complete[&date] {
-            apply_file(connection, client, part, date, false).await?;
-        }
+        // One transaction for the whole export: until it commits, lookup keeps the previous
+        // snapshot instead of a mix of parts rolled back to the export date.
         let mut tx = connection.begin().await?;
+        for part in &complete[&date] {
+            if apply_file(&mut tx, client, part, date).await? == 0 {
+                bail!("RPO file {part} contains zero records");
+            }
+        }
         sqlx::query("DELETE FROM sk_registry WHERE exported_on < $1")
             .bind(date.to_sqlx())
             .execute(&mut *tx)
@@ -223,7 +228,12 @@ pub(super) async fn sync(connection: &mut PgConnection, client: &Client) -> Resu
         tx.commit().await?;
     }
     for date in plan.dailies {
-        apply_file(connection, client, &daily[&date], date, true).await?;
+        // A daily file may legitimately list no changes.
+        let mut tx = connection.begin().await?;
+        apply_file(&mut tx, client, &daily[&date], date).await?;
+        sqlx::query("INSERT INTO sk_sync (feed, applied_through) VALUES ('rpo', $1) ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through")
+            .bind(date.to_sqlx()).execute(&mut *tx).await?;
+        tx.commit().await?;
     }
     Ok(())
 }
@@ -315,30 +325,29 @@ fn stream(file: impl Read, date: Date, sender: mpsc::Sender<Value>) -> Result<()
     deserializer.end()?;
     Ok(())
 }
+/// Writes one file inside the caller's transaction and returns how many records it held.
 async fn apply_file(
     connection: &mut PgConnection,
     client: &Client,
     name: &str,
     date: Date,
-    daily: bool,
-) -> Result<()> {
+) -> Result<usize> {
     let file = download(client, &format!("{BUCKET}/{name}")).await?;
     let (sender, mut receiver) = mpsc::channel(128);
     let parser = tokio::task::spawn_blocking(move || stream(file, date, sender));
-    let mut tx = connection.begin().await?;
     let mut count = 0;
-    let mut rejected = 0;
+    let mut removed = 0;
     let result: Result<()> = async {
         let mut batch = Vec::with_capacity(1000);
         while let Some(value) = receiver.recv().await {
             batch.push(value);
             if batch.len() == 1000 {
-                rejected += write_batch(&mut tx, &mut batch, date).await?;
+                removed += write_batch(connection, &mut batch, date).await?;
                 count += 1000;
             }
         }
         count += batch.len();
-        rejected += write_batch(&mut tx, &mut batch, date).await?;
+        removed += write_batch(connection, &mut batch, date).await?;
         Ok(())
     }
     .await;
@@ -346,22 +355,13 @@ async fn apply_file(
     let parsed = parser.await?;
     result?;
     parsed?;
-    // A daily file may legitimately list no changes; an empty full-export part may not.
-    if count == 0 && !daily {
-        bail!("RPO file {name} contains zero records");
-    }
-    if daily {
-        sqlx::query("INSERT INTO sk_sync (feed, applied_through) VALUES ('rpo', $1) ON CONFLICT (feed) DO UPDATE SET applied_through = EXCLUDED.applied_through")
-            .bind(date.to_sqlx()).execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
     tracing::info!(
         file = name,
-        rows = count - rejected,
-        rejected,
+        rows = count - removed,
+        removed,
         "Applied RPO file"
     );
-    Ok(())
+    Ok(count)
 }
 async fn write_batch(
     connection: &mut PgConnection,
@@ -370,9 +370,8 @@ async fn write_batch(
 ) -> Result<usize> {
     // Retain the last operation for repeated IDs, including deletions, within a batch.
     let mut operations = BTreeMap::new();
-    let mut rejected = 0;
+    let mut removed = 0;
     for value in batch.drain(..) {
-        let id = value.get("id").and_then(Value::as_i64).filter(|id| *id > 0);
         match common::company_registry::parse_record(value) {
             Ok(record) => {
                 let id: i64 = record.key.id.parse()?;
@@ -381,12 +380,11 @@ async fn write_batch(
                 let terminated = optional_date(&details.terminated_on)?;
                 operations.insert(id, Some((details, established, terminated)));
             }
-            Err(_) => {
-                rejected += 1;
-                if let Some(id) = id {
-                    operations.insert(id, None);
-                }
+            Err(RecordError::NoCurrentIdentity { id }) => {
+                removed += 1;
+                operations.insert(id, None);
             }
+            Err(RecordError::Invalid(error)) => bail!("Unexpected RPO record: {error}"),
         }
     }
     let deletes: Vec<_> = operations
@@ -428,7 +426,7 @@ async fn write_batch(
         query.push(" ON CONFLICT (rpo_id) DO UPDATE SET ico = EXCLUDED.ico, name = EXCLUDED.name, address = EXCLUDED.address, street = EXCLUDED.street, postal_code = EXCLUDED.postal_code, city = EXCLUDED.city, legal_form = EXCLUDED.legal_form, established_on = EXCLUDED.established_on, terminated_on = EXCLUDED.terminated_on, registration_authority = EXCLUDED.registration_authority, exported_on = EXCLUDED.exported_on");
         query.build().execute(connection).await?;
     }
-    Ok(rejected)
+    Ok(removed)
 }
 fn optional_date(text: &str) -> Result<Option<Date>> {
     if text.is_empty() {

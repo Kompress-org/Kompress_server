@@ -832,6 +832,7 @@ server-8f7eac5cbfe8 = Válasszon céget
 server-15759205f153 = A cég forrása nem tartozik ehhez a címtárhoz
 server-986a41607fba = Érvénytelen kézzel megadott cégazonosító
 server-6b6e54318c85 = A kézzel megadott cég nem érhető el
+server-af0b8892dd35 = A szlovák cégnyilvántartás még nincs szinkronizálva
 server-123ecfbe63e4 = A cégmezőknek szövegesnek kell lenniük
 server-f6ad71b61310 = A cégmezők legfeljebb 2048 bájtnyi nyomtatható karaktert tartalmazhatnak
 server-5006e8423f55 = A cégnév kötelező
