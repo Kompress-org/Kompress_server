@@ -9,10 +9,12 @@ pub(crate) const CAPABILITY: super::companies::CompaniesCapability =
     super::companies::CompaniesCapability(super::companies::RegistryProvider::Cz);
 pub(crate) const MODULE: &str = "companies_cz";
 
-pub(crate) async fn search(pool: &sqlx::PgPool, search: &super::companies::search::CompanySearch) -> Result<Vec<CompanySuggestion>, Status> {
-    let mut query = sqlx::QueryBuilder::new("SELECT r.ico, r.name, r.address, r.street, r.postal_code, r.city,
+const SELECT: &str = "SELECT r.ico, r.name, r.address, r.street, r.postal_code, r.city,
         COALESCE(f.name, r.legal_form) AS legal_form, r.established_on, r.terminated_on
-        FROM cz_registry r LEFT JOIN cz_legal_forms f ON f.code = r.legal_form");
+        FROM cz_registry r LEFT JOIN cz_legal_forms f ON f.code = r.legal_form";
+
+pub(crate) async fn search(pool: &sqlx::PgPool, search: &super::companies::search::CompanySearch) -> Result<Vec<CompanySuggestion>, Status> {
+    let mut query = sqlx::QueryBuilder::new(SELECT);
     query.push(" WHERE r.removed_on IS NULL AND r.terminated_on IS NULL AND ");
     search.push_filter(&mut query, "r.name_search", &["r.ico"]);
     query.push(" ORDER BY ");
@@ -20,6 +22,12 @@ pub(crate) async fn search(pool: &sqlx::PgPool, search: &super::companies::searc
     query.push(", r.name, r.ico LIMIT 20");
     let rows = query.build().fetch_all(pool).await.map_err(unavailable)?;
     rows.iter().map(suggestion).collect()
+}
+/// The details a suggestion showed, so picking it confirms what the user saw.
+pub(crate) async fn detail(pool: &sqlx::PgPool, ico: &str) -> Result<Option<CompanyDetails>, Status> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE r.ico = $1 AND r.removed_on IS NULL")))
+        .bind(ico).fetch_optional(pool).await.map_err(unavailable)?;
+    Ok(row.as_ref().map(suggestion).transpose()?.and_then(|suggestion| suggestion.details))
 }
 pub(crate) async fn ready(pool: &sqlx::PgPool) -> Result<bool, Status> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM cz_sync WHERE feed = 'file' AND applied_through IS NOT NULL)")

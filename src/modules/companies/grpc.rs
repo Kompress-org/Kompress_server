@@ -243,18 +243,30 @@ impl Companies for CompaniesService {
         .await?;
         // Reading company_directory grants the registry caches it is filled from.
         self.enabled(&input.profile_name, directory).await?;
-        let mut remote = match directory {
-            CompanyDirectory::Cz | CompanyDirectory::International => Some(self.detail(key).await?),
-            CompanyDirectory::Sk | CompanyDirectory::Manual => None,
+        let remote = match directory {
+            CompanyDirectory::International => Some(self.detail(key).await?),
+            CompanyDirectory::Cz | CompanyDirectory::Sk | CompanyDirectory::Manual => None,
             CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
         };
-        if directory == CompanyDirectory::Cz {
-            if let Some(record) = &mut remote {
-                if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &record.details.legal_form).await? {
-                    record.details.legal_form = name;
+        // Czech suggestions come from the local copy, which has no DIČ: keep what the user saw
+        // and take the DIČ from ARES. A different name in ARES means the company was renamed
+        // since the last sync, so its ARES details are shown for confirmation instead.
+        let czech = if directory == CompanyDirectory::Cz {
+            let local = crate::modules::companies_cz::detail(&self.data, &key.id)
+                .await?
+                .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
+            let mut ares = self.detail(key).await?.details;
+            Some(if ares.name == local.name {
+                CompanyDetails { vat_id: ares.vat_id, ..local }
+            } else {
+                if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &ares.legal_form).await? {
+                    ares.legal_form = name;
                 }
-            }
-        }
+                ares
+            })
+        } else {
+            None
+        };
         // The register is in the data database, outside the transaction below; the company
         // is copied into company_directory, so nothing points back into the register.
         let slovak = if directory == CompanyDirectory::Sk {
@@ -279,7 +291,7 @@ impl Companies for CompaniesService {
             .map_err(db)?;
         let company = if let Some(record) = &remote {
             record.details.clone()
-        } else if let Some(company) = slovak {
+        } else if let Some(company) = slovak.or(czech) {
             company
         } else {
             let row = sqlx::query("SELECT name, registration_number, country_code, address,
@@ -310,7 +322,7 @@ impl Companies for CompaniesService {
             .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
         let established_on = date_param(&company.established_on)?;
         let terminated_on = date_param(&company.terminated_on)?;
-        if let Some(record) = remote.filter(|_| directory == CompanyDirectory::International) {
+        if let Some(record) = remote {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {} (source, source_id, name, registration_number, country_code, address, street, postal_code, city,
                     vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, payload)
