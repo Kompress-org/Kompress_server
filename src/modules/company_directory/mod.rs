@@ -197,16 +197,18 @@ fn source_error(key: &'static str) -> Status {
 
 pub(crate) fn source_options(
     aliases: Option<&std::collections::HashMap<String, String>>,
-) -> Vec<common::proto::komp_ac::table_definition::CompanySourceOption> {
+) -> Vec<common::proto::komp_ac::table_definition::ValueSourceOption> {
     [
         (CompanyDirectory::SkCz, "sk_cz"),
         (CompanyDirectory::International, "international"),
         (CompanyDirectory::Manual, "manual"),
     ].into_iter().map(|(directory, value)| {
-        common::proto::komp_ac::table_definition::CompanySourceOption {
+        common::proto::komp_ac::table_definition::ValueSourceOption {
+            kind: common::proto::komp_ac::table_definition::ValueSourceKind::Company.into(),
             directory: directory.into(),
             value: aliases.and_then(|aliases| aliases.get(value)).cloned()
                 .unwrap_or_else(|| value.into()),
+            ..Default::default()
         }
     }).collect()
 }
@@ -362,6 +364,7 @@ mod source_tests {
     fn source_metadata_preserves_enum_identity_when_options_are_renamed() {
         let aliases = std::collections::HashMap::from([("sk_cz".into(), "Local registers".into())]);
         let options = source_options(Some(&aliases));
+        assert_eq!(options[0].kind, common::proto::komp_ac::table_definition::ValueSourceKind::Company as i32);
         assert_eq!(options[0].directory, CompanyDirectory::SkCz as i32);
         assert_eq!(options[0].value, "Local registers");
         assert_eq!(options[1].directory, CompanyDirectory::International as i32);

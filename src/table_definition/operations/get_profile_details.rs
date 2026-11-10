@@ -417,7 +417,7 @@ pub async fn get_profile_details(
                     .get(&(rec.id, column.name.clone()))
                     .cloned();
             }
-            let value_sources = value_sources_by_table.remove(&rec.id).unwrap_or_default();
+            let mut value_sources = value_sources_by_table.remove(&rec.id).unwrap_or_default();
             for column in &mut columns {
                 if let Some((_, options)) = value_sources.get(&column.name) {
                     column.sourced_value = Some(options.iter().map(|option| {
@@ -427,13 +427,21 @@ pub async fn get_profile_details(
                                 table: option.table.clone(), column: option.column.clone(),
                             }),
                             ValueSourceKind::Manual => Ok(crate::table_definition::models::ValueSource::Manual),
-                            ValueSourceKind::Unspecified => Err(crate::error::internal("Invalid stored value source kind")),
+                            ValueSourceKind::Unspecified | ValueSourceKind::Company => Err(crate::error::internal("Invalid stored value source kind")),
                         }
                     }).collect::<Result<_, tonic::Status>>()?);
                 }
             }
             let generated_from = generated_from_by_table.get(&rec.id);
             let stored_behaviors = column_behaviors_by_table.get(&rec.id);
+            for column in columns.iter().filter(|column| column.field_type == common::field_type::FieldType::CompanySource) {
+                let parent = generated_from.and_then(|parents| parents.get(&column.name))
+                    .ok_or_else(|| crate::error::internal("Company source has no recorded parent"))?;
+                let aliases = stored_behaviors.and_then(|behaviors| behaviors.get(&column.name))
+                    .and_then(|(column_id, _)| option_alias_overrides_by_column.get(column_id));
+                value_sources.insert(parent.clone(), (column.name.clone(),
+                    crate::modules::company_directory::source_options(aliases)));
+            }
             let mut column_semantics_by_name = columns
                 .iter()
                 .map(|column| {
@@ -529,15 +537,6 @@ pub async fn get_profile_details(
                             sourced_by: value_sources.get(&column_name).map(|(selector, _)| selector.clone()).unwrap_or_default(),
                             value_source_options: value_sources.values().find(|(selector, _)| selector == &column_name)
                                 .map(|(_, options)| options.clone()).unwrap_or_default(),
-                            company_source_options: if columns.iter().any(|column|
-                                column.name == column_name && column.field_type == common::field_type::FieldType::CompanySource)
-                            {
-                                crate::modules::company_directory::source_options(
-                                    option_alias_overrides_by_column.get(&column_id),
-                                )
-                            } else {
-                                Vec::new()
-                            },
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {
