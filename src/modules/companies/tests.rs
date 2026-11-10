@@ -19,6 +19,15 @@ fn authenticated<T>(actor: Uuid, value: T) -> Request<T> {
 #[serial_test::serial]
 async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(pool: PgPool) {
     crate::db::migrate(&pool).await.unwrap();
+    // The test database also serves as the data database: the Czech mirror with one company.
+    sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS pg_trgm").execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../migrations/data/20261110181956_companies_cz.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql("INSERT INTO cz_legal_forms (code, name) VALUES ('121', 'Akciová společnost');
+        INSERT INTO cz_sync (feed, applied_through) VALUES ('file', DATE '2026-10-31');
+        INSERT INTO cz_registry (ico, name, legal_form, payload, updated_on)
+            VALUES ('00000123', 'Verified provider', '121', '{}', DATE '2026-10-31')")
+        .execute(&pool).await.unwrap();
     match rbac::init_rbac(&pool).await {
         Ok(()) => {}
         Err(crate::auth::error::AuthError::ConfigError(message))
@@ -109,7 +118,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert!(response.preview_changed);
     assert_eq!(response.id, 0);
     assert_eq!(response.details, Some(record.details.clone()));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cz_registry")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company_directory")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -140,13 +149,6 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         profile_name: "company_test".into(), table_name: "company_directory".into(),
         record_id: response.id, expected_revision: revision,
     })).await.unwrap_err().code(), tonic::Code::PermissionDenied);
-    let stored: serde_json::Value = sqlx::query_scalar(
-        "SELECT payload FROM cz_registry WHERE source = 3 AND source_id = '00123456'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(stored, payload);
     assert_eq!(
         service
             .select_company(authenticated(actor, selection.clone()))
@@ -203,7 +205,15 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
             profile_name: "company_test".into(),
             directory: directory.into(),
             key: Some(record.key.clone()),
-            preview: Some(record.details.clone()),
+            // The client confirms what it was shown: Czech legal forms by name.
+            preview: Some(CompanyDetails {
+                legal_form: if directory == CompanyDirectory::Cz {
+                    "Akciová společnost".into()
+                } else {
+                    record.details.legal_form.clone()
+                },
+                ..record.details.clone()
+            }),
         };
         let result = service
             .select_company(authenticated(actor, request.clone()))
@@ -211,16 +221,26 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
             .unwrap()
             .into_inner();
         assert!(result.id > 0);
-        let stored: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT payload FROM {} WHERE source = $1 AND source_id = $2",
-            registry_table(source).unwrap()
-        )))
-        .bind(source as i32)
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(stored, record.payload);
+        if directory == CompanyDirectory::International {
+            let stored: serde_json::Value = sqlx::query_scalar(
+                "SELECT payload FROM registry WHERE source = $1 AND source_id = $2",
+            )
+            .bind(source as i32)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(stored, record.payload);
+        } else {
+            // Czech legal form codes are saved by name.
+            let legal_form: String =
+                sqlx::query_scalar("SELECT legal_form FROM company_directory WHERE id = $1")
+                    .bind(result.id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(legal_form, "Akciová společnost");
+        }
         let saved = service
             .search_companies(authenticated(
                 actor,

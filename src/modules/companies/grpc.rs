@@ -133,6 +133,13 @@ impl Companies for CompaniesService {
                 registry_unavailable: false,
             }));
         }
+        if directory == CompanyDirectory::Cz {
+            if !crate::modules::companies_cz::ready(&self.data).await? {
+                return Err(crate::i18n::status(tonic::Code::Unavailable, "server-cz-register-not-ready"));
+            }
+            let suggestions = crate::modules::companies_cz::search(&self.data, &search).await?;
+            return Ok(Response::new(SearchCompaniesResponse { suggestions, registry_unavailable: false }));
+        }
         if directory == CompanyDirectory::Sk {
             // The local copy of RPO is complete once loaded, so there is no remote fallback to try.
             if !crate::modules::companies_sk::ready(&self.data).await? {
@@ -236,11 +243,18 @@ impl Companies for CompaniesService {
         .await?;
         // Reading company_directory grants the registry caches it is filled from.
         self.enabled(&input.profile_name, directory).await?;
-        let remote = match directory {
+        let mut remote = match directory {
             CompanyDirectory::Cz | CompanyDirectory::International => Some(self.detail(key).await?),
             CompanyDirectory::Sk | CompanyDirectory::Manual => None,
             CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
         };
+        if directory == CompanyDirectory::Cz {
+            if let Some(record) = &mut remote {
+                if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &record.details.legal_form).await? {
+                    record.details.legal_form = name;
+                }
+            }
+        }
         // The register is in the data database, outside the transaction below; the company
         // is copied into company_directory, so nothing points back into the register.
         let slovak = if directory == CompanyDirectory::Sk {
@@ -296,7 +310,7 @@ impl Companies for CompaniesService {
             .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
         let established_on = date_param(&company.established_on)?;
         let terminated_on = date_param(&company.terminated_on)?;
-        if let Some(record) = remote {
+        if let Some(record) = remote.filter(|_| directory == CompanyDirectory::International) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {} (source, source_id, name, registration_number, country_code, address, street, postal_code, city,
                     vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, payload)
@@ -374,9 +388,8 @@ fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {
 
 fn scope_registry_table(directory: CompanyDirectory) -> Option<&'static str> {
     match directory {
-        CompanyDirectory::Cz => registry_table(CompanySource::CzechAres),
         CompanyDirectory::International => registry_table(CompanySource::Gleif),
-        CompanyDirectory::Sk | CompanyDirectory::Manual => None,
+        CompanyDirectory::Cz | CompanyDirectory::Sk | CompanyDirectory::Manual => None,
         CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
     }
 }

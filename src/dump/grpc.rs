@@ -359,6 +359,13 @@ impl BackupService for BackupServiceImpl {
                 None
             }
         };
+        let cz_companies = match crate::modules::companies_cz::status(&self.db_pool, &self.data_pool, can_manage_backup).await {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::error!(%error, "Failed to read Czech company sync status");
+                None
+            }
+        };
         Ok(Response::new(BackupInfoResponse {
             pgbackrest_enabled: config.settings.enabled,
             pgbackrest_settings: can_manage_backup.then(|| config.settings.response()),
@@ -374,6 +381,7 @@ impl BackupService for BackupServiceImpl {
             ecb_healthy,
             ecb_status,
             sk_companies,
+            cz_companies,
             dump_directory: if can_manage_backup {
                 dump_directory.path
             } else {

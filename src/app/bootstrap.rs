@@ -175,6 +175,11 @@ pub async fn run_server(
     } else {
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
+    let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
+        None
+    } else {
+        Some(crate::modules::companies_cz::sync::spawn(db_pool.clone(), data_pool.clone()))
+    };
     let _sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
         None
     } else {

@@ -1,4 +1,4 @@
-//! The data database: big downloaded data (the Slovak company register) kept beside the
+//! The data database: big downloaded data (the Slovak and Czech company registers) kept beside the
 //! accounting database, on the same PostgreSQL server and with the same user. Dumps and
 //! restores work on the accounting database only, so they never carry this data; it is
 //! downloaded again when missing.
@@ -93,5 +93,34 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tables, 6);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn czech_mirror_search(pool: sqlx::PgPool) {
+        use crate::modules::{companies::search::CompanySearch, companies_cz};
+        super::MIGRATOR.run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO cz_legal_forms (code, name) VALUES ('301', 'Státní podnik')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO cz_registry (ico, name, legal_form, payload, updated_on)
+            VALUES ('00000205', 'Vojenské lesy a statky ČR', '301', '{}', DATE '2026-10-31'),
+                ('00123456', 'České lesy', '999', '{}', DATE '2026-10-31')")
+            .execute(&pool).await.unwrap();
+        let query = CompanySearch::new(&pool, "lesy").await.unwrap();
+        let found = companies_cz::search(&pool, &query).await.unwrap();
+        assert_eq!(found.len(), 2);
+        let company = found.iter().find(|row| row.key.as_ref().unwrap().id == "00000205").unwrap();
+        let details = company.details.as_ref().unwrap();
+        assert_eq!(details.legal_form, "Státní podnik");
+        assert_eq!(details.country_code, "CZ");
+        assert!(details.vat_id.is_empty() && details.tax_id.is_empty());
+        assert!(found.iter().any(|row| row.details.as_ref().unwrap().legal_form == "999"));
+        let number = CompanySearch::new(&pool, "000002").await.unwrap();
+        assert_eq!(companies_cz::search(&pool, &number).await.unwrap().len(), 1);
+        sqlx::query("UPDATE cz_registry SET removed_on = updated_on WHERE ico = '00000205'")
+            .execute(&pool).await.unwrap();
+        assert!(companies_cz::search(&pool, &number).await.unwrap().is_empty());
+        sqlx::query("UPDATE cz_registry SET terminated_on = updated_on WHERE ico = '00123456'")
+            .execute(&pool).await.unwrap();
+        assert!(companies_cz::search(&pool, &query).await.unwrap().is_empty());
     }
 }

@@ -109,8 +109,11 @@ async fn run(accounting: &PgPool, pool: &PgPool, client: &Client) -> Result<bool
     {
         return Ok(false);
     }
-    crate::data_db::prepare(accounting, pool).await?;
-    let mut connection = pool.acquire().await?;
+    let prepared = crate::data_db::prepare(accounting, pool).await;
+    let mut connection = match pool.acquire().await {
+        Ok(connection) => connection,
+        Err(error) => return Err(prepared.err().unwrap_or_else(|| error.into())),
+    };
     // In the data database, so servers sharing it never sync at the same time.
     const LOCK: i64 = 0x6b6f6d705f736b;
     // Close even if cancellation happens while acquiring the session lock.
@@ -124,6 +127,20 @@ async fn run(accounting: &PgPool, pool: &PgPool, client: &Client) -> Result<bool
     }
     for feed in [Feed::Rpo, Feed::Vat, Feed::Tax] {
         idle(pool, feed).await;
+    }
+    // Holding the lock, so no other server is syncing: show the reason on every feed instead
+    // of leaving an interrupted attempt that looks stuck.
+    if let Err(error) = prepared {
+        for feed in [Feed::Rpo, Feed::Vat, Feed::Tax] {
+            if let Err(status) = failure(&mut connection, feed, &error).await {
+                tracing::error!(feed = feed.as_str(), %status, "Failed to store company feed status");
+            }
+        }
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(LOCK)
+            .execute(&mut *connection)
+            .await?;
+        return Err(error);
     }
     for feed in [Feed::Rpo, Feed::Vat, Feed::Tax] {
         if let Err(error) = sqlx::query("INSERT INTO sk_sync (feed, started_at) VALUES ($1, now()) ON CONFLICT (feed) DO UPDATE SET started_at = now()")
@@ -139,8 +156,7 @@ async fn run(accounting: &PgPool, pool: &PgPool, client: &Client) -> Result<bool
             Ok(()) => success(&mut connection, feed).await,
             Err(error) => {
                 tracing::error!(feed = feed.as_str(), %error, "Company feed synchronization failed");
-                sqlx::query("INSERT INTO sk_sync (feed, failed_at, error) VALUES ($1, now(), $2) ON CONFLICT (feed) DO UPDATE SET failed_at = now(), error = EXCLUDED.error")
-                    .bind(feed.as_str()).bind(format!("{error:#}").chars().take(2000).collect::<String>()).execute(&mut *connection).await.map(|_| ()).map_err(Into::into)
+                failure(&mut connection, feed, &error).await
             }
         };
         idle(pool, feed).await;
@@ -154,6 +170,11 @@ async fn run(accounting: &PgPool, pool: &PgPool, client: &Client) -> Result<bool
         .await?;
     Ok(true)
 }
+async fn failure(connection: &mut PgConnection, feed: Feed, error: &anyhow::Error) -> Result<()> {
+    sqlx::query("INSERT INTO sk_sync (feed, failed_at, error) VALUES ($1, now(), $2) ON CONFLICT (feed) DO UPDATE SET failed_at = now(), error = EXCLUDED.error")
+        .bind(feed.as_str()).bind(format!("{error:#}").chars().take(2000).collect::<String>()).execute(connection).await?;
+    Ok(())
+}
 async fn success(connection: &mut PgConnection, feed: Feed) -> Result<()> {
     sqlx::query("INSERT INTO sk_sync (feed, succeeded_at, error) VALUES ($1, now(), '') ON CONFLICT (feed) DO UPDATE SET succeeded_at = now(), error = ''").bind(feed.as_str()).execute(connection).await?;
     Ok(())
@@ -161,7 +182,7 @@ async fn success(connection: &mut PgConnection, feed: Feed) -> Result<()> {
 async fn download(client: &Client, url: &str) -> Result<File> {
     response_file(client.get(url).send().await?).await
 }
-async fn response_file(response: reqwest::Response) -> Result<File> {
+pub(crate) async fn response_file(response: reqwest::Response) -> Result<File> {
     let mut response = response.error_for_status()?;
     let mut file = tempfile::tempfile()?;
     while let Some(chunk) = response.chunk().await? {

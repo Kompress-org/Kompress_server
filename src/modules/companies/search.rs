@@ -1,4 +1,4 @@
-//! Company field search, shared by every directory (Slovak register, Czech and GLEIF caches,
+//! Company field search, shared by every directory (Slovak and Czech registers, GLEIF cache,
 //! manual companies). Names are compared through the `name_search` column, which Postgres
 //! generates with `company_search_fold`: lowercase, without accents, letters and digits only.
 

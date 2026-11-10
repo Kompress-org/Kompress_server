@@ -8,6 +8,7 @@ use common::proto::komp_ac::companies::{
     CompanyDetails, CompanyKey, CompanySource, CompanyStatus, CompanySuggestion,
 };
 use sqlx::Row;
+use super::companies::sync_state::{FeedHealth, state};
 use tonic::Status;
 
 pub(crate) const CAPABILITY: super::companies::CompaniesCapability =
@@ -219,91 +220,10 @@ async fn feeds_status(
         .map(|(_, status)| status.error.clone())
         .unwrap_or_default();
     Ok(CompanySyncStatus {
-        state: state(&health, through, unreadable, now.timestamp(), now.date()).into(),
+        state: state(&health, through, unreadable, now.timestamp(), now.date(), jiff::Span::new().days(2)).into(),
         feeds,
         last_activity_at: health.iter().filter_map(|feed| feed.activity).max().map(|at| at.to_string()),
         error,
     })
 }
 
-struct FeedHealth {
-    succeeded: Option<jiff::Timestamp>,
-    failed: Option<jiff::Timestamp>,
-    /// Last sign of work; `Some` only while an attempt runs.
-    activity: Option<jiff::Timestamp>,
-}
-
-impl FeedHealth {
-    /// The last attempt failed: there is no success after it.
-    fn has_failed(&self) -> bool {
-        self.failed.is_some_and(|failed| self.succeeded.is_none_or(|succeeded| failed > succeeded))
-    }
-}
-
-/// A running sync reports progress at least after every part, which takes minutes.
-const STUCK_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_mins(30);
-
-/// What the admin should do, checked in order: a running sync decides alone, then failures,
-/// a first load still missing, stale data, and finally set-aside records.
-fn state(
-    feeds: &[FeedHealth],
-    applied_through: Option<jiff::civil::Date>,
-    unreadable: i64,
-    now: jiff::Timestamp,
-    today: jiff::civil::Date,
-) -> common::proto::komp_ac::backup::CompanySyncState {
-    use common::proto::komp_ac::backup::CompanySyncState;
-    if let Some(activity) = feeds.iter().filter_map(|feed| feed.activity).max() {
-        return if now.duration_since(activity) > STUCK_AFTER {
-            CompanySyncState::Stuck
-        } else {
-            CompanySyncState::Working
-        };
-    }
-    if feeds.iter().any(FeedHealth::has_failed) {
-        return CompanySyncState::Failed;
-    }
-    let Some(through) = applied_through.filter(|_| feeds.iter().all(|feed| feed.succeeded.is_some())) else {
-        return CompanySyncState::NotLoaded;
-    };
-    if today.checked_sub(jiff::Span::new().days(2)).is_ok_and(|oldest| through < oldest) {
-        return CompanySyncState::Outdated;
-    }
-    if unreadable > 0 {
-        return CompanySyncState::Unreadable;
-    }
-    CompanySyncState::Ok
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn company_sync_state() {
-        use common::proto::komp_ac::backup::CompanySyncState as S;
-        let today = jiff::civil::date(2026, 11, 10);
-        let now: jiff::Timestamp = "2026-11-10T12:00:00Z".parse().unwrap();
-        let at = |time: &str| Some(format!("2026-11-10T{time}:00Z").parse().unwrap());
-        let ok = || FeedHealth { succeeded: at("10:00"), failed: None, activity: None };
-        let mut feeds = [ok(), ok(), ok()];
-        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Ok);
-        assert_eq!(state(&feeds, Some(jiff::civil::date(2026, 11, 8)), 0, now, today), S::Ok);
-        assert_eq!(state(&feeds, Some(jiff::civil::date(2026, 11, 7)), 0, now, today), S::Outdated);
-        assert_eq!(state(&feeds, None, 0, now, today), S::NotLoaded);
-        assert_eq!(state(&feeds, Some(today), 3, now, today), S::Unreadable);
-        feeds[1].failed = at("09:00");
-        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Ok);
-        feeds[1].failed = at("11:00");
-        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Failed);
-        // A running attempt decides alone, whatever happened before.
-        feeds[0].activity = at("11:45");
-        assert_eq!(state(&feeds, None, 0, now, today), S::Working);
-        feeds[0].activity = at("11:15");
-        assert_eq!(state(&feeds, None, 0, now, today), S::Stuck);
-        feeds = [ok(), ok(), ok()];
-        feeds[2].succeeded = None;
-        assert_eq!(state(&feeds, Some(today), 0, now, today), S::NotLoaded);
-        feeds[2].failed = at("11:00");
-        assert_eq!(state(&feeds, Some(today), 0, now, today), S::Failed);
-    }
-}

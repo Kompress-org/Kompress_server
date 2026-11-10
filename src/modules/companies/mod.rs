@@ -1,5 +1,6 @@
 pub mod grpc;
 pub(crate) mod search;
+pub(crate) mod sync_state;
 
 use crate::capabilities::contracts::Capability;
 use crate::catalog::module_tables::exposure::ExposedTable;
@@ -45,15 +46,14 @@ impl Capability for CompaniesCapability {
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         match self.0 {
             RegistryProvider::Gleif => Some(sqlx::migrate!("./migrations/modules/companies")),
-            RegistryProvider::Cz => Some(sqlx::migrate!("./migrations/modules/companies_cz")),
-            // The Slovak register lives in the data database (`crate::data_db`).
-            RegistryProvider::Sk => None,
+            // The Czech and Slovak registers live in the data database (`crate::data_db`).
+            RegistryProvider::Cz | RegistryProvider::Sk => None,
         }
     }
 
     fn global_tables(&self) -> Vec<ExposedTable> {
-        // The Slovak mirror holds the whole register; it is read only through company lookup.
-        if matches!(self.0, RegistryProvider::Sk) {
+        // The national mirrors hold the whole registers; they are read only through company lookup.
+        if matches!(self.0, RegistryProvider::Cz | RegistryProvider::Sk) {
             return Vec::new();
         }
         vec![
@@ -86,8 +86,7 @@ impl Capability for CompaniesCapability {
     fn reserved_tables(&self) -> &'static [&'static str] {
         match self.0 {
             RegistryProvider::Gleif => &["registry"],
-            RegistryProvider::Cz => &["cz_registry"],
-            RegistryProvider::Sk => &[],
+            RegistryProvider::Cz | RegistryProvider::Sk => &[],
         }
     }
 }
