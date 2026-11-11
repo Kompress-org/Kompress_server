@@ -94,8 +94,6 @@ pub struct ColumnDeclaration {
     pub required: bool,
     pub boolean_ledger: i32,
     pub linked_value: Option<LinkedValueDefinition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sourced_value: Option<Vec<ValueSource>>,
     /// What a request asks for. A stored declaration leaves this out: the
     /// relationship lives on the column rows, by physical name.
     pub row_currency: Option<RowCurrencyDefinition>,
@@ -106,13 +104,6 @@ pub struct ColumnDeclaration {
     /// postings live in `table_definition_ledger_postings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledger_postings: Vec<LedgerPostingDefinition>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum ValueSource {
-    Table { table: String, column: String },
-    Manual,
 }
 
 impl ColumnDeclaration {
@@ -127,7 +118,6 @@ impl ColumnDeclaration {
             currency: String::new(),
             required: false,
             boolean_ledger: 0,
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -149,8 +139,6 @@ impl ColumnDeclaration {
             currency: column.currency,
             required: column.required,
             boolean_ledger: column.boolean_ledger,
-            sourced_value: column.sourced_value.map(|definition| definition.sources.into_iter()
-                .map(ValueSource::from_request).collect::<Result<Vec<_>, _>>()).transpose()?,
             linked_value: column.linked_value,
             row_currency: column.row_currency,
             conversion: column.conversion,
@@ -168,9 +156,6 @@ impl ColumnDeclaration {
             currency: self.currency.clone(),
             required: self.required,
             boolean_ledger: self.boolean_ledger,
-            sourced_value: self.sourced_value.as_ref().map(|sources| common::proto::komp_ac::table_definition::SourcedValueDefinition {
-                sources: sources.iter().map(ValueSource::to_request).collect(),
-            }),
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
             conversion: self.conversion.clone(),
@@ -308,10 +293,10 @@ pub struct ColumnSemantics {
 
 pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) -> ColumnSemantics {
     let generated = field_type.is_generated_phone() || field_type.is_generated_iban()
-        || matches!(field_type, FieldType::CompanySource | FieldType::ValueSource);
+        || matches!(field_type, FieldType::CompanySource);
     // A phone extension is typed by the user; every other companion is
     // derived from its parent's value.
-    let read_only = generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource | FieldType::ValueSource);
+    let read_only = generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);
     ColumnSemantics {
         generated,
         read_only,
@@ -327,8 +312,6 @@ pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) ->
 /// Everything that has to find a companion asks for a role, never for a name.
 pub mod companion_role {
     pub const SOURCE: &str = "source";
-    pub const VALUE_SOURCE: &str = "value_source";
-    pub const VALUE_LINK: &str = "value_link";
     pub const EXTENSION: &str = "extension";
     pub const TYPE: &str = "type";
     pub const COUNTRY: &str = "country";
@@ -538,7 +521,6 @@ pub(crate) fn expand_generated_columns_with_modules(
     let mut claimed = HashSet::new();
 
     for column in columns {
-        crate::table_definition::operations::sourced_values::validate_definition(&column)?;
         if (column_semantics(&column.field_type, None).generated
             || column_types
                 .iter()
@@ -566,7 +548,6 @@ pub(crate) fn expand_generated_columns_with_modules(
             expanded.extend(domain_columns);
             continue;
         }
-        let sourced = column.sourced_value.clone();
         let conversion = column.conversion.clone();
         expanded.push(ExpandedColumn::declared(column));
         if let Some(conversion) = conversion {
@@ -580,19 +561,15 @@ pub(crate) fn expand_generated_columns_with_modules(
                 &mut claimed,
             )?);
         }
-        let companions = if let Some(sources) = sourced {
-            Some(crate::table_definition::operations::sourced_values::companion_fields(&source_name, &sources))
-        } else {
-            match field_type {
-                FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
-                FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
-                FieldType::Link(ref target)
-                    if common::alias::canonical_table_name(target) == common::company_registry::DIRECTORY_TABLE =>
-                {
-                    Some(vec![(format!("{source_name} source"), FieldType::CompanySource, companion_role::SOURCE)])
-                }
-                _ => None,
+        let companions = match field_type {
+            FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
+            FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
+            FieldType::Link(ref target)
+                if common::alias::canonical_table_name(target) == common::company_registry::DIRECTORY_TABLE =>
+            {
+                Some(vec![(format!("{source_name} source"), FieldType::CompanySource, companion_role::SOURCE)])
             }
+            _ => None,
         };
         let Some(companions) = companions else {
             continue;

@@ -16,8 +16,6 @@ pub(crate) struct TableContract {
     pub columns: Vec<ColumnContract>,
     pub links: Vec<LinkContract>,
     pub projections: Vec<ProjectionContract>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub value_sources: Vec<PortableSource>,
     pub conversions: Vec<ConversionContract>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledger_postings: Vec<LedgerPostingContract>,
@@ -69,28 +67,6 @@ pub(crate) struct ProjectionContract {
     pub output_physical_column: String,
     pub link_physical_column: String,
     pub source_physical_column: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PortableSource {
-    pub output: String,
-    pub selector: String,
-    pub position: i32,
-    pub option: String,
-    pub source: PortableSourceKind,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) enum PortableSourceKind {
-    Table {
-        global: bool,
-        table: String,
-        column: String,
-        link: String,
-    },
-    Manual,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]

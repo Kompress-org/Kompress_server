@@ -426,7 +426,6 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     selected.validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
-        crate::table_definition::operations::sourced_values::validate_portable(table, &blueprint.tables)?;
         validate_table_identifier(
             &table.name,
             TableIdentifierKind::Reference {
@@ -1351,7 +1350,6 @@ async fn load_table_contract(
         columns,
         links,
         projections,
-        value_sources: crate::table_definition::operations::sourced_values::export(tx, id).await?,
         conversions,
         ledger_postings: crate::ledgers::posting::export(tx, id).await?,
         validations,
@@ -1388,7 +1386,6 @@ async fn load_profile_contract(
 /// module tables that mention the table, or a link column pointing to it, count
 /// as reading it.
 fn blueprint_reads_table_columns(blueprint: &Blueprint, kept: &TableContract) -> Result<bool, Status> {
-    use crate::capabilities::contracts::PortableSourceKind;
     use crate::column_types::row_currency::RowCurrency;
 
     let is_kept = |global: bool, name: &str| {
@@ -1410,10 +1407,7 @@ fn blueprint_reads_table_columns(blueprint: &Blueprint, kept: &TableContract) ->
             || table.ledger_postings.iter().any(|posting| links.contains(&posting.link_physical_column.as_str()))
             || table.columns.iter().any(|column| matches!(&column.row_currency, RowCurrency::Currency { fill }
                 if fill.source().is_some_and(|source| links.contains(&source.link_column.as_str()))));
-        let reads_as_source = table.value_sources.iter().any(|source| {
-            matches!(&source.source, PortableSourceKind::Table { global, table, .. } if is_kept(*global, table))
-        });
-        if reads_through_link || reads_as_source {
+        if reads_through_link {
             return Ok(true);
         }
         names.extend(table.columns.iter()
@@ -1826,7 +1820,6 @@ fn table_differences(expected: &TableContract, actual: &TableContract) -> Bluepr
     for (differs, part) in [
         (expected.links != actual.links, BlueprintTablePart::Links),
         (expected.projections != actual.projections, BlueprintTablePart::Projections),
-        (expected.value_sources != actual.value_sources, BlueprintTablePart::ValueSources),
         (expected.conversions != actual.conversions, BlueprintTablePart::Conversions),
         (expected.ledger_postings != actual.ledger_postings, BlueprintTablePart::LedgerPostings),
         (expected.validations != actual.validations, BlueprintTablePart::Validations),
@@ -1852,8 +1845,6 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
             "table links differ".to_string()
         } else if expected.projections != actual.projections {
             "linked projections differ".to_string()
-        } else if expected.value_sources != actual.value_sources {
-            "sourced values differ".to_string()
         } else if expected.conversions != actual.conversions {
             "money conversions differ".to_string()
         } else if expected.ledger_postings != actual.ledger_postings {
@@ -2228,7 +2219,6 @@ async fn apply_blueprint(
     for table in &actually_created {
         let id = table_id(&ids, table.global, &table.name)?;
         insert_projections(tx, id, table, &ids).await?;
-        crate::table_definition::operations::sourced_values::import(tx, id, &table.value_sources).await?;
         insert_conversions(tx, id, table).await?;
         if !table.ledger_postings.is_empty() {
             let stored: Vec<ColumnDeclaration> = serde_json::from_value(table.columns_json.clone())
@@ -2876,7 +2866,6 @@ mod tests {
             columns: Vec::new(),
             links: Vec::new(),
             projections: Vec::new(),
-            value_sources: Vec::new(),
             conversions: Vec::new(),
             ledger_postings: Vec::new(),
             validations: Vec::new(),
@@ -3384,16 +3373,5 @@ mod tests {
             "enabled_templates": [], "invoice_bindings": [],
         }));
         assert!(validate_contract(&blueprint).is_err());
-    }
-
-    #[test]
-    fn legacy_blueprint_tables_without_value_sources_keep_their_contents() {
-        let original = table("legacy", true);
-        let mut json = serde_json::to_value(&original).unwrap();
-        json.as_object_mut().unwrap().remove("value_sources");
-        let restored: TableContract = serde_json::from_value(json.clone()).unwrap();
-        assert!(restored.value_sources.is_empty());
-        assert_eq!(restored, original);
-        assert_eq!(serde_json::to_value(restored).unwrap(), json);
     }
 }

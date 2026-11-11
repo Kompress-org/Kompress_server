@@ -64,7 +64,6 @@ fn core(field_type: &FieldType) -> Option<Storage> {
         | FieldType::PhoneCountry
         | FieldType::Currency
         | FieldType::CompanySource
-        | FieldType::ValueSource
         | FieldType::Iban
         | FieldType::IbanCountry
         | FieldType::IbanBban

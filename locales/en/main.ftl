@@ -2651,17 +2651,6 @@ server-account-number-too-long = Account number must not exceed { $v0 } digits.
 
 server-7f934dab6021 = An account's currency and statement class cannot change after it has postings.
 
-server-sourced-definition = Sourced values need at least one source and an atomic stored type, without projections, ledgers or generated money companions.
-server-sourced-duplicate = A sourced value cannot repeat a table source or Manual entry.
-server-sourced-column = The source column does not exist.
-server-sourced-type = The source column must have exactly the same type and currency as the sourced value.
-server-sourced-option = Unknown value source.
-server-sourced-owned = A table-sourced value is filled by the server; submit only its source and row link.
-server-sourced-choose = Choose a source before supplying a value or row link.
-server-sourced-link = Only the selected table source may have a row link.
-server-sourced-row = The selected source row does not exist.
-server-sourced-in-use = This column supplies a sourced value and cannot be removed.
-
 server-text-pdf-layout-invalid = Invalid PDF layout: { $detail0 }
 
 server-enum-ledger-options = Column type '{ $v0 }' needs at least two different options without commas or parentheses

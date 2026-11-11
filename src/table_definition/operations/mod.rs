@@ -9,7 +9,6 @@ pub mod get_profile_details;
 pub mod get_profile_tree;
 pub mod get_table_catalog;
 pub mod link_column_projection;
-pub(crate) mod sourced_values;
 pub mod list_column_types;
 pub mod post_table_definition;
 pub mod put_table_definition;

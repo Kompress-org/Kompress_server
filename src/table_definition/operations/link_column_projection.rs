@@ -73,7 +73,6 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         || column.quantity_ledger
         || !column.currency.trim().is_empty()
         || column.boolean_ledger != 0
-        || column.sourced_value.is_some()
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -458,7 +457,6 @@ async fn resolve_source_column(
             boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
             required: projection.required,
-            sourced_value: None,
             linked_value: Some(LinkedValueDefinition {
                 link_column: projection.link_column,
                 source_column: projection.source_column,
@@ -812,7 +810,6 @@ mod tests {
             ..Default::default()
         };
         let mut invalid = vec![ColumnDefinition {
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -849,7 +846,6 @@ mod tests {
         });
         for (link, source) in [("", "address"), ("customer", "")] {
             invalid.push(ColumnDefinition {
-                sourced_value: None,
                 linked_value: Some(LinkedValueDefinition {
                     link_column: link.into(),
                     source_column: source.into(),

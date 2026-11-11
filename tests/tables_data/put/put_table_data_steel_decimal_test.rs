@@ -29,7 +29,6 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -43,7 +42,6 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -57,7 +55,6 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -71,7 +68,6 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -498,7 +494,6 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         table_name: "calculations".to_string(),
         columns: vec![
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -512,7 +507,6 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -526,7 +520,6 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -655,7 +648,6 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         table_name: "finance".to_string(),
         columns: vec![
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -669,7 +661,6 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -683,7 +674,6 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -697,7 +687,6 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -711,7 +700,6 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1057,7 +1045,6 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
         table_name: "precision_test".to_string(),
         columns: vec![
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1071,7 +1058,6 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1085,7 +1071,6 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1222,7 +1207,6 @@ async fn setup_test_schema_via_handler(
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1236,7 +1220,6 @@ async fn setup_test_schema_via_handler(
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1250,7 +1233,6 @@ async fn setup_test_schema_via_handler(
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1264,7 +1246,6 @@ async fn setup_test_schema_via_handler(
                 currency: String::new(),
             },
             ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

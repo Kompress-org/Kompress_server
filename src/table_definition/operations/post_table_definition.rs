@@ -41,7 +41,6 @@ pub(crate) struct PreparedTableDefinition {
     prepared_modules: Vec<&'static str>,
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
-    sourced_values: Vec<ColumnDeclaration>,
     table_kind: ManagedTableKind,
 }
 
@@ -420,7 +419,6 @@ fn prepare_table_definition_with_scope(
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
     modules.definition_column_names(&capability_state, &mut requested_column_names);
-    let sourced_values = super::sourced_values::declared(&request.columns);
     let conversions = crate::column_types::conversion::declared(&request.columns, global)?;
     let ledger_postings = crate::ledgers::posting::declared(&request.columns, global)?;
     let columns = expand_generated_columns_with_modules(request.columns, &aliases, modules)?;
@@ -534,7 +532,6 @@ fn prepare_table_definition_with_scope(
             currency: col_def.currency,
             required,
             boolean_ledger: col_def.boolean_ledger,
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -628,7 +625,6 @@ fn prepare_table_definition_with_scope(
         prepared_modules: modules.ids(),
         conversions,
         ledger_postings,
-        sourced_values,
         table_kind: ManagedTableKind::Dynamic,
     })
 }
@@ -717,7 +713,6 @@ pub(crate) async fn execute_table_definition(
         prepared_modules,
         conversions,
         ledger_postings,
-        sourced_values,
         table_kind,
     } = prepared;
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
@@ -887,7 +882,6 @@ pub(crate) async fn execute_table_definition(
         table_kind,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
-    super::sourced_values::record(tx, created_table.table_definition_id, &sourced_values).await?;
     crate::column_types::conversion::record_declared(
         tx,
         created_table.table_definition_id,
@@ -1002,7 +996,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1037,7 +1030,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1204,7 +1196,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: true,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1231,7 +1222,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1469,7 +1459,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1536,7 +1525,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1615,7 +1603,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1651,7 +1638,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1700,7 +1686,6 @@ mod tests {
                     boolean_ledger: 0,
                     currency: currency.into(),
                     required: false,
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1733,7 +1718,6 @@ mod tests {
                     boolean_ledger: 0,
                     currency: "EUR".to_string(),
                     required: false,
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1747,7 +1731,6 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1778,7 +1761,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1806,7 +1788,6 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1820,7 +1801,6 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1849,7 +1829,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1876,7 +1855,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1906,7 +1884,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1947,7 +1924,6 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1972,7 +1948,6 @@ mod tests {
             boolean_ledger: 0,
             currency: String::new(),
             required: false,
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

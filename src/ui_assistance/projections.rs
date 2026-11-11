@@ -27,7 +27,6 @@ pub(super) fn format_hint(value: &FieldType) -> FormatHint {
         | FieldType::Currency
         | FieldType::PhoneCallingCode
         | FieldType::CompanySource
-        | FieldType::ValueSource
         | FieldType::Iban
         | FieldType::IbanCountry
         | FieldType::IbanBban

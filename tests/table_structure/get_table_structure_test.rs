@@ -34,7 +34,6 @@ async fn create_table(
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -219,7 +218,6 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

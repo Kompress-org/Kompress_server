@@ -118,7 +118,6 @@ async fn create_foreign_key_test_tables(
         table_name: product_table.into(),
         columns: vec![
         TableColumnDefinition {
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -150,7 +149,6 @@ async fn create_foreign_key_test_tables(
         table_name: order_table.into(),
         columns: vec![
         TableColumnDefinition {
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,

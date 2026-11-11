@@ -37,7 +37,6 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -138,7 +137,6 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
         (
             "uctovnictvo",
             vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -227,7 +225,6 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -299,7 +296,6 @@ async fn search_omits_row_and_link_version_columns() {
         (
             "adresar",
             vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -316,7 +312,6 @@ async fn search_omits_row_and_link_version_columns() {
         (
             "uctovnictvo",
             vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

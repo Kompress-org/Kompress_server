@@ -26,7 +26,6 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             table_name: table_name.to_string(),
             columns: vec![
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -40,7 +39,6 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

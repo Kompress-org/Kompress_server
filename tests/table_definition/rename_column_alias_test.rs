@@ -33,7 +33,6 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
             table_name: table_name.to_string(),
             columns: vec![
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -47,7 +46,6 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -322,7 +320,6 @@ async fn accounting_account_link_alias_is_renameable() {
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -529,7 +526,6 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -892,7 +888,6 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
             table_name: "faktura".into(),
             columns: vec![
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -906,7 +901,6 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1015,7 +1009,6 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1109,7 +1102,6 @@ async fn a_column_alias_may_end_in_id() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1160,7 +1152,6 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
             table_name: "faktura".into(),
             columns: vec![
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1174,7 +1165,6 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1261,7 +1251,6 @@ async fn a_table_name_may_end_in_id() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1301,7 +1290,6 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
         profile_name: profile_name.clone(),
         table_name: "faktura".into(),
         columns: vec![ColumnDefinition {
-            sourced_value: None,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -1382,7 +1370,6 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
             table_name: "faktura".into(),
             columns: vec![
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1396,7 +1383,6 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1410,7 +1396,6 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    sourced_value: None,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

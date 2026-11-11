@@ -86,8 +86,6 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
     assert_eq!(orders.columns.len(), 2);
     assert_eq!(orders.column_behaviors["Buyer source"].company_source_options.len(), 4);
-    assert!(orders.column_behaviors["Buyer source"].value_source_options.is_empty());
-    assert!(orders.column_behaviors["Buyer"].sourced_by.is_empty());
     let payload = serde_json::json!({"ico": "00123456", "obchodniJmeno": "Server verified company",
         "extra": {"preserved": true}});
     let record = RegistryRecord {

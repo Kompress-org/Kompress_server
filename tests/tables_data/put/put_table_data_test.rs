@@ -73,7 +73,6 @@ async fn create_adresar_table(
         table_name: table_name.into(),
         columns: vec![
             TableColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -87,7 +86,6 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -101,7 +99,6 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -115,7 +112,6 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -129,7 +125,6 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -703,7 +698,6 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![TableColumnDefinition {
-                sourced_value: None,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
