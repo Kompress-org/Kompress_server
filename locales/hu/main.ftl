@@ -2681,6 +2681,7 @@ server-ledger-posting-global = A(z) „{ $v0 }” globális táblából nem kön
 server-ledger-posting-link = A(z) „{ $v0 }” a(z) „{ $v1 }” oszlopon keresztül könyvel, amelynek a tábla kapcsolat oszlopának kell lennie.
 server-ledger-posting-target = A(z) „{ $v0 }” a(z) „{ $v1 }” oszlopba könyvel, amelynek a(z) „{ $v2 }” tábla napló oszlopának kell lennie.
 server-ledger-posting-mismatch = A(z) „{ $v0 }” nem könyvelhet a(z) „{ $v1 }” oszlopba. Egész szám egész vagy tizedes naplóba, tizedes szám tizedes naplóba, pénz azonos pénznemű pénznaplóba, igen/nem logikai naplóba, szöveg enum naplóba kerül.
+server-ledger-posting-duplicate = „{ $v0 }” többször könyvel ide: „{ $v2 }”, ezen keresztül: „{ $v1 }”.
 server-ledger-posting-date = A(z) „{ $v0 }” a(z) „{ $v1 }” dátumával könyvel enum naplóba, amelynek a tábla kötelező dátumoszlopának kell lennie.
 server-ledger-posting-no-date = A(z) „{ $v0 }” olyan naplóba könyvel, amely nem vesz dátumot. A dátumoszlopot hagyja üresen.
 server-ledger-posting-removal = A(z) „{ $v0 }” részt vesz egy naplókönyvelésben, ezért nem törölhető.

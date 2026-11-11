@@ -33,11 +33,11 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 
 fn posting(name: &str, field_type: &str, target: &str, date: &str) -> ColumnDefinition {
     ColumnDefinition {
-        ledger_posting: Some(LedgerPostingDefinition {
+        ledger_postings: vec![LedgerPostingDefinition {
             link_column: "goods".to_string(),
             target_column: target.to_string(),
             date_column: date.to_string(),
-        }),
+        }],
         ..column(name, field_type)
     }
 }
@@ -293,6 +293,67 @@ async fn quantity_posting_adds_subtracts_replaces_and_reverses(pool: sqlx::PgPoo
         "7",
         "a zero amount or an empty link posts nothing"
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn one_column_posts_into_several_ledgers(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+    let ledger = |name: &str| ColumnDefinition {
+        quantity_ledger: true,
+        ..column(name, "int")
+    };
+    define(
+        &pool,
+        "goods",
+        vec![column("name", "text"), ledger("stock"), ledger("moved")],
+    )
+    .await
+    .unwrap();
+    let into = |target: &str| LedgerPostingDefinition {
+        link_column: "goods".to_string(),
+        target_column: target.to_string(),
+        date_column: String::new(),
+    };
+    let quantity = |targets: Vec<LedgerPostingDefinition>| ColumnDefinition {
+        ledger_postings: targets,
+        ..column("quantity", "int")
+    };
+
+    let twice = define(
+        &pool,
+        "moves",
+        vec![column("goods", "link(goods)"), quantity(vec![into("stock"), into("stock")])],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(twice.code(), Code::InvalidArgument, "the same ledger is posted into once");
+
+    define(
+        &pool,
+        "moves",
+        vec![column("goods", "link(goods)"), quantity(vec![into("stock"), into("moved")])],
+    )
+    .await
+    .unwrap();
+    let chair = goods(&pool, &indexer_tx).await;
+    let first = post_move(&pool, &indexer_tx, vec![("goods", link(chair)), ("quantity", integer(5))])
+        .await
+        .unwrap();
+    let second = post_move(&pool, &indexer_tx, vec![("goods", link(chair)), ("quantity", integer(2))])
+        .await
+        .unwrap();
+    assert_eq!(read(&pool, chair, "stock").await, "7");
+    assert_eq!(read(&pool, chair, "moved").await, "7", "every ledger gets the value");
+
+    put_move(&pool, &indexer_tx, first.inserted_id, first.row_revision, vec![("quantity", integer(3))]).await;
+    assert_eq!(read(&pool, chair, "stock").await, "5");
+    assert_eq!(read(&pool, chair, "moved").await, "5", "a change replaces it in every ledger");
+
+    delete_move(&pool, &indexer_tx, second.inserted_id, second.row_revision).await;
+    assert_eq!(read(&pool, chair, "stock").await, "3");
+    assert_eq!(read(&pool, chair, "moved").await, "3", "deleting reverses it in every ledger");
 }
 
 #[sqlx::test(migrations = false)]

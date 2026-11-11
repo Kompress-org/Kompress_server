@@ -543,7 +543,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         linked_value: None,
         row_currency: None,
         conversion: None,
-        ledger_posting: None,
+        ledger_postings: Vec::new(),
         required: false,
         quantity_ledger: false,
         boolean_ledger: 0,

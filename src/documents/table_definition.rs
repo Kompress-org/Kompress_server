@@ -825,7 +825,7 @@ mod tests {
             linked_value: None,
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
         }
     }
 

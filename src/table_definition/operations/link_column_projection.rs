@@ -465,7 +465,7 @@ async fn resolve_source_column(
             }),
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
         },
     })
 }
@@ -761,7 +761,7 @@ mod tests {
             }),
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
             ..Default::default()
         })
         .unwrap();
@@ -780,7 +780,7 @@ mod tests {
             }),
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
             ..Default::default()
         };
         let ordered = order_projections(vec![
@@ -808,7 +808,7 @@ mod tests {
             }),
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
             ..Default::default()
         };
         let mut invalid = vec![ColumnDefinition {
@@ -816,7 +816,7 @@ mod tests {
             linked_value: None,
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
             ..valid.clone()
         }];
         invalid.push(ColumnDefinition {
@@ -856,7 +856,7 @@ mod tests {
                 }),
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
                 ..valid.clone()
             });
         }

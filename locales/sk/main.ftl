@@ -2681,6 +2681,7 @@ server-ledger-posting-global = „{ $v0 }“ nemôže zapisovať do knihy z glob
 server-ledger-posting-link = „{ $v0 }“ zapisuje cez „{ $v1 }“, čo musí byť prepojovací stĺpec tejto tabuľky.
 server-ledger-posting-target = „{ $v0 }“ zapisuje do „{ $v1 }“, čo musí byť stĺpec knihy v tabuľke „{ $v2 }“.
 server-ledger-posting-mismatch = „{ $v0 }“ nemôže zapisovať do „{ $v1 }“. Celé čísla idú do knihy celých alebo desatinných čísel, desatinné čísla do knihy desatinných čísel, peniaze do peňažnej knihy v rovnakej mene, áno/nie do knihy áno/nie a text do enum knihy.
+server-ledger-posting-duplicate = „{ $v0 }“ zapisuje do „{ $v2 }“ cez „{ $v1 }“ viackrát.
 server-ledger-posting-date = „{ $v0 }“ zapisuje do enum knihy s dátumom z „{ $v1 }“, čo musí byť povinný dátumový stĺpec tejto tabuľky.
 server-ledger-posting-no-date = „{ $v0 }“ zapisuje do knihy, ktorá dátum neberie. Stĺpec dátumu nechajte prázdny.
 server-ledger-posting-removal = „{ $v0 }“ sa zúčastňuje zápisu do knihy a nemožno ho odstrániť.

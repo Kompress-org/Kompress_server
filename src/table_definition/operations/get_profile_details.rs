@@ -419,9 +419,10 @@ pub async fn get_profile_details(
                 column.conversion = conversions_by_column
                     .get(&(rec.id, column.name.clone()))
                     .cloned();
-                column.ledger_posting = postings_by_column
+                column.ledger_postings = postings_by_column
                     .get(&(rec.id, column.name.clone()))
-                    .cloned();
+                    .cloned()
+                    .unwrap_or_default();
             }
             let mut value_sources = value_sources_by_table.remove(&rec.id).unwrap_or_default();
             for column in &mut columns {

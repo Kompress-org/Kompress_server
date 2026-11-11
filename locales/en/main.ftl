@@ -2681,6 +2681,7 @@ server-ledger-posting-global = '{ $v0 }' cannot post to a ledger from a global t
 server-ledger-posting-link = '{ $v0 }' posts through '{ $v1 }', which must be a link column of this table.
 server-ledger-posting-target = '{ $v0 }' posts into '{ $v1 }', which must be a ledger column of '{ $v2 }'.
 server-ledger-posting-mismatch = '{ $v0 }' cannot post into '{ $v1 }'. Whole numbers go to a whole or decimal number ledger, decimals to a decimal ledger, money to a money ledger in the same currency, yes/no to a Boolean ledger and text to an enum ledger.
+server-ledger-posting-duplicate = '{ $v0 }' posts into '{ $v2 }' through '{ $v1 }' more than once.
 server-ledger-posting-date = '{ $v0 }' pushes into an enum ledger dated by '{ $v1 }', which must be a required date column of this table.
 server-ledger-posting-no-date = '{ $v0 }' posts into a ledger that takes no date. Leave its date column empty.
 server-ledger-posting-removal = '{ $v0 }' takes part in a ledger posting and cannot be removed.

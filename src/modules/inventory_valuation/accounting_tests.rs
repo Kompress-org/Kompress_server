@@ -381,7 +381,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             }),
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
             ..Default::default()
         });
     }

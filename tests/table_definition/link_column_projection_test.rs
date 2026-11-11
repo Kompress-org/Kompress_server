@@ -39,7 +39,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         linked_value: None,
         row_currency: None,
         conversion: None,
-        ledger_posting: None,
+        ledger_postings: Vec::new(),
     }
 }
 
@@ -52,7 +52,7 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
         }),
         row_currency: None,
         conversion: None,
-        ledger_posting: None,
+        ledger_postings: Vec::new(),
         ..Default::default()
     }
 }

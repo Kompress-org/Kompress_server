@@ -28,7 +28,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
                 required: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),

@@ -538,7 +538,7 @@ fn prepare_table_definition_with_scope(
             linked_value: None,
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
         });
     }
 
@@ -1006,7 +1006,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         }
@@ -1041,7 +1041,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..money_request()
         })
@@ -1208,7 +1208,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1235,7 +1235,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1473,7 +1473,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..money_request()
         })
@@ -1540,7 +1540,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1619,7 +1619,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1655,7 +1655,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1704,7 +1704,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1737,7 +1737,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                 },
                 ColumnDeclaration {
                     name: "ucet".into(),
@@ -1751,7 +1751,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                 },
             ],
             ..Default::default()
@@ -1782,7 +1782,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1810,7 +1810,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                 },
                 ColumnDeclaration {
                     name: "name".into(),
@@ -1824,7 +1824,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                 },
             ],
             ..Default::default()
@@ -1853,7 +1853,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1880,7 +1880,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1910,7 +1910,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1951,7 +1951,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
-                ledger_posting: None,
+                ledger_postings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -1976,7 +1976,7 @@ mod tests {
             linked_value: None,
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
         }
     }
 

@@ -1,5 +1,6 @@
 //! Ledger postings: a column that posts its value, on every save and with no
-//! script, into a ledger column of the row one of its table's links points at.
+//! script, into ledger columns of the rows its table's links point at. One
+//! column may post into several ledgers, each link and target pair once.
 //!
 //! The source column's type decides the ledger. A number or money adds to a
 //! quantity ledger when positive and subtracts when negative, a Boolean sets
@@ -62,10 +63,12 @@ pub(crate) fn declared(
     columns: &[ColumnDeclaration],
     global: bool,
 ) -> Result<Vec<DeclaredPosting>, Status> {
-    columns
-        .iter()
-        .filter_map(|column| column.ledger_posting.as_ref().map(|posting| (column, posting)))
-        .map(|(column, definition)| {
+    let pair = |posting: &LedgerPostingDefinition| {
+        (canonical_alias(&posting.link_column), canonical_alias(&posting.target_column))
+    };
+    let mut declared = Vec::new();
+    for column in columns {
+        for (index, definition) in column.ledger_postings.iter().enumerate() {
             // A ledger column is filled by its ledger, so it has no value of
             // its own to post.
             let kind = PostingKind::of(&column.field_type)
@@ -74,14 +77,21 @@ pub(crate) fn declared(
             if global {
                 return Err(status("server-ledger-posting-global", [column.name.clone()]));
             }
-            Ok(DeclaredPosting {
+            if column.ledger_postings[..index].iter().any(|earlier| pair(earlier) == pair(definition)) {
+                return Err(status(
+                    "server-ledger-posting-duplicate",
+                    [column.name.clone(), definition.link_column.clone(), definition.target_column.clone()],
+                ));
+            }
+            declared.push(DeclaredPosting {
                 source_column: column.name.clone(),
                 source_type: column.field_type.clone(),
                 kind,
                 definition: definition.clone(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(declared)
 }
 
 /// Validates and records the declared postings, once the table's columns and
@@ -312,7 +322,7 @@ pub(crate) async fn guard_column_removal(
 pub(crate) async fn details(
     executor: impl sqlx::PgExecutor<'_>,
     table_ids: &[i64],
-) -> Result<HashMap<(i64, String), LedgerPostingDefinition>, Status> {
+) -> Result<HashMap<(i64, String), Vec<LedgerPostingDefinition>>, Status> {
     let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>)>(
         "SELECT source.table_definition_id, source.display_name, link.display_name,
                 target.display_name, date_column.display_name
@@ -321,25 +331,22 @@ pub(crate) async fn details(
          JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
-         WHERE source.table_definition_id = ANY($1)",
+         WHERE source.table_definition_id = ANY($1)
+         ORDER BY link.display_name, target.display_name",
     )
     .bind(table_ids)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows
-        .into_iter()
-        .map(|(table_id, source, link_column, target_column, date_column)| {
-            (
-                (table_id, source),
-                LedgerPostingDefinition {
-                    link_column,
-                    target_column,
-                    date_column: date_column.unwrap_or_default(),
-                },
-            )
-        })
-        .collect())
+    let mut postings = HashMap::<_, Vec<_>>::new();
+    for (table_id, source, link_column, target_column, date_column) in rows {
+        postings.entry((table_id, source)).or_default().push(LedgerPostingDefinition {
+            link_column,
+            target_column,
+            date_column: date_column.unwrap_or_default(),
+        });
+    }
+    Ok(postings)
 }
 
 /// The postings of a table as a blueprint carries them, by physical name.
@@ -356,7 +363,7 @@ pub(crate) async fn export(
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
-         ORDER BY source.physical_name",
+         ORDER BY source.physical_name, link.physical_name, target.physical_name",
     )
     .bind(table_definition_id)
     .fetch_all(&mut **tx)
@@ -430,11 +437,11 @@ pub(crate) async fn import(
             .find(|column| column.name == source)
             .cloned()
             .ok_or_else(missing)?;
-        column.ledger_posting = Some(LedgerPostingDefinition {
+        column.ledger_postings = vec![LedgerPostingDefinition {
             link_column,
             target_column,
             date_column,
-        });
+        }];
         declared_columns.push(column);
     }
     let declared = declared(&declared_columns, false)?;
@@ -477,7 +484,7 @@ pub(crate) async fn load(
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
-         ORDER BY source.ordinal",
+         ORDER BY source.ordinal, source.id, link.physical_name, target.physical_name",
     )
     .bind(table_definition_id)
     .fetch_all(executor)
@@ -502,7 +509,9 @@ pub(crate) async fn load(
 }
 
 /// Posts a saved row's values. `row` holds the whole row as saved, by
-/// physical column.
+/// physical column. A column's postings share one origin, so they are
+/// reconciled together: separately, each would replace the others' effects.
+/// `load` keeps them next to each other.
 pub(crate) async fn reconcile(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -512,63 +521,78 @@ pub(crate) async fn reconcile(
     row: &PhysicalRow<Cell>,
     postings: &[LedgerPosting],
 ) -> Result<(), Status> {
-    for posting in postings {
-        let linked = row.get(&posting.link).is_some_and(|link| !link.is_empty());
-        let value = match row.get(&posting.source) {
-            Some(cell) if linked => cell.script_value(Some(&posting.source_type))?,
-            _ => ScriptValue::Empty,
-        };
-        match posting.kind {
+    for column_postings in postings.chunk_by(|left, right| left.origin == right.origin) {
+        let (origin, kind) = (column_postings[0].origin, column_postings[0].kind);
+        let mut values = Vec::with_capacity(column_postings.len());
+        for posting in column_postings {
+            let linked = row.get(&posting.link).is_some_and(|link| !link.is_empty());
+            let value = match row.get(&posting.source) {
+                Some(cell) if linked => cell.script_value(Some(&posting.source_type))?,
+                _ => ScriptValue::Empty,
+            };
+            values.push((posting, value));
+        }
+        match kind {
             PostingKind::Quantity => {
-                let effects = quantity_effect(posting, value).into_iter().collect::<Vec<_>>();
+                let effects = values
+                    .into_iter()
+                    .filter_map(|(posting, value)| quantity_effect(posting, value))
+                    .collect::<Vec<_>>();
                 super::numeric::reconcile_effects(
                     tx,
                     profile_name,
                     table_definition_id,
                     row_id,
                     row_revision,
-                    posting.origin,
+                    origin,
                     row,
                     &effects,
                 )
                 .await?;
             }
             PostingKind::Boolean => {
-                let effects = match value {
-                    ScriptValue::Boolean(value) => vec![BooleanLedgerEffect {
-                        target_table: posting.link.clone(),
-                        target_column: posting.target.clone(),
-                        value,
-                    }],
-                    _ => Vec::new(),
-                };
+                let effects = values
+                    .into_iter()
+                    .filter_map(|(posting, value)| match value {
+                        ScriptValue::Boolean(value) => Some(BooleanLedgerEffect {
+                            target_table: posting.link.clone(),
+                            target_column: posting.target.clone(),
+                            value,
+                        }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
                 super::boolean::reconcile_effects(
                     tx,
                     profile_name,
                     table_definition_id,
                     row_id,
-                    posting.origin,
+                    origin,
                     row,
                     &effects,
                 )
                 .await?;
             }
             PostingKind::Enum => {
-                let effects = match value {
-                    ScriptValue::Text(option) if !option.is_empty() => vec![EnumLedgerEffect {
-                        target_table: posting.link.clone(),
-                        target_column: posting.target.clone(),
-                        date: push_date(posting, row)?,
-                        option,
-                    }],
-                    _ => Vec::new(),
-                };
+                let mut effects = Vec::new();
+                for (posting, value) in values {
+                    if let ScriptValue::Text(option) = value
+                        && !option.is_empty()
+                    {
+                        effects.push(EnumLedgerEffect {
+                            target_table: posting.link.clone(),
+                            target_column: posting.target.clone(),
+                            date: push_date(posting, row)?,
+                            option,
+                        });
+                    }
+                }
                 super::enumeration::reconcile_effects(
                     tx,
                     profile_name,
                     table_definition_id,
                     row_id,
-                    posting.origin,
+                    origin,
                     row,
                     &effects,
                 )

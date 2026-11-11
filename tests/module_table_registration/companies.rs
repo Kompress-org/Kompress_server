@@ -313,7 +313,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     }),
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -324,7 +324,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     }),
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -335,7 +335,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     }),
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -346,7 +346,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     }),
                     row_currency: None,
                     conversion: None,
-                    ledger_posting: None,
+                    ledger_postings: Vec::new(),
                     ..Default::default()
                 },
             ],

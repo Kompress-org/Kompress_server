@@ -607,7 +607,7 @@ pub(crate) async fn execute_add_columns(
             linked_value: None,
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());

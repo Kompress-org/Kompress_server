@@ -103,8 +103,9 @@ pub struct ColumnDeclaration {
     /// conversion lives in `table_definition_conversions`.
     pub conversion: Option<ConversionDefinition>,
     /// What a request asks for. A stored declaration leaves this out: the
-    /// posting lives in `table_definition_ledger_postings`.
-    pub ledger_posting: Option<LedgerPostingDefinition>,
+    /// postings live in `table_definition_ledger_postings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledger_postings: Vec<LedgerPostingDefinition>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -130,7 +131,7 @@ impl ColumnDeclaration {
             linked_value: None,
             row_currency: None,
             conversion: None,
-            ledger_posting: None,
+            ledger_postings: Vec::new(),
         }
     }
 
@@ -153,7 +154,7 @@ impl ColumnDeclaration {
             linked_value: column.linked_value,
             row_currency: column.row_currency,
             conversion: column.conversion,
-            ledger_posting: column.ledger_posting,
+            ledger_postings: column.ledger_postings,
         })
     }
 
@@ -173,7 +174,7 @@ impl ColumnDeclaration {
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
             conversion: self.conversion.clone(),
-            ledger_posting: self.ledger_posting.clone(),
+            ledger_postings: self.ledger_postings.clone(),
         }
     }
 }
