@@ -19,6 +19,8 @@ pub(crate) struct TableContract {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_sources: Vec<PortableSource>,
     pub conversions: Vec<ConversionContract>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledger_postings: Vec<LedgerPostingContract>,
     pub validations: Vec<ValidationContract>,
     pub scripts: Vec<ScriptContract>,
     #[serde(flatten, deserialize_with = "deserialize_blueprint_settings")]
@@ -98,6 +100,17 @@ pub(crate) struct ConversionContract {
     pub converted_physical_column: String,
     pub link_physical_column: String,
     pub date_physical_column: String,
+}
+
+/// A column posting into a ledger column of the table one of its links
+/// points at. The target is named physically within that table.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LedgerPostingContract {
+    pub source_physical_column: String,
+    pub link_physical_column: String,
+    pub target_physical_column: String,
+    pub date_physical_column: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

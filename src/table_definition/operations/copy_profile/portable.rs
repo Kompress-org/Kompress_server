@@ -1353,6 +1353,7 @@ async fn load_table_contract(
         projections,
         value_sources: crate::table_definition::operations::sourced_values::export(tx, id).await?,
         conversions,
+        ledger_postings: crate::ledgers::posting::export(tx, id).await?,
         validations,
         scripts,
         settings,
@@ -1406,6 +1407,7 @@ fn blueprint_reads_table_columns(blueprint: &Blueprint, kept: &TableContract) ->
             .collect::<Vec<_>>();
         let reads_through_link = table.projections.iter().any(|projection| links.contains(&projection.link_physical_column.as_str()))
             || table.conversions.iter().any(|conversion| links.contains(&conversion.link_physical_column.as_str()))
+            || table.ledger_postings.iter().any(|posting| links.contains(&posting.link_physical_column.as_str()))
             || table.columns.iter().any(|column| matches!(&column.row_currency, RowCurrency::Currency { fill }
                 if fill.source().is_some_and(|source| links.contains(&source.link_column.as_str()))));
         let reads_as_source = table.value_sources.iter().any(|source| {
@@ -1826,6 +1828,7 @@ fn table_differences(expected: &TableContract, actual: &TableContract) -> Bluepr
         (expected.projections != actual.projections, BlueprintTablePart::Projections),
         (expected.value_sources != actual.value_sources, BlueprintTablePart::ValueSources),
         (expected.conversions != actual.conversions, BlueprintTablePart::Conversions),
+        (expected.ledger_postings != actual.ledger_postings, BlueprintTablePart::LedgerPostings),
         (expected.validations != actual.validations, BlueprintTablePart::Validations),
         (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
         (expected.indexes_json != actual.indexes_json, BlueprintTablePart::Indexes),
@@ -1853,6 +1856,8 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
             "sourced values differ".to_string()
         } else if expected.conversions != actual.conversions {
             "money conversions differ".to_string()
+        } else if expected.ledger_postings != actual.ledger_postings {
+            "ledger postings differ".to_string()
         } else if expected.validations != actual.validations {
             "field validations differ".to_string()
         } else if expected.scripts != actual.scripts {
@@ -2225,6 +2230,11 @@ async fn apply_blueprint(
         insert_projections(tx, id, table, &ids).await?;
         crate::table_definition::operations::sourced_values::import(tx, id, &table.value_sources).await?;
         insert_conversions(tx, id, table).await?;
+        if !table.ledger_postings.is_empty() {
+            let stored: Vec<ColumnDeclaration> = serde_json::from_value(table.columns_json.clone())
+                .map_err(crate::error::internal)?;
+            crate::ledgers::posting::import(tx, id, &table.ledger_postings, &stored).await?;
+        }
         let mappings = column_mappings(&table.columns)?;
         let indexes = parse_indexes(&table.indexes_json, &table.name)?;
         let key = (
@@ -2868,6 +2878,7 @@ mod tests {
             projections: Vec::new(),
             value_sources: Vec::new(),
             conversions: Vec::new(),
+            ledger_postings: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
             settings: Default::default(),

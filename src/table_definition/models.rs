@@ -11,7 +11,8 @@ use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
-    ConversionDefinition, MoneyRounding, PostTableDefinitionRequest, RowCurrencyDefinition,
+    ConversionDefinition, LedgerPostingDefinition, MoneyRounding, PostTableDefinitionRequest,
+    RowCurrencyDefinition,
 };
 
 /// The PostgreSQL type a column of this type is created as. `None` is a
@@ -101,6 +102,9 @@ pub struct ColumnDeclaration {
     /// What a request asks for. A stored declaration leaves this out: the
     /// conversion lives in `table_definition_conversions`.
     pub conversion: Option<ConversionDefinition>,
+    /// What a request asks for. A stored declaration leaves this out: the
+    /// posting lives in `table_definition_ledger_postings`.
+    pub ledger_posting: Option<LedgerPostingDefinition>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -126,6 +130,7 @@ impl ColumnDeclaration {
             linked_value: None,
             row_currency: None,
             conversion: None,
+            ledger_posting: None,
         }
     }
 
@@ -148,6 +153,7 @@ impl ColumnDeclaration {
             linked_value: column.linked_value,
             row_currency: column.row_currency,
             conversion: column.conversion,
+            ledger_posting: column.ledger_posting,
         })
     }
 
@@ -167,6 +173,7 @@ impl ColumnDeclaration {
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
             conversion: self.conversion.clone(),
+            ledger_posting: self.ledger_posting.clone(),
         }
     }
 }

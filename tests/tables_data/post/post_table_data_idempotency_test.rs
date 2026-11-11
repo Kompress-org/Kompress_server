@@ -67,6 +67,7 @@ async fn setup_quantity_tables(
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -80,6 +81,7 @@ async fn setup_quantity_tables(
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -106,6 +108,7 @@ async fn setup_quantity_tables(
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: PRODUCT_TABLE.to_string(),
                     field_type: format!("link({})", PRODUCT_TABLE),
@@ -119,6 +122,7 @@ async fn setup_quantity_tables(
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -132,6 +136,7 @@ async fn setup_quantity_tables(
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
@@ -203,7 +208,7 @@ async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_
     );
 
     let contributions =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM quantity_ledger_script_contributions")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM quantity_ledger_contributions")
             .fetch_one(pool)
             .await
             .unwrap();

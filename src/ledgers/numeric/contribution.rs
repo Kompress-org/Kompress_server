@@ -16,6 +16,7 @@ use crate::steel::builtins::functions::{
     QuantityLedgerEffect, QuantityLedgerOperation, ScriptLedgerAmount,
 };
 
+use super::super::ContributionOrigin;
 use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_transaction};
 use super::model::{LedgerSource, QuantityType};
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
@@ -92,28 +93,30 @@ struct ResolvedTarget {
     contribution: Contribution,
 }
 
-pub async fn reconcile_script_effects(
+pub(crate) async fn reconcile_effects(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
     source_row_revision: i64,
-    script_id: i64,
+    origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[QuantityLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
                   target_physical_column, quantity_type, unit, signed_amount, entry_id
-           FROM quantity_ledger_script_contributions
+           FROM quantity_ledger_contributions
            WHERE source_table_definition_id = $1
              AND source_row_id = $2
-             AND script_id = $3
+             AND script_id IS NOT DISTINCT FROM $3
+             AND posting_column_id IS NOT DISTINCT FROM $4
            FOR UPDATE"#,
     )
     .bind(source_table_definition_id)
     .bind(source_row_id)
-    .bind(script_id)
+    .bind(origin.script_id())
+    .bind(origin.posting_column_id())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -133,13 +136,13 @@ pub async fn reconcile_script_effects(
         let effect_index = i32::try_from(effect_index).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-67633a03aa19")
         })?;
-        let source = LedgerSource {
-            table_definition_id: source_table_definition_id,
-            row_id: source_row_id,
-            row_revision: source_row_revision,
-            script_id: Some(script_id),
-            effect_index: Some(effect_index),
-        };
+        let source = ledger_source(
+            source_table_definition_id,
+            source_row_id,
+            source_row_revision,
+            origin.script_id(),
+            effect_index,
+        );
         let target = resolve_target(
             tx,
             profile_name,
@@ -199,12 +202,12 @@ pub async fn reconcile_script_effects(
         };
 
         sqlx::query(
-            r#"INSERT INTO quantity_ledger_script_contributions
-               (source_table_definition_id, source_row_id, script_id, effect_index,
-                target_table_definition_id, target_row_id, target_physical_column,
+            r#"INSERT INTO quantity_ledger_contributions
+               (source_table_definition_id, source_row_id, script_id, posting_column_id,
+                effect_index, target_table_definition_id, target_row_id, target_physical_column,
                 quantity_type, unit, signed_amount, entry_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-               ON CONFLICT (source_table_definition_id, source_row_id, script_id, effect_index)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+               ON CONFLICT ON CONSTRAINT quantity_ledger_contributions_key
                DO UPDATE SET
                    target_table_definition_id = EXCLUDED.target_table_definition_id,
                    target_row_id = EXCLUDED.target_row_id,
@@ -216,7 +219,8 @@ pub async fn reconcile_script_effects(
         )
         .bind(source_table_definition_id)
         .bind(source_row_id)
-        .bind(script_id)
+        .bind(origin.script_id())
+        .bind(origin.posting_column_id())
         .bind(effect_index)
         .bind(target.table_definition_id)
         .bind(target.row_id)
@@ -235,13 +239,13 @@ pub async fn reconcile_script_effects(
     }
 
     for previous in existing.into_values() {
-        let source = LedgerSource {
-            table_definition_id: source_table_definition_id,
-            row_id: source_row_id,
-            row_revision: source_row_revision,
-            script_id: Some(script_id),
-            effect_index: Some(previous.effect_index),
-        };
+        let source = ledger_source(
+            source_table_definition_id,
+            source_row_id,
+            source_row_revision,
+            origin.script_id(),
+            previous.effect_index,
+        );
         let previous_target = resolve_stored_target(
             tx,
             previous.target_table_definition_id,
@@ -262,15 +266,17 @@ pub async fn reconcile_script_effects(
             .await?;
         }
         sqlx::query(
-            r#"DELETE FROM quantity_ledger_script_contributions
+            r#"DELETE FROM quantity_ledger_contributions
                WHERE source_table_definition_id = $1
                  AND source_row_id = $2
-                 AND script_id = $3
-                 AND effect_index = $4"#,
+                 AND script_id IS NOT DISTINCT FROM $3
+                 AND posting_column_id IS NOT DISTINCT FROM $4
+                 AND effect_index = $5"#,
         )
         .bind(source_table_definition_id)
         .bind(source_row_id)
-        .bind(script_id)
+        .bind(origin.script_id())
+        .bind(origin.posting_column_id())
         .bind(previous.effect_index)
         .execute(&mut **tx)
         .await
@@ -294,7 +300,7 @@ pub async fn reverse_row_effects(
     let rows = sqlx::query(
         r#"SELECT script_id, effect_index, target_table_definition_id, target_row_id,
                   target_physical_column, quantity_type, unit, signed_amount, entry_id
-           FROM quantity_ledger_script_contributions
+           FROM quantity_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
            FOR UPDATE"#,
     )
@@ -311,13 +317,13 @@ pub async fn reverse_row_effects(
     for row in rows {
         let script_id = row.try_get("script_id").map_err(internal_row_error)?;
         let contribution = stored_contribution_from_row(row)?;
-        let source = LedgerSource {
-            table_definition_id: source_table_definition_id,
-            row_id: source_row_id,
-            row_revision: source_row_revision,
-            script_id: Some(script_id),
-            effect_index: Some(contribution.effect_index),
-        };
+        let source = ledger_source(
+            source_table_definition_id,
+            source_row_id,
+            source_row_revision,
+            script_id,
+            contribution.effect_index,
+        );
         let target = resolve_stored_target(
             tx,
             contribution.target_table_definition_id,
@@ -339,7 +345,7 @@ pub async fn reverse_row_effects(
         }
     }
     sqlx::query(
-        r#"DELETE FROM quantity_ledger_script_contributions
+        r#"DELETE FROM quantity_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2"#,
     )
     .bind(source_table_definition_id)
@@ -352,6 +358,24 @@ pub async fn reverse_row_effects(
         ))
     })?;
     Ok(())
+}
+
+/// Where a ledger entry came from. Only a script's entries name the script
+/// and which of its effects made them.
+fn ledger_source(
+    table_definition_id: i64,
+    row_id: i64,
+    row_revision: i64,
+    script_id: Option<i64>,
+    effect_index: i32,
+) -> LedgerSource {
+    LedgerSource {
+        table_definition_id,
+        row_id,
+        row_revision,
+        script_id,
+        effect_index: script_id.map(|_| effect_index),
+    }
 }
 
 async fn resolve_target(

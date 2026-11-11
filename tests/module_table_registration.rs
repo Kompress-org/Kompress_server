@@ -4434,6 +4434,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
                 }),
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
                 ..Default::default()
             }],
             ..Default::default()

@@ -6,7 +6,7 @@ mod model;
 mod provisioning;
 mod relations;
 
-pub(crate) use contribution::{reconcile_script_effects, reverse_row_effects};
+pub(crate) use contribution::{reconcile_effects, reverse_row_effects};
 pub use ledger::{get_current_money, get_current_quantity, post_money_entry, post_quantity_entry};
 pub use model::{
     LedgerSource, MoneyChange, MoneyEntry, MoneyLedgerEntry, QuantityChange, QuantityEntry, QuantityKind,
@@ -23,7 +23,7 @@ pub(crate) async fn has_source_contribution(
     header: Option<(i64, i64)>,
 ) -> Result<bool, tonic::Status> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM quantity_ledger_script_contributions
+        "SELECT EXISTS (SELECT 1 FROM quantity_ledger_contributions
          WHERE signed_amount <> 0 AND ((source_table_definition_id = $1 AND source_row_id = $2)
             OR (source_table_definition_id = $3 AND source_row_id = $4)))",
     )

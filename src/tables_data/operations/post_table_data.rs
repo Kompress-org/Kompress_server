@@ -1064,38 +1064,50 @@ async fn post_table_data_attempt(
 
     let quantity_reconciliation_started = Instant::now();
     for (script_id, effects) in ledger_effects_by_script {
-        crate::ledgers::numeric::reconcile_script_effects(
+        let origin = crate::ledgers::ContributionOrigin::Script(script_id);
+        crate::ledgers::numeric::reconcile_effects(
             &mut *tx,
             &profile_name,
             table_def.id,
             inserted_id,
             source_row_revision,
-            script_id,
+            origin,
             &script_data,
             &effects.quantity,
         )
         .await?;
-        crate::ledgers::boolean::reconcile_script_effects(
+        crate::ledgers::boolean::reconcile_effects(
             &mut *tx,
             &profile_name,
             table_def.id,
             inserted_id,
-            script_id,
+            origin,
             &script_data,
             &effects.boolean,
         )
         .await?;
-        crate::ledgers::enumeration::reconcile_script_effects(
+        crate::ledgers::enumeration::reconcile_effects(
             &mut *tx,
             &profile_name,
             table_def.id,
             inserted_id,
-            script_id,
+            origin,
             &script_data,
             &effects.enumeration,
         )
         .await?;
     }
+    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
+    crate::ledgers::posting::reconcile(
+        &mut *tx,
+        &profile_name,
+        table_def.id,
+        inserted_id,
+        source_row_revision,
+        &script_data,
+        &ledger_postings,
+    )
+    .await?;
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_values {

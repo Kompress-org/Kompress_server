@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use super::ContributionOrigin;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::EnumLedgerEffect;
@@ -27,27 +28,29 @@ struct EnumTarget {
     options: EnumLedgerOptions,
 }
 
-pub(crate) async fn reconcile_script_effects(
+pub(crate) async fn reconcile_effects(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
-    script_id: i64,
+    origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[EnumLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
                   target_physical_column
-           FROM enum_ledger_script_contributions
+           FROM enum_ledger_contributions
            WHERE source_table_definition_id = $1
              AND source_row_id = $2
-             AND script_id = $3
+             AND script_id IS NOT DISTINCT FROM $3
+             AND posting_column_id IS NOT DISTINCT FROM $4
            FOR UPDATE"#,
     )
     .bind(source_table_definition_id)
     .bind(source_row_id)
-    .bind(script_id)
+    .bind(origin.script_id())
+    .bind(origin.posting_column_id())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -108,12 +111,12 @@ pub(crate) async fn reconcile_script_effects(
         }
 
         sqlx::query(
-            r#"INSERT INTO enum_ledger_script_contributions
-               (source_table_definition_id, source_row_id, script_id, effect_index,
-                target_table_definition_id, target_row_id, target_physical_column,
+            r#"INSERT INTO enum_ledger_contributions
+               (source_table_definition_id, source_row_id, script_id, posting_column_id,
+                effect_index, target_table_definition_id, target_row_id, target_physical_column,
                 value, effective_on)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-               ON CONFLICT (source_table_definition_id, source_row_id, script_id, effect_index)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               ON CONFLICT ON CONSTRAINT enum_ledger_contributions_key
                DO UPDATE SET
                    target_table_definition_id = EXCLUDED.target_table_definition_id,
                    target_row_id = EXCLUDED.target_row_id,
@@ -123,7 +126,8 @@ pub(crate) async fn reconcile_script_effects(
         )
         .bind(source_table_definition_id)
         .bind(source_row_id)
-        .bind(script_id)
+        .bind(origin.script_id())
+        .bind(origin.posting_column_id())
         .bind(effect_index)
         .bind(target.table_definition_id)
         .bind(target.row_id)
@@ -148,15 +152,17 @@ pub(crate) async fn reconcile_script_effects(
         )
         .await?;
         sqlx::query(
-            r#"DELETE FROM enum_ledger_script_contributions
+            r#"DELETE FROM enum_ledger_contributions
                WHERE source_table_definition_id = $1
                  AND source_row_id = $2
-                 AND script_id = $3
-                 AND effect_index = $4"#,
+                 AND script_id IS NOT DISTINCT FROM $3
+                 AND posting_column_id IS NOT DISTINCT FROM $4
+                 AND effect_index = $5"#,
         )
         .bind(source_table_definition_id)
         .bind(source_row_id)
-        .bind(script_id)
+        .bind(origin.script_id())
+        .bind(origin.posting_column_id())
         .bind(effect_index)
         .execute(&mut **tx)
         .await
@@ -180,7 +186,7 @@ pub(crate) async fn reverse_row_effects(
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column
-           FROM enum_ledger_script_contributions
+           FROM enum_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
            FOR UPDATE"#,
     )
@@ -208,7 +214,7 @@ pub(crate) async fn reverse_row_effects(
         push_target(&mut touched, target);
     }
     sqlx::query(
-        r#"DELETE FROM enum_ledger_script_contributions
+        r#"DELETE FROM enum_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2"#,
     )
     .bind(source_table_definition_id)
@@ -388,7 +394,7 @@ async fn project_target(
 ) -> Result<(), Status> {
     let pushes = sqlx::query_as::<_, (String, jiff_sqlx::Date)>(
         r#"SELECT value, effective_on
-           FROM enum_ledger_script_contributions
+           FROM enum_ledger_contributions
            WHERE target_table_definition_id = $1
              AND target_row_id = $2
              AND target_physical_column = $3"#,

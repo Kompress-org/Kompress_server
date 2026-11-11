@@ -129,6 +129,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -142,6 +143,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -282,6 +284,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -295,6 +298,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -321,6 +325,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: product_table.to_string(),
                     field_type: format!("link({})", product_table),
@@ -334,6 +339,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -347,6 +353,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
@@ -459,14 +466,14 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
     assert_eq!(delivery_count, expected_deliveries as i64);
 
     let contribution_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM quantity_ledger_script_contributions")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM quantity_ledger_contributions")
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(contribution_count, expected_deliveries as i64);
     let contribution_totals = sqlx::query_as::<_, (i64, i64, i64)>(
         r#"SELECT target_row_id, COUNT(*), SUM(signed_amount)::BIGINT
-           FROM quantity_ledger_script_contributions
+           FROM quantity_ledger_contributions
            GROUP BY target_row_id
            ORDER BY target_row_id"#,
     )
@@ -536,6 +543,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
@@ -549,6 +557,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
@@ -575,6 +584,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: product_table.to_string(),
                     field_type: format!("link({})", product_table),
@@ -588,6 +598,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -601,6 +612,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                     required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
@@ -956,7 +968,7 @@ async fn assert_effect_history(
     }
     let contributions = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT contribution.entry_id
-         FROM quantity_ledger_script_contributions contribution
+         FROM quantity_ledger_contributions contribution
          JOIN table_definitions source ON source.id = contribution.source_table_definition_id
          WHERE source.schema_id = (SELECT id FROM schemas WHERE name = $1)",
     )

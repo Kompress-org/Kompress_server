@@ -703,6 +703,7 @@ mod tests {
             projections: Vec::new(),
             value_sources: Vec::new(),
             conversions: Vec::new(),
+            ledger_postings: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
             settings: serde_json::from_value(serde_json::json!({ "accounting": null })).unwrap(),

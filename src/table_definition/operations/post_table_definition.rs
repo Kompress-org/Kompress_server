@@ -40,6 +40,7 @@ pub(crate) struct PreparedTableDefinition {
     required_modules: Vec<&'static str>,
     prepared_modules: Vec<&'static str>,
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
+    ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     sourced_values: Vec<ColumnDeclaration>,
     table_kind: ManagedTableKind,
 }
@@ -421,6 +422,7 @@ fn prepare_table_definition_with_scope(
     modules.definition_column_names(&capability_state, &mut requested_column_names);
     let sourced_values = super::sourced_values::declared(&request.columns);
     let conversions = crate::column_types::conversion::declared(&request.columns, global)?;
+    let ledger_postings = crate::ledgers::posting::declared(&request.columns, global)?;
     let columns = expand_generated_columns_with_modules(request.columns, &aliases, modules)?;
     // A link is a column like any other, so it is picked out of the column list
     // rather than declared beside it. Two links to one table are simply two
@@ -536,6 +538,7 @@ fn prepare_table_definition_with_scope(
             linked_value: None,
             row_currency: None,
             conversion: None,
+            ledger_posting: None,
         });
     }
 
@@ -624,6 +627,7 @@ fn prepare_table_definition_with_scope(
         required_modules,
         prepared_modules: modules.ids(),
         conversions,
+        ledger_postings,
         sourced_values,
         table_kind: ManagedTableKind::Dynamic,
     })
@@ -712,6 +716,7 @@ pub(crate) async fn execute_table_definition(
         required_modules,
         prepared_modules,
         conversions,
+        ledger_postings,
         sourced_values,
         table_kind,
     } = prepared;
@@ -891,6 +896,13 @@ pub(crate) async fn execute_table_definition(
         &managed_table.stored_columns,
     )
     .await?;
+    crate::ledgers::posting::record_declared(
+        tx,
+        created_table.table_definition_id,
+        &ledger_postings,
+        &managed_table.stored_columns,
+    )
+    .await?;
     crate::column_types::row_currency::validate_table(
         &mut **tx,
         created_table.table_definition_id,
@@ -994,6 +1006,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         }
@@ -1028,6 +1041,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..money_request()
         })
@@ -1194,6 +1208,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1220,6 +1235,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1457,6 +1473,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..money_request()
         })
@@ -1523,6 +1540,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1601,6 +1619,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1636,6 +1655,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1684,6 +1704,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1716,6 +1737,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                 },
                 ColumnDeclaration {
                     name: "ucet".into(),
@@ -1729,6 +1751,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                 },
             ],
             ..Default::default()
@@ -1759,6 +1782,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1786,6 +1810,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                 },
                 ColumnDeclaration {
                     name: "name".into(),
@@ -1799,6 +1824,7 @@ mod tests {
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
+                    ledger_posting: None,
                 },
             ],
             ..Default::default()
@@ -1827,6 +1853,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1853,6 +1880,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1882,6 +1910,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1922,6 +1951,7 @@ mod tests {
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
+                ledger_posting: None,
             }],
             ..Default::default()
         })
@@ -1946,6 +1976,7 @@ mod tests {
             linked_value: None,
             row_currency: None,
             conversion: None,
+            ledger_posting: None,
         }
     }
 

@@ -20,7 +20,7 @@ CREATE INDEX quantity_ledger_name_latest ON quantity_ledger (schema_id, name, id
 
 CREATE INDEX quantity_ledger_source ON quantity_ledger (schema_id, source_table_definition_id, source_row_id);
 
-ALTER TABLE quantity_ledger_script_contributions
+ALTER TABLE quantity_ledger_contributions
 ADD COLUMN entry_id BIGINT REFERENCES quantity_ledger(id) ON DELETE RESTRICT;
 
 CREATE FUNCTION prevent_quantity_ledger_mutation()

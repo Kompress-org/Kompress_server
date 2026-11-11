@@ -542,6 +542,7 @@ async fn remove_columns(
     reject_managed_or_scripted_columns(tx, table.id, &remove_ids).await?;
     crate::column_types::row_currency::guard_column_removal(tx, remove_column_ids).await?;
     crate::column_types::conversion::guard_column_removal(tx, remove_column_ids).await?;
+    crate::ledgers::posting::guard_column_removal(tx, remove_column_ids).await?;
     let source_in_use: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_definition_value_sources WHERE source_column_id = ANY($1) AND NOT (output_column_id = ANY($1)))",
     ).bind(remove_column_ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;

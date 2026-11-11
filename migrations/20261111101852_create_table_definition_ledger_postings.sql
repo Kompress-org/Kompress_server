@@ -1,0 +1,17 @@
+-- A column posting its value into a ledger column of the row one of its
+-- table's links points at. Kept as keys so the database refuses removing a
+-- column a posting still needs.
+CREATE TABLE table_definition_ledger_postings (
+    source_column_id BIGINT PRIMARY KEY REFERENCES table_definition_columns(id) ON DELETE CASCADE,
+    link_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    target_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    -- Only for an enum ledger target: the date of each push.
+    date_column_id BIGINT REFERENCES table_definition_columns(id)
+);
+
+CREATE INDEX idx_table_definition_ledger_postings_link
+    ON table_definition_ledger_postings (link_column_id);
+CREATE INDEX idx_table_definition_ledger_postings_target
+    ON table_definition_ledger_postings (target_column_id);
+CREATE INDEX idx_table_definition_ledger_postings_date
+    ON table_definition_ledger_postings (date_column_id);

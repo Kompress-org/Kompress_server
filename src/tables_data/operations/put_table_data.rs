@@ -512,6 +512,11 @@ async fn put_table_data_attempt_with_transaction(
     for script_record in &scripts {
         required_columns.insert(script_record.target_column.clone());
     }
+    // A posting reposts from the whole row, so it reads what the request left out.
+    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
+    for posting in &ledger_postings {
+        required_columns.extend(posting.row_columns().map(str::to_string));
+    }
     for key in data.keys() {
         required_columns.insert(key.clone());
         if logical_types
@@ -1087,38 +1092,49 @@ async fn put_table_data_attempt_with_transaction(
     };
 
     for (script_id, effects) in ledger_effects_by_script {
-        crate::ledgers::numeric::reconcile_script_effects(
+        let origin = crate::ledgers::ContributionOrigin::Script(script_id);
+        crate::ledgers::numeric::reconcile_effects(
             &mut tx,
             &profile_name,
             table_def.id,
             updated_id,
             source_row_revision,
-            script_id,
+            origin,
             &final_context_data,
             &effects.quantity,
         )
         .await?;
-        crate::ledgers::boolean::reconcile_script_effects(
+        crate::ledgers::boolean::reconcile_effects(
             &mut tx,
             &profile_name,
             table_def.id,
             updated_id,
-            script_id,
+            origin,
             &final_context_data,
             &effects.boolean,
         )
         .await?;
-        crate::ledgers::enumeration::reconcile_script_effects(
+        crate::ledgers::enumeration::reconcile_effects(
             &mut tx,
             &profile_name,
             table_def.id,
             updated_id,
-            script_id,
+            origin,
             &final_context_data,
             &effects.enumeration,
         )
         .await?;
     }
+    crate::ledgers::posting::reconcile(
+        &mut tx,
+        &profile_name,
+        table_def.id,
+        updated_id,
+        source_row_revision,
+        &final_context_data,
+        &ledger_postings,
+    )
+    .await?;
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
         if let Some(raw_value) = raw_value {

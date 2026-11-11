@@ -1,0 +1,632 @@
+//! Ledger postings: a column that posts its value, on every save and with no
+//! script, into a ledger column of the row one of its table's links points at.
+//!
+//! The source column's type decides the ledger. A number or money adds to a
+//! quantity ledger when positive and subtracts when negative, a Boolean sets
+//! a Boolean ledger, and text pushes an enum ledger option dated by another
+//! column of the row. An empty value or an empty link posts nothing. Each save
+//! hands the value to the same reconciliation scripts use, so an unchanged
+//! value changes nothing and a changed one replaces what the row posted.
+
+use std::collections::HashMap;
+
+use common::alias::canonical_alias;
+use common::field_type::FieldType;
+use common::proto::komp_ac::table_definition::LedgerPostingDefinition;
+use common::steel::ScriptValue;
+use sqlx::{Postgres, Transaction};
+use tonic::{Code, Status};
+
+use super::ContributionOrigin;
+use crate::capabilities::contracts::LedgerPostingContract;
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
+use crate::steel::builtins::functions::{
+    BooleanLedgerEffect, EnumLedgerEffect, QuantityLedgerEffect, QuantityLedgerOperation,
+    ScriptLedgerAmount,
+};
+use crate::table_definition::models::{ColumnDeclaration, has_boolean_ledger, is_ledger_backed};
+
+/// The ledger a source column's values go to, decided by its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PostingKind {
+    Quantity,
+    Boolean,
+    Enum,
+}
+
+impl PostingKind {
+    fn of(field_type: &FieldType) -> Option<Self> {
+        match field_type {
+            FieldType::Int | FieldType::BigInt | FieldType::Numeric | FieldType::Money => {
+                Some(Self::Quantity)
+            }
+            FieldType::Boolean => Some(Self::Boolean),
+            FieldType::Text => Some(Self::Enum),
+            _ => None,
+        }
+    }
+}
+
+/// What a request asks for, naming columns as the request does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DeclaredPosting {
+    source_column: String,
+    source_type: FieldType,
+    kind: PostingKind,
+    definition: LedgerPostingDefinition,
+}
+
+/// Reads the postings a request declares.
+pub(crate) fn declared(
+    columns: &[ColumnDeclaration],
+    global: bool,
+) -> Result<Vec<DeclaredPosting>, Status> {
+    columns
+        .iter()
+        .filter_map(|column| column.ledger_posting.as_ref().map(|posting| (column, posting)))
+        .map(|(column, definition)| {
+            // A ledger column is filled by its ledger, so it has no value of
+            // its own to post.
+            let kind = PostingKind::of(&column.field_type)
+                .filter(|_| !is_ledger_backed(column))
+                .ok_or_else(|| status("server-ledger-posting-source", [column.name.clone()]))?;
+            if global {
+                return Err(status("server-ledger-posting-global", [column.name.clone()]));
+            }
+            Ok(DeclaredPosting {
+                source_column: column.name.clone(),
+                source_type: column.field_type.clone(),
+                kind,
+                definition: definition.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Validates and records the declared postings, once the table's columns and
+/// links exist. `columns` are the table's columns.
+pub(crate) async fn record_declared(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    declared: &[DeclaredPosting],
+    columns: &[ColumnDeclaration],
+) -> Result<(), Status> {
+    for posting in declared {
+        let source = &posting.source_column;
+        let definition = &posting.definition;
+        let (source_id, source_currency) = sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT id, currency FROM table_definition_columns
+             WHERE table_definition_id = $1 AND canonical_display_name = $2",
+        )
+        .bind(table_definition_id)
+        .bind(canonical_alias(source))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+
+        let (link_id, target_table_id) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT link.column_id, link.linked_table_id
+             FROM table_definition_links link
+             JOIN table_definition_columns link_column ON link_column.id = link.column_id
+             WHERE link.source_table_id = $1 AND link_column.canonical_display_name = $2",
+        )
+        .bind(table_definition_id)
+        .bind(canonical_alias(&definition.link_column))
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| {
+            status(
+                "server-ledger-posting-link",
+                [source.clone(), definition.link_column.clone()],
+            )
+        })?;
+
+        let target_error = |table: String| {
+            status(
+                "server-ledger-posting-target",
+                [source.clone(), definition.target_column.clone(), table],
+            )
+        };
+        let (target_table, target_columns) = sqlx::query_as::<_, (String, serde_json::Value)>(
+            "SELECT table_name, columns FROM table_definitions WHERE id = $1",
+        )
+        .bind(target_table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        let (target_id, target_name, target_currency) =
+            sqlx::query_as::<_, (i64, String, Option<String>)>(
+                "SELECT id, display_name, currency FROM table_definition_columns
+                 WHERE table_definition_id = $1 AND canonical_display_name = $2",
+            )
+            .bind(target_table_id)
+            .bind(canonical_alias(&definition.target_column))
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(|| target_error(target_table.clone()))?;
+        let target_columns = crate::table_script::validation::read_columns(target_columns)?;
+        let target = target_columns
+            .iter()
+            .find(|column| column.name == target_name)
+            .filter(|column| is_ledger_backed(column))
+            .ok_or_else(|| target_error(target_table.clone()))?;
+        if !fits(
+            posting,
+            source_currency.as_deref(),
+            target,
+            target_currency.as_deref(),
+        ) {
+            return Err(status(
+                "server-ledger-posting-mismatch",
+                [source.clone(), target_name],
+            ));
+        }
+
+        let date_id = if posting.kind == PostingKind::Enum {
+            let date = definition.date_column.as_str();
+            let usable = columns.iter().any(|column| {
+                canonical_alias(&column.name) == canonical_alias(date)
+                    && column.field_type == FieldType::Date
+                    && column.required
+            });
+            if !usable {
+                return Err(status(
+                    "server-ledger-posting-date",
+                    [source.clone(), date.to_string()],
+                ));
+            }
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT id FROM table_definition_columns
+                     WHERE table_definition_id = $1 AND canonical_display_name = $2",
+                )
+                .bind(table_definition_id)
+                .bind(canonical_alias(date))
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?,
+            )
+        } else if !definition.date_column.trim().is_empty() {
+            return Err(status("server-ledger-posting-no-date", [source.clone()]));
+        } else {
+            None
+        };
+
+        sqlx::query(
+            "INSERT INTO table_definition_ledger_postings
+                 (source_column_id, link_column_id, target_column_id, date_column_id)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(source_id)
+        .bind(link_id)
+        .bind(target_id)
+        .bind(date_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
+    Ok(())
+}
+
+/// Whether the source column's values can go to the target ledger column.
+/// Integers post to integer or decimal quantities, decimals only to decimal
+/// ones, and money to money in the same currency. A money column whose
+/// currency is kept per row has none here; each save checks the row's.
+fn fits(
+    posting: &DeclaredPosting,
+    source_currency: Option<&str>,
+    target: &ColumnDeclaration,
+    target_currency: Option<&str>,
+) -> bool {
+    let source = &posting.source_type;
+    match posting.kind {
+        PostingKind::Quantity if target.quantity_ledger => match &target.field_type {
+            target if target.is_integer() => source.is_integer(),
+            FieldType::Numeric => source.is_integer() || *source == FieldType::Numeric,
+            FieldType::Money => {
+                source.is_money()
+                    && source_currency.is_none_or(|currency| Some(currency) == target_currency)
+            }
+            _ => false,
+        },
+        PostingKind::Boolean => {
+            target.field_type == FieldType::Boolean && has_boolean_ledger(target)
+        }
+        PostingKind::Enum => target.field_type.enum_ledger_options().is_some(),
+        PostingKind::Quantity => false,
+    }
+}
+
+/// Copies the postings of copied tables onto their copies, whose physical
+/// names are the same. `tables` pairs each original table with its copy. The
+/// target is found through the copied link, by name, because the copy may
+/// link to a table the target profile already had.
+pub(crate) async fn copy_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    tables: &[(i64, i64)],
+) -> Result<(), Status> {
+    let (originals, copies): (Vec<i64>, Vec<i64>) = tables.iter().copied().unzip();
+    sqlx::query(
+        "INSERT INTO table_definition_ledger_postings
+             (source_column_id, link_column_id, target_column_id, date_column_id)
+         SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns source ON source.id = posting.source_column_id
+         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         JOIN table_definition_columns target ON target.id = posting.target_column_id
+         LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
+         JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS copied (original, copy)
+           ON copied.original = source.table_definition_id
+         JOIN table_definition_columns copy_source
+           ON copy_source.table_definition_id = copied.copy AND copy_source.physical_name = source.physical_name
+         JOIN table_definition_columns copy_link
+           ON copy_link.table_definition_id = copied.copy AND copy_link.physical_name = link.physical_name
+         JOIN table_definition_links copy_link_target ON copy_link_target.column_id = copy_link.id
+         JOIN table_definition_columns copy_target
+           ON copy_target.table_definition_id = copy_link_target.linked_table_id
+          AND copy_target.canonical_display_name = target.canonical_display_name
+         LEFT JOIN table_definition_columns copy_date
+           ON copy_date.table_definition_id = copied.copy AND copy_date.physical_name = date_column.physical_name",
+    )
+    .bind(&originals)
+    .bind(&copies)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+/// Refuses removing a column a posting needs, on either side of it.
+pub(crate) async fn guard_column_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    remove_ids: &[i64],
+) -> Result<(), Status> {
+    let used = sqlx::query_scalar::<_, String>(
+        "SELECT removed.display_name
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns removed
+           ON removed.id IN (posting.source_column_id, posting.link_column_id,
+                             posting.target_column_id, posting.date_column_id)
+         WHERE removed.id = ANY($1)
+         LIMIT 1",
+    )
+    .bind(remove_ids)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    match used {
+        Some(column) => Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-ledger-posting-removal",
+            &[("v0", column)],
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The postings of the given tables as a client declares them, by table id
+/// and source column display name.
+pub(crate) async fn details(
+    executor: impl sqlx::PgExecutor<'_>,
+    table_ids: &[i64],
+) -> Result<HashMap<(i64, String), LedgerPostingDefinition>, Status> {
+    let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>)>(
+        "SELECT source.table_definition_id, source.display_name, link.display_name,
+                target.display_name, date_column.display_name
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns source ON source.id = posting.source_column_id
+         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         JOIN table_definition_columns target ON target.id = posting.target_column_id
+         LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
+         WHERE source.table_definition_id = ANY($1)",
+    )
+    .bind(table_ids)
+    .fetch_all(executor)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|(table_id, source, link_column, target_column, date_column)| {
+            (
+                (table_id, source),
+                LedgerPostingDefinition {
+                    link_column,
+                    target_column,
+                    date_column: date_column.unwrap_or_default(),
+                },
+            )
+        })
+        .collect())
+}
+
+/// The postings of a table as a blueprint carries them, by physical name.
+pub(crate) async fn export(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+) -> Result<Vec<LedgerPostingContract>, Status> {
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        "SELECT source.physical_name, link.physical_name, target.physical_name,
+                date_column.physical_name
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns source ON source.id = posting.source_column_id
+         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         JOIN table_definition_columns target ON target.id = posting.target_column_id
+         LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
+         WHERE source.table_definition_id = $1
+         ORDER BY source.physical_name",
+    )
+    .bind(table_definition_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|(source, link, target, date)| LedgerPostingContract {
+            source_physical_column: source,
+            link_physical_column: link,
+            target_physical_column: target,
+            date_physical_column: date,
+        })
+        .collect())
+}
+
+/// Records a blueprint's postings on the table it created, checked as a
+/// request declaring them would be. `columns` are the table's columns.
+pub(crate) async fn import(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    postings: &[LedgerPostingContract],
+    columns: &[ColumnDeclaration],
+) -> Result<(), Status> {
+    let mut declared_columns = Vec::with_capacity(postings.len());
+    for posting in postings {
+        let display_name = |physical: String| {
+            sqlx::query_scalar::<_, String>(
+                "SELECT display_name FROM table_definition_columns
+                 WHERE table_definition_id = $1 AND physical_name = $2",
+            )
+            .bind(table_definition_id)
+            .bind(physical)
+        };
+        let missing = || Status::invalid_argument("Blueprint ledger posting names a missing column");
+        let source = display_name(posting.source_physical_column.clone())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(missing)?;
+        let link_column = display_name(posting.link_physical_column.clone())
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+            .ok_or_else(missing)?;
+        let date_column = match &posting.date_physical_column {
+            Some(date) => display_name(date.clone())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?
+                .ok_or_else(missing)?,
+            None => String::new(),
+        };
+        let target_column = sqlx::query_scalar::<_, String>(
+            "SELECT target.display_name
+             FROM table_definition_links link
+             JOIN table_definition_columns link_column ON link_column.id = link.column_id
+             JOIN table_definition_columns target
+               ON target.table_definition_id = link.linked_table_id AND target.physical_name = $3
+             WHERE link.source_table_id = $1 AND link_column.physical_name = $2",
+        )
+        .bind(table_definition_id)
+        .bind(&posting.link_physical_column)
+        .bind(&posting.target_physical_column)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(missing)?;
+        let mut column = columns
+            .iter()
+            .find(|column| column.name == source)
+            .cloned()
+            .ok_or_else(missing)?;
+        column.ledger_posting = Some(LedgerPostingDefinition {
+            link_column,
+            target_column,
+            date_column,
+        });
+        declared_columns.push(column);
+    }
+    let declared = declared(&declared_columns, false)?;
+    record_declared(tx, table_definition_id, &declared, columns).await
+}
+
+/// One posting of a table, with its columns named physically.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LedgerPosting {
+    origin: ContributionOrigin,
+    kind: PostingKind,
+    source: String,
+    source_type: FieldType,
+    link: String,
+    target: String,
+    date: Option<String>,
+}
+
+impl LedgerPosting {
+    /// The columns of the posting row it reads.
+    pub(crate) fn row_columns(&self) -> impl Iterator<Item = &str> {
+        [Some(&self.source), Some(&self.link), self.date.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+}
+
+/// The postings of a table. Most tables have none.
+pub(crate) async fn load(
+    executor: impl sqlx::PgExecutor<'_>,
+    table_definition_id: i64,
+) -> Result<Vec<LedgerPosting>, Status> {
+    let rows = sqlx::query_as::<_, (i64, String, String, String, String, Option<String>)>(
+        "SELECT source.id, source.physical_name, source.field_type, link.physical_name,
+                target.physical_name, date_column.physical_name
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns source ON source.id = posting.source_column_id
+         JOIN table_definition_columns link ON link.id = posting.link_column_id
+         JOIN table_definition_columns target ON target.id = posting.target_column_id
+         LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
+         WHERE source.table_definition_id = $1
+         ORDER BY source.ordinal",
+    )
+    .bind(table_definition_id)
+    .fetch_all(executor)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.into_iter()
+        .map(|(id, source, field_type, link, target, date)| {
+            let source_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
+            let kind = PostingKind::of(&source_type)
+                .ok_or_else(|| crate::error::internal("A ledger posting has a source it cannot post"))?;
+            Ok(LedgerPosting {
+                origin: ContributionOrigin::Posting(id),
+                kind,
+                source,
+                source_type,
+                link,
+                target,
+                date,
+            })
+        })
+        .collect()
+}
+
+/// Posts a saved row's values. `row` holds the whole row as saved, by
+/// physical column.
+pub(crate) async fn reconcile(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    row_id: i64,
+    row_revision: i64,
+    row: &PhysicalRow<Cell>,
+    postings: &[LedgerPosting],
+) -> Result<(), Status> {
+    for posting in postings {
+        let linked = row.get(&posting.link).is_some_and(|link| !link.is_empty());
+        let value = match row.get(&posting.source) {
+            Some(cell) if linked => cell.script_value(Some(&posting.source_type))?,
+            _ => ScriptValue::Empty,
+        };
+        match posting.kind {
+            PostingKind::Quantity => {
+                let effects = quantity_effect(posting, value).into_iter().collect::<Vec<_>>();
+                super::numeric::reconcile_effects(
+                    tx,
+                    profile_name,
+                    table_definition_id,
+                    row_id,
+                    row_revision,
+                    posting.origin,
+                    row,
+                    &effects,
+                )
+                .await?;
+            }
+            PostingKind::Boolean => {
+                let effects = match value {
+                    ScriptValue::Boolean(value) => vec![BooleanLedgerEffect {
+                        target_table: posting.link.clone(),
+                        target_column: posting.target.clone(),
+                        value,
+                    }],
+                    _ => Vec::new(),
+                };
+                super::boolean::reconcile_effects(
+                    tx,
+                    profile_name,
+                    table_definition_id,
+                    row_id,
+                    posting.origin,
+                    row,
+                    &effects,
+                )
+                .await?;
+            }
+            PostingKind::Enum => {
+                let effects = match value {
+                    ScriptValue::Text(option) if !option.is_empty() => vec![EnumLedgerEffect {
+                        target_table: posting.link.clone(),
+                        target_column: posting.target.clone(),
+                        date: push_date(posting, row)?,
+                        option,
+                    }],
+                    _ => Vec::new(),
+                };
+                super::enumeration::reconcile_effects(
+                    tx,
+                    profile_name,
+                    table_definition_id,
+                    row_id,
+                    posting.origin,
+                    row,
+                    &effects,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A non-zero amount as the quantity effect a script would ask for: a
+/// positive amount added, a negative one subtracted.
+fn quantity_effect(posting: &LedgerPosting, value: ScriptValue) -> Option<QuantityLedgerEffect> {
+    let (negative, amount) = match value {
+        ScriptValue::Decimal(amount) if !amount.is_zero() => (
+            amount.is_sign_negative(),
+            ScriptLedgerAmount::Quantity(amount.abs()),
+        ),
+        ScriptValue::Money(money) if !money.is_zero() => (
+            money.is_negative(),
+            ScriptLedgerAmount::Money(if money.is_negative() { -money } else { money }),
+        ),
+        _ => return None,
+    };
+    Some(QuantityLedgerEffect {
+        operation: if negative {
+            QuantityLedgerOperation::Subtract
+        } else {
+            QuantityLedgerOperation::Add
+        },
+        target_table: posting.link.clone(),
+        target_column: posting.target.clone(),
+        amount,
+    })
+}
+
+/// The date an enum push carries, read from the row's date column.
+fn push_date(posting: &LedgerPosting, row: &PhysicalRow<Cell>) -> Result<jiff::civil::Date, Status> {
+    let date = posting
+        .date
+        .as_ref()
+        .ok_or_else(|| crate::error::internal("An enum ledger posting has no date column"))?;
+    match row.get(date).map(|cell| cell.script_value(Some(&FieldType::Date))).transpose()? {
+        Some(ScriptValue::Text(text)) if !text.is_empty() => {
+            text.parse().map_err(crate::error::internal)
+        }
+        _ => Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-ledger-posting-push-date",
+        )),
+    }
+}
+
+fn status<const N: usize>(key: &'static str, values: [String; N]) -> Status {
+    let args = values
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| (["v0", "v1", "v2"][index], value))
+        .collect::<Vec<_>>();
+    crate::i18n::status_args(Code::InvalidArgument, key, &args)
+}

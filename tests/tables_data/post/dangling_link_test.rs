@@ -35,6 +35,7 @@ async fn linked_tables() -> LinkedTables {
         linked_value: None,
         row_currency: None,
         conversion: None,
+        ledger_posting: None,
         required: false,
         name: name.to_string(),
         field_type: field_type.to_string(),

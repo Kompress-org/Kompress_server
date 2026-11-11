@@ -330,6 +330,11 @@ async fn execute_copy_profile(
     for (source_table_id, target_table_id) in &table_id_map {
         crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
     }
+    crate::ledgers::posting::copy_tables(
+        tx,
+        &table_id_map.iter().map(|(source, target)| (*source, *target)).collect::<Vec<_>>(),
+    )
+    .await?;
 
     for table in &source_tables {
         let columns = load_column_mappings(tx, table.id).await?;

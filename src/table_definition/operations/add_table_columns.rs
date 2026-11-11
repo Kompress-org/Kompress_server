@@ -71,6 +71,7 @@ pub(crate) struct PreparedAddColumns {
     required_modules: Vec<&'static str>,
     indexes: Vec<String>,
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
+    ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     sourced_values: Vec<ColumnDeclaration>,
 }
 
@@ -231,6 +232,7 @@ pub(crate) fn prepare_typed_add_columns(
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let sourced_values = super::sourced_values::declared(&columns);
     let conversions = crate::column_types::conversion::declared(&columns, false)?;
+    let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
     let requested_columns = expand_generated_columns(columns, &aliases)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
@@ -321,6 +323,7 @@ pub(crate) fn prepare_typed_add_columns(
         required_modules,
         indexes,
         conversions,
+        ledger_postings,
         sourced_values,
     })
 }
@@ -604,6 +607,7 @@ pub(crate) async fn execute_add_columns(
             linked_value: None,
             row_currency: None,
             conversion: None,
+            ledger_posting: None,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -797,6 +801,13 @@ pub(crate) async fn execute_add_columns(
         table_def.id,
         resolved.schema_id,
         &prepared.conversions,
+        &stored_columns,
+    )
+    .await?;
+    crate::ledgers::posting::record_declared(
+        tx,
+        table_def.id,
+        &prepared.ledger_postings,
         &stored_columns,
     )
     .await?;

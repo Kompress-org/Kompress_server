@@ -400,6 +400,9 @@ pub async fn get_profile_details(
     }
 
     let mut value_sources_by_table = super::sourced_values::details(db_pool, &visible_table_ids).await?;
+    // Like a conversion, a ledger posting lives in its own table.
+    let postings_by_column =
+        crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
 
     let tables = table_records
         .into_iter()
@@ -414,6 +417,9 @@ pub async fn get_profile_details(
                 })?;
             for column in &mut columns {
                 column.conversion = conversions_by_column
+                    .get(&(rec.id, column.name.clone()))
+                    .cloned();
+                column.ledger_posting = postings_by_column
                     .get(&(rec.id, column.name.clone()))
                     .cloned();
             }
