@@ -334,12 +334,15 @@ async fn execute_copy_profile(
 
     for table in &source_tables {
         let columns = load_column_mappings(tx, table.id).await?;
+        let stored_columns = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns.clone())
+            .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?;
         let indexes = parse_indexes(&table.indexes, &table.table_name)?;
         create_indexes(
             tx,
             target_profile_name,
             &table.table_name,
             &columns,
+            &stored_columns,
             &indexes,
             links.iter().filter(|link| link.source_table_id == table.id),
         )
@@ -959,6 +962,7 @@ async fn create_indexes<'a>(
     profile_name: &str,
     table_name: &str,
     columns: &[ColumnMapping],
+    stored_columns: &[ColumnDeclaration],
     indexes: &[String],
     links: impl Iterator<Item = &'a Link>,
 ) -> Result<(), Status> {
@@ -979,7 +983,7 @@ async fn create_indexes<'a>(
         table_name: table_name.into(),
         global: profile_name == GLOBAL_SCHEMA_NAME,
         default_currency: None,
-        stored_columns: Vec::new(),
+        stored_columns: stored_columns.to_vec(),
         columns: managed_columns(columns),
         indexes: indexes.to_vec(),
         links,

@@ -1,6 +1,6 @@
 use common::field_type::FieldType;
 use crate::catalog::shared::object_naming::{
-    column_index_name, foreign_key_index_name, foreign_key_name,
+    column_index_name, column_unique_index_name, foreign_key_index_name, foreign_key_name,
 };
 use crate::column_types::money::normalize_currency_code;
 use crate::db::DatabaseContext;
@@ -8,7 +8,7 @@ use crate::ledgers::numeric::provision_quantity_ledger_system_table;
 use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
 use crate::table_definition::models::{
     ColumnDeclaration, TableDefinitionRequest, GeneratedAliases, expand_generated_columns, field_type_sql,
-    validate_ledger_configuration,
+    validate_ledger_configuration, validate_unique_configuration,
 };
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
@@ -42,6 +42,7 @@ struct PreparedColumn {
     quantity_ledger: bool,
     boolean_ledger: i32,
     required: bool,
+    unique: bool,
     /// Display name of the column this was generated from, and what it is to
     /// that column. Resolved to a physical column when the rows are written.
     generated_from: Option<String>,
@@ -62,6 +63,7 @@ struct SqlColumnAddition {
     generated_from: Option<String>,
     generated_role: Option<&'static str>,
     required: bool,
+    unique: bool,
 }
 
 pub(crate) struct PreparedAddColumns {
@@ -219,6 +221,7 @@ pub(crate) fn prepare_typed_add_columns(
     );
     for column in &columns {
         validate_ledger_configuration(column)?;
+        validate_unique_configuration(column)?;
     }
 
     let requested_column_names = columns
@@ -287,6 +290,7 @@ pub(crate) fn prepare_typed_add_columns(
             quantity_ledger: column.quantity_ledger,
             boolean_ledger: column.boolean_ledger,
             required: column.required,
+            unique: column.unique,
             generated_from,
             generated_role,
         });
@@ -308,6 +312,13 @@ pub(crate) fn prepare_typed_add_columns(
                 tonic::Code::InvalidArgument,
                 "server-template-de64ba0281bc",
                 &[("v0", format!("{}", index))],
+            ));
+        }
+        if columns.iter().any(|column| column.unique && column.display_name == index) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-unique-already-indexed",
+                &[("v0", index)],
             ));
         }
 
@@ -495,6 +506,7 @@ pub(crate) async fn execute_add_columns(
                 quantity_ledger: column.quantity_ledger,
                 boolean_ledger: column.boolean_ledger,
                 required: column.required,
+                unique: column.unique,
                 generated_from: column.generated_from,
                 generated_role: column.generated_role,
             }
@@ -599,6 +611,7 @@ pub(crate) async fn execute_add_columns(
             quantity_ledger: column.quantity_ledger,
             currency: column.currency.clone().unwrap_or_default(),
             required: column.required,
+            unique: column.unique,
             boolean_ledger: column.boolean_ledger,
             linked_value: None,
             row_currency: None,
@@ -778,6 +791,15 @@ pub(crate) async fn execute_add_columns(
         &additions,
     )?;
     index_sql.extend(link_index_sql);
+    for column in additions.iter().filter(|column| column.unique) {
+        index_sql.push(crate::table_definition::managed_table::active_unique_index_sql(
+            &column_unique_index_name(&stored_table_name, &column.physical_name),
+            &physical_schema,
+            &stored_table_name,
+            &[column.physical_name.as_str()],
+            None,
+        ));
+    }
 
     for sql in &index_sql {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))

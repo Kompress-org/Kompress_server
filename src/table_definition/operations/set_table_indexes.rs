@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::catalog::shared::object_naming::column_index_name;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::table_definition::models::ColumnDeclaration;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
@@ -16,6 +17,7 @@ use tonic::Status;
 struct IndexedTable {
     id: i64,
     row_revision: i64,
+    columns: serde_json::Value,
     indexes: serde_json::Value,
     table_kind: ManagedTableKind,
 }
@@ -74,7 +76,7 @@ pub async fn set_table_indexes(
     )
     .await?;
     let table = sqlx::query_as::<_, IndexedTable>(
-        r#"SELECT id, row_revision, indexes, table_kind
+        r#"SELECT id, row_revision, columns, indexes, table_kind
            FROM table_definitions
            WHERE id = $1
            FOR UPDATE"#,
@@ -106,6 +108,10 @@ pub async fn set_table_indexes(
     let stored_indexes = serde_json::from_value::<Vec<String>>(table.indexes).map_err(|error| {
         crate::error::internal(format!("Failed to parse table indexes: {error}"))
     })?;
+    let stored_columns = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns)
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to parse table columns: {error}"))
+        })?;
 
     let columns = sqlx::query_as::<_, IndexedColumn>(
         r#"SELECT column_definition.id, column_definition.display_name,
@@ -148,6 +154,13 @@ pub async fn set_table_indexes(
                 tonic::Code::InvalidArgument,
                 "server-template-4352cf3889ba",
                 &[("v0", format!("{}", index))],
+            ));
+        }
+        if stored_columns.iter().any(|column| column.unique && &column.name == index) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-unique-already-indexed",
+                &[("v0", index.clone())],
             ));
         }
     }

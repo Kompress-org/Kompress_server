@@ -544,6 +544,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         conversion: None,
         ledger_postings: Vec::new(),
         required: false,
+        unique: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         name: name.to_string(),

@@ -35,6 +35,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         boolean_ledger: 0,
         currency: String::new(),
         required: false,
+        unique: false,
         linked_value: None,
         row_currency: None,
         conversion: None,

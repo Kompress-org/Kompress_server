@@ -11,6 +11,7 @@ use crate::table_definition::managed_table::{
 use crate::table_definition::models::{
     ColumnDeclaration, GeneratedAliases, TableDefinitionRequest,
     expand_generated_columns_with_modules, is_ledger_backed, validate_ledger_configuration,
+    validate_unique_configuration,
 };
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::MoneyRounding;
@@ -412,6 +413,7 @@ fn prepare_table_definition_with_scope(
     }
     for column in &request.columns {
         validate_ledger_configuration(column)?;
+        validate_unique_configuration(column)?;
     }
     let mut requested_column_names = request
         .columns
@@ -531,6 +533,7 @@ fn prepare_table_definition_with_scope(
             quantity_ledger: col_def.quantity_ledger,
             currency: col_def.currency,
             required,
+            unique: col_def.unique,
             boolean_ledger: col_def.boolean_ledger,
             linked_value: None,
             row_currency: None,
@@ -604,6 +607,14 @@ fn prepare_table_definition_with_scope(
                 tonic::Code::InvalidArgument,
                 "server-template-25d8b0f138ea",
                 &[("v0", format!("{}", idx_name))],
+            ));
+        }
+
+        if stored_columns.iter().any(|column| column.unique && column.name == idx_name) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-unique-already-indexed",
+                &[("v0", idx_name)],
             ));
         }
 
@@ -996,6 +1007,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1030,6 +1042,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1196,6 +1209,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: true,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1222,6 +1236,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1459,6 +1474,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1525,6 +1541,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1603,6 +1620,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1638,6 +1656,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1686,6 +1705,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: currency.into(),
                     required: false,
+                    unique: false,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1718,6 +1738,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: "EUR".to_string(),
                     required: false,
+                    unique: false,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1731,6 +1752,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    unique: false,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1761,6 +1783,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1788,6 +1811,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    unique: false,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1801,6 +1825,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    unique: false,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1829,6 +1854,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1855,6 +1881,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1884,6 +1911,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1924,6 +1952,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                unique: false,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -1948,6 +1977,7 @@ mod tests {
             boolean_ledger: 0,
             currency: String::new(),
             required: false,
+            unique: false,
             linked_value: None,
             row_currency: None,
             conversion: None,

@@ -17,7 +17,7 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 
 use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::{
-    CompanionColumns, dangling_link_status, load_table_column_mappings,
+    CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
 use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
@@ -1011,6 +1011,9 @@ async fn post_table_data_attempt(
         Ok(id) => id,
         Err(e) => {
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
+                return Err(status);
+            }
+            if let Some(status) = duplicate_value_status(&e, &table_name, &column_mappings) {
                 return Err(status);
             }
             if let Some(status) =

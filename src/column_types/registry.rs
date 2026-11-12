@@ -25,6 +25,9 @@ pub struct ColumnTypeSpec {
     pub creation_only: bool,
     pub allows_quantity_ledger: bool,
     pub allows_boolean_ledger: bool,
+    /// A column of this type can be declared unique: its values identify a
+    /// row, so two active rows holding the same one are a mistake.
+    pub allows_unique: bool,
     /// Groups several types a client offers behind one choice; empty when the
     /// type stands on its own.
     pub group: &'static str,
@@ -44,6 +47,7 @@ impl ColumnTypeSpec {
             creation_only: false,
             allows_quantity_ledger: false,
             allows_boolean_ledger: false,
+            allows_unique: false,
             group: "",
         }
     }
@@ -81,6 +85,11 @@ impl ColumnTypeSpec {
 
     pub(crate) const fn boolean_ledger(mut self) -> Self {
         self.allows_boolean_ledger = true;
+        self
+    }
+
+    pub(crate) const fn unique(mut self) -> Self {
+        self.allows_unique = true;
         self
     }
 
@@ -131,14 +140,18 @@ impl ColumnTypeSpec {
 
 /// Platform types; `column_type_catalog` adds registered domain types.
 pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::declarable(FieldType::Text).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::Text)
+        .projection_atomic()
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Boolean)
         .projection_atomic()
         .boolean_ledger(),
-    ColumnTypeSpec::declarable(FieldType::Phone),
-    ColumnTypeSpec::declarable(FieldType::Iban),
+    ColumnTypeSpec::declarable(FieldType::Phone).unique(),
+    ColumnTypeSpec::declarable(FieldType::Iban).unique(),
     ColumnTypeSpec::declarable(FieldType::CreditCard).projection_atomic(),
-    ColumnTypeSpec::declarable(FieldType::EmailAddress).projection_atomic(),
+    ColumnTypeSpec::declarable(FieldType::EmailAddress)
+        .projection_atomic()
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Duration(FieldPrecision::ZERO)).projection_atomic(),
     ColumnTypeSpec::declarable(FieldType::Period).projection_atomic(),
     ColumnTypeSpec::declarable(FieldType::Numeric)
@@ -146,10 +159,12 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .quantity_ledger(),
     ColumnTypeSpec::declarable(FieldType::Int)
         .projection_atomic()
-        .quantity_ledger(),
+        .quantity_ledger()
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::BigInt)
         .projection_atomic()
-        .quantity_ledger(),
+        .quantity_ledger()
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Money)
         .projection_atomic()
         .with_currency()
@@ -158,7 +173,8 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable(FieldType::EnumLedger(EnumLedgerOptions::NONE)),
     ColumnTypeSpec::declarable(FieldType::Date)
         .projection_atomic()
-        .in_group("temporal"),
+        .in_group("temporal")
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Time(FieldPrecision::ZERO))
         .projection_atomic()
         .in_group("temporal"),
@@ -170,16 +186,20 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .in_group("temporal"),
     ColumnTypeSpec::declarable(FieldType::Gtin8)
         .projection_atomic()
-        .in_group("gtin"),
+        .in_group("gtin")
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Gtin12)
         .projection_atomic()
-        .in_group("gtin"),
+        .in_group("gtin")
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Gtin13)
         .projection_atomic()
-        .in_group("gtin"),
+        .in_group("gtin")
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Gtin14)
         .projection_atomic()
-        .in_group("gtin"),
+        .in_group("gtin")
+        .unique(),
     ColumnTypeSpec::declarable(FieldType::Currency),
     ColumnTypeSpec::generated(FieldType::PhoneExtension),
     ColumnTypeSpec::generated(FieldType::CompanySource).requiring_modules(&["company_directory"]),
@@ -204,7 +224,7 @@ mod tests {
     use super::column_type_catalog;
     use crate::table_definition::models::{
         ColumnDeclaration, GeneratedAliases, expand_generated_columns,
-        validate_ledger_configuration,
+        validate_ledger_configuration, validate_unique_configuration,
     };
     use common::field_type::FieldType;
     use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
@@ -243,6 +263,19 @@ mod tests {
             assert_eq!(
                 validate_ledger_configuration(&candidate).is_ok(),
                 spec.allows_boolean_ledger,
+                "{}", spec.kind,
+            );
+        }
+    }
+
+    #[test]
+    fn unique_flag_agrees_with_the_validator() {
+        for spec in column_type_catalog() {
+            let mut candidate = ColumnDeclaration::new("code", spec.kind.clone());
+            candidate.unique = true;
+            assert_eq!(
+                validate_unique_configuration(&candidate).is_ok(),
+                spec.allows_unique,
                 "{}", spec.kind,
             );
         }

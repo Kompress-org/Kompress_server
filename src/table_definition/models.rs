@@ -92,6 +92,10 @@ pub struct ColumnDeclaration {
     pub quantity_ledger: bool,
     pub currency: String,
     pub required: bool,
+    /// No two active rows may hold the same value. Left out of a stored
+    /// declaration when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique: bool,
     pub boolean_ledger: i32,
     pub linked_value: Option<LinkedValueDefinition>,
     /// What a request asks for. A stored declaration leaves this out: the
@@ -117,6 +121,7 @@ impl ColumnDeclaration {
             quantity_ledger: false,
             currency: String::new(),
             required: false,
+            unique: false,
             boolean_ledger: 0,
             linked_value: None,
             row_currency: None,
@@ -138,6 +143,7 @@ impl ColumnDeclaration {
             quantity_ledger: column.quantity_ledger,
             currency: column.currency,
             required: column.required,
+            unique: column.unique,
             boolean_ledger: column.boolean_ledger,
             linked_value: column.linked_value,
             row_currency: column.row_currency,
@@ -155,6 +161,7 @@ impl ColumnDeclaration {
             quantity_ledger: self.quantity_ledger,
             currency: self.currency.clone(),
             required: self.required,
+            unique: self.unique,
             boolean_ledger: self.boolean_ledger,
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
@@ -237,6 +244,40 @@ pub fn validate_ledger_configuration(column: &ColumnDeclaration) -> Result<(), S
             tonic::Code::InvalidArgument,
             "server-template-f7727d9bd994",
             &[("v0", format!("{}", column.name))],
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects `unique` on a column whose values do not identify a row, or whose
+/// values the server writes itself: ledger columns and linked values.
+pub fn validate_unique_configuration(column: &ColumnDeclaration) -> Result<(), Status> {
+    if !column.unique {
+        return Ok(());
+    }
+    let identifies_rows = matches!(
+        column.field_type,
+        FieldType::Text
+            | FieldType::Phone
+            | FieldType::Iban
+            | FieldType::EmailAddress
+            | FieldType::Int
+            | FieldType::BigInt
+            | FieldType::Date
+            | FieldType::Gtin8
+            | FieldType::Gtin12
+            | FieldType::Gtin13
+            | FieldType::Gtin14
+    );
+    if !identifies_rows
+        || column.quantity_ledger
+        || has_boolean_ledger(column)
+        || column.linked_value.is_some()
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-unique-not-allowed",
+            &[("v0", column.name.clone())],
         ));
     }
     Ok(())

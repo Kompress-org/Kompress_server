@@ -69,6 +69,7 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
         creation_only: spec.creation_only,
         allows_quantity_ledger: spec.allows_quantity_ledger,
         allows_boolean_ledger: spec.allows_boolean_ledger,
+        allows_unique: spec.allows_unique,
         group: spec.group.to_string(),
         generated_columns: generated_columns(spec)?,
     })

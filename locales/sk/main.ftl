@@ -2675,3 +2675,7 @@ server-ledger-posting-date = „{ $v0 }“ zapisuje do enum knihy s dátumom z �
 server-ledger-posting-no-date = „{ $v0 }“ zapisuje do knihy, ktorá dátum neberie. Stĺpec dátumu nechajte prázdny.
 server-ledger-posting-removal = „{ $v0 }“ sa zúčastňuje zápisu do knihy a nemožno ho odstrániť.
 server-ledger-posting-push-date = Zápis do enum knihy potrebuje dátum v stĺpci dátumu.
+server-unique-not-allowed = Stĺpec „{ $v0 }“ nemôže byť jedinečný. Jedinečné môžu byť len textové, číselné, dátumové a identifikačné stĺpce, ktoré vypĺňate sami.
+server-unique-already-indexed = Stĺpec „{ $v0 }“ je jedinečný, a tým už je indexovaný. Nepridávajte ho medzi indexy.
+server-unique-value-exists = Stĺpec „{ $v0 }“ musí byť jedinečný a iný riadok už má túto hodnotu.
+server-unique-existing-duplicates = Stĺpec '{ $v0 }' nemôže byť jedinečný: niektoré riadky už majú rovnakú hodnotu. Najprv opravte duplicity.

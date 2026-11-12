@@ -2675,3 +2675,7 @@ server-ledger-posting-date = '{ $v0 }' pushes into an enum ledger dated by '{ $v
 server-ledger-posting-no-date = '{ $v0 }' posts into a ledger that takes no date. Leave its date column empty.
 server-ledger-posting-removal = '{ $v0 }' takes part in a ledger posting and cannot be removed.
 server-ledger-posting-push-date = An enum ledger posting needs a date in its date column.
+server-unique-not-allowed = Column '{ $v0 }' cannot be unique. Only text, number, date and identifier columns that you fill in yourself can be.
+server-unique-already-indexed = Column '{ $v0 }' is unique, which already indexes it. Leave it out of the indexes.
+server-unique-value-exists = Column '{ $v0 }' must be unique, and another row already has this value.
+server-unique-existing-duplicates = Column '{ $v0 }' cannot be made unique: some rows already share a value. Fix the duplicates first.

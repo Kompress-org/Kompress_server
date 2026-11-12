@@ -76,6 +76,12 @@ pub fn column_index_name(table_name: &str, physical_name: &str) -> String {
     format!("idx_{table_name}_{physical_name}")
 }
 
+/// The unique index behind a column declared unique. A duplicate value
+/// reports this name, which is how the error finds its way back to the column.
+pub fn column_unique_index_name(table_name: &str, physical_name: &str) -> String {
+    format!("idx_{table_name}_{physical_name}_uq")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +126,7 @@ mod tests {
                 foreign_key_name(physical_name),
                 foreign_key_index_name(&table_name, physical_name),
                 column_index_name(&table_name, physical_name),
+                column_unique_index_name(&table_name, physical_name),
             ] {
                 assert!(
                     name.len() <= MAX_IDENTIFIER_LENGTH,

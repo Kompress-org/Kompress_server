@@ -6,7 +6,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::object_naming::{
-    column_index_name, foreign_key_index_name, foreign_key_name,
+    column_index_name, column_unique_index_name, foreign_key_index_name, foreign_key_name,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,6 +429,22 @@ async fn generate_index_sql(
             quote_identifier(&column_index_name(&definition.table_name, physical_name)),
             qualified_table,
             quote_identifier(physical_name)
+        ));
+    }
+    for stored in definition.stored_columns.iter().filter(|column| column.unique) {
+        let column = definition
+            .columns
+            .iter()
+            .find(|column| column.display_name == stored.name)
+            .ok_or_else(|| {
+                crate::error::internal(format!("Unique column '{}' has no column", stored.name))
+            })?;
+        all_indexes.push(active_unique_index_sql(
+            &column_unique_index_name(&definition.table_name, &column.physical_name),
+            &definition.profile_name,
+            &definition.table_name,
+            &[column.physical_name.as_str()],
+            None,
         ));
     }
 

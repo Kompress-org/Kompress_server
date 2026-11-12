@@ -492,6 +492,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 ));
             }
             crate::table_definition::models::validate_ledger_configuration(&stored[index])?;
+            crate::table_definition::models::validate_unique_configuration(&stored[index])?;
             if !ordinals.insert(column.ordinal)
                 || !physical_names.insert(column.physical_name.clone())
                 || !display_names.insert(common::alias::canonical_alias(&column.display_name))
@@ -2226,6 +2227,8 @@ async fn apply_blueprint(
             crate::ledgers::posting::import(tx, id, &table.ledger_postings, &stored).await?;
         }
         let mappings = column_mappings(&table.columns)?;
+        let stored: Vec<ColumnDeclaration> = serde_json::from_value(table.columns_json.clone())
+            .map_err(crate::error::internal)?;
         let indexes = parse_indexes(&table.indexes_json, &table.name)?;
         let key = (
             table.global,
@@ -2240,6 +2243,7 @@ async fn apply_blueprint(
             },
             &table.name,
             &mappings,
+            &stored,
             &indexes,
             links_by_table.get(&key).into_iter().flatten(),
         )

@@ -2675,3 +2675,7 @@ server-ledger-posting-date = „{ $v0 }“ zapisuje do enum knihy s datem z „{
 server-ledger-posting-no-date = „{ $v0 }“ zapisuje do knihy, která datum nebere. Sloupec data nechte prázdný.
 server-ledger-posting-removal = „{ $v0 }“ se účastní zápisu do knihy a nelze ho odstranit.
 server-ledger-posting-push-date = Zápis do enum knihy potřebuje datum ve sloupci data.
+server-unique-not-allowed = Sloupec „{ $v0 }“ nemůže být jedinečný. Jedinečné mohou být jen textové, číselné, datové a identifikační sloupce, které vyplňujete sami.
+server-unique-already-indexed = Sloupec „{ $v0 }“ je jedinečný, a tím už je indexovaný. Nepřidávejte ho mezi indexy.
+server-unique-value-exists = Sloupec „{ $v0 }“ musí být jedinečný a jiný řádek už má tuto hodnotu.
+server-unique-existing-duplicates = Sloupec '{ $v0 }' nemůže být jedinečný: některé řádky už mají stejnou hodnotu. Nejprve opravte duplicity.

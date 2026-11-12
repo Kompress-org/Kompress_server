@@ -2675,3 +2675,7 @@ server-ledger-posting-date = A(z) „{ $v0 }” a(z) „{ $v1 }” dátumával k
 server-ledger-posting-no-date = A(z) „{ $v0 }” olyan naplóba könyvel, amely nem vesz dátumot. A dátumoszlopot hagyja üresen.
 server-ledger-posting-removal = A(z) „{ $v0 }” részt vesz egy naplókönyvelésben, ezért nem törölhető.
 server-ledger-posting-push-date = Az enum naplóba könyveléshez dátum kell a dátumoszlopban.
+server-unique-not-allowed = A(z) „{ $v0 }” oszlop nem lehet egyedi. Csak a saját kezűleg kitöltött szöveges, szám-, dátum- és azonosítóoszlopok lehetnek egyediek.
+server-unique-already-indexed = A(z) „{ $v0 }” oszlop egyedi, így már indexelt. Ne vegye fel az indexek közé.
+server-unique-value-exists = A(z) „{ $v0 }” oszlopnak egyedinek kell lennie, és egy másik sor már tartalmazza ezt az értéket.
+server-unique-existing-duplicates = A(z) '{ $v0 }' oszlop nem tehető egyedivé: egyes sorokban már azonos érték szerepel. Előbb javítsa az ismétlődéseket.

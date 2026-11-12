@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use crate::catalog::shared::object_naming::foreign_key_physical_column;
+use crate::catalog::shared::object_naming::{column_unique_index_name, foreign_key_physical_column};
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
@@ -298,6 +298,32 @@ pub fn dangling_link_status(
         tonic::Code::InvalidArgument,
         "server-template-f682a4e7518e",
         &[("v0", format!("{}", alias))],
+    ))
+}
+
+/// Postgres's `unique_violation`.
+const UNIQUE_VIOLATION: &str = "23505";
+
+/// Explain a write that failed because a unique column already holds its value
+/// in another active row. The violated index is named after the column's
+/// physical name, which leads back to the alias the caller wrote.
+pub fn duplicate_value_status(
+    error: &sqlx::Error,
+    table_name: &str,
+    mappings: &[TableColumnMapping],
+) -> Option<Status> {
+    let database_error = error.as_database_error()?;
+    if database_error.code().as_deref() != Some(UNIQUE_VIOLATION) {
+        return None;
+    }
+    let index_name = database_error.constraint()?;
+    let mapping = mappings.iter().find(|mapping| {
+        column_unique_index_name(table_name, &mapping.physical_name) == index_name
+    })?;
+    Some(crate::i18n::status_args(
+        tonic::Code::AlreadyExists,
+        "server-unique-value-exists",
+        &[("v0", mapping.display_name.clone())],
     ))
 }
 

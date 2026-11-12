@@ -45,6 +45,7 @@ async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64)
             conversion: None,
             ledger_postings: Vec::new(),
             required: false,
+            unique: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,

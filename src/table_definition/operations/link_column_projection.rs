@@ -80,6 +80,13 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
             &[("v0", format!("{}", column.name))],
         ));
     }
+    if column.unique {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-unique-not-allowed",
+            &[("v0", column.name.clone())],
+        ));
+    }
     if link_column.is_empty() || source_column.is_empty() {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -457,6 +464,7 @@ async fn resolve_source_column(
             boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
             required: projection.required,
+            unique: false,
             linked_value: Some(LinkedValueDefinition {
                 link_column: projection.link_column,
                 source_column: projection.source_column,
