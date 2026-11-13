@@ -12,6 +12,7 @@ pub(super) const ALL: &[&str] = &[POLICIES, SOURCES, LISTS, BINDINGS, REVISIONS,
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     let policies = ExposedTable::shared(POLICIES)
+        .setup()
         .columns([
             "name",
             "selection_strategy",
@@ -27,6 +28,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         .logical_type("rounding", PricingField::Rounding)
         .display_by("name");
     let mut sources = ExposedTable::shared(SOURCES)
+        .setup()
         .columns([
             "name",
             "entry_table_id",
@@ -75,6 +77,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         .link("source_id", SOURCES, "source_version")
         .display_by("name");
     let mut bindings = ExposedTable::shared(BINDINGS)
+        .setup()
         .columns([
             "name",
             "source_id",

@@ -196,6 +196,26 @@ impl CapabilityRegistry {
             .find(|policy| policy.name == canonical)
     }
 
+    /// What the rows of a profile's table are, by the live declaration of the
+    /// module owning it. A table no module owns, such as one a user made, and
+    /// a table its owner does not declare hold records.
+    pub(crate) fn profile_table_rows(
+        &self,
+        owner_module: Option<&str>,
+        table_name: &str,
+    ) -> crate::catalog::module_tables::exposure::ProfileRows {
+        use crate::catalog::module_tables::exposure::ProfileRows;
+
+        let canonical = common::alias::canonical_table_name(table_name);
+        self.entries
+            .iter()
+            .filter(|entry| Some(entry.id()) == owner_module)
+            .flat_map(|entry| entry.tables())
+            .find(|table| common::alias::canonical_table_name(table.name()) == canonical)
+            .map(|table| table.profile_rows())
+            .unwrap_or(ProfileRows::Records)
+    }
+
     pub(crate) fn column_presentation(
         &self,
         context: &super::ColumnPresentationContext<'_>,

@@ -1660,3 +1660,123 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     assert_eq!(source["profile"], restored["profile"]);
     assert_eq!(source["module_tables"], restored["module_tables"]);
 }
+
+#[test]
+fn profile_deletion_setup_declarations_are_exact() {
+    use crate::catalog::module_tables::exposure::ProfileRows;
+
+    // Each table in this list needs its own profile deletion test.
+    let mut setup = super::registry().entries.iter().flat_map(|entry| {
+        entry.tables().into_iter().filter_map(|table| {
+            (table.profile_rows() == ProfileRows::Setup)
+                .then(|| (entry.id().to_string(), table.name().to_string()))
+        }).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    setup.sort();
+    assert_eq!(setup, vec![
+        ("exchange_rates".into(), "rate_sources".into()),
+        ("pricing".into(), "price_links".into()),
+        ("pricing".into(), "price_rules".into()),
+        ("pricing".into(), "sources".into()),
+    ]);
+}
+
+async fn profile_deletion_fixture(pool: &sqlx::PgPool, module: &str) -> (DatabaseContext, i64) {
+    setup(pool).await;
+    let db = DatabaseContext::uncached(pool.clone());
+    set_configuration(&db, request("first", &[module])).await.unwrap();
+    let schema_id = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(pool).await.unwrap();
+    (db, schema_id)
+}
+
+async fn profile_deletion_pricing_source(pool: &sqlx::PgPool, schema_id: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO sources (schema_id, name, entry_table_id, list_column_id, item_column_id, quantity_column_id, price_column_id)
+         SELECT $1, 'source', definition.id, column_def.id, column_def.id, column_def.id, column_def.id
+         FROM table_definitions definition JOIN table_definition_columns column_def ON column_def.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.table_name = 'price_rules' ORDER BY column_def.id LIMIT 1 RETURNING id",
+    ).bind(schema_id).fetch_one(pool).await.unwrap()
+}
+
+async fn profile_deletion_assert_setup_removed(db: &DatabaseContext, pool: &sqlx::PgPool, schema_id: i64, table: &str) {
+    let count_sql = format!("SELECT COUNT(*) FROM {table} WHERE schema_id = $1");
+    assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
+        .bind(schema_id).fetch_one(pool).await.unwrap(), 1);
+    crate::table_definition::delete_profile(db, common::proto::komp_ac::table_definition::DeleteProfileRequest {
+        profile_name: "first".into(),
+    }).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
+        .bind(schema_id).fetch_one(pool).await.unwrap(), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn profile_deletion_removes_price_rules_setup(pool: sqlx::PgPool) {
+    let (db, schema_id) = profile_deletion_fixture(&pool, "pricing").await;
+    sqlx::query("INSERT INTO price_rules (schema_id, name) VALUES ($1, 'policy')")
+        .bind(schema_id).execute(&pool).await.unwrap();
+    profile_deletion_assert_setup_removed(&db, &pool, schema_id, "price_rules").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn profile_deletion_removes_sources_setup(pool: sqlx::PgPool) {
+    let (db, schema_id) = profile_deletion_fixture(&pool, "pricing").await;
+    profile_deletion_pricing_source(&pool, schema_id).await;
+    profile_deletion_assert_setup_removed(&db, &pool, schema_id, "sources").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn profile_deletion_removes_price_links_setup(pool: sqlx::PgPool) {
+    let (db, schema_id) = profile_deletion_fixture(&pool, "pricing").await;
+    let source_id = profile_deletion_pricing_source(&pool, schema_id).await;
+    let policy_id: i64 = sqlx::query_scalar("INSERT INTO price_rules (schema_id, name) VALUES ($1, 'policy') RETURNING id")
+        .bind(schema_id).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO price_links (schema_id, name, source_id, policy_id, sale_table_id, item_column_id, quantity_column_id, date_column_id, price_column_id)
+         SELECT $1, 'binding', $2, $3, definition.id, column_def.id, column_def.id, column_def.id, column_def.id
+         FROM table_definitions definition JOIN table_definition_columns column_def ON column_def.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.table_name = 'price_rules' ORDER BY column_def.id LIMIT 1",
+    ).bind(schema_id).bind(source_id).bind(policy_id).execute(&pool).await.unwrap();
+    profile_deletion_assert_setup_removed(&db, &pool, schema_id, "price_links").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn profile_deletion_removes_rate_sources_setup(pool: sqlx::PgPool) {
+    let (db, schema_id) = profile_deletion_fixture(&pool, "exchange_rates").await;
+    sqlx::query("INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default) VALUES ($1, 'USD', 'ecb', TRUE)")
+        .bind(schema_id).execute(&pool).await.unwrap();
+    profile_deletion_assert_setup_removed(&db, &pool, schema_id, "rate_sources").await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn profile_deletion_rejects_price_lists_records(pool: sqlx::PgPool) {
+    let (db, schema_id) = profile_deletion_fixture(&pool, "pricing").await;
+    let source_id = profile_deletion_pricing_source(&pool, schema_id).await;
+    sqlx::query("INSERT INTO price_lists (schema_id, name, source_id) VALUES ($1, 'list', $2)")
+        .bind(schema_id).bind(source_id).execute(&pool).await.unwrap();
+    let error = crate::table_definition::delete_profile(&db, common::proto::komp_ac::table_definition::DeleteProfileRequest {
+        profile_name: "first".into(),
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("price_lists"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn profile_deletion_rejects_user_table_records(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::uncached(pool.clone());
+    crate::table_definition::post_table_definition(&db, common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+        profile_name: "first".into(),
+        table_name: "notes".into(),
+        columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            name: "text".into(), field_type: "TEXT".into(), ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    sqlx::query("INSERT INTO first.notes DEFAULT VALUES").execute(&pool).await.unwrap();
+    let error = crate::table_definition::delete_profile(&db, common::proto::komp_ac::table_definition::DeleteProfileRequest {
+        profile_name: "first".into(),
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("notes"));
+}

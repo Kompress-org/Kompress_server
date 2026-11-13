@@ -12,6 +12,7 @@ struct ProfileTable {
     id: i64,
     table_name: String,
     table_kind: ManagedTableKind,
+    owner_module: Option<String>,
 }
 
 pub async fn delete_profile(
@@ -50,11 +51,12 @@ pub async fn delete_profile(
             })?;
 
     let profile_tables = sqlx::query_as::<_, ProfileTable>(
-        r#"SELECT id, table_name, table_kind
-           FROM table_definitions
-           WHERE schema_id = $1 AND deleted = FALSE
-           ORDER BY canonical_table_name
-           FOR UPDATE"#,
+        r#"SELECT definition.id, definition.table_name, definition.table_kind, binding.owner_module
+           FROM table_definitions definition
+           LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+           WHERE definition.schema_id = $1 AND definition.deleted = FALSE
+           ORDER BY definition.canonical_table_name
+           FOR UPDATE OF definition"#,
     )
     .bind(schema_id)
     .fetch_all(&mut *transaction)
@@ -253,8 +255,15 @@ async fn reject_profile_table_data(
     profile_tables: &[ProfileTable],
     sources: &[crate::catalog::shared::table_source::TableSource],
 ) -> Result<(), Status> {
+    let registry = crate::capabilities::registry();
     let mut tables_with_data = Vec::new();
     for (table, source) in profile_tables.iter().zip(sources) {
+        // Setup rows are removed with the profile, so they do not hold it.
+        if registry.profile_table_rows(table.owner_module.as_deref(), &table.table_name)
+            == crate::catalog::module_tables::exposure::ProfileRows::Setup
+        {
+            continue;
+        }
         let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} profile_rows)",
             source.read_sql()

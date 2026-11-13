@@ -186,6 +186,9 @@ fn display_label(value: &Cell) -> Option<String> {
 /// Finds the one row of the link's target whose `columns` spell `label`.
 /// `matched_column` is the public name of the single column an import chose
 /// to match by, and `None` when `columns` are the row display columns.
+///
+/// Known speed-up gap: each distinct label scans the whole target, unindexed.
+/// Reading the columns once per import into a label-to-id map would fix it.
 pub(crate) async fn resolve_label(
     db_pool: &PgPool,
     link: &LinkTarget,

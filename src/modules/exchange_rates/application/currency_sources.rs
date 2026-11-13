@@ -39,6 +39,7 @@ pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
 
 pub(super) fn declaration() -> ExposedTable {
     ExposedTable::shared(TABLE)
+        .setup()
         .columns(["foreign_currency", "source_id", "is_default"])
         .catalog_managed()
         .logical_type("foreign_currency", ExchangeRatesField::Currency)

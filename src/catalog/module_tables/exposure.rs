@@ -21,11 +21,23 @@ enum CreatedAt {
     None,
 }
 
+/// What a table's rows are to the profile holding them, which decides whether
+/// they stop the profile from being deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileRows {
+    /// Entered or produced by work in the profile. A profile holding any
+    /// cannot be deleted.
+    Records,
+    /// Configuration, removed together with the profile.
+    Setup,
+}
+
 /// Describes the public exposure of storage owned by a module's SQL migrations.
 /// SQL types and nullability are discovered when the module is activated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExposedTable {
     name: String,
+    profile_rows: ProfileRows,
     required_modules: Vec<String>,
     relation: String,
     schema: StorageSchema,
@@ -53,6 +65,7 @@ impl ExposedTable {
         Self {
             relation: name.clone(),
             name,
+            profile_rows: ProfileRows::Records,
             required_modules: Vec::new(),
             schema: StorageSchema::Profile,
             columns: None,
@@ -71,6 +84,17 @@ impl ExposedTable {
             navigation: NavigationPolicy::Direct,
             created_at: CreatedAt::Auto,
         }
+    }
+
+    /// The rows are configuration: they do not stop the profile from being
+    /// deleted and must go away with it.
+    pub fn setup(mut self) -> Self {
+        self.profile_rows = ProfileRows::Setup;
+        self
+    }
+
+    pub(crate) fn profile_rows(&self) -> ProfileRows {
+        self.profile_rows
     }
 
     /// Shared control-schema storage is filtered by its schema_id column.
