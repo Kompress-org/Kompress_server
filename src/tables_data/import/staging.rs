@@ -196,6 +196,13 @@ pub(crate) async fn stage(
         .await?;
     bindings.add_input_names(&mut column_names)?;
     let import_bindings = bindings.import_bindings();
+    let staged_link_matches = super::link_matching::StagedLinkMatches::prepare(
+        pool,
+        resolved.table_definition_id,
+        &column_names,
+        &rows,
+    )
+    .await?;
     let rows = rows
         .into_iter()
         .map(|mut row| {
@@ -222,23 +229,11 @@ pub(crate) async fn stage(
                 &["deleted"],
             )?
             .into_inner();
-            let display_columns = row
-                .link_display_columns
-                .into_iter()
-                .map(|name| (name, ()))
-                .collect();
-            row.link_display_columns = crate::catalog::shared::row_data::PhysicalRow::from_public(
-                display_columns,
-                &column_names,
-                &[],
-            )?
-            .into_inner()
-            .into_keys()
-            .collect();
+            staged_link_matches.translate(&mut row)?;
             if import_bindings.iter().any(|binding| {
-                row.link_display_columns
+                row.link_matches
                     .iter()
-                    .any(|name| name == binding.physical_name)
+                    .any(|link_match| link_match.link_column == binding.physical_name)
             }) {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,

@@ -10,6 +10,7 @@ use crate::search::{
     BulkIndexCommandData, IndexCommand, SearchIndexPriority, notify_indexer,
     with_search_index_priority,
 };
+use super::link_matching::ImportLinkResolver;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
@@ -24,6 +25,7 @@ pub(crate) async fn commit(
     import_id: Uuid,
     actor_id: Uuid,
     authorized_tables: &[String],
+    readable_link_targets: &HashSet<i64>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
@@ -34,6 +36,7 @@ pub(crate) async fn commit(
             import_id,
             actor_id,
             authorized_tables,
+            readable_link_targets,
             indexer_tx,
             user_timezone,
             phone_country,
@@ -59,6 +62,7 @@ async fn commit_attempt(
     import_id: Uuid,
     actor_id: Uuid,
     authorized_tables: &[String],
+    readable_link_targets: &HashSet<i64>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
@@ -205,6 +209,7 @@ async fn commit_attempt(
             &mut transaction,
             &profile_name,
             &rows,
+            readable_link_targets,
             actor_id,
             indexer_tx,
             user_timezone,
@@ -253,11 +258,13 @@ async fn apply_rows_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     rows: &[(String, TableDataImportRow)],
+    readable_link_targets: &HashSet<i64>,
     actor_id: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
+    let mut link_resolver = ImportLinkResolver::new(readable_link_targets);
     let mut responses = Vec::with_capacity(rows.len());
     let mut link_display_cache = LinkDisplayCache::new();
 
@@ -280,7 +287,9 @@ async fn apply_rows_in_transaction(
             table_name: table_name.clone(),
             row: IncomingRow::Import {
                 data,
-                display_columns: row.link_display_columns.clone(),
+                links: link_resolver
+                    .row_links(row)
+                    .map_err(|status| import_row_failure(status, row_index))?,
                 reference_match,
             },
             computed: ComputedValues::Supplied,

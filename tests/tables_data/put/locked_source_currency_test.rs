@@ -462,7 +462,7 @@ async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
             rows: vec![TableDataImportRow {
                 data,
                 reference_match: ImportReferenceMatch::Key as i32,
-                link_display_columns: Vec::new(),
+                link_matches: Vec::new(),
             }],
         })).await.unwrap();
     }

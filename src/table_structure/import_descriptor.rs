@@ -221,6 +221,7 @@ async fn load_links(
                     target_profile_name: row.try_get("target_profile_name").map_err(read)?,
                     target_table_name: row.try_get("target_table_name").map_err(read)?,
                     target_row_display_columns: row.try_get("row_display_columns").map_err(read)?,
+                    target_match_columns: Vec::new(),
                 },
             ))
         })
@@ -232,6 +233,16 @@ async fn load_links(
             .await?;
         link.target_row_display_columns
             .retain(|column| visibility.is_visible(column));
+        link.target_match_columns =
+            crate::tables_data::import::link_matching::import_match_columns(
+                db_pool,
+                link.target_table_id,
+                &link.target_table_name,
+            )
+            .await?
+            .into_iter()
+            .map(|(public, _)| public)
+            .collect();
     }
     Ok(links)
 }

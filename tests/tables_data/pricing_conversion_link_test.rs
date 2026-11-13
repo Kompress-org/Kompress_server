@@ -735,7 +735,7 @@ async fn imported_bindings_also_provision_the_companion_after_commit() {
             expected_table_revision: revision,
             rows: vec![TableDataImportRow {
                 data: f.row("price_links", f.binding_data().await).data,
-                link_display_columns: vec![],
+                link_matches: vec![],
                 reference_match: ImportReferenceMatch::Key.into(),
             }],
         }))

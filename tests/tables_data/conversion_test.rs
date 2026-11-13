@@ -573,7 +573,7 @@ async fn an_imported_row_converts_like_a_saved_one() {
         }
         TableDataImportRow {
             data,
-            link_display_columns: Vec::new(),
+            link_matches: Vec::new(),
             reference_match: ImportReferenceMatch::Key as i32,
         }
     };

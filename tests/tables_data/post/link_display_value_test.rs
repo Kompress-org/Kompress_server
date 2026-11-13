@@ -10,7 +10,8 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefini
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
     AbortTableDataImportRequest, BeginTableDataImportRequest, CommitTableDataImportRequest,
-    GetTableDataRequest, PostTableDataRequest, StageTableDataImportRequest, TableDataImportRow,
+    GetTableDataRequest, ImportLinkMatch, PostTableDataRequest, StageTableDataImportRequest, TableDataImportRow,
+    import_link_match::By,
 };
 use common::proto::komp_ac::common::CellValue as Value;
 use common::proto::komp_ac::common::cell_value::Kind;
@@ -672,12 +673,15 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         TableDataImportRow {
             data,
             reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-            link_display_columns: Vec::new(),
+            link_matches: Vec::new(),
         }
     };
     let display_row = |label: &str, link: &str| {
         let mut row = row(label, link);
-        row.link_display_columns.push(LINK_ALIAS.to_string());
+        row.link_matches.push(ImportLinkMatch {
+            link_column: LINK_ALIAS.to_string(),
+            by: Some(By::DisplayValue(common::proto::komp_ac::common::Empty {})),
+        });
         row
     };
 
@@ -857,6 +861,97 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn staged_import_matches_a_link_by_a_target_column() {
+    let context = linked_tables(
+        vec![column("name", "text"), column("code", "text")],
+        vec!["name".to_string(), "code".to_string()],
+    ).await;
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
+    let parent_id = insert_parent(&context, &[("name", "aaa"), ("code", "A")]).await;
+    insert_parent(&context, &[("name", "bbb"), ("code", "B")]).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&context.pool)
+        .await
+        .expect("test superadmin must exist");
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let service = TablesDataService {
+        db_pool: context.pool.clone(),
+        indexer_tx,
+    };
+    let expected_table_revision =
+        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    for (target_column, link) in [("name", "aaa"), ("name", "missing"), ("no_such_column", "aaa")] {
+        let import_id = service
+            .begin_table_data_import(import_request(
+                actor_id,
+                BeginTableDataImportRequest {
+                    profile_name: context.profile_name.clone(),
+                },
+            ))
+            .await
+            .expect("import session must begin")
+            .into_inner()
+            .import_id;
+        let staged = service
+            .stage_table_data_import(import_request(
+                actor_id,
+                StageTableDataImportRequest {
+                    import_id: import_id.clone(),
+                    table_name: CHILD_TABLE.to_string(),
+                    rows: vec![TableDataImportRow {
+                        data: HashMap::from([
+                            ("label".to_string(), text("target column import")),
+                            (LINK_ALIAS.to_string(), text(link)),
+                        ]),
+                        link_matches: vec![ImportLinkMatch {
+                            link_column: LINK_ALIAS.to_string(),
+                            by: Some(By::TargetColumn(target_column.to_string())),
+                        }],
+                        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                    }],
+                    expected_table_revision,
+                },
+            ))
+            .await;
+        if target_column == "no_such_column" {
+            assert_eq!(staged.unwrap_err().code(), tonic::Code::InvalidArgument);
+            continue;
+        }
+        staged.expect("known target column must stage");
+        let committed = service
+            .commit_table_data_import(import_request(
+                actor_id,
+                CommitTableDataImportRequest { import_id },
+            ))
+            .await;
+        if link == "missing" {
+            assert_eq!(committed.unwrap_err().code(), tonic::Code::InvalidArgument);
+            continue;
+        }
+        assert_eq!(committed.expect("matching link must commit").into_inner().inserted_rows, 1);
+        let child_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM \"{}\".\"{}\"",
+            context.profile_name, CHILD_TABLE
+        )))
+        .fetch_one(&context.pool)
+        .await
+        .expect("imported child must exist");
+        let imported = get_table_data(
+            &context.pool,
+            GetTableDataRequest {
+                profile_name: context.profile_name.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                id: child_id,
+            },
+        )
+        .await
+        .expect("imported child must be readable");
+        assert_eq!(imported.data[LINK_ALIAS], parent_id.to_string());
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
     let context = tables_displayed_by_name().await;
     let _ = server::auth::rbac::init_rbac(&context.pool).await;
@@ -876,7 +971,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
             (LINK_ALIAS.to_string(), text("aaa")),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
     };
 
     let stale_revision =
@@ -1030,8 +1125,11 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
             }
             rows.push(TableDataImportRow {
                 data,
-                link_display_columns: if display {
-                    vec![LINK_ALIAS.into()]
+                link_matches: if display {
+                    vec![ImportLinkMatch {
+                        link_column: LINK_ALIAS.into(),
+                        by: Some(By::DisplayValue(common::proto::komp_ac::common::Empty {})),
+                    }]
                 } else {
                     Vec::new()
                 },

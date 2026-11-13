@@ -35,24 +35,28 @@ use super::link_projections::quote;
 
 /// One link column of the table being written, and how its target names rows.
 #[derive(Clone, Debug)]
-struct LinkTarget {
+pub(crate) struct LinkTarget {
     /// The physical column carrying the link.
-    link_name: String,
-    display_name: String,
+    pub(crate) link_name: String,
+    pub(crate) display_name: String,
+    pub(crate) target_id: i64,
     target_schema: String,
-    target_table: String,
+    pub(crate) target_table: String,
     read_source: String,
     /// Physical columns behind the target's `row_display_columns`, in their
     /// declared order. Empty when the target nominated none, which is what
     /// makes it impossible to name one of its rows by anything but an id.
-    display_columns: Vec<DisplayColumn>,
+    pub(crate) display_columns: Vec<DisplayColumn>,
+    /// Every column of the target under its public name, for an import that
+    /// matches the link by one of them.
+    pub(crate) columns: Vec<(String, DisplayColumn)>,
 }
 
-/// A physical column behind a target's `row_display_columns`, with what
-/// `column_text` needs to spell it the way the target's rows are shown.
+/// A physical column of a link's target, with what `column_text` needs to
+/// spell it the way the target's rows are shown.
 #[derive(Clone, Debug)]
-struct DisplayColumn {
-    name: String,
+pub(crate) struct DisplayColumn {
+    pub(crate) name: String,
     field_type: FieldType,
     currency: Option<String>,
     /// The column of the row holding this amount's currency, when it has one.
@@ -70,8 +74,12 @@ struct DisplayColumn {
 #[derive(Default)]
 pub(crate) struct LinkDisplayCache {
     links_by_table: HashMap<i64, Vec<LinkTarget>>,
-    ids_by_label: HashMap<(String, String, String), i64>,
+    ids_by_label: HashMap<LabelKey, i64>,
 }
+
+/// The target schema and table, the physical column the label is looked up in
+/// (`None` for the row display value), and the label.
+pub(crate) type LabelKey = (String, String, Option<String>, String);
 
 impl LinkDisplayCache {
     pub(crate) fn new() -> Self {
@@ -143,93 +151,17 @@ pub(crate) async fn resolve_link_display_values(
             ));
         }
 
-        let target_row_id =
-            resolve_label(db_pool, link, &label, ids_by_label.as_deref_mut()).await?;
+        let target_row_id = resolve_label(
+            db_pool,
+            link,
+            &link.display_columns,
+            None,
+            &label,
+            ids_by_label.as_deref_mut(),
+        )
+        .await?;
         data.insert(
             link.link_name.clone(),
-            Cell::Link {
-                id: target_row_id,
-                version: None,
-            },
-        );
-    }
-
-    Ok(())
-}
-
-/// Resolves import columns that the caller explicitly declared to contain row
-/// display values. Unlike the general write-path heuristic, numeric text is a
-/// display value here rather than a row id.
-pub(crate) async fn resolve_import_link_display_values(
-    db_pool: &PgPool,
-    table_definition_id: i64,
-    display_columns: &[String],
-    data: &mut PhysicalRow<Cell>,
-    cache: Option<&mut LinkDisplayCache>,
-) -> Result<(), Status> {
-    if display_columns.is_empty() {
-        return Ok(());
-    }
-
-    let owned_links;
-    let (links, mut ids_by_label) = match cache {
-        Some(cache) => {
-            let links = match cache.links_by_table.entry(table_definition_id) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    entry.insert(load_link_targets(db_pool, table_definition_id).await?)
-                }
-            };
-            (links.as_slice(), Some(&mut cache.ids_by_label))
-        }
-        None => {
-            owned_links = load_link_targets(db_pool, table_definition_id).await?;
-            (owned_links.as_slice(), None)
-        }
-    };
-
-    for link_name in display_columns {
-        let link = links
-            .iter()
-            .find(|link| &link.link_name == link_name)
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-c84faf41eb59",
-                    &[("v0", format!("{}", link_name))],
-                )
-            })?;
-        let Some(value) = data.get(link_name) else {
-            continue;
-        };
-        if matches!(value, Cell::Empty) {
-            continue;
-        }
-        let Cell::Text(label) = value else {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-da479c300751",
-                &[("v0", format!("{}", link_name))],
-            ));
-        };
-        if label.is_empty() {
-            continue;
-        }
-        if link.display_columns.is_empty() {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-797f421f80ab",
-                &[
-                    ("v0", format!("{}", link.display_name)),
-                    ("v1", format!("{}", link.target_table)),
-                ],
-            ));
-        }
-
-        let target_row_id =
-            resolve_label(db_pool, link, label, ids_by_label.as_deref_mut()).await?;
-        data.insert(
-            link_name.clone(),
             Cell::Link {
                 id: target_row_id,
                 version: None,
@@ -251,15 +183,21 @@ fn display_label(value: &Cell) -> Option<String> {
     }
 }
 
-async fn resolve_label(
+/// Finds the one row of the link's target whose `columns` spell `label`.
+/// `matched_column` is the public name of the single column an import chose
+/// to match by, and `None` when `columns` are the row display columns.
+pub(crate) async fn resolve_label(
     db_pool: &PgPool,
     link: &LinkTarget,
+    columns: &[DisplayColumn],
+    matched_column: Option<&str>,
     label: &str,
-    ids_by_label: Option<&mut HashMap<(String, String, String), i64>>,
+    ids_by_label: Option<&mut HashMap<LabelKey, i64>>,
 ) -> Result<i64, Status> {
     let key = (
         link.target_schema.clone(),
         link.target_table.clone(),
+        matched_column.map(|_| columns[0].name.clone()),
         label.to_string(),
     );
     if let Some(ids_by_label) = &ids_by_label
@@ -268,13 +206,11 @@ async fn resolve_label(
         return Ok(*id);
     }
 
-    let rows = if link
-        .display_columns
+    let rows = if columns
         .iter()
         .any(|column| reads_natively(&column.field_type))
     {
-        let selections = link
-            .display_columns
+        let selections = columns
             .iter()
             .map(|column| {
                 let name = quote(&column.name);
@@ -284,7 +220,7 @@ async fn resolve_label(
                     format!("{name}::TEXT AS {name}")
                 }
             })
-            .chain(link.display_columns.iter().filter_map(|column| {
+            .chain(columns.iter().filter_map(|column| {
                 let currency_column = column.currency_column.as_deref()?;
                 Some(format!(
                     "{}::TEXT AS {}",
@@ -305,8 +241,7 @@ async fn resolve_label(
             .await
             .map_err(crate::error::internal)?
         {
-            let parts = link
-                .display_columns
+            let parts = columns
                 .iter()
                 .map(|column| {
                     let currency = match column.currency_column.as_deref() {
@@ -344,8 +279,7 @@ async fn resolve_label(
         }
         matches
     } else {
-        let parts = link
-            .display_columns
+        let parts = columns
             .iter()
             .map(|column| format!("NULLIF({}::TEXT, '')", quote(&column.name)))
             .collect::<Vec<_>>()
@@ -369,27 +303,37 @@ async fn resolve_label(
         [row] => row
             .try_get::<i64, _>("id")
             .map_err(|error| crate::error::internal(format!("Invalid linked row id: {error}")))?,
-        [] => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-ea8abcd4e8cf",
-                &[
-                    ("v0", format!("{}", link.display_name)),
-                    ("v1", format!("{}", link.target_table)),
-                    ("v2", format!("{}", label)),
-                ],
-            ));
-        }
-        _ => {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-5ef19c2b0b32",
-                &[
-                    ("v0", format!("{}", link.display_name)),
-                    ("v1", format!("{}", link.target_table)),
-                    ("v2", format!("{}", label)),
-                ],
-            ));
+        found => {
+            let none = found.is_empty();
+            return Err(match matched_column {
+                Some(column) => crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    if none {
+                        "server-import-link-match-none"
+                    } else {
+                        "server-import-link-match-many"
+                    },
+                    &[
+                        ("link", link.display_name.clone()),
+                        ("table", link.target_table.clone()),
+                        ("column", column.to_string()),
+                        ("value", label.to_string()),
+                    ],
+                ),
+                None => crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    if none {
+                        "server-template-ea8abcd4e8cf"
+                    } else {
+                        "server-template-5ef19c2b0b32"
+                    },
+                    &[
+                        ("v0", format!("{}", link.display_name)),
+                        ("v1", format!("{}", link.target_table)),
+                        ("v2", format!("{}", label)),
+                    ],
+                ),
+            });
         }
     };
 
@@ -399,7 +343,7 @@ async fn resolve_label(
     Ok(target_row_id)
 }
 
-async fn load_link_targets(
+pub(crate) async fn load_link_targets(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<Vec<LinkTarget>, Status> {
@@ -425,35 +369,28 @@ async fn load_link_targets(
         let row_error = |error| crate::error::internal(format!("Invalid link definition: {error}"));
         let target_id: i64 = row.try_get("target_id").map_err(row_error)?;
         let display_names: Vec<String> = row.try_get("row_display_columns").map_err(row_error)?;
+        let columns = target_columns(db_pool, target_id).await?;
         links.push(LinkTarget {
             link_name: row.try_get("link_name").map_err(row_error)?,
             display_name: row.try_get("display_name").map_err(row_error)?,
+            target_id,
             target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
             read_source: crate::catalog::shared::table_source::load(db_pool, target_id)
                 .await?
                 .read_sql(),
-            display_columns: display_columns(db_pool, target_id, &display_names).await?,
+            display_columns: display_columns(&columns, &display_names)?,
+            columns,
         });
     }
     Ok(links)
 }
 
-/// The physical columns behind a table's display column names.
-///
-/// `row_display_columns` holds aliases, which is what a rename rewrites; the
-/// physical names are what a query has to speak. A display column with no
-/// mapping is a broken definition rather than a column to quietly skip, since
-/// skipping it would silently widen what a label matches.
-async fn display_columns(
+/// Every column of a link's target, under its public name.
+async fn target_columns(
     db_pool: &PgPool,
     table_definition_id: i64,
-    display_names: &[String],
-) -> Result<Vec<DisplayColumn>, Status> {
-    if display_names.is_empty() {
-        return Ok(Vec::new());
-    }
-
+) -> Result<Vec<(String, DisplayColumn)>, Status> {
     let rows = sqlx::query(
         r#"SELECT display_name, physical_name, field_type, currency, currency_column
            FROM table_definition_columns
@@ -466,14 +403,14 @@ async fn display_columns(
         crate::error::internal(format!("Failed to load display column mapping: {error}"))
     })?;
 
-    let mut physical_by_display = HashMap::with_capacity(rows.len());
+    let mut columns = Vec::with_capacity(rows.len());
     for row in rows {
         let row_error = |error| crate::error::internal(format!("Invalid column mapping: {error}"));
         let display: String = row.try_get("display_name").map_err(row_error)?;
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
         let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(row_error)?;
         let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
-        physical_by_display.insert(
+        columns.push((
             display,
             DisplayColumn {
                 name: physical,
@@ -481,17 +418,33 @@ async fn display_columns(
                 currency,
                 currency_column: row.try_get("currency_column").map_err(row_error)?,
             },
-        );
+        ));
     }
+    Ok(columns)
+}
 
+/// The physical columns behind a table's display column names.
+///
+/// `row_display_columns` holds aliases, which is what a rename rewrites; the
+/// physical names are what a query has to speak. A display column with no
+/// mapping is a broken definition rather than a column to quietly skip, since
+/// skipping it would silently widen what a label matches.
+fn display_columns(
+    columns: &[(String, DisplayColumn)],
+    display_names: &[String],
+) -> Result<Vec<DisplayColumn>, Status> {
     display_names
         .iter()
         .map(|display| {
-            physical_by_display.get(display).cloned().ok_or_else(|| {
-                crate::error::internal(format!(
-                    "Row display column '{display}' has no physical column"
-                ))
-            })
+            columns
+                .iter()
+                .find(|(name, _)| name == display)
+                .map(|(_, column)| column.clone())
+                .ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Row display column '{display}' has no physical column"
+                    ))
+                })
         })
         .collect()
 }
@@ -562,6 +515,7 @@ mod tests {
         let link = LinkTarget {
             link_name: "1".into(),
             display_name: "Invoice".into(),
+            target_id: 0,
             target_schema: "pg_temp".into(),
             target_table: "money_labels".into(),
             read_source: "money_labels".into(),
@@ -569,15 +523,35 @@ mod tests {
                 column("label", FieldType::Text, None),
                 column("total", FieldType::Money, Some("EUR")),
             ],
+            columns: Vec::new(),
         };
+        let display = link.display_columns.as_slice();
         assert_eq!(
-            resolve_label(&pool, &link, "Invoice 10.50", None)
+            resolve_label(&pool, &link, display, None, "Invoice 10.50", None)
                 .await
                 .unwrap(),
             1
         );
         assert!(
-            resolve_label(&pool, &link, "Invoice 10.5", None)
+            resolve_label(&pool, &link, display, None, "Invoice 10.5", None)
+                .await
+                .is_err()
+        );
+        // One chosen column is matched alone, in the same spelling.
+        assert_eq!(
+            resolve_label(&pool, &link, &display[..1], Some("label"), "Invoice", None)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            resolve_label(&pool, &link, &display[1..], Some("total"), "10.50", None)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            resolve_label(&pool, &link, &display[..1], Some("label"), "Invoice 10.50", None)
                 .await
                 .is_err()
         );
@@ -614,6 +588,7 @@ mod tests {
         let link = LinkTarget {
             link_name: "1".into(),
             display_name: "Document".into(),
+            target_id: 0,
             target_schema: "pg_temp".into(),
             target_table: "temporal_labels".into(),
             read_source: "temporal_labels".into(),
@@ -622,18 +597,20 @@ mod tests {
                 column("day", FieldType::Date, None),
                 column("moment", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap()), None),
             ],
+            columns: Vec::new(),
         };
+        let display = link.display_columns.as_slice();
         let label = "Receipt 2024-02-29 2026-03-29T01:30:00.123456Z";
-        assert_eq!(resolve_label(&pool, &link, label, None).await.unwrap(), 1);
+        assert_eq!(resolve_label(&pool, &link, display, None, label, None).await.unwrap(), 1);
         assert!(
-            resolve_label(&pool, &link, "Receipt 29/02/2024", None)
+            resolve_label(&pool, &link, display, None, "Receipt 29/02/2024", None)
                 .await
                 .is_err()
         );
         sqlx::query("INSERT INTO temporal_labels SELECT 2, label, day, moment, FALSE FROM temporal_labels WHERE id = 1")
             .execute(&pool).await.unwrap();
         assert!(
-            resolve_label(&pool, &link, label, None)
+            resolve_label(&pool, &link, display, None, label, None)
                 .await
                 .unwrap_err()
                 .message()

@@ -248,7 +248,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("deleted".into(), bool_value(true)),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
     };
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
@@ -839,7 +839,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             ("credit".to_string(), money_value(credit)),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
     };
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
@@ -1146,7 +1146,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             ("debit".into(), money_value("10")),
             ("credit".into(), money_value("0")),
         ]),
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
         reference_match: mode as i32,
     };
     for (index, (value, mode, expected)) in [

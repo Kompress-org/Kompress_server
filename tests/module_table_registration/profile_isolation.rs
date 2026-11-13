@@ -485,7 +485,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
                         data: values,
                         reference_match:
                             common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-                        link_display_columns: Vec::new(),
+                        link_matches: Vec::new(),
                     }]
                 )
                 .await
@@ -719,7 +719,10 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
                 data: values(text("Same label")),
                 reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key
                     as i32,
-                link_display_columns: vec!["Reference".into()],
+                link_matches: vec![data::ImportLinkMatch {
+                    link_column: "Reference".into(),
+                    by: Some(data::import_link_match::By::DisplayValue(common::proto::komp_ac::common::Empty {})),
+                }],
             }],
         )
         .await
@@ -763,7 +766,7 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     let imported = |reference| data::TableDataImportRow {
         data: managed_row("Imported", reference),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
     };
     fixture
         .stage(
@@ -849,7 +852,7 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     let row = |reference| data::TableDataImportRow {
         data: managed_row("Imported", reference),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
     };
     fixture
         .stage(

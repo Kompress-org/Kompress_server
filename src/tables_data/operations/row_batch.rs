@@ -56,7 +56,7 @@ impl<'a> RowBatch<'a> {
         &mut self.tx
     }
 
-    pub(crate) async fn insert(&mut self, insert: TransactionalInsert) -> Result<i64, Status> {
+    pub(crate) async fn insert(&mut self, insert: TransactionalInsert<'_>) -> Result<i64, Status> {
         let profile_name = insert.profile_name.clone();
         let table_name = insert.table_name.clone();
         let inserted = insert_row_in_transaction_with_options(

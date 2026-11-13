@@ -1,6 +1,7 @@
 //! Durable staging and atomic application of profile table-data imports.
 
 mod apply;
+pub(crate) mod link_matching;
 mod staging;
 
 pub(crate) use apply::commit;
@@ -67,7 +68,7 @@ mod tests {
                 },
             )]),
             reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-            link_display_columns: Vec::new(),
+            link_matches: Vec::new(),
         };
         assert_eq!(decode_row(&encode_row(&row)).unwrap(), row);
         assert_eq!(

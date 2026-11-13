@@ -65,11 +65,11 @@ impl TableStructureService for TableStructureHandler {
         &self,
         request: Request<GetTableImportDescriptorRequest>,
     ) -> Result<Response<GetTableImportDescriptorResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         if let Err(error) = rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await {
             if error.code() != tonic::Code::PermissionDenied {
                 return Err(error);
             }
-            let role = rbac::role_of(&self.db_pool, &request).await?;
             rbac::authorize_table_for_role_any(
                 &self.db_pool,
                 &role,
@@ -79,7 +79,19 @@ impl TableStructureService for TableStructureHandler {
             )
             .await?;
         }
-        let response = get_table_import_descriptor(&self.db_pool, request.into_inner()).await?;
+        let mut response =
+            get_table_import_descriptor(&self.db_pool, request.into_inner()).await?;
+        // Matching a link by a column of the linked table reads that table, so
+        // the columns are offered only to a role that may read it.
+        for link in response
+            .fields
+            .iter_mut()
+            .filter_map(|field| field.link.as_mut())
+        {
+            if !rbac::may_read_table_definition(&self.db_pool, &role, link.target_table_id).await? {
+                link.target_match_columns.clear();
+            }
+        }
         Ok(Response::new(response))
     }
 }

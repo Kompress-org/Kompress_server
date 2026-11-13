@@ -443,12 +443,28 @@ impl TablesData for TablesDataService {
             )
             .await?;
         }
+        // Matching a link by a column of the linked table reads that table,
+        // so the commit is told which linked tables this role may read.
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut readable_targets = HashSet::new();
+        for table_name in &tables {
+            let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+                &*self.db_pool,
+                &profile_name,
+                table_name,
+            )
+            .await?;
+            readable_targets.extend(
+                readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?,
+            );
+        }
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let response = crate::tables_data::import::commit(
             &self.db_pool,
             import_id,
             actor_id,
             &tables,
+            &readable_targets,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),

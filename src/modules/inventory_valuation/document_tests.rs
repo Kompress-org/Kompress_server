@@ -540,6 +540,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         import,
         actor.actor_id,
         &["items".into()],
+        &std::collections::HashSet::new(),
         &sender,
         "UTC",
         None,

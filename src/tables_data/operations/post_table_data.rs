@@ -268,14 +268,14 @@ fn post_request_hash(
     hasher.finalize().to_vec()
 }
 
-pub(crate) enum IncomingRow {
+pub(crate) enum IncomingRow<'a> {
     /// A client request keyed by public column names.
     Public(HashMap<String, common::proto::komp_ac::common::CellValue>),
-    /// A staged import row, whose link display columns are checked against
-    /// the linked records.
+    /// A staged import row, whose matched link columns are looked up in the
+    /// linked records.
     Import {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
-        display_columns: Vec<String>,
+        links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     },
     /// A row a server-side module built, already keyed by physical column.
@@ -284,10 +284,10 @@ pub(crate) enum IncomingRow {
 
 /// One row inserted in a transaction the caller owns. The caller authorizes
 /// the write and notifies the indexer after commit.
-pub(crate) struct TransactionalInsert {
+pub(crate) struct TransactionalInsert<'a> {
     pub profile_name: String,
     pub table_name: String,
-    pub row: IncomingRow,
+    pub row: IncomingRow<'a>,
     pub computed: ComputedValues,
     pub actor: Uuid,
     pub user_timezone: String,
@@ -347,7 +347,7 @@ async fn post_table_data_with_script_engine(
 pub(crate) async fn insert_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
-    insert: TransactionalInsert,
+    insert: TransactionalInsert<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_display_cache: &mut LinkDisplayCache,
 ) -> Result<PostTableDataResponse, Status> {
@@ -362,7 +362,7 @@ pub(crate) async fn insert_row_in_transaction(
 pub(super) async fn insert_row_in_transaction_with_options(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
-    insert: TransactionalInsert,
+    insert: TransactionalInsert<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_display_cache: &mut LinkDisplayCache,
     options: Option<crate::capabilities::RowOptions>,
@@ -390,7 +390,7 @@ async fn post_table_data_attempt(
     db_pool: &PgPool,
     profile_name: String,
     table_name: String,
-    input: IncomingRow,
+    input: IncomingRow<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     queue_index_update: bool,
     user_timezone: &str,
@@ -398,7 +398,7 @@ async fn post_table_data_attempt(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
-    mut link_display_cache: Option<&mut LinkDisplayCache>,
+    link_display_cache: Option<&mut LinkDisplayCache>,
     mut external_transaction: Option<&mut Transaction<'_, Postgres>>,
     computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
@@ -440,16 +440,16 @@ async fn post_table_data_attempt(
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
-    let mut import_display_columns = None;
+    let mut import_links = None;
     let mut reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
         IncomingRow::Import {
             data,
-            display_columns,
+            links,
             reference_match: mode,
         } => {
             reference_match = mode;
-            import_display_columns = Some(display_columns);
+            import_links = Some(links);
             data
         }
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
@@ -459,7 +459,7 @@ async fn post_table_data_attempt(
         )?,
         IncomingRow::Physical(data) => data,
     };
-    let import_assertions = if import_display_columns.is_some() {
+    let import_assertions = if import_links.is_some() {
         let transaction = external_transaction
             .as_deref_mut()
             .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
@@ -579,20 +579,8 @@ async fn post_table_data_attempt(
         )
         .await?;
 
-    if let Some(mut display_columns) = import_display_columns {
-        let bindings = crate::capabilities::registry()
-            .load_value_bindings(db_pool, table_def.id)
-            .await?;
-        let imports = bindings.import_bindings();
-        display_columns.retain(|name| !imports.iter().any(|binding| name == binding.physical_name));
-        super::link_display::resolve_import_link_display_values(
-            db_pool,
-            table_def.id,
-            &display_columns,
-            &mut data,
-            link_display_cache.as_deref_mut(),
-        )
-        .await?;
+    if let Some(links) = import_links {
+        links.resolve(db_pool, table_def.id, &mut data).await?;
         if let Some(assertions) = import_assertions {
             let transaction = external_transaction
                 .as_deref_mut()
@@ -1297,7 +1285,7 @@ mod capability_tests {
 fn insert_futures_are_send(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
-    insert: TransactionalInsert,
+    insert: TransactionalInsert<'_>,
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_display_cache: &mut LinkDisplayCache,

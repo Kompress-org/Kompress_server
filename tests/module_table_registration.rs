@@ -4224,7 +4224,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
         ]),
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
-        link_display_columns: Vec::new(),
+        link_matches: Vec::new(),
     };
     let invalid_id = rows
         .begin_table_data_import(request(
