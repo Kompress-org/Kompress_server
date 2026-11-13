@@ -244,11 +244,7 @@ impl FillRule {
 /// Only a currency column can give a row its currency, because its writes are
 /// checked to be ISO codes, so a row can never take anything else from it.
 fn can_be_currency_source(field_type: &common::field_type::FieldType) -> bool {
-    use common::field_type::{AccountingField, FieldType};
-    matches!(
-        field_type,
-        FieldType::Currency | FieldType::Accounting(AccountingField::AccountCurrency)
-    )
+    field_type.is_currency()
 }
 
 /// The rules a table's currency setup must meet however it got that setup:
