@@ -691,22 +691,208 @@ async fn reject_managed_or_scripted_columns(
         }
     }
 
-    let scripted = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM table_scripts WHERE table_definitions_id = $1
-           ) OR EXISTS (
-               SELECT 1 FROM script_dependencies WHERE target_table_id = $1
-           )"#,
+    let (table_name, schema_id) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT table_name, schema_id FROM table_definitions WHERE id = $1",
     )
     .bind(table_definition_id)
     .fetch_one(&mut **tx)
     .await
+    .map_err(|error| crate::error::internal(format!("Script table lookup failed: {error}")))?;
+    let columns = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE id = ANY($1)",
+    )
+    .bind(remove_ids.iter().copied().collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Removed column lookup failed: {error}")))?;
+    // Paths can cross the removed table without either endpoint being that table.
+    let candidates = sqlx::query_as::<_, ScriptColumnUse>(
+        r#"SELECT script.table_definitions_id AS script_table_id,
+                  owner.table_name AS script_table, script.target_column,
+                  calculated.display_name AS script_column,
+                  dependency.target_table_id, dependency.link_column_id,
+                  dependency.context_info AS context
+           FROM table_scripts script
+           JOIN table_definitions owner ON owner.id = script.table_definitions_id
+           JOIN table_definition_columns calculated
+             ON calculated.table_definition_id = owner.id
+            AND calculated.physical_name = script.target_column
+           LEFT JOIN script_dependencies dependency ON dependency.script_id = script.id
+           WHERE script.schema_id = $1 OR dependency.target_table_id = $2
+              OR dependency.link_column_id = ANY($3)
+           ORDER BY script.id, dependency.id"#,
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(remove_ids.iter().copied().collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
+    .await
     .map_err(|error| crate::error::internal(format!("Script dependency lookup failed: {error}")))?;
-    if scripted {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-ef246bdb91ca",
-        ));
+    for (id, physical_name, display_name) in columns {
+        for candidate in &candidates {
+            if let Some(reason) = script_column_removal_reason(
+                table_definition_id, &table_name, id, &physical_name, candidate,
+            ) {
+                let key = match reason {
+                    ScriptColumnRemovalReason::Calculated => "server-column-script-calculated",
+                    ScriptColumnRemovalReason::Used => "server-column-script-used",
+                };
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    key,
+                    &[
+                        ("column", display_name),
+                        ("table", candidate.script_table.clone()),
+                        ("script", candidate.script_column.clone()),
+                    ],
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+#[derive(FromRow)]
+struct ScriptColumnUse {
+    script_table_id: i64,
+    script_table: String,
+    target_column: String,
+    script_column: String,
+    target_table_id: Option<i64>,
+    link_column_id: Option<i64>,
+    context: Option<sqlx::types::Json<crate::table_script::dependencies::ScriptDependencyContext>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScriptColumnRemovalReason {
+    Calculated,
+    Used,
+}
+
+fn script_column_removal_reason(
+    table_id: i64,
+    table_name: &str,
+    column_id: i64,
+    physical_name: &str,
+    candidate: &ScriptColumnUse,
+) -> Option<ScriptColumnRemovalReason> {
+    use crate::table_script::dependencies::ScriptDependencyContext;
+
+    if candidate.script_table_id == table_id && candidate.target_column == physical_name {
+        return Some(ScriptColumnRemovalReason::Calculated);
+    }
+    if candidate.link_column_id == Some(column_id) {
+        return Some(ScriptColumnRemovalReason::Used);
+    }
+    let context = &candidate.context.as_ref()?.0;
+    let (column, path_used) = match context {
+        ScriptDependencyContext::ColumnAccess { column, .. }
+        | ScriptDependencyContext::LedgerEffect { column, .. } => (Some(column), false),
+        ScriptDependencyContext::RelatedAggregate { column, path, .. } => (
+            column.as_ref(),
+            path.iter().any(|hop| {
+                hop.fk_source_table == table_name && hop.fk_column == physical_name
+            }),
+        ),
+    };
+    (path_used || (candidate.target_table_id == Some(table_id)
+        && column.is_some_and(|column| column == physical_name)))
+        .then_some(ScriptColumnRemovalReason::Used)
+}
+
+#[cfg(test)]
+mod script_column_removal_tests {
+    use super::*;
+    use crate::table_script::dependencies::{
+        AggregateOperation, RelationshipHop, ScriptDependencyContext,
+    };
+
+    fn candidate(context: Option<ScriptDependencyContext>) -> ScriptColumnUse {
+        ScriptColumnUse {
+            script_table_id: 1,
+            script_table: "Orders".into(),
+            target_column: "total".into(),
+            script_column: "Total".into(),
+            target_table_id: Some(1),
+            link_column_id: None,
+            context: context.map(sqlx::types::Json),
+        }
+    }
+
+    fn reason(candidate: &ScriptColumnUse, column: &str) -> Option<ScriptColumnRemovalReason> {
+        script_column_removal_reason(1, "orders", 10, column, candidate)
+    }
+
+    fn read() -> ScriptDependencyContext {
+        ScriptDependencyContext::ColumnAccess {
+            column: "amount".into(),
+            name_in_script: "orders".into(),
+        }
+    }
+
+    #[test]
+    fn unrelated_column_allowed() {
+        assert_eq!(reason(&candidate(Some(read())), "movement"), None);
+    }
+
+    #[test]
+    fn calculated_column_refused() {
+        assert_eq!(reason(&candidate(None), "total"), Some(ScriptColumnRemovalReason::Calculated));
+    }
+
+    #[test]
+    fn own_table_read_refused() {
+        assert_eq!(reason(&candidate(Some(read())), "amount"), Some(ScriptColumnRemovalReason::Used));
+    }
+
+    #[test]
+    fn other_table_read_refused() {
+        let mut candidate = candidate(Some(read()));
+        candidate.script_table_id = 2;
+        assert_eq!(reason(&candidate, "amount"), Some(ScriptColumnRemovalReason::Used));
+        candidate.target_table_id = Some(2);
+        assert_eq!(reason(&candidate, "amount"), None);
+    }
+
+    #[test]
+    fn link_to_another_table_refused() {
+        let mut candidate = candidate(Some(read()));
+        candidate.target_table_id = Some(2);
+        candidate.link_column_id = Some(10);
+        assert_eq!(reason(&candidate, "buyer"), Some(ScriptColumnRemovalReason::Used));
+    }
+
+    #[test]
+    fn aggregate_column_refused() {
+        let candidate = candidate(Some(ScriptDependencyContext::RelatedAggregate {
+            operation: AggregateOperation::Sum,
+            column: Some("amount".into()),
+            via_table: "orders".into(),
+            path: vec![],
+        }));
+        assert_eq!(reason(&candidate, "amount"), Some(ScriptColumnRemovalReason::Used));
+        assert_eq!(reason(&candidate, "buyer"), None);
+    }
+
+    #[test]
+    fn aggregate_path_column_refused_in_both_directions() {
+        for (from, to) in [("orders", "items"), ("items", "orders")] {
+            let mut candidate = candidate(Some(ScriptDependencyContext::RelatedAggregate {
+                operation: AggregateOperation::CountRows,
+                column: None,
+                via_table: "items".into(),
+                path: vec![RelationshipHop {
+                    from_table: from.into(),
+                    to_table: to.into(),
+                    fk_source_table: "orders".into(),
+                    fk_column: "item".into(),
+                }],
+            }));
+            candidate.script_table_id = 2;
+            candidate.target_table_id = Some(3);
+            assert_eq!(reason(&candidate, "item"), Some(ScriptColumnRemovalReason::Used));
+            assert_eq!(reason(&candidate, "amount"), None);
+            assert_eq!(script_column_removal_reason(4, "items", 11, "item", &candidate), None);
+        }
+    }
 }
