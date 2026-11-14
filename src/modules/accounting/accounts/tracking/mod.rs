@@ -11,7 +11,7 @@ pub(crate) use catalog::{
     account_column_physical_name, account_source_for_profile, guard_account_edit, register_account_catalog,
     remove_account_row, require_account_catalog, resolve_account_definition_input,
 };
-pub use projection::{ensure_account, external_account_for_id, resolve_external_account_id};
+pub use projection::{external_account_for_id, resolve_external_account_id};
 pub(crate) use projection::{
     ensure_account_number, load_account_numbers,
     resolve_account_number_id, validate_account_id,

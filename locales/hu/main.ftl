@@ -652,7 +652,6 @@ server-55fdb6f805c3 = A könyvelési funkciók használata előtt hozzon létre 
 server-8d8526553c7a = Egy profil csak egy ACCOUNT oszlopot tartalmazhat
 server-9ae703ba55ee = A főkönyvi számla forrássora nem található
 server-46507d012292 = Könyvelési mozgásokkal vagy alszámlákkal rendelkező főkönyvi számla nem törölhető
-server-463590062e0c = A főkönyvi számlákat a profil dinamikus ACCOUNT táblájának soraiként kell létrehozni
 server-0e4b405d09a8 = A profilnak nincs dinamikus ACCOUNT táblája
 server-17f450c97ece = A főkönyvi számla nem található ebben a profilban
 server-53d40c80e81e = Az ACCOUNT értéke a sor létrehozása után nem módosítható

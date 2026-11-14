@@ -675,10 +675,16 @@ pub struct AccountFixture {
     pub denomination_currency: String,
 }
 
+pub struct TestAccount {
+    pub id: i64,
+    pub account: String,
+    pub denomination_currency: String,
+}
+
 pub async fn create_account_fixture(
     pool: &DatabaseContext,
     request: AccountFixture,
-) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
+) -> Result<TestAccount, tonic::Status> {
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
     use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
     use server::search::IndexCommand;
@@ -738,7 +744,7 @@ async fn load_test_account(
     profile_name: &str,
     id: i64,
     account: &str,
-) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
+) -> Result<TestAccount, tonic::Status> {
     let row = sqlx::query(
         "SELECT denomination_currency FROM ledger_accounts
          WHERE id = $1 AND schema_id = (SELECT id FROM schemas WHERE name = $2)",
@@ -748,13 +754,12 @@ async fn load_test_account(
     .fetch_one(pool)
     .await
     .map_err(|error| tonic::Status::internal(error.to_string()))?;
-    Ok(common::proto::komp_ac::accounting::Account {
+    Ok(TestAccount {
         id,
         account: account.to_string(),
         denomination_currency: row
             .try_get("denomination_currency")
             .map_err(|error| tonic::Status::internal(error.to_string()))?,
-        ..Default::default()
     })
 }
 

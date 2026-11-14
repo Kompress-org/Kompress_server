@@ -652,7 +652,6 @@ server-55fdb6f805c3 = Create a dynamic table with an ACCOUNT column before using
 server-8d8526553c7a = A profile can contain only one ACCOUNT column
 server-9ae703ba55ee = Account source row was not found
 server-46507d012292 = An account with journal activity or child accounts cannot be deleted
-server-463590062e0c = Accounts must be created as rows in the profile's dynamic ACCOUNT table
 server-0e4b405d09a8 = The profile has no dynamic ACCOUNT table
 server-17f450c97ece = Account was not found in this profile
 server-53d40c80e81e = An ACCOUNT value cannot be changed after its row has been created

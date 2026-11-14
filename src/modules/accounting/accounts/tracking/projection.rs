@@ -1,5 +1,4 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use sqlx::PgPool;
 use sqlx::{Postgres, Transaction};
 use std::collections::BTreeMap;
@@ -57,16 +56,6 @@ pub(crate) async fn ensure_account_number(
         ));
     }
     Ok(account_id)
-}
-
-pub async fn ensure_account(
-    _db_pool: &PgPool,
-    _request: EnsureAccountRequest,
-) -> Result<Account, Status> {
-    Err(crate::i18n::status(
-        tonic::Code::FailedPrecondition,
-        "server-463590062e0c",
-    ))
 }
 
 pub(crate) async fn resolve_account_number_id(

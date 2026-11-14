@@ -1,8 +1,8 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
+    AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    ConfigureClosingPeriodRequest, CorrectJournalRequest, EnsureAccountRequest,
+    ConfigureClosingPeriodRequest, CorrectJournalRequest,
     GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest,
     GetProfileApprovalRequest, GetTrialBalanceRequest, GetTrialBalanceResponse, Journal,
     ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListCarryForwardRequest,
@@ -19,7 +19,7 @@ use crate::auth::jwt::Claims;
 use crate::auth::rbac;
 use crate::modules::accounting::{
     approve_profile, close_accounting_period, configure_accounting_period, correct_journal,
-    ensure_account, get_accounting_period, get_accounting_status, get_journal,
+    get_accounting_period, get_accounting_status, get_journal,
     get_profile_approval, list_accounting_periods, list_carry_forward, list_period_balances,
     list_unbalanced_journals, post_journal_for_actor, reopen_accounting_period, search_journals,
     soft_delete_journal_line,
@@ -129,22 +129,6 @@ fn notify_journal_indexer(indexer_tx: &mpsc::Sender<IndexCommand>, journal: &Jou
 
 #[tonic::async_trait]
 impl Accounting for AccountingServiceImpl {
-    async fn ensure_account(
-        &self,
-        request: Request<EnsureAccountRequest>,
-    ) -> Result<Response<Account>, Status> {
-        authorize_journal(
-            &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            rbac::action::INSERT,
-        )
-        .await?;
-        Ok(Response::new(
-            ensure_account(&self.db_pool, request.into_inner()).await?,
-        ))
-    }
-
     async fn post_journal(
         &self,
         request: Request<PostJournalRequest>,

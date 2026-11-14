@@ -652,7 +652,6 @@ server-55fdb6f805c3 = Pred použitím účtovných funkcií vytvorte dynamickú 
 server-8d8526553c7a = Profil môže obsahovať iba jeden stĺpec ACCOUNT
 server-9ae703ba55ee = Zdrojový riadok účtu sa nenašiel
 server-46507d012292 = Účet s účtovnými pohybmi alebo podradenými účtami nemožno vymazať
-server-463590062e0c = Účty musia byť vytvorené ako riadky dynamickej tabuľky ACCOUNT profilu
 server-0e4b405d09a8 = Profil nemá dynamickú tabuľku ACCOUNT
 server-17f450c97ece = Účet sa v tomto profile nenašiel
 server-53d40c80e81e = Hodnotu ACCOUNT nemožno zmeniť po vytvorení riadka

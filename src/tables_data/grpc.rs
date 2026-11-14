@@ -764,11 +764,11 @@ impl TablesData for TablesDataService {
 
         let link_id = match request.link {
             Some(resolve_row_currency_request::Link::LinkId(id)) => id,
-            Some(resolve_row_currency_request::Link::AccountPath(path)) => {
+            Some(resolve_row_currency_request::Link::AccountNumber(number)) => {
                 crate::modules::accounting::resolve_external_account_id(
                     &self.db_pool,
                     &request.profile_name,
-                    &path,
+                    &number,
                 )
                 .await?
             }
