@@ -861,7 +861,7 @@ async fn post_table_data_attempt(
             let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                 &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
                 &table_name, None, &script_data,
-            ).await?;
+            ).await;
             return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                 "server-detail-03b9bf6b9b80",
                 &[

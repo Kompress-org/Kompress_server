@@ -2711,9 +2711,13 @@ server-import-unique-help = zadajte každému riadku inú hodnotu v stĺpci { $c
 server-import-projection-no-link = prepojená hodnota nemá prepojenie
 server-import-projection-no-link-help = pridajte { $link } do importu, alebo vynechajte { $column }
 server-import-projection-mismatch = hodnota nezodpovedá prepojenému záznamu
-server-import-projection-database = { $table } "{ $label }" → { $column } = "{ $value }"
+server-import-projection-database = { $column } = { $value }
 server-import-projection-help = vynechajte { $column } z importu, alebo opravte { $link }
-server-import-empty = prázdne
+server-import-value-empty = (prázdne)
+server-import-row-source = { $table }:{ $id } zobrazené ako „{ $label }“ → { $column }, cez { $link }
+server-import-row-source-unlabelled = { $table }:{ $id } → { $column }, cez { $link }
+server-import-projection-link-empty = { $link } je v tomto riadku prázdne, preto sa nič neskopíruje
+server-import-projection-link-empty-help = vynechajte { $column } z importu alebo vyplňte { $link }
 server-import-rule-mask = { $column } používa masku "{ $mask }"
 server-import-unit-characters = znakov
 server-import-unit-bytes = bajtov

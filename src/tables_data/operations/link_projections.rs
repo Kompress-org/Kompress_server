@@ -436,14 +436,14 @@ pub(crate) async fn verify_import_assertions(
             _ => false,
         };
         if supplied != expected && !names_linked_row {
-            let label = match *target_row_id {
-                Some(id) => super::link_display::row_label(tx, target_id, id).await?,
-                None => crate::i18n::text_args("server-import-empty", &[]),
-            };
             let expected_display = match (expected_cell, projection.linked_table_id) {
                 (Cell::Link { id, .. }, Some(table_id)) => super::link_display::row_label(tx, table_id, *id).await?,
                 (Cell::Money(money), _) => format!("{} {}", common::iso_money::money_text(money), money.currency().iso_alpha_code),
-                _ => expected.clone().unwrap_or_else(|| crate::i18n::text_args("server-import-empty", &[])),
+                _ => expected.clone().unwrap_or_default(),
+            };
+            let database_value = match expected {
+                Some(_) => format!("\"{expected_display}\""),
+                None => crate::i18n::text_args("server-import-value-empty", &[]),
             };
             let status = crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -461,17 +461,29 @@ pub(crate) async fn verify_import_assertions(
                 Some(id) => Some(super::link_display::row_reference(tx, target_id, id, &projection.source_display_name).await?),
                 None => None,
             };
+            // Where the value is copied from, named the way `:id` opens a row.
+            let database_source = match &database_row {
+                Some(row) => crate::i18n::text_args(
+                    if row.label.is_empty() { "server-import-row-source-unlabelled" } else { "server-import-row-source" },
+                    &[
+                        ("table", row.table.clone()), ("id", row.row_id.to_string()), ("label", row.label.clone()),
+                        ("column", projection.source_display_name.clone()), ("link", link_display.clone()),
+                    ],
+                ),
+                None => crate::i18n::text_args("server-import-projection-link-empty", args),
+            };
+            let help = if database_row.is_some() { "server-import-projection-help" } else { "server-import-projection-link-empty-help" };
             return Err(common::grpc_error::with_import_row_problem(status,
                 &common::proto::komp_ac::tables_data::ImportRowProblem {
                     title: crate::i18n::text_args("server-import-projection-mismatch", &[]),
                     column: projection.output_display.clone(),
                     received: Some(supplied.unwrap_or_default()),
                     database: crate::i18n::text_args("server-import-projection-database", &[
-                        ("table", target_table), ("label", label),
-                        ("column", projection.source_display_name.clone()), ("value", expected_display),
+                        ("column", projection.output_display.clone()), ("value", database_value),
                     ]),
-                    help: crate::i18n::text_args("server-import-projection-help", args),
+                    help: crate::i18n::text_args(help, args),
                     database_row,
+                    database_source,
                     ..Default::default()
                 }));
         }

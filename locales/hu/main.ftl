@@ -2711,9 +2711,13 @@ server-import-unique-help = adjon minden sornak eltérő értéket a(z) { $colum
 server-import-projection-no-link = a kapcsolt értékhez nincs kapcsolat
 server-import-projection-no-link-help = adja hozzá a(z) { $link } oszlopot az importhoz, vagy hagyja ki a(z) { $column } oszlopot
 server-import-projection-mismatch = az érték nem egyezik a kapcsolt rekorddal
-server-import-projection-database = { $table } "{ $label }" → { $column } = "{ $value }"
+server-import-projection-database = { $column } = { $value }
 server-import-projection-help = hagyja ki a(z) { $column } oszlopot az importból, vagy javítsa a(z) { $link } értékét
-server-import-empty = üres
+server-import-value-empty = (üres)
+server-import-row-source = { $table }:{ $id }, megjelenítve: „{ $label }” → { $column }, ezen keresztül: { $link }
+server-import-row-source-unlabelled = { $table }:{ $id } → { $column }, ezen keresztül: { $link }
+server-import-projection-link-empty = { $link } üres ebben a sorban, ezért semmi sem másolódik
+server-import-projection-link-empty-help = hagyja ki a(z) { $column } oszlopot az importból, vagy töltse ki: { $link }
 server-import-rule-mask = a(z) { $column } ezt a maszkot használja: "{ $mask }"
 server-import-unit-characters = karaktert
 server-import-unit-bytes = bájtot

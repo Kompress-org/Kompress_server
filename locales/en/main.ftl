@@ -2711,9 +2711,13 @@ server-import-unique-help = give each row a different { $column }
 server-import-projection-no-link = linked value has no link
 server-import-projection-no-link-help = add { $link } to the import, or leave { $column } out
 server-import-projection-mismatch = value does not match the linked record
-server-import-projection-database = { $table } "{ $label }" → { $column } = "{ $value }"
+server-import-projection-database = { $column } = { $value }
 server-import-projection-help = leave { $column } out of the import, or fix { $link }
-server-import-empty = empty
+server-import-value-empty = (empty)
+server-import-row-source = { $table }:{ $id } shown as "{ $label }" → { $column }, via { $link }
+server-import-row-source-unlabelled = { $table }:{ $id } → { $column }, via { $link }
+server-import-projection-link-empty = { $link } is empty in this row, so nothing is copied
+server-import-projection-link-empty-help = leave { $column } out of the import, or fill { $link }
 server-import-rule-mask = { $column } uses mask "{ $mask }"
 server-import-unit-characters = characters
 server-import-unit-bytes = bytes

@@ -281,7 +281,28 @@ pub async fn prepare_script_context(
     .with_money_rounding(target.rounding))
 }
 
+/// The script of a column whose imported value differs from what it
+/// calculates, in public names, and the values it read for this row. Only
+/// explains a mismatch already found: when the explanation itself fails, the
+/// mismatch is still reported, just without these details.
 pub(crate) async fn import_script_details(
+    tx: &mut Transaction<'_, Postgres>,
+    script_id: i64,
+    script: &str,
+    schema_name: &str,
+    current_table: &str,
+    current_row_id: Option<i64>,
+    row_data: &PhysicalRow<Cell>,
+) -> (String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>) {
+    explain_script_reads(tx, script_id, script, schema_name, current_table, current_row_id, row_data)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(script_id, error = %error.message(), "Failed to explain a calculated value mismatch");
+            Default::default()
+        })
+}
+
+async fn explain_script_reads(
     tx: &mut Transaction<'_, Postgres>,
     script_id: i64,
     script: &str,
@@ -332,11 +353,13 @@ pub(crate) async fn import_script_details(
                     } else {
                         let link: String = dependency.try_get::<Option<String>, _>("link_column")
                             .map_err(internal_row_error)?.ok_or_else(|| crate::error::internal("Missing script input link"))?;
-                        let id = row_data.get(&link).and_then(Cell::link_id)
-                            .ok_or_else(|| crate::error::internal("Missing script input row"))?;
-                        Some(crate::tables_data::operations::link_display::row_reference(
-                            tx, dependency.try_get("table_id").map_err(internal_row_error)?, id, &column,
-                        ).await?)
+                        // An empty link reads as empty values from no row.
+                        match row_data.get(&link).and_then(Cell::link_id) {
+                            Some(id) => Some(crate::tables_data::operations::link_display::row_reference(
+                                tx, dependency.try_get("table_id").map_err(internal_row_error)?, id, &column,
+                            ).await?),
+                            None => None,
+                        }
                     };
                     (column, row, String::new(), 0)
                 }
@@ -360,7 +383,11 @@ pub(crate) async fn import_script_details(
                 ScriptValue::Boolean(value) => value.to_string(),
                 ScriptValue::Money(value) => common::iso_money::money_text(value),
             };
-            inputs.push(ImportScriptInput { table, column, value, row, aggregate, aggregated_rows });
+            let input = ImportScriptInput { table, column, value, row, aggregate, aggregated_rows };
+            // A script may read one value several times; it is one input.
+            if !inputs.contains(&input) {
+                inputs.push(input);
+            }
             matched = true;
             break;
         }

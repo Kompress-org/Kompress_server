@@ -858,7 +858,7 @@ async fn put_table_data_attempt_with_transaction(
                 let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
                     &table_name, Some(record_id), &final_context_data,
-                ).await?;
+                ).await;
                 return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-03b9bf6b9b80",
                     &[
@@ -904,7 +904,7 @@ async fn put_table_data_attempt_with_transaction(
                 let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
                     &table_name, Some(record_id), &final_context_data,
-                ).await?;
+                ).await;
                 return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-75555d3e4e5c",
                     &[
