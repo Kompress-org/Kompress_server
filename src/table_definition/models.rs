@@ -712,6 +712,12 @@ fn expand_row_currencies(
         }
     }
     for definition in currency_columns {
+        // A currency always taken from a source is read through the link. The
+        // name stays reserved for the read-only field clients see, and no
+        // column is created for it.
+        if definition.fill == common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32 {
+            continue;
+        }
         let mut declaration =
             ColumnDeclaration::new(definition.column.clone(), FieldType::Currency);
         declaration.row_currency = Some(definition);

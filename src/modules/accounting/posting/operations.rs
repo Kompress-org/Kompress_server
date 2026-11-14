@@ -41,8 +41,6 @@ struct AccountingDefinition {
     tax_point_date_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
-    /// The column of the row holding the currency of its debit and credit.
-    debit_currency_column: Option<String>,
 }
 
 pub async fn post_after_insert(
@@ -159,12 +157,8 @@ async fn plan_source(
                   accounting.account_physical_column,
                   accounting.tax_point_date_physical_column,
                   accounting.debit_physical_column,
-                  accounting.credit_physical_column,
-                  debit_column.currency_column AS debit_currency_column
+                  accounting.credit_physical_column
            FROM table_accounting_definitions accounting
-           LEFT JOIN table_definition_columns debit_column
-             ON debit_column.table_definition_id = accounting.table_definition_id
-            AND debit_column.physical_name = accounting.debit_physical_column
            WHERE accounting.table_definition_id = $1"#,
     )
     .bind(table_definition_id)
@@ -189,20 +183,12 @@ async fn plan_source(
     .map_err(|error| {
         crate::error::internal(format!("Invalid table accounting definition: {error}"))
     })?;
-    let currency_column = definition.debit_currency_column.as_deref().ok_or_else(|| {
-        crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-06891ffa2bfb",
-            &[("v0", format!("{}", table_name))],
-        )
-    })?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let (journal_name, tax_point_date, account_id, currency, posting) = load_source_posting(
         tx,
         relations.profile_name(),
         qualified_table,
         source_record_id,
-        currency_column,
         &definition,
     )
     .await?;
@@ -344,7 +330,6 @@ async fn load_source_posting(
     profile_name: &str,
     qualified_table: &str,
     source_record_id: i64,
-    currency_column: &str,
     definition: &AccountingDefinition,
 ) -> Result<(String, Date, i64, String, ValidatedPosting), Status> {
     let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
@@ -358,12 +343,10 @@ async fn load_source_posting(
                   source.{tax_point_date} AS tax_point_date,
                   account_row.id AS account_id,
                   account_row.denomination_currency AS account_denomination_currency,
-                  {debit} AS debit, {credit} AS credit,
-                  source.{row_currency}::TEXT AS row_currency
+                  {debit} AS debit, {credit} AS credit
            FROM {qualified_table} source
            {account_join}
            WHERE source.id = $1 AND source.deleted = FALSE"#,
-        row_currency = quote_identifier(currency_column),
         name = quote_identifier(&definition.name_physical_column),
         tax_point_date = quote_identifier(&definition.tax_point_date_physical_column),
         debit = format!(
@@ -424,27 +407,10 @@ async fn load_source_posting(
             ))
         })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
-    let currency = row
-        .try_get::<Option<String>, _>("row_currency")
-        .map_err(|error| crate::error::internal(format!("Failed to read row currency: {error}")))?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
-    let currency = currency.as_str();
-    let row_iso = crate::column_types::money::require_iso_currency_code(currency)
+    // The row's amounts are in its account's currency: the row stores none.
+    let currency = account_denomination_currency.as_str();
+    crate::column_types::money::require_iso_currency_code(currency)
         .map_err(crate::error::internal)?;
-    if crate::column_types::money::require_iso_currency_code(&account_denomination_currency)
-        .map_err(crate::error::internal)?
-        != row_iso
-    {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-4b4d82dcb8c8",
-            &[
-                ("v0", format!("{}", account_id)),
-                ("v1", format!("{}", account_denomination_currency)),
-                ("v2", format!("{}", currency)),
-            ],
-        ));
-    }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
     let debit = read_optional_money(&row, "debit", currency)?;
     let credit = read_optional_money(&row, "credit", currency)?;

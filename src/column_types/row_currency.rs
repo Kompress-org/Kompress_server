@@ -1,9 +1,10 @@
 //! Money columns whose currency is a column of the row.
 //!
-//! A money column either fixes its currency in its definition or names a
-//! currency column here. The currency column says who decides its value. Every
-//! write goes through [`settle_row_currencies`], so a stored amount is always
-//! paired with the currency it was written in.
+//! A money column fixes its currency in its definition, names a currency
+//! column of the row, or takes the currency of a row it links to. A currency
+//! column says who decides its value. Every write goes through
+//! [`settle_row_currencies`], so a stored amount is always paired with the
+//! currency it was written in.
 
 use common::proto::komp_ac::common::CurrencyFill;
 use rusty_money::iso::Currency;
@@ -28,6 +29,11 @@ pub enum RowCurrency {
     None,
     /// Money whose currency is in `currency_column` of the same row.
     Amount { currency_column: String },
+    /// Money in the currency of the row `source.link_column` points at. The
+    /// row stores no currency: an account has one, so its rows have no other.
+    /// Clients read it as the read-only field `field`, which is a name and
+    /// not a column.
+    SourceAmount { field: String, source: CurrencySource },
     /// A currency column, and who fills it.
     Currency { fill: FillRule },
 }
@@ -37,7 +43,6 @@ pub enum RowCurrency {
 pub enum FillRule {
     Manual,
     DefaultFromSource { source: CurrencySource },
-    LockedToSource { source: CurrencySource },
 }
 
 /// A link column of this table, and the column of the linked table holding the
@@ -53,14 +58,14 @@ impl FillRule {
     pub(crate) fn source(&self) -> Option<&CurrencySource> {
         match self {
             Self::Manual => None,
-            Self::DefaultFromSource { source } | Self::LockedToSource { source } => Some(source),
+            Self::DefaultFromSource { source } => Some(source),
         }
     }
 
     pub(crate) fn source_mut(&mut self) -> Option<&mut CurrencySource> {
         match self {
             Self::Manual => None,
-            Self::DefaultFromSource { source } | Self::LockedToSource { source } => Some(source),
+            Self::DefaultFromSource { source } => Some(source),
         }
     }
 
@@ -68,7 +73,6 @@ impl FillRule {
         match self {
             Self::Manual => CurrencyFill::Manual,
             Self::DefaultFromSource { .. } => CurrencyFill::DefaultFromSource,
-            Self::LockedToSource { .. } => CurrencyFill::LockedToSource,
         }
     }
 }
@@ -121,9 +125,13 @@ impl RowCurrency {
             (None, Some(FILL_DEFAULT)) => Ok(Self::Currency {
                 fill: FillRule::DefaultFromSource { source: source()? },
             }),
-            (None, Some(FILL_LOCKED)) => Ok(Self::Currency {
-                fill: FillRule::LockedToSource { source: source()? },
+            (Some(field), Some(FILL_LOCKED)) => Ok(Self::SourceAmount {
+                field,
+                source: source()?,
             }),
+            (None, Some(FILL_LOCKED)) => {
+                Err("A currency taken from a source is not stored in a column".to_string())
+            }
             (None, Some(other)) => Err(format!("Unknown currency fill '{other}'")),
             (Some(_), Some(_)) => Err("A column is either an amount or a currency".to_string()),
         }
@@ -139,11 +147,16 @@ impl RowCurrency {
         match self {
             Self::None => {}
             Self::Amount { currency_column } => stored.currency_column = Some(currency_column),
+            Self::SourceAmount { field, source } => {
+                stored.currency_column = Some(field);
+                stored.fill = Some(FILL_LOCKED);
+                stored.source_link = Some(&source.link_column);
+                stored.source_column = Some(&source.source_column);
+            }
             Self::Currency { fill } => {
                 stored.fill = Some(match fill {
                     FillRule::Manual => FILL_MANUAL,
                     FillRule::DefaultFromSource { .. } => FILL_DEFAULT,
-                    FillRule::LockedToSource { .. } => FILL_LOCKED,
                 });
                 if let Some(source) = fill.source() {
                     stored.source_link = Some(&source.link_column);
@@ -154,9 +167,42 @@ impl RowCurrency {
         stored
     }
 
-    pub(crate) fn currency_column(&self) -> Option<&str> {
+    /// The column of the row holding this amount's currency.
+    pub(crate) fn stored_currency_column(&self) -> Option<&str> {
         match self {
             Self::Amount { currency_column } => Some(currency_column),
+            _ => None,
+        }
+    }
+
+    /// The source this amount takes its currency from, storing none itself.
+    pub(crate) fn amount_source(&self) -> Option<&CurrencySource> {
+        match self {
+            Self::SourceAmount { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Whether this is money whose currency differs from row to row.
+    pub(crate) fn is_row_money(&self) -> bool {
+        matches!(self, Self::Amount { .. } | Self::SourceAmount { .. })
+    }
+
+    /// What tells apart the currencies a row's amounts are in: the currency
+    /// column, or the link a source currency is read through.
+    pub(crate) fn currency_key(&self) -> Option<&str> {
+        match self {
+            Self::Amount { currency_column } => Some(currency_column),
+            Self::SourceAmount { source, .. } => Some(&source.link_column),
+            _ => None,
+        }
+    }
+
+    /// The name clients read this amount's currency under, when it is not a
+    /// column of the row.
+    pub(crate) fn source_currency_field(&self) -> Option<&str> {
+        match self {
+            Self::SourceAmount { field, .. } => Some(field),
             _ => None,
         }
     }
@@ -169,6 +215,9 @@ impl RowCurrency {
         match self {
             Self::None => {}
             Self::Amount { currency_column } => *currency_column = physical(currency_column)?,
+            Self::SourceAmount { source, .. } => {
+                source.link_column = physical(&source.link_column)?;
+            }
             Self::Currency { fill } => {
                 if let Some(source) = fill.source_mut() {
                     source.link_column = physical(&source.link_column)?;
@@ -196,8 +245,26 @@ impl RowCurrency {
             });
         };
         if field_type.is_money() {
-            return Ok(Self::Amount {
-                currency_column: definition.column.clone(),
+            let fill = CurrencyFill::try_from(definition.fill).map_err(|_| {
+                crate::i18n::status(Code::InvalidArgument, "server-row-currency-fill")
+            })?;
+            if fill != CurrencyFill::LockedToSource {
+                return Ok(Self::Amount {
+                    currency_column: definition.column.clone(),
+                });
+            }
+            if definition.source_link_column.is_empty() || definition.source_column.is_empty() {
+                return Err(crate::i18n::status(
+                    Code::InvalidArgument,
+                    "server-row-currency-fill",
+                ));
+            }
+            return Ok(Self::SourceAmount {
+                field: definition.column.clone(),
+                source: CurrencySource {
+                    link_column: definition.source_link_column.clone(),
+                    source_column: definition.source_column.clone(),
+                },
             });
         }
         if *field_type != common::field_type::FieldType::Currency {
@@ -230,9 +297,8 @@ impl FillRule {
             CurrencyFill::DefaultFromSource if has_source => {
                 Ok(Self::DefaultFromSource { source: source() })
             }
-            CurrencyFill::LockedToSource if has_source => {
-                Ok(Self::LockedToSource { source: source() })
-            }
+            // A currency always taken from a source is read through the link,
+            // so no column is declared for it.
             _ => Err(crate::i18n::status(
                 Code::InvalidArgument,
                 "server-row-currency-fill",
@@ -298,6 +364,10 @@ pub(crate) async fn validate_table(
                             && matches!(currency.row_currency, RowCurrency::Currency { .. })
                     })
             }
+            RowCurrency::SourceAmount { .. } => {
+                column.field_type.is_money()
+                    && column.currency.as_deref().unwrap_or_default().is_empty()
+            }
             RowCurrency::Currency { .. } => is_currency,
         };
         if !valid {
@@ -307,10 +377,11 @@ pub(crate) async fn validate_table(
                 &[("v0", column.display_name.clone())],
             ));
         }
-        let RowCurrency::Currency { fill } = &column.row_currency else {
-            continue;
+        let source = match &column.row_currency {
+            RowCurrency::Currency { fill } => fill.source(),
+            other => other.amount_source(),
         };
-        let Some(source) = fill.source() else {
+        let Some(source) = source else {
             continue;
         };
         let unusable = || {
@@ -377,30 +448,96 @@ pub(crate) async fn resolve_source_column(
 }
 
 /// The alias a reader selects a money column's currency under, so the amount
-/// can be spelled in it.
-pub(crate) fn currency_alias(currency_column: &str) -> String {
-    format!("__currency_{currency_column}")
+/// can be spelled in it. `currency_key` is [`RowCurrency::currency_key`].
+pub(crate) fn currency_alias(currency_key: &str) -> String {
+    format!("__currency_{currency_key}")
 }
 
-/// Select items for the currency columns of `columns`, each once, reading from
-/// `qualifier` (such as `t.`, or nothing).
+/// The relations the amounts of a table read their source currencies from, by
+/// the link column leading there.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CurrencySources {
+    relations: std::collections::HashMap<String, String>,
+}
+
+impl CurrencySources {
+    /// Reads nothing for a table none of whose amounts follow a source.
+    pub(crate) async fn load(
+        connection: &mut sqlx::PgConnection,
+        table_definition_id: i64,
+        columns: &[TableColumnMapping],
+    ) -> Result<Self, Status> {
+        let mut relations = std::collections::HashMap::new();
+        for source in columns
+            .iter()
+            .filter_map(|column| column.row_currency.amount_source())
+        {
+            if relations.contains_key(&source.link_column) {
+                continue;
+            }
+            let linked_table =
+                linked_table_of(&mut *connection, table_definition_id, &source.link_column).await?;
+            let relation = crate::catalog::shared::table_source::load(&mut *connection, linked_table)
+                .await?
+                .read_sql();
+            relations.insert(source.link_column.clone(), relation);
+        }
+        Ok(Self { relations })
+    }
+}
+
+/// SQL giving the currency of a per-row money column on the row `qualifier`
+/// names (such as `t.`, or nothing): its currency column, or the currency of
+/// the source its link points at. A source keeps giving its currency after it
+/// is deleted, because rows that took it stay in it.
+pub(crate) fn currency_sql(
+    row_currency: &RowCurrency,
+    qualifier: &str,
+    sources: &CurrencySources,
+) -> Result<Option<String>, Status> {
+    match row_currency {
+        RowCurrency::Amount { currency_column } => Ok(Some(format!(
+            "{qualifier}{}::TEXT",
+            quote_identifier(currency_column)
+        ))),
+        RowCurrency::SourceAmount { source, .. } => {
+            let relation = sources.relations.get(&source.link_column).ok_or_else(|| {
+                crate::error::internal(format!(
+                    "The currency source behind '{}' was not loaded",
+                    source.link_column
+                ))
+            })?;
+            Ok(Some(format!(
+                "(SELECT currency_source.{}::TEXT FROM {relation} currency_source WHERE currency_source.id = {qualifier}{})",
+                quote_identifier(&source.source_column),
+                quote_identifier(&source.link_column),
+            )))
+        }
+        RowCurrency::None | RowCurrency::Currency { .. } => Ok(None),
+    }
+}
+
+/// Select items for the currencies of the per-row money in `columns`, each
+/// once, reading from `qualifier` (such as `t.`, or nothing).
 pub(crate) fn currency_select_items<'a>(
     columns: impl IntoIterator<Item = &'a TableColumnMapping>,
     qualifier: &str,
-) -> Vec<String> {
+    sources: &CurrencySources,
+) -> Result<Vec<String>, Status> {
     let mut seen = std::collections::HashSet::new();
-    columns
-        .into_iter()
-        .filter_map(|column| column.row_currency.currency_column())
-        .filter(|currency_column| seen.insert(*currency_column))
-        .map(|currency_column| {
-            format!(
-                "{qualifier}{}::TEXT AS {}",
-                quote_identifier(currency_column),
-                quote_identifier(&currency_alias(currency_column)),
-            )
-        })
-        .collect()
+    let mut items = Vec::new();
+    for column in columns {
+        let Some(key) = column.row_currency.currency_key() else {
+            continue;
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(sql) = currency_sql(&column.row_currency, qualifier, sources)? {
+            items.push(format!("{sql} AS {}", quote_identifier(&currency_alias(key))));
+        }
+    }
+    Ok(items)
 }
 
 /// The currency a money column is spelled in on this row: its fixed one, or
@@ -411,18 +548,32 @@ pub(crate) fn currency_on_row(
     fixed: Option<&str>,
     row_currency: &RowCurrency,
 ) -> Result<Option<String>, Status> {
-    let Some(currency_column) = row_currency
-        .currency_column()
+    let Some(key) = row_currency
+        .currency_key()
         .filter(|_| field_type.is_money())
     else {
         return Ok(fixed.map(str::to_owned));
     };
-    row.try_get::<Option<String>, _>(currency_alias(currency_column).as_str())
+    row.try_get::<Option<String>, _>(currency_alias(key).as_str())
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to read the currency in '{currency_column}': {error}"
-            ))
+            crate::error::internal(format!("Failed to read the currency by '{key}': {error}"))
         })
+}
+
+/// The read-only fields clients see source currencies under, with the key
+/// each is selected by, once per field.
+pub(crate) fn source_currency_fields(columns: &[TableColumnMapping]) -> Vec<(&str, &str)> {
+    let mut seen = std::collections::HashSet::new();
+    columns
+        .iter()
+        .filter_map(|column| match &column.row_currency {
+            RowCurrency::SourceAmount { field, source } => {
+                Some((field.as_str(), source.link_column.as_str()))
+            }
+            _ => None,
+        })
+        .filter(|(field, _)| seen.insert(*field))
+        .collect()
 }
 
 /// The table a link column of this table points at.
@@ -513,7 +664,10 @@ pub(crate) async fn source_for_column(
     let canonical = common::alias::canonical_alias(currency_column);
     let column = columns
         .iter()
-        .find(|column| common::alias::canonical_alias(&column.display_name) == canonical)
+        .find(|column| {
+            let field = column.row_currency.source_currency_field();
+            common::alias::canonical_alias(field.unwrap_or(&column.display_name)) == canonical
+        })
         .ok_or_else(|| {
             crate::i18n::status_args(
                 Code::InvalidArgument,
@@ -521,10 +675,10 @@ pub(crate) async fn source_for_column(
                 &[("v0", currency_column.to_string())],
             )
         })?;
-    let RowCurrency::Currency { fill } = &column.row_currency else {
-        return Ok(None);
-    };
-    Ok(fill.source().cloned())
+    Ok(match &column.row_currency {
+        RowCurrency::Currency { fill } => fill.source().cloned(),
+        other => other.amount_source().cloned(),
+    })
 }
 
 /// Which currency a row ends up with.
@@ -545,7 +699,7 @@ struct Decision<'a> {
     from_source: Option<&'static Currency>,
 }
 
-fn settle(decision: Decision<'_>, label: &str) -> Result<Settled, Status> {
+fn settle(decision: Decision<'_>) -> Settled {
     let Decision {
         fill,
         given,
@@ -555,30 +709,13 @@ fn settle(decision: Decision<'_>, label: &str) -> Result<Settled, Status> {
     } = decision;
     let follows_source = inserting || link_changed;
     match fill {
-        FillRule::Manual => Ok(given.map_or(Settled::Keep, Settled::Set)),
-        FillRule::LockedToSource { .. } => {
-            if given
-                .as_ref()
-                .is_some_and(|given| given.is_some() && *given != from_source)
-            {
-                return Err(crate::i18n::status_args(
-                    Code::InvalidArgument,
-                    "server-row-currency-locked",
-                    &[("v0", label.to_string())],
-                ));
-            }
-            Ok(if follows_source {
-                Settled::Set(from_source)
-            } else {
-                Settled::Keep
-            })
-        }
-        FillRule::DefaultFromSource { .. } => Ok(match given {
+        FillRule::Manual => given.map_or(Settled::Keep, Settled::Set),
+        FillRule::DefaultFromSource { .. } => match given {
             Some(Some(given)) => Settled::Set(Some(given)),
             Some(None) => Settled::Set(from_source),
             None if follows_source => Settled::Set(from_source),
             None => Settled::Keep,
-        }),
+        },
     }
 }
 
@@ -599,7 +736,8 @@ pub(crate) async fn settle_row_currencies(
         let amounts = columns
             .iter()
             .filter(|column| {
-                column.row_currency.currency_column() == Some(&currency_mapping.physical_name)
+                column.row_currency.stored_currency_column()
+                    == Some(&currency_mapping.physical_name)
             })
             .collect::<Vec<_>>();
         let current = match current_row {
@@ -607,7 +745,7 @@ pub(crate) async fn settle_row_currencies(
                 current_values(
                     tx,
                     qualified_table,
-                    &currency_mapping.physical_name,
+                    Some(&currency_mapping.physical_name),
                     fill.source(),
                     &amounts,
                     id,
@@ -653,16 +791,13 @@ pub(crate) async fn settle_row_currencies(
         // the source has moved on since: a saved row keeps its currency.
         let given = given
             .filter(|given| current.is_none() || link_changed || *given != stored);
-        let settled = settle(
-            Decision {
-                fill,
-                given,
-                inserting: current.is_none(),
-                link_changed,
-                from_source,
-            },
-            &currency_mapping.display_name,
-        )?;
+        let settled = settle(Decision {
+            fill,
+            given,
+            inserting: current.is_none(),
+            link_changed,
+            from_source,
+        });
         let currency = match settled {
             Settled::Keep => {
                 data.remove(&currency_mapping.physical_name);
@@ -729,10 +864,113 @@ pub(crate) async fn settle_row_currencies(
             }
         }
     }
+    settle_source_amounts(tx, table_definition_id, qualified_table, columns, data, current_row).await
+}
+
+/// The amounts of `columns` following each source, by the link leading to it.
+fn source_amount_groups(
+    columns: &[TableColumnMapping],
+) -> Vec<(&str, &CurrencySource, Vec<&TableColumnMapping>)> {
+    let mut groups: Vec<(&str, &CurrencySource, Vec<&TableColumnMapping>)> = Vec::new();
+    for column in columns {
+        let RowCurrency::SourceAmount { field, source } = &column.row_currency else {
+            continue;
+        };
+        match groups
+            .iter_mut()
+            .find(|(_, grouped, _)| grouped.link_column == source.link_column)
+        {
+            Some((_, _, amounts)) => amounts.push(column),
+            None => groups.push((field, source, vec![column])),
+        }
+    }
+    groups
+}
+
+/// Checks the amounts that take their currency from a linked row: each must be
+/// written in that row's currency, and one left as stored must not end up
+/// under a link whose currency is another.
+async fn settle_source_amounts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_definition_id: i64,
+    qualified_table: &str,
+    columns: &[TableColumnMapping],
+    data: &PhysicalRow<Cell>,
+    current_row: Option<i64>,
+) -> Result<(), Status> {
+    for (field, source, amounts) in source_amount_groups(columns) {
+        let current = match current_row {
+            Some(id) => {
+                Some(current_values(tx, qualified_table, None, Some(source), &amounts, id).await?)
+            }
+            None => None,
+        };
+        let current_link = current.as_ref().and_then(|current| current.link);
+        let link_id = match data.get(&source.link_column) {
+            Some(Cell::Link { id, .. } | Cell::Integer(id)) => Some(*id),
+            Some(cell) if cell.is_empty() => None,
+            _ => current_link,
+        };
+        let currency = match link_id {
+            Some(link_id) => {
+                source_currency(&mut **tx, table_definition_id, source, link_id).await?
+            }
+            None => None,
+        };
+        // What the stored amounts are in: the currency of the link they were
+        // saved under.
+        let stored = match current_link {
+            Some(stored_link) if Some(stored_link) != link_id => {
+                source_currency(&mut **tx, table_definition_id, source, stored_link).await?
+            }
+            Some(_) => currency,
+            None => None,
+        };
+        for amount in &amounts {
+            match data.get(&amount.physical_name) {
+                Some(Cell::Money(money)) => match currency {
+                    None => {
+                        return Err(crate::i18n::status_args(
+                            Code::InvalidArgument,
+                            "server-row-currency-missing",
+                            &[("v0", amount.display_name.clone()), ("v1", field.to_string())],
+                        ));
+                    }
+                    Some(currency) if currency != money.currency() => {
+                        return Err(crate::i18n::status_args(
+                            Code::InvalidArgument,
+                            "server-cell-money-currency",
+                            &[
+                                ("v0", amount.display_name.clone()),
+                                ("v1", currency.iso_alpha_code.to_string()),
+                                ("v2", money.currency().iso_alpha_code.to_string()),
+                            ],
+                        ));
+                    }
+                    Some(_) => {}
+                },
+                Some(_) => {}
+                None => {
+                    // An amount left as stored would turn into another
+                    // currency's amount without anyone typing it.
+                    let holds_amount = current
+                        .as_ref()
+                        .is_some_and(|current| current.amounts.contains(&amount.physical_name));
+                    if holds_amount && currency != stored {
+                        return Err(crate::i18n::status_args(
+                            Code::FailedPrecondition,
+                            "server-row-currency-amount-stale",
+                            &[("v0", amount.display_name.clone()), ("v1", field.to_string())],
+                        ));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
-/// Holds the source row of each locked currency this write takes, and checks
+/// Holds the source row of each source currency this write takes, and checks
 /// it still gives the currency read earlier in the transaction. The
 /// key-share lock waits for a source row being edited, yet lets a posting update
 /// the balances of the same account.
@@ -747,13 +985,7 @@ pub(crate) async fn hold_locked_sources(
         Cell::Link { id, .. } | Cell::Integer(id) => Some(*id),
         _ => None,
     };
-    for column in columns {
-        let RowCurrency::Currency {
-            fill: FillRule::LockedToSource { source },
-        } = &column.row_currency
-        else {
-            continue;
-        };
+    for (field, source, amounts) in source_amount_groups(columns) {
         let Some(link_id) = data.get(&source.link_column).and_then(linked_id) else {
             continue;
         };
@@ -794,25 +1026,25 @@ pub(crate) async fn hold_locked_sources(
             .map(|code| require_iso_currency_code(&code))
             .transpose()
             .map_err(crate::error::internal)?;
-        let taken = match data.get(&column.physical_name) {
-            Some(Cell::Text(code)) if !code.is_empty() => {
-                Some(require_iso_currency_code(code).map_err(Status::invalid_argument)?)
-            }
-            _ => None,
-        };
-        if current != taken {
+        let written_in_another = amounts.iter().any(|amount| {
+            matches!(
+                data.get(&amount.physical_name),
+                Some(Cell::Money(money)) if Some(money.currency()) != current
+            )
+        });
+        if written_in_another {
             // Aborted makes the save start over and take the new currency.
             return Err(crate::i18n::status_args(
                 Code::Aborted,
                 "server-row-currency-source-changed",
-                &[("v0", column.display_name.clone())],
+                &[("v0", field.to_string())],
             ));
         }
     }
     Ok(())
 }
 
-/// A source's currency is final once a row locked to it has taken it, even if
+/// A source's currency is final once a row has an amount in it, even if
 /// that row is deleted later. The caller holds this source row for update, so
 /// every row linking to it has committed or must wait. `pool` sees those rows,
 /// which the caller's serializable snapshot could predate; `tx` sees the ones
@@ -826,23 +1058,24 @@ pub(crate) async fn guard_source_currency_change(
     previous: &PhysicalRow<Cell>,
     changes: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
+    // The amounts taking this table's currencies through a link.
     let dependents = sqlx::query_as::<_, (String, i64, String, String, String)>(
-        "SELECT currency.currency_source_column, owner.id, owner.table_name,
-                currency.currency_source_link, currency.physical_name
-         FROM table_definition_columns currency
-         JOIN table_definitions owner ON owner.id = currency.table_definition_id AND owner.deleted = FALSE
+        "SELECT amount.currency_source_column, owner.id, owner.table_name,
+                amount.currency_source_link, amount.physical_name
+         FROM table_definition_columns amount
+         JOIN table_definitions owner ON owner.id = amount.table_definition_id AND owner.deleted = FALSE
          JOIN table_definition_columns link_column
            ON link_column.table_definition_id = owner.id
-          AND link_column.physical_name = currency.currency_source_link
+          AND link_column.physical_name = amount.currency_source_link
          JOIN table_definition_links link ON link.column_id = link_column.id
-         WHERE currency.currency_fill = $1 AND link.linked_table_id = $2",
+         WHERE amount.currency_fill = $1 AND link.linked_table_id = $2",
     )
     .bind(FILL_LOCKED)
     .bind(table_definition_id)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?;
-    for (source_column, owner_id, owner_name, link_column, currency_column) in dependents {
+    for (source_column, owner_id, owner_name, link_column, amount_column) in dependents {
         let changed = changes.get(&source_column).is_some_and(|value| {
             !value.same_value(previous.get(&source_column).unwrap_or(&Cell::Empty))
         });
@@ -855,7 +1088,7 @@ pub(crate) async fn guard_source_currency_change(
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)",
             quote_identifier(&link_column),
-            quote_identifier(&currency_column),
+            quote_identifier(&amount_column),
         );
         let used_here = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.clone()))
             .bind(record_id)
@@ -899,7 +1132,9 @@ pub(crate) async fn guard_column_removal(
          FROM table_definition_columns removed
          JOIN table_definition_columns dependent
            ON (dependent.table_definition_id = removed.table_definition_id
-               AND removed.physical_name IN (dependent.currency_source_link, dependent.currency_column))
+               AND (removed.physical_name = dependent.currency_source_link
+                    OR (removed.physical_name = dependent.currency_column
+                        AND dependent.currency_fill IS NULL)))
            OR (dependent.currency_source_column = removed.physical_name
                AND EXISTS (SELECT 1 FROM table_definition_columns link_column
                            JOIN table_definition_links link ON link.column_id = link_column.id
@@ -965,15 +1200,19 @@ struct CurrentValues {
 async fn current_values(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     qualified_table: &str,
-    currency_column: &str,
+    currency_column: Option<&str>,
     source: Option<&CurrencySource>,
     amounts: &[&TableColumnMapping],
     id: i64,
 ) -> Result<CurrentValues, Status> {
-    let mut items = vec![format!(
-        "{}::TEXT AS __currency",
-        quote_identifier(currency_column)
-    )];
+    // Selecting the id keeps the list from being empty.
+    let mut items = vec!["id".to_string()];
+    if let Some(currency_column) = currency_column {
+        items.push(format!(
+            "{}::TEXT AS __currency",
+            quote_identifier(currency_column)
+        ));
+    }
     if let Some(source) = source {
         items.push(format!("{} AS __link", quote_identifier(&source.link_column)));
     }
@@ -1009,12 +1248,15 @@ async fn current_values(
         }
     }
     Ok(CurrentValues {
-        currency: row
-            .try_get::<Option<String>, _>("__currency")
-            .map_err(crate::error::internal)?
-            .map(|code| require_iso_currency_code(&code))
-            .transpose()
-            .map_err(crate::error::internal)?,
+        currency: match currency_column {
+            Some(_) => row
+                .try_get::<Option<String>, _>("__currency")
+                .map_err(crate::error::internal)?
+                .map(|code| require_iso_currency_code(&code))
+                .transpose()
+                .map_err(crate::error::internal)?,
+            None => None,
+        },
         link: match source {
             Some(_) => row.try_get("__link").map_err(crate::error::internal)?,
             None => None,
@@ -1034,10 +1276,6 @@ mod tests {
         }
     }
 
-    fn locked() -> FillRule {
-        FillRule::LockedToSource { source: source() }
-    }
-
     fn default_fill() -> FillRule {
         FillRule::DefaultFromSource { source: source() }
     }
@@ -1048,17 +1286,14 @@ mod tests {
         inserting: bool,
         link_changed: bool,
         from_source: Option<&str>,
-    ) -> Result<Settled, Status> {
-        settle(
-            Decision {
-                fill,
-                given: given.map(|given| given.map(iso)),
-                inserting,
-                link_changed,
-                from_source: from_source.map(iso),
-            },
-            "Mena",
-        )
+    ) -> Settled {
+        settle(Decision {
+            fill,
+            given: given.map(|given| given.map(iso)),
+            inserting,
+            link_changed,
+            from_source: from_source.map(iso),
+        })
     }
 
     fn iso(code: &str) -> &'static Currency {
@@ -1070,46 +1305,28 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_currency_always_follows_its_source() {
-        let fill = locked();
-        assert_eq!(decide(&fill, None, true, false, Some("CZK")).unwrap(), set("CZK"));
-        assert_eq!(decide(&fill, None, false, true, Some("USD")).unwrap(), set("USD"));
-        assert_eq!(decide(&fill, None, false, false, Some("CZK")).unwrap(), Settled::Keep);
-    }
-
-    #[test]
-    fn a_locked_currency_refuses_any_other_value() {
-        let fill = locked();
-        assert!(decide(&fill, Some(Some("EUR")), true, false, Some("CZK")).is_err());
-        assert_eq!(
-            decide(&fill, Some(Some("CZK")), true, false, Some("CZK")).unwrap(),
-            set("CZK")
-        );
-    }
-
-    #[test]
     fn a_default_currency_starts_from_the_source_and_can_be_changed() {
         let fill = default_fill();
-        assert_eq!(decide(&fill, None, true, false, Some("CZK")).unwrap(), set("CZK"));
+        assert_eq!(decide(&fill, None, true, false, Some("CZK")), set("CZK"));
         assert_eq!(
-            decide(&fill, Some(Some("USD")), true, false, Some("CZK")).unwrap(),
+            decide(&fill, Some(Some("USD")), true, false, Some("CZK")),
             set("USD")
         );
-        assert_eq!(decide(&fill, Some(None), true, false, Some("CZK")).unwrap(), set("CZK"));
+        assert_eq!(decide(&fill, Some(None), true, false, Some("CZK")), set("CZK"));
     }
 
     #[test]
     fn a_new_source_resets_a_default_currency_unless_one_is_given() {
         let fill = default_fill();
-        assert_eq!(decide(&fill, None, false, true, Some("USD")).unwrap(), set("USD"));
-        assert_eq!(decide(&fill, None, false, false, Some("USD")).unwrap(), Settled::Keep);
+        assert_eq!(decide(&fill, None, false, true, Some("USD")), set("USD"));
+        assert_eq!(decide(&fill, None, false, false, Some("USD")), Settled::Keep);
     }
 
     #[test]
     fn a_manual_currency_is_what_was_sent() {
         let fill = FillRule::Manual;
-        assert_eq!(decide(&fill, Some(Some("CZK")), true, false, None).unwrap(), set("CZK"));
-        assert_eq!(decide(&fill, None, false, false, None).unwrap(), Settled::Keep);
+        assert_eq!(decide(&fill, Some(Some("CZK")), true, false, None), set("CZK"));
+        assert_eq!(decide(&fill, None, false, false, None), Settled::Keep);
     }
 
     #[test]
@@ -1117,8 +1334,8 @@ mod tests {
         for value in [
             RowCurrency::None,
             RowCurrency::Amount { currency_column: "9".into() },
+            RowCurrency::SourceAmount { field: "Mena".into(), source: source() },
             RowCurrency::Currency { fill: FillRule::Manual },
-            RowCurrency::Currency { fill: locked() },
             RowCurrency::Currency { fill: default_fill() },
         ] {
             let stored = value.stored();
@@ -1134,6 +1351,31 @@ mod tests {
         assert!(RowCurrency::from_stored(None, Some("guess".into()), None, None).is_err());
         assert!(
             RowCurrency::from_stored(Some("9".into()), Some("manual".into()), None, None).is_err()
+        );
+        assert!(
+            RowCurrency::from_stored(Some("Mena".into()), Some("locked_to_source".into()), None, None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_source_amount_reads_its_currency_through_the_link() {
+        let amount = RowCurrency::SourceAmount { field: "Mena".into(), source: source() };
+        let mut sources = CurrencySources::default();
+        sources
+            .relations
+            .insert("account_id".into(), "\"p\".\"ledger_accounts\"".into());
+        assert_eq!(
+            currency_sql(&amount, "t.", &sources).unwrap().unwrap(),
+            "(SELECT currency_source.\"denomination_currency\"::TEXT FROM \"p\".\"ledger_accounts\" currency_source WHERE currency_source.id = t.\"account_id\")"
+        );
+        assert!(currency_sql(&amount, "t.", &CurrencySources::default()).is_err());
+        assert_eq!(amount.currency_key(), Some("account_id"));
+        assert_eq!(amount.stored_currency_column(), None);
+        let stored = RowCurrency::Amount { currency_column: "9".into() };
+        assert_eq!(
+            currency_sql(&stored, "", &CurrencySources::default()).unwrap().unwrap(),
+            "\"9\"::TEXT"
         );
     }
 }
