@@ -3,7 +3,7 @@
 
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::common::{CellValue as Value, CurrencyFill, LinkValue};
+use common::proto::komp_ac::common::{CellValue as Value, CurrencyFill, LinkValue, Money};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest,
     PutTableDefinitionRequest, RowCurrencyDefinition,
@@ -118,7 +118,10 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "invoices".to_string(),
-            data: row(&[("customer", Kind::Link(LinkValue { id: customer.inserted_id, version: None }))]),
+            data: row(&[
+                ("customer", Kind::Link(LinkValue { id: customer.inserted_id, version: None })),
+                ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
+            ]),
         },
         &indexer_tx,
     )
@@ -210,10 +213,9 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
     };
     let source = column_id(&pool, &profile_name, "customers", "currency").await;
     let link = column_id(&pool, &profile_name, "invoices", "customer").await;
-    let currency = column_id(&pool, &profile_name, "invoices", "mena").await;
     let price = column_id(&pool, &profile_name, "invoices", "price").await;
 
-    for (table, id) in [("customers", source), ("invoices", link), ("invoices", currency)] {
+    for (table, id) in [("customers", source), ("invoices", link)] {
         let refused = remove(table, vec![id]).await.expect_err("a dependency must stay");
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{table}: {}", refused.message());
         assert!(refused.message().contains("Cascade"), "{}", refused.message());
@@ -231,7 +233,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
     .expect_err("a source table must stay");
     assert!(refused.message().contains("Cascade"), "{}", refused.message());
 
-    remove("invoices", vec![link, currency, price])
+    remove("invoices", vec![link, price])
         .await
         .expect("columns removed together do not hold each other back");
     remove("customers", vec![source])
@@ -267,8 +269,7 @@ async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
 }
 
 #[tokio::test]
-async fn clearing_a_locked_currency_preserves_the_currency_and_amount() {
-    use common::proto::komp_ac::common::Money;
+async fn a_source_currency_is_read_only_and_has_no_column() {
     use common::proto::komp_ac::tables_data::GetTableDataRequest;
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;
@@ -284,11 +285,18 @@ async fn clearing_a_locked_currency_preserves_the_currency_and_amount() {
             ("price", Kind::Money(Money { amount: "12.50".to_string(), currency: "EUR".to_string() })),
         ]),
     }, &indexer_tx).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
+    let refused = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile_name.clone(), table_name: "invoices".to_string(),
         id: invoice.inserted_id, expected_revision: invoice.row_revision,
         data: HashMap::from([("mena".to_string(), Value { kind: Some(Kind::Empty(Default::default())) })]),
-    }, &indexer_tx).await.expect("empty input must preserve locked currency");
+    }, &indexer_tx).await.expect_err("a derived field is not a writable column");
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    let mappings = server::catalog::shared::column_mapping::load_table_column_mappings(
+        &*pool, sqlx::query_scalar(
+            "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = 'invoices'",
+        ).bind(&profile_name).fetch_one(&pool).await.unwrap(), &[],
+    ).await.unwrap();
+    assert!(mappings.iter().all(|column| column.display_name != "mena"));
     let saved = server::tables_data::get_table_data(&pool, GetTableDataRequest {
         profile_name, table_name: "invoices".to_string(), id: invoice.inserted_id,
     }).await.unwrap();
@@ -353,6 +361,156 @@ async fn shared_currency_requires_the_same_resolved_source() {
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn source_money_requires_its_link_and_rejects_a_different_currency() {
+    let pool = setup_isolated_db().await;
+    let profile = customers_and_invoices(&pool).await;
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let customer = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "customers".into(),
+        data: row(&[("currency", text("EUR"))]),
+    }, &indexer_tx).await.unwrap();
+    for (link, currency, allowed) in [
+        (None, "EUR", false),
+        (Some(customer.inserted_id), "USD", false),
+        (Some(customer.inserted_id), "EUR", true),
+    ] {
+        let mut data = row(&[("price", Kind::Money(Money { amount: "10.50".into(), currency: currency.into() }))]);
+        if let Some(id) = link {
+            data.insert("customer".into(), Value { kind: Some(Kind::Link(LinkValue { id, version: None })) });
+        }
+        let result = post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "invoices".into(), data,
+        }, &indexer_tx).await;
+        if allowed {
+            result.expect("an amount in the source currency is accepted");
+        } else {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
+    }
+}
+
+#[tokio::test]
+async fn manual_row_currency_needs_no_account_or_source_link() {
+    let pool = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let mut amount = column("amount", "money");
+    amount.row_currency = Some(RowCurrencyDefinition {
+        column: "currency".into(), fill: CurrencyFill::Manual as i32, ..Default::default()
+    });
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "entries".into(),
+        columns: vec![amount], ..Default::default()
+    }).await.unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    for currency in ["EUR", "USD"] {
+        let inserted = post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "entries".into(),
+            data: row(&[
+                ("currency", text(currency)),
+                ("amount", Kind::Money(Money { amount: "10.50".into(), currency: currency.into() })),
+            ]),
+        }, &indexer_tx).await.unwrap();
+        let saved = server::tables_data::get_table_data(&pool,
+            common::proto::komp_ac::tables_data::GetTableDataRequest {
+                profile_name: profile.clone(), table_name: "entries".into(), id: inserted.inserted_id,
+            },
+        ).await.unwrap();
+        assert_eq!(saved.data["currency"], currency);
+        assert_eq!(saved.data["amount"], "10.50");
+    }
+}
+
+#[tokio::test]
+async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_cleared() {
+    use common::proto::komp_ac::tables_data::{ArchiveTableDataRequest, GetTableDataVersionRequest};
+    let pool = setup_isolated_db().await;
+    let profile = customers_and_invoices(&pool).await;
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let customer = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "customers".into(),
+        data: row(&[("currency", text("EUR"))]),
+    }, &indexer_tx).await.unwrap();
+    let invoice = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(),
+        data: row(&[
+            ("customer", Kind::Link(LinkValue { id: customer.inserted_id, version: None })),
+            ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    let archived = server::tables_data::archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
+        expected_revision: invoice.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
+        expected_revision: archived.row_revision,
+        data: row(&[
+            ("customer", Kind::Empty(Default::default())),
+            ("price", Kind::Empty(Default::default())),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    let refused = put_table_data_confirmed_for_timezone(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "customers".into(), id: customer.inserted_id,
+        expected_revision: customer.row_revision, data: row(&[("currency", text("USD"))]),
+    }, &indexer_tx, "UTC", None, vec![profile.clone()]).await
+        .expect_err("an archived amount still depends on the source currency");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let saved = server::tables_data::get_table_data_version_for_timezone(&pool, GetTableDataVersionRequest {
+        profile_name: profile, table_name: "invoices".into(), id: invoice.inserted_id,
+        version: archived.archived_version,
+    }, "UTC").await.unwrap();
+    assert_eq!(saved.data["mena"], "EUR");
+    assert_eq!(saved.data["price"], "12.50");
+}
+
+#[tokio::test]
+async fn one_link_can_supply_two_distinct_currencies() {
+    let pool = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "customers".into(),
+        columns: vec![column("billing", "currency"), column("settlement", "currency")],
+        ..Default::default()
+    }).await.unwrap();
+    let amount = |name: &str, field: &str, source: &str| {
+        let mut amount = column(name, "money");
+        amount.row_currency = Some(RowCurrencyDefinition {
+            column: field.into(), fill: CurrencyFill::LockedToSource as i32,
+            source_link_column: "customer".into(), source_column: source.into(),
+        });
+        amount
+    };
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(),
+        columns: vec![column("customer", "link(customers)"),
+            amount("price", "Billing currency", "billing"), amount("paid", "Settlement currency", "settlement")],
+        ..Default::default()
+    }).await.unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let customer = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "customers".into(),
+        data: row(&[("billing", text("EUR")), ("settlement", text("USD"))]),
+    }, &indexer_tx).await.unwrap();
+    let invoice = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(),
+        data: row(&[
+            ("customer", Kind::Link(LinkValue { id: customer.inserted_id, version: None })),
+            ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
+            ("paid", Kind::Money(Money { amount: "13.75".into(), currency: "USD".into() })),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    let saved = server::tables_data::get_table_data(&pool,
+        common::proto::komp_ac::tables_data::GetTableDataRequest {
+            profile_name: profile, table_name: "invoices".into(), id: invoice.inserted_id,
+        },
+    ).await.unwrap();
+    assert_eq!(saved.data["Billing currency"], "EUR");
+    assert_eq!(saved.data["Settlement currency"], "USD");
+    assert_eq!(saved.data["price"], "12.50");
+    assert_eq!(saved.data["paid"], "13.75");
 }
 
 #[tokio::test]
@@ -452,7 +610,10 @@ async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
     })).await.unwrap().into_inner().import_id;
     for (table, data) in [
         ("customers", row(&[("name", text("Acme")), ("currency", text("CZK"))])),
-        ("invoices", row(&[("customer", Kind::Link(LinkValue { id: customer_id, ..Default::default() }))])),
+        ("invoices", row(&[
+            ("customer", Kind::Link(LinkValue { id: customer_id, ..Default::default() })),
+            ("price", Kind::Money(Money { amount: "10.50".into(), currency: "CZK".into() })),
+        ])),
     ] {
         let revision = definitions.iter().find(|entry| entry.0 == table).unwrap().2;
         service.stage_table_data_import(request(actor, StageTableDataImportRequest {
@@ -474,15 +635,19 @@ async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
     let mappings = server::catalog::shared::column_mapping::load_table_column_mappings(
         &*pool, invoice_table.1, &[],
     ).await.unwrap();
-    let currency = mappings.iter().find(|column| column.display_name == "mena").unwrap();
+    assert!(mappings.iter().all(|column| column.display_name != "mena"));
     let source = server::catalog::shared::table_source::load(&*pool, invoice_table.1)
         .await.unwrap();
-    let saved: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT \"{}\"::TEXT FROM {} WHERE deleted = FALSE",
-        currency.physical_name,
-        source.physical_relation(),
+    let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE deleted = FALSE", source.physical_relation(),
     ))).fetch_one(&pool).await.unwrap();
-    assert_eq!(saved.as_deref(), Some("CZK"));
+    let saved = server::tables_data::get_table_data(&pool,
+        common::proto::komp_ac::tables_data::GetTableDataRequest {
+            profile_name: profile, table_name: "invoices".into(), id,
+        },
+    ).await.unwrap();
+    assert_eq!(saved.data["mena"], "CZK");
+    assert_eq!(saved.data["price"], "10.50");
 }
 
 #[tokio::test]
@@ -619,7 +784,7 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
     let name_column = column_named(&mut exported.clone(), "customers", "name")["physical_name"].clone();
     let tampered: [(&str, Box<dyn Fn(&mut Json)>); 3] = [
         ("a text source", Box::new(move |blueprint| {
-            column_named(blueprint, "invoices", "mena")["row_currency"]["fill"]["source"]
+            column_named(blueprint, "invoices", "price")["row_currency"]["source"]
                 ["source_column"] = name_column.clone();
         })),
         ("a currency column without a fill", Box::new(|blueprint| {
@@ -627,7 +792,7 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
         })),
         ("an amount in a column that is no currency", Box::new(|blueprint| {
             let customer = column_named(blueprint, "invoices", "customer")["physical_name"].clone();
-            column_named(blueprint, "invoices", "price")["row_currency"]["currency_column"] = customer;
+            column_named(blueprint, "invoices", "price")["row_currency"] = json!({"kind": "amount", "currency_column": customer});
         })),
     ];
 

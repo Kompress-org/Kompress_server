@@ -942,7 +942,7 @@ async fn put_table_data_attempt_with_transaction(
     .await?;
 
     let saved_conversions =
-        crate::column_types::conversion::read_saved(&mut tx, &conversions, &source, record_id).await?;
+        crate::column_types::conversion::read_saved(&mut tx, &conversions, &sources, &source, record_id).await?;
 
     let written_changes = data.clone();
 
@@ -1166,6 +1166,7 @@ async fn put_table_data_attempt_with_transaction(
     crate::column_types::conversion::settle(
         &mut tx,
         &conversions,
+        &sources,
         crate::column_types::conversion::SaveContext {
             profile_name: &profile_name,
             table_definition_id: table_def.id,

@@ -18,6 +18,7 @@ struct Table {
     source: table_source::TableSource,
     names: ColumnNames,
     conversions: Vec<conversion::ConversionColumn>,
+    currency_sources: crate::column_types::row_currency::CurrencySources,
 }
 
 async fn tables(
@@ -60,11 +61,16 @@ async fn tables(
         let mappings = load_table_column_mappings(pool, id, &columns)
             .await
             .map_err(crate::error::internal)?;
+        let currency_sources = {
+            let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
+            crate::column_types::row_currency::CurrencySources::load(&mut connection, id, &mappings).await?
+        };
         tables.push(Table {
             name,
             source: table_source::load(pool, id).await?,
             names: ColumnNames::from_mappings(&mappings)?,
             conversions: conversion::load(pool, id, &mappings).await?,
+            currency_sources,
         });
     }
     Ok(tables)
@@ -82,6 +88,7 @@ pub(super) async fn list(
         for row in conversion::waiting_rows(
             &mut connection,
             &table.conversions,
+            &table.currency_sources,
             &table.source,
             &table.names,
             remaining as i64,

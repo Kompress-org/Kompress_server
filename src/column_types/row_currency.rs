@@ -47,7 +47,7 @@ pub enum FillRule {
 
 /// A link column of this table, and the column of the linked table holding the
 /// currency.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurrencySource {
     pub link_column: String,
@@ -205,11 +205,11 @@ impl RowCurrency {
     }
 
     /// What tells apart the currencies a row's amounts are in: the currency
-    /// column, or the link a source currency is read through.
-    pub(crate) fn currency_key(&self) -> Option<&str> {
+    /// column, or the source currency read through a link.
+    pub(crate) fn currency_key(&self) -> Option<CurrencyKey<'_>> {
         match self {
-            Self::Amount { currency_column } => Some(currency_column),
-            Self::SourceAmount { source, .. } => Some(&source.link_column),
+            Self::Amount { currency_column } => Some(CurrencyKey::Column(currency_column)),
+            Self::SourceAmount { source, .. } => Some(CurrencyKey::Source(source)),
             _ => None,
         }
     }
@@ -326,6 +326,30 @@ fn can_be_currency_source(field_type: &common::field_type::FieldType) -> bool {
     field_type.is_currency()
 }
 
+fn validate_source_fields<'a>(
+    columns: impl IntoIterator<Item = (&'a str, &'a RowCurrency)>,
+) -> Result<(), Status> {
+    let columns = columns.into_iter().collect::<Vec<_>>();
+    let names = columns.iter().map(|(name, _)| common::alias::canonical_alias(name))
+        .collect::<std::collections::HashSet<_>>();
+    let mut sources = std::collections::HashMap::new();
+    for (_, currency) in &columns {
+        let RowCurrency::SourceAmount { field, source } = currency else { continue; };
+        crate::table_definition::operations::post_table_definition::validate_column_alias(field)?;
+        let canonical = common::alias::canonical_alias(field);
+        if names.contains(&canonical)
+            || sources.insert(canonical, source).is_some_and(|existing| existing != source)
+        {
+            return Err(crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-row-currency-shared",
+                &[("v0", field.clone())],
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The rules a table's currency setup must meet however it got that setup:
 /// created, extended or imported from a blueprint.
 pub(crate) async fn validate_table(
@@ -365,6 +389,7 @@ pub(crate) async fn validate_table(
         .collect::<Result<Vec<_>, sqlx::Error>>()
         .map_err(crate::error::internal)?;
 
+    validate_source_fields(columns.iter().map(|column| (column.display_name.as_str(), &column.row_currency)))?;
     for column in &columns {
         let is_currency = column.field_type == common::field_type::FieldType::Currency;
         let valid = match &column.row_currency {
@@ -456,10 +481,22 @@ pub(crate) async fn resolve_source_column(
     row.try_get("physical_name").map_err(crate::error::internal)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CurrencyKey<'a> {
+    Column(&'a str),
+    Source(&'a CurrencySource),
+}
+
 /// The alias a reader selects a money column's currency under, so the amount
 /// can be spelled in it. `currency_key` is [`RowCurrency::currency_key`].
-pub(crate) fn currency_alias(currency_key: &str) -> String {
-    format!("__currency_{currency_key}")
+pub(crate) fn currency_alias(currency_key: CurrencyKey<'_>) -> String {
+    match currency_key {
+        CurrencyKey::Column(column) => format!("__currency_{column}"),
+        CurrencyKey::Source(source) => format!(
+            "__currency_source_{}_{}_{}",
+            source.link_column.len(), source.link_column, source.source_column,
+        ),
+    }
 }
 
 /// The relations the amounts of a table read their source currencies from, by
@@ -565,19 +602,19 @@ pub(crate) fn currency_on_row(
     };
     row.try_get::<Option<String>, _>(currency_alias(key).as_str())
         .map_err(|error| {
-            crate::error::internal(format!("Failed to read the currency by '{key}': {error}"))
+            crate::error::internal(format!("Failed to read the currency by '{key:?}': {error}"))
         })
 }
 
 /// The read-only fields clients see source currencies under, with the key
 /// each is selected by, once per field.
-pub(crate) fn source_currency_fields(columns: &[TableColumnMapping]) -> Vec<(&str, &str)> {
+pub(crate) fn source_currency_fields(columns: &[TableColumnMapping]) -> Vec<(&str, CurrencyKey<'_>)> {
     let mut seen = std::collections::HashSet::new();
     columns
         .iter()
         .filter_map(|column| match &column.row_currency {
             RowCurrency::SourceAmount { field, source } => {
-                Some((field.as_str(), source.link_column.as_str()))
+                Some((field.as_str(), CurrencyKey::Source(source)))
             }
             _ => None,
         })
@@ -884,7 +921,7 @@ fn source_amount_groups(
         };
         match groups
             .iter_mut()
-            .find(|(_, grouped, _)| grouped.link_column == source.link_column)
+            .find(|(_, grouped, _)| *grouped == source)
         {
             Some((_, _, amounts)) => amounts.push(column),
             None => groups.push((field, source, vec![column])),
@@ -1092,12 +1129,19 @@ pub(crate) async fn guard_source_currency_change(
             .await?
             .read_sql();
         let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)",
+            "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM table_row_archives archive
+                            WHERE archive.table_definition_id = $2
+                              AND archive.snapshot ->> $3 = $1::TEXT
+                              AND archive.snapshot ->> $4 IS NOT NULL)",
             quote_identifier(&link_column),
             quote_identifier(&amount_column),
         );
         let used_here = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.clone()))
             .bind(record_id)
+            .bind(owner_id)
+            .bind(&link_column)
+            .bind(&amount_column)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
@@ -1106,6 +1150,9 @@ pub(crate) async fn guard_source_currency_change(
         let used = used_here
             || sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
                 .bind(record_id)
+                .bind(owner_id)
+                .bind(&link_column)
+                .bind(&amount_column)
                 .fetch_one(pool)
                 .await
                 .map_err(|error| {
@@ -1376,12 +1423,41 @@ mod tests {
             "(SELECT currency_source.\"denomination_currency\"::TEXT FROM \"p\".\"ledger_accounts\" currency_source WHERE currency_source.id = t.\"account_id\")"
         );
         assert!(currency_sql(&amount, "t.", &CurrencySources::default()).is_err());
-        assert_eq!(amount.currency_key(), Some("account_id"));
+        assert_eq!(amount.currency_key(), Some(CurrencyKey::Source(&source())));
         assert_eq!(amount.stored_currency_column(), None);
         let stored = RowCurrency::Amount { currency_column: "9".into() };
         assert_eq!(
             currency_sql(&stored, "", &CurrencySources::default()).unwrap().unwrap(),
             "\"9\"::TEXT"
         );
+    }
+
+    #[test]
+    fn currencies_read_through_one_link_keep_their_own_source_columns() {
+        let first = RowCurrency::SourceAmount { field: "Billing".into(), source: source() };
+        let second = RowCurrency::SourceAmount {
+            field: "Settlement".into(),
+            source: CurrencySource { source_column: "settlement_currency".into(), ..source() },
+        };
+        assert_ne!(first.currency_key(), second.currency_key());
+        assert_ne!(currency_alias(first.currency_key().unwrap()), currency_alias(second.currency_key().unwrap()));
+        let column = RowCurrency::Amount { currency_column: "account_id".into() };
+        assert_ne!(first.currency_key(), column.currency_key());
+        assert!(validate_source_fields([("price", &first), ("paid", &second)]).is_ok());
+    }
+
+    #[test]
+    fn source_currency_fields_cannot_shadow_columns_or_disagree_on_the_source() {
+        let first = RowCurrency::SourceAmount { field: "Mena".into(), source: source() };
+        let shared = RowCurrency::SourceAmount { field: "Mena".into(), source: source() };
+        assert!(validate_source_fields([("debit", &first), ("credit", &shared)]).is_ok());
+        assert!(validate_source_fields([("mena", &RowCurrency::None), ("debit", &first)]).is_err());
+        let other = RowCurrency::SourceAmount {
+            field: "Mena".into(),
+            source: CurrencySource { source_column: "other_currency".into(), ..source() },
+        };
+        assert!(validate_source_fields([("debit", &first), ("credit", &other)]).is_err());
+        let reserved = RowCurrency::SourceAmount { field: "id".into(), source: source() };
+        assert!(validate_source_fields([("debit", &reserved)]).is_err());
     }
 }

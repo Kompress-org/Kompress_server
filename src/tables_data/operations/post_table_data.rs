@@ -632,6 +632,9 @@ async fn post_table_data_attempt(
             })?;
     }
     let tx = transaction.as_mut();
+    let currency_sources = crate::column_types::row_currency::CurrencySources::load(
+        &mut **tx, table_def.id, &column_mappings,
+    ).await?;
 
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
@@ -1117,6 +1120,7 @@ async fn post_table_data_attempt(
     crate::column_types::conversion::settle(
         &mut *tx,
         &conversions,
+        &currency_sources,
         crate::column_types::conversion::SaveContext {
             profile_name: &profile_name,
             table_definition_id: table_def.id,

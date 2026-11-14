@@ -249,6 +249,8 @@ pub(crate) async fn execute_set_column_presentation(
         })?;
     }
 
+    crate::column_types::row_currency::validate_table(&mut **tx, table.id).await?;
+
     let rename_list = |names: Vec<String>| {
         names
             .into_iter()

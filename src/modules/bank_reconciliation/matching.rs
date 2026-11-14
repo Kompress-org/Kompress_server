@@ -371,14 +371,7 @@ pub(super) async fn current_record(
             .await
             .map_err(crate::error::internal)?;
     }
-    let row = bindings::read_record(
-        connection,
-        &source.table,
-        source.table_id,
-        key.row_id,
-    )
-    .await?;
-    bindings::record(&source, &row)
+    bindings::read_source_record(connection, &source, key.row_id).await
 }
 
 /// An invoice the payments of a bank entry link to, and what they settle of it.

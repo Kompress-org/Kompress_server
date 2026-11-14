@@ -68,7 +68,10 @@ async fn guard_matched_record(
         .flatten()
         .collect();
     let columns = bindings::columns(&mut **tx, context.table.table_definition_id).await?;
-    for column in columns.iter().filter(|column| ids.contains(&column.id)) {
+    let currency_links = columns.iter().filter(|column| ids.contains(&column.id))
+        .filter_map(|column| column.row_currency.amount_source().map(|source| source.link_column.as_str()))
+        .collect::<HashSet<_>>();
+    for column in columns.iter().filter(|column| ids.contains(&column.id) || currency_links.contains(column.physical.as_str())) {
         if let Some(value) = context
             .changes
             .and_then(|changes| changes.get(&column.physical))

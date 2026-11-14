@@ -91,7 +91,7 @@ fn amount_currency_column(
         )
     };
     if amount.row_currency.amount_source().is_some() {
-        return Err(refused());
+        return if chosen.is_some() { Err(refused()) } else { Ok(None) };
     }
     let Some(own) = amount.row_currency.stored_currency_column() else {
         return Ok(chosen);
@@ -227,6 +227,7 @@ pub(super) async fn source(
     }
     source.currency = amount_currency_column(&source.amount, source.currency.take(), &columns)?;
     if source.currency.is_none()
+        && source.amount.row_currency.amount_source().is_none()
         && source.amount.currency.as_deref() != Some(binding.currency.as_str())
     {
         return Err(crate::i18n::status(
@@ -394,6 +395,28 @@ pub(super) async fn read_record(
     table_id: i64,
     id: i64,
 ) -> Result<PhysicalRow<String>, Status> {
+    let (row, columns, extra) = read_record_data(connection, table, table_id, id).await?;
+    crate::tables_data::source_row_strings(&row, &columns, &extra)
+}
+
+pub(super) async fn read_source_record(
+    connection: &mut PgConnection,
+    source: &Source,
+    id: i64,
+) -> Result<Record, Status> {
+    let (row, columns, extra) = read_record_data(connection, &source.table, source.table_id, id).await?;
+    let currency = crate::column_types::row_currency::currency_on_row(
+        &row, &source.amount.kind, source.amount.currency.as_deref(), &source.amount.row_currency,
+    )?;
+    record(source, &crate::tables_data::source_row_strings(&row, &columns, &extra)?, currency.as_deref())
+}
+
+async fn read_record_data(
+    connection: &mut PgConnection,
+    table: &TableSource,
+    table_id: i64,
+    id: i64,
+) -> Result<(sqlx::postgres::PgRow, Vec<crate::catalog::shared::column_mapping::TableColumnMapping>, Vec<String>), Status> {
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut *connection,
         table_id,
@@ -415,7 +438,7 @@ pub(super) async fn read_record(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3e7e31878638"))?;
-    crate::tables_data::source_row_strings(&row, &columns, &extra)
+    Ok((row, columns, extra))
 }
 
 fn text<'a>(row: &'a PhysicalRow<String>, column: &Column) -> Result<&'a str, Status> {
@@ -458,9 +481,12 @@ impl Record {
 pub(super) fn record(
     source: &Source,
     row: &PhysicalRow<String>,
+    source_currency: Option<&str>,
 ) -> Result<Record, Status> {
     let currency = match &source.currency {
         Some(column) => text(row, column)?,
+        None if source.amount.row_currency.amount_source().is_some() => source_currency
+            .ok_or_else(|| Status::failed_precondition("The amount's source has no currency"))?,
         None => source.amount.currency.as_deref().unwrap_or(""),
     };
     crate::column_types::money::require_iso_currency_code(currency)
@@ -575,8 +601,11 @@ pub(super) async fn records(
     }
     rows.iter()
         .map(|row| {
+            let currency = crate::column_types::row_currency::currency_on_row(
+                row, &source.amount.kind, source.amount.currency.as_deref(), &source.amount.row_currency,
+            )?;
             let row = crate::tables_data::source_row_strings(row, &columns, &extra)?;
-            record(source, &row)
+            record(source, &row, currency.as_deref())
         })
         .collect()
 }
@@ -636,7 +665,7 @@ mod tests {
 
     #[test]
     fn ledger_bindings_use_physical_columns_and_exact_debit_credit_amounts() {
-        let record = record(&source(), &row()).unwrap();
+        let record = record(&source(), &row(), None).unwrap();
         assert_eq!(
             record.amount,
             amounts::money("0.10000000000000000001", "EUR").unwrap()
@@ -676,14 +705,34 @@ mod tests {
     }
 
     #[test]
+    fn a_source_amount_is_reconciled_in_its_resolved_currency() {
+        let mut source = source();
+        source.amount.currency = None;
+        source.amount.row_currency = crate::column_types::row_currency::RowCurrency::SourceAmount {
+            field: "Mena".into(),
+            source: crate::column_types::row_currency::CurrencySource {
+                link_column: "14".into(), source_column: "currency".into(),
+            },
+        };
+        source.credit.as_mut().unwrap().currency = None;
+        source.credit.as_mut().unwrap().row_currency = source.amount.row_currency.clone();
+        assert!(amount_currency_column(&source.amount, None, &[]).unwrap().is_none());
+        assert!(amount_currency_column(&source.amount, Some(column(15, "other", FieldType::Currency)), &[]).is_err());
+        assert!(record(&source, &row(), None).is_err());
+        let record = record(&source, &row(), Some("USD")).unwrap();
+        assert_eq!(record.currency(), "USD");
+        assert_eq!(record.amount, amounts::money("0.10000000000000000001", "USD").unwrap());
+    }
+
+    #[test]
     fn source_account_and_fixed_currency_cannot_be_relabelled() {
         let mut source = source();
         source.account_value = "43".into();
-        assert!(record(&source, &row()).is_err());
+        assert!(record(&source, &row(), None).is_err());
         source.account_value = "42".into();
         source.currency = Some(column(15, "15", FieldType::Text));
         let mut row = row();
         row.insert("15".into(), "USD".into());
-        assert!(record(&source, &row).is_err());
+        assert!(record(&source, &row, None).is_err());
     }
 }
