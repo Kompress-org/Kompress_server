@@ -2713,7 +2713,7 @@ server-import-projection-no-link-help = adja hozzá a(z) { $link } oszlopot az i
 server-import-projection-mismatch = az érték nem egyezik a kapcsolt rekorddal
 server-import-projection-database = { $column } = { $value }
 server-import-projection-help = hagyja ki a(z) { $column } oszlopot az importból, vagy javítsa a(z) { $link } értékét
-server-import-value-empty = (üres)
+server-import-empty-value = (üres)
 server-import-row-source = { $table }:{ $id }, megjelenítve: „{ $label }” → { $column }, ezen keresztül: { $link }
 server-import-row-source-unlabelled = { $table }:{ $id } → { $column }, ezen keresztül: { $link }
 server-import-projection-link-empty = { $link } üres ebben a sorban, ezért semmi sem másolódik

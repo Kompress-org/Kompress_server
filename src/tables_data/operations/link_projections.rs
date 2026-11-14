@@ -443,7 +443,7 @@ pub(crate) async fn verify_import_assertions(
             };
             let database_value = match expected {
                 Some(_) => format!("\"{expected_display}\""),
-                None => crate::i18n::text_args("server-import-value-empty", &[]),
+                None => crate::i18n::text_args("server-import-empty-value", &[]),
             };
             let status = crate::i18n::status_args(
                 tonic::Code::InvalidArgument,

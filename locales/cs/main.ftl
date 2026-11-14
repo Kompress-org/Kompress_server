@@ -2713,7 +2713,7 @@ server-import-projection-no-link-help = přidejte { $link } do importu, nebo vyn
 server-import-projection-mismatch = hodnota neodpovídá propojenému záznamu
 server-import-projection-database = { $column } = { $value }
 server-import-projection-help = vynechte { $column } z importu, nebo opravte { $link }
-server-import-value-empty = (prázdné)
+server-import-empty-value = (prázdné)
 server-import-row-source = { $table }:{ $id } zobrazené jako „{ $label }“ → { $column }, přes { $link }
 server-import-row-source-unlabelled = { $table }:{ $id } → { $column }, přes { $link }
 server-import-projection-link-empty = { $link } je v tomto řádku prázdné, proto se nic nezkopíruje
