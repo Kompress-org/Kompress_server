@@ -608,7 +608,7 @@ async fn post_table_data_attempt(
         link_display_cache,
     )
     .await?;
-    let validations = load_runtime_validations(db_pool, table_def.id).await?;
+    let mut validations = load_runtime_validations(db_pool, table_def.id).await?;
 
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
@@ -688,6 +688,23 @@ async fn post_table_data_attempt(
     validation_data.extend(super::link_projections::validation_values(
         &projection_writes,
     ));
+    // A writer the server calculates for may leave a calculated column out;
+    // that column's rules then apply to what its script calculates, below.
+    let mut calculated_validations = HashMap::new();
+    if computed == ComputedValues::Server {
+        let targets = sqlx::query_scalar::<_, String>(
+            "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
+        )
+        .bind(table_def.id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to fetch script targets: {}", e)))?;
+        for target in targets.into_iter().filter(|target| !validation_data.contains_key(target)) {
+            if let Some(validation) = validations.remove(&target) {
+                calculated_validations.insert(target, validation);
+            }
+        }
+    }
     validate_post_input(&validations, &validation_column_types, &validation_data)?;
     for projection in &projection_writes {
         script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
@@ -881,6 +898,11 @@ async fn post_table_data_attempt(
             }));
         }
     }
+    let calculated_data = calculated_validations
+        .keys()
+        .filter_map(|column| data.get(column).map(|value| (column.clone(), value.clone())))
+        .collect::<HashMap<_, _>>();
+    validate_post_input(&calculated_validations, &validation_column_types, &calculated_data)?;
 
     crate::column_types::row_currency::hold_locked_sources(
         &mut *tx,

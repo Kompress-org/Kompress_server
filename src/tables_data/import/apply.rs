@@ -292,7 +292,7 @@ async fn apply_rows_in_transaction(
                     .map_err(|status| import_row_failure(status, row_index))?,
                 reference_match,
             },
-            computed: ComputedValues::Supplied,
+            computed: ComputedValues::Server,
             actor: actor_id,
             user_timezone: user_timezone.to_string(),
             phone_country: phone_country.map(str::to_string),

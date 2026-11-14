@@ -117,6 +117,15 @@ mod tests {
         request_value(storage, &mapping(field_type), value)
     }
 
+    #[test]
+    fn import_calculated_values_still_check_supplied_empty_and_wrong_values() {
+        let mut mapping = mapping(FieldType::Money);
+        mapping.currency = Some("EUR".to_string());
+        assert!(!matches(Cell::Empty, eur("20.00"), &mapping).unwrap());
+        assert!(!matches(eur("19.00"), eur("20.00"), &mapping).unwrap());
+        assert!(matches(eur("20.0"), eur("20.00"), &mapping).unwrap());
+    }
+
     /// A computed integer reaches the SQL binder unchanged at every boundary
     /// of its column type.
     #[test]

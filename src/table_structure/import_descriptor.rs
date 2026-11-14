@@ -69,7 +69,7 @@ pub async fn get_table_import_descriptor(
         .map(|column| (column.name.as_str(), column.required))
         .collect::<HashMap<_, _>>();
     let script_targets = sqlx::query_scalar::<_, String>(
-        r#"SELECT target.display_name
+        r#"SELECT target.physical_name
            FROM table_scripts script
            JOIN table_definition_columns target
              ON target.table_definition_id = script.table_definitions_id
@@ -121,13 +121,14 @@ pub async fn get_table_import_descriptor(
             let writable = !column.is_primary_key
                 && !column.read_only
                 && (!system || column.name == "deleted");
+            let calculated = mapping.is_some_and(|mapping| script_targets.contains(&mapping.physical_name));
             let required = writable
                 && !system
                 && (required_by_name
                     .get(column.name.as_str())
                     .copied()
                     .unwrap_or(false)
-                    || script_targets.contains(&column.name));
+                    || calculated);
             let deleted = column.name == "deleted";
             let accepts_null = writable && !required && !deleted;
             let accepted_kinds = accepted_kinds(
@@ -143,7 +144,7 @@ pub async fn get_table_import_descriptor(
                 storage_type,
                 writable,
                 required,
-                may_omit: writable && (!required || deleted || column.generated_role == common::proto::komp_ac::table_structure::CompanionRole::RateMode as i32),
+                may_omit: writable && (!required || calculated || deleted || column.generated_role == common::proto::komp_ac::table_structure::CompanionRole::RateMode as i32),
                 accepts_null,
                 system,
                 generated: column.generated,
@@ -151,6 +152,7 @@ pub async fn get_table_import_descriptor(
                 link: links.get(&column.column_id).cloned(),
                 accepted_kinds,
                 module_reference,
+                calculated,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;
