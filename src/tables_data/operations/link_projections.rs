@@ -426,7 +426,15 @@ pub(crate) async fn verify_import_assertions(
         };
         let expected = projection_text(expected_cell);
         let supplied = projection_text(&supplied);
-        if supplied != expected {
+        // A copied link reads as the linked row's display value everywhere a
+        // user sees it, so an import may name the row by it, as a link column can.
+        let names_linked_row = match (expected_cell, projection.linked_table_id, &supplied) {
+            (Cell::Link { id, .. }, Some(table_id), Some(text)) => {
+                *text == super::link_display::row_label(tx, table_id, *id).await?
+            }
+            _ => false,
+        };
+        if supplied != expected && !names_linked_row {
             let label = match *target_row_id {
                 Some(id) => super::link_display::row_label(tx, target_id, id).await?,
                 None => crate::i18n::text_args("server-import-empty", &[]),

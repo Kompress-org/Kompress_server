@@ -1160,3 +1160,99 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
         .into_inner();
     assert_eq!(committed.inserted_rows, 4);
 }
+
+/// A linked value that copies a link reads as the linked row's display value,
+/// so an import may give that value as the display value or as the id; any
+/// other text is still refused.
+#[tokio::test]
+#[parallel(db)]
+async fn staged_import_checks_a_copied_link_by_its_display_value() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    for (table, columns, display) in [
+        ("companies", vec![column("name", "text")], "name"),
+        ("orders", vec![column("number", "text"), column("customer", "link(companies)")], "number"),
+        ("lines", vec![
+            column("label", "text"),
+            column("order", "link(orders)"),
+            ColumnDefinition {
+                linked_value: Some(common::proto::komp_ac::table_definition::LinkedValueDefinition {
+                    link_column: "order".to_string(),
+                    source_column: "customer".to_string(),
+                }),
+                ..column("customer", "")
+            },
+        ], "label"),
+    ] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: table.to_string(),
+            columns,
+            row_display_columns: vec![display.to_string()],
+            ..Default::default()
+        }).await.expect("table must be created");
+    }
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let company_id = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(),
+        table_name: "companies".to_string(),
+        data: HashMap::from([("name".to_string(), text("Firma ABC s.r.o."))]),
+    }, &indexer_tx).await.expect("company must be insertable").inserted_id;
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(),
+        table_name: "orders".to_string(),
+        data: HashMap::from([
+            ("number".to_string(), text("1003")),
+            ("customer".to_string(), text(&company_id.to_string())),
+        ]),
+    }, &indexer_tx).await.expect("order must be insertable");
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .expect("test superadmin must exist");
+    let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let expected_table_revision = import_contract_revision(&pool, &profile_name, "lines").await;
+    for (customer, accepted) in [
+        ("Firma ABC s.r.o.", true),
+        (company_id.to_string().as_str(), true),
+        ("Firma ABC", false),
+    ] {
+        let import_id = service
+            .begin_table_data_import(import_request(actor_id, BeginTableDataImportRequest {
+                profile_name: profile_name.clone(),
+            }))
+            .await
+            .expect("import session must begin")
+            .into_inner()
+            .import_id;
+        service
+            .stage_table_data_import(import_request(actor_id, StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: "lines".to_string(),
+                rows: vec![TableDataImportRow {
+                    data: HashMap::from([
+                        ("label".to_string(), text(customer)),
+                        ("order".to_string(), text("1003")),
+                        ("customer".to_string(), text(customer)),
+                    ]),
+                    link_matches: vec![ImportLinkMatch {
+                        link_column: "order".to_string(),
+                        by: Some(By::TargetColumn("number".to_string())),
+                    }],
+                    reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                }],
+                expected_table_revision,
+            }))
+            .await
+            .expect("row must stage");
+        let committed = service
+            .commit_table_data_import(import_request(actor_id, CommitTableDataImportRequest { import_id }))
+            .await;
+        if accepted {
+            assert_eq!(committed.expect("matching customer must commit").into_inner().inserted_rows, 1, "{customer}");
+        } else {
+            assert_eq!(committed.unwrap_err().code(), tonic::Code::InvalidArgument, "{customer}");
+        }
+    }
+}
