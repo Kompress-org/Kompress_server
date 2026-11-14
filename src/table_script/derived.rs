@@ -8,6 +8,7 @@ use tonic::Status;
 use super::dependencies::{DependencyKind, ScriptDependencyContext};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::steel::snapshot::LinkedInputs;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Input {
@@ -116,14 +117,51 @@ pub(crate) enum GraphScope {
     UsedBy,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct GraphTable {
+    pub(crate) id: i64,
+    pub(crate) schema_id: i64,
+    pub(crate) table_name: String,
+    pub(crate) profile: String,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct GraphScript {
+    pub(crate) id: i64,
+    pub(crate) table_id: i64,
+    pub(crate) schema_id: i64,
+    pub(crate) target_column: String,
+}
+
+pub(crate) struct GraphDependency {
+    pub(crate) script_id: i64,
+    pub(crate) context: ScriptDependencyContext,
+    pub(crate) link_column_id: Option<i64>,
+    pub(crate) target_table_id: i64,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct GraphProjection {
+    pub(crate) output_column_id: i64,
+    pub(crate) link_column_id: i64,
+    pub(crate) source_column_id: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct GraphRule {
+    table_def_id: i64,
+    data_key: String,
+    config: serde_json::Value,
+}
+
 pub(crate) struct DependencyGraph {
-    pub(crate) tables: Vec<(i64, i64, String, String)>,
-    pub(crate) scripts: Vec<(i64, i64, i64, String)>,
-    pub(crate) dependencies: Vec<(i64, ScriptDependencyContext, Option<i64>, i64)>,
-    pub(crate) projections: Vec<(i64, i64, i64)>,
+    pub(crate) tables: Vec<GraphTable>,
+    pub(crate) scripts: Vec<GraphScript>,
+    pub(crate) dependencies: Vec<GraphDependency>,
+    pub(crate) projections: Vec<GraphProjection>,
     pub(crate) metadata: Vec<Column>,
     links: Vec<Link>,
-    rules: Vec<(i64, String, serde_json::Value)>,
+    rules: Vec<GraphRule>,
 }
 
 impl DependencyGraph {
@@ -132,23 +170,23 @@ impl DependencyGraph {
         table_ids: &[i64],
         scope: GraphScope,
     ) -> Result<Self, Status> {
-        let scripts = sqlx::query_as::<_, (i64, i64, i64, String)>(match scope {
-            GraphScope::Owned => "SELECT id, table_definitions_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
-            GraphScope::UsedBy => "SELECT script.id, script.table_definitions_id, script.schema_id, script.target_column
+        let scripts = sqlx::query_as::<_, GraphScript>(match scope {
+            GraphScope::Owned => "SELECT id, table_definitions_id AS table_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
+            GraphScope::UsedBy => "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column
              FROM table_scripts script
              WHERE script.schema_id IN (SELECT schema_id FROM table_definitions WHERE id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency WHERE dependency.script_id = script.id AND dependency.target_table_id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency JOIN table_definition_columns link ON link.id = dependency.link_column_id WHERE dependency.script_id = script.id AND link.table_definition_id = ANY($1))
              ORDER BY script.id",
         }).bind(table_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        let script_ids = scripts.iter().map(|script| script.0).collect::<Vec<_>>();
+        let script_ids = scripts.iter().map(|script| script.id).collect::<Vec<_>>();
         let raw_dependencies = sqlx::query_as::<_, (i64, DependencyKind, serde_json::Value, Option<i64>, i64)>(
             "SELECT script_id, dependency_type, context_info, link_column_id, target_table_id FROM script_dependencies WHERE script_id = ANY($1) ORDER BY script_id, id",
         ).bind(&script_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        let dependencies = raw_dependencies.into_iter().map(|(id, kind, context, link, target)| {
-            Ok((id, decode_dependency(kind, context)?, link, target))
+        let dependencies = raw_dependencies.into_iter().map(|(script_id, kind, context, link_column_id, target_table_id)| {
+            Ok(GraphDependency { script_id, context: decode_dependency(kind, context)?, link_column_id, target_table_id })
         }).collect::<Result<Vec<_>, Status>>()?;
-        let projections = sqlx::query_as::<_, (i64, i64, i64)>(match scope {
+        let projections = sqlx::query_as::<_, GraphProjection>(match scope {
             GraphScope::Owned => "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id FROM table_definition_link_projections projection JOIN table_definition_columns output ON output.id = projection.output_column_id WHERE output.table_definition_id = ANY($1)",
             GraphScope::UsedBy => "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id
              FROM table_definition_link_projections projection
@@ -158,19 +196,21 @@ impl DependencyGraph {
              WHERE output.table_definition_id = ANY($1) OR link.table_definition_id = ANY($1) OR source.table_definition_id = ANY($1)",
         }).bind(table_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         let mut owners = table_ids.to_vec();
-        owners.extend(scripts.iter().map(|script| script.1));
-        owners.extend(dependencies.iter().map(|dependency| dependency.3));
+        owners.extend(scripts.iter().map(|script| script.table_id));
+        owners.extend(dependencies.iter().map(|dependency| dependency.target_table_id));
         let links = sqlx::query_as::<_, Link>(
             "SELECT column_id, linked_table_id FROM table_definition_links WHERE source_table_id = ANY($1)",
         ).bind(&owners).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         owners.extend(links.iter().map(|link| link.linked_table_id));
-        let projection_ids = projections.iter().flat_map(|(output, link, source)| [*output, *link, *source]).collect::<Vec<_>>();
+        let projection_ids = projections.iter()
+            .flat_map(|projection| [projection.output_column_id, projection.link_column_id, projection.source_column_id])
+            .collect::<Vec<_>>();
         let metadata = sqlx::query_as::<_, Column>(
             "SELECT id, table_definition_id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = ANY($1) OR id = ANY($2)",
         ).bind(&owners).bind(&projection_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         owners.extend(metadata.iter().map(|column| column.table_definition_id));
         let tables = sqlx::query_as(
-            "SELECT t.id, t.schema_id, t.table_name, s.name FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE t.id = ANY($1)",
+            "SELECT t.id, t.schema_id, t.table_name, s.name AS profile FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE t.id = ANY($1)",
         ).bind(&owners).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         let rules = sqlx::query_as(
             "SELECT table_def_id, data_key, config FROM table_validation_rules WHERE table_def_id = ANY($1)",
@@ -189,17 +229,15 @@ impl DependencyGraph {
                 .ok_or_else(|| crate::error::internal("Derived input column is missing"))
         };
         let mut columns = Vec::new();
-        for (script_id, _, _, output) in self.scripts.iter().filter(|script| script.1 == table_id) {
+        for script in self.scripts.iter().filter(|script| script.table_id == table_id) {
+            let output = &script.target_column;
             let mut inputs = BTreeSet::new();
-            for (id, context, link, target_table) in &self.dependencies {
-                if id != script_id {
-                    continue;
-                }
+            for dependency in self.dependencies.iter().filter(|dependency| dependency.script_id == script.id) {
                 inputs.extend(script_inputs(
                     output,
-                    context.clone(),
-                    link.map(&name).transpose()?,
-                    *target_table == table_id,
+                    dependency.context.clone(),
+                    dependency.link_column_id.map(&name).transpose()?,
+                    dependency.target_table_id == table_id,
                 )?);
             }
             inputs.remove(&Input::SameRow(output.clone()));
@@ -209,17 +247,18 @@ impl DependencyGraph {
             });
         }
         let mut projection_outputs = BTreeSet::new();
-        for &(output, link, source) in &self.projections {
+        for projection in &self.projections {
+            let output = projection.output_column_id;
             if !metadata.iter().any(|column| column.id == output && column.table_definition_id == table_id) { continue; }
             projection_outputs.insert(name(output)?);
-            let link_column = name(link)?;
+            let link_column = name(projection.link_column_id)?;
             columns.push(DerivedColumn {
                 output: name(output)?,
                 inputs: vec![
                     Input::SameRow(link_column.clone()),
                     Input::LinkedRow {
                         link_column,
-                        column: name(source)?,
+                        column: name(projection.source_column_id)?,
                     },
                 ],
             });
@@ -270,25 +309,6 @@ impl DerivedModel {
             })
     }
 
-    pub fn projection_decision(
-        &self,
-        output: &str,
-        row: &PhysicalRow<Cell>,
-        source: &Cell,
-    ) -> Result<DerivationDecision, Status> {
-        let derived = self
-            .columns
-            .iter()
-            .find(|column| column.output == output)
-            .ok_or_else(|| crate::error::internal("Projection is missing from derived model"))?;
-        Ok(derivation_decision(derived.inputs.iter().map(
-            |input| match input {
-                Input::SameRow(column) => row.get(column).is_some_and(|value| !value.is_empty()),
-                Input::LinkedRow { .. } => !source.is_empty(),
-            },
-        )))
-    }
-
     pub fn row_columns(&self) -> impl Iterator<Item = &str> {
         self.columns.iter().flat_map(|column| {
             std::iter::once(column.output.as_str()).chain(column.inputs.iter().map(|input| {
@@ -327,6 +347,7 @@ impl DerivedModel {
         table_id: i64,
         input: &Input,
         row: &PhysicalRow<Cell>,
+        linked: &mut LinkedInputs,
     ) -> Result<bool, Status> {
         match input {
             Input::SameRow(column) => Ok(row.get(column).is_some_and(|value| !value.is_empty())),
@@ -339,7 +360,7 @@ impl DerivedModel {
                 };
                 let target = self.linked_table(table_id, link_column)?;
                 Ok(
-                    !crate::steel::snapshot::load_linked_input(tx, target, column, id)
+                    !linked.get(tx, target, column, id)
                         .await?
                         .is_empty(),
                 )
@@ -353,6 +374,7 @@ impl DerivedModel {
         table_id: i64,
         output: &str,
         row: &PhysicalRow<Cell>,
+        linked: &mut LinkedInputs,
     ) -> Result<DerivationDecision, Status> {
         let derived = self
             .columns
@@ -361,7 +383,7 @@ impl DerivedModel {
             .ok_or_else(|| crate::error::internal("Derived output is missing from model"))?;
         let mut present = Vec::new();
         for input in &derived.inputs {
-            present.push(self.input_present(tx, table_id, input, row).await?);
+            present.push(self.input_present(tx, table_id, input, row, linked).await?);
         }
         Ok(derivation_decision(present))
     }
@@ -372,6 +394,7 @@ impl DerivedModel {
         table_id: i64,
         validations: &HashMap<String, FieldValidation>,
         row: &PhysicalRow<Cell>,
+        linked: &mut LinkedInputs,
     ) -> Result<(), Status> {
         let requirements = effective_requirements(
             &self.columns,
@@ -390,7 +413,7 @@ impl DerivedModel {
                     continue;
                 }
             }
-            if self.input_present(tx, table_id, &input, row).await? {
+            if self.input_present(tx, table_id, &input, row, linked).await? {
                 continue;
             }
             let (label, key, args) = match &input {
@@ -474,11 +497,19 @@ mod tests {
     fn derived_presence_graph_builds_each_table_from_typed_edges() {
         let graph = DependencyGraph {
             tables: vec![],
-            scripts: vec![(1, 10, 1, "total".into()), (2, 20, 1, "other".into())],
-            dependencies: vec![(1, ScriptDependencyContext::ColumnAccess {
-                column: "amount".into(), name_in_script: "orders".into(),
-            }, None, 10)],
-            projections: vec![(3, 2, 4)],
+            scripts: vec![
+                GraphScript { id: 1, table_id: 10, schema_id: 1, target_column: "total".into() },
+                GraphScript { id: 2, table_id: 20, schema_id: 1, target_column: "other".into() },
+            ],
+            dependencies: vec![GraphDependency {
+                script_id: 1,
+                context: ScriptDependencyContext::ColumnAccess {
+                    column: "amount".into(), name_in_script: "orders".into(),
+                },
+                link_column_id: None,
+                target_table_id: 10,
+            }],
+            projections: vec![GraphProjection { output_column_id: 3, link_column_id: 2, source_column_id: 4 }],
             metadata: vec![
                 Column { id: 1, table_definition_id: 10, physical_name: "total".into(), display_name: "Total".into() },
                 Column { id: 2, table_definition_id: 10, physical_name: "link".into(), display_name: "Customer".into() },
@@ -496,6 +527,27 @@ mod tests {
             Input::LinkedRow { link_column: "link".into(), column: "name".into() },
         ]);
         assert_eq!(graph.model(20).unwrap().columns.len(), 1);
+    }
+
+    #[test]
+    fn derived_presence_calculated_link_is_a_script_target_link_column() {
+        let model = DerivedModel {
+            columns: vec![],
+            metadata: vec![
+                Column { id: 1, table_definition_id: 10, physical_name: "customer".into(), display_name: "Customer".into() },
+                Column { id: 2, table_definition_id: 10, physical_name: "copied".into(), display_name: "Copied".into() },
+                Column { id: 3, table_definition_id: 10, physical_name: "amount".into(), display_name: "Amount".into() },
+            ],
+            links: vec![
+                Link { column_id: 1, linked_table_id: 20 },
+                Link { column_id: 2, linked_table_id: 20 },
+            ],
+            projection_outputs: BTreeSet::from(["copied".into()]),
+        };
+        assert!(model.is_calculated_link(10, "customer"));
+        assert!(!model.is_calculated_link(10, "copied"));
+        assert!(!model.is_calculated_link(10, "amount"));
+        assert!(!model.is_calculated_link(20, "customer"));
     }
 
     #[test]
@@ -594,50 +646,6 @@ mod tests {
         model.columns.push(derived("amount", &["total"]));
         assert!(model.ordered_outputs().is_err());
     }
-    #[test]
-    fn derived_presence_projection_decision_checks_link_and_source() {
-        let model = DerivedModel {
-            columns: vec![DerivedColumn {
-                output: "copied".into(),
-                inputs: vec![
-                    Input::SameRow("link".into()),
-                    Input::LinkedRow {
-                        link_column: "link".into(),
-                        column: "value".into(),
-                    },
-                ],
-            }],
-            metadata: vec![],
-            links: vec![],
-            projection_outputs: BTreeSet::from(["copied".into()]),
-        };
-        let mut row = PhysicalRow::from_storage(HashMap::new());
-        assert_eq!(
-            model
-                .projection_decision("copied", &row, &Cell::Boolean(false))
-                .unwrap(),
-            DerivationDecision::Empty
-        );
-        row.insert(
-            "link".into(),
-            Cell::Link {
-                id: 1,
-                version: None,
-            },
-        );
-        assert_eq!(
-            model
-                .projection_decision("copied", &row, &Cell::Empty)
-                .unwrap(),
-            DerivationDecision::Empty
-        );
-        assert_eq!(
-            model
-                .projection_decision("copied", &row, &Cell::Boolean(false))
-                .unwrap(),
-            DerivationDecision::Run
-        );
-    }
 }
 
 pub(crate) fn decode_dependency(
@@ -671,8 +679,9 @@ pub async fn display_requirements_on(
     for &table_id in table_ids {
         let model = graph.model(table_id)?;
         let mut required = Vec::new();
-        for (_, column, config) in graph.rules.iter().filter(|rule| rule.0 == table_id) {
-            if crate::table_validation::config::deserialize_field_validation(column.clone(), config.clone())
+        for rule in graph.rules.iter().filter(|rule| rule.table_def_id == table_id) {
+            let column = &rule.data_key;
+            if crate::table_validation::config::deserialize_field_validation(column.clone(), rule.config.clone())
                 .map_err(crate::error::internal)?.required {
                 required.push(column.clone());
             }

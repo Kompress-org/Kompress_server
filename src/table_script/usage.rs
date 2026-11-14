@@ -140,86 +140,83 @@ impl TableUsage {
     ) -> Result<Self, Status> {
         let graph = super::derived::DependencyGraph::load(tx, &[table_id], super::derived::GraphScope::UsedBy).await?;
         let tables = &graph.tables;
-        let schema = tables.iter().find(|table| table.0 == table_id)
-            .ok_or_else(|| crate::error::internal("Usage table is missing"))?.1;
-        let columns = graph.metadata.iter().map(|column| (column.id, column.table_definition_id, column.physical_name.clone(), column.display_name.clone())).collect::<Vec<_>>();
-        let scripts = graph.scripts;
-        let dependencies = graph.dependencies;
-        let projections = graph.projections;
+        let columns = &graph.metadata;
+        let on_table = |id: i64| columns.iter().any(|column| column.id == id && column.table_definition_id == table_id);
+        let schema = tables.iter().find(|table| table.id == table_id)
+            .ok_or_else(|| crate::error::internal("Usage table is missing"))?.schema_id;
         let mut result = Self {
             scripts: vec![],
             linked_values: vec![],
             script_owners: vec![],
         };
-        for (id, owner_id, script_schema, target) in scripts {
+        for script in &graph.scripts {
             let owner = tables
                 .iter()
-                .find(|t| t.0 == owner_id)
+                .find(|table| table.id == script.table_id)
                 .ok_or_else(|| crate::error::internal("Script owner is missing"))?;
-            let Some(output) = columns.iter().find(|c| c.1 == owner_id && c.2 == target) else {
+            let Some(output) = columns.iter().find(|column| {
+                column.table_definition_id == script.table_id && column.physical_name == script.target_column
+            }) else {
                 continue;
             };
-            result.script_owners.push((owner_id, owner.3.clone()));
-            let deps = dependencies
+            result.script_owners.push((owner.id, owner.profile.clone()));
+            let deps = graph.dependencies
                 .iter()
-                .filter(|d| d.0 == id)
+                .filter(|dependency| dependency.script_id == script.id)
                 .collect::<Vec<_>>();
-            if deps.is_empty() && script_schema == schema {
+            if deps.is_empty() && script.schema_id == schema {
                 result.scripts.push(ScriptColumnUse {
-                    script_table_id: owner_id,
-                    script_table: owner.2.clone(),
-                    target_column: target.clone(),
-                    script_column: output.3.clone(),
+                    script_table_id: owner.id,
+                    script_table: owner.table_name.clone(),
+                    target_column: script.target_column.clone(),
+                    script_column: output.display_name.clone(),
                     target_table_id: None,
                     link_column_id: None,
                     context: None,
                 });
             }
-            for (_, context, link, target_table) in deps {
-                if script_schema != schema
-                    && *target_table != table_id
-                    && !columns
-                        .iter()
-                        .any(|c| Some(c.0) == *link && c.1 == table_id)
+            for dependency in deps {
+                if script.schema_id != schema
+                    && dependency.target_table_id != table_id
+                    && !dependency.link_column_id.is_some_and(on_table)
                 {
                     continue;
                 }
                 result.scripts.push(ScriptColumnUse {
-                    script_table_id: owner_id,
-                    script_table: owner.2.clone(),
-                    target_column: target.clone(),
-                    script_column: output.3.clone(),
-                    target_table_id: Some(*target_table),
-                    link_column_id: link
-                        .filter(|id| columns.iter().any(|c| c.0 == *id && c.1 == table_id)),
-                    context: Some(sqlx::types::Json(context.clone())),
+                    script_table_id: owner.id,
+                    script_table: owner.table_name.clone(),
+                    target_column: script.target_column.clone(),
+                    script_column: output.display_name.clone(),
+                    target_table_id: Some(dependency.target_table_id),
+                    link_column_id: dependency.link_column_id.filter(|id| on_table(*id)),
+                    context: Some(sqlx::types::Json(dependency.context.clone())),
                 });
             }
         }
-        for (output, link, source) in projections {
+        for projection in &graph.projections {
             let mut uses = Vec::new();
-            if columns.iter().any(|c| c.0 == source && c.1 == table_id) {
-                uses.push(ColumnUse::LinkedSource(source));
+            if on_table(projection.source_column_id) {
+                uses.push(ColumnUse::LinkedSource(projection.source_column_id));
             }
-            if columns.iter().any(|c| c.0 == link && c.1 == table_id) {
-                uses.push(ColumnUse::LinkedLink(link));
+            if on_table(projection.link_column_id) {
+                uses.push(ColumnUse::LinkedLink(projection.link_column_id));
             }
             if uses.is_empty() {
                 continue;
             }
             let output = columns
                 .iter()
-                .find(|c| c.0 == output)
+                .find(|column| column.id == projection.output_column_id)
                 .ok_or_else(|| crate::error::internal("Projection output is missing"))?;
             let owner = tables
                 .iter()
-                .find(|t| t.0 == output.1)
+                .find(|table| table.id == output.table_definition_id)
                 .ok_or_else(|| crate::error::internal("Projection owner is missing"))?;
             result.linked_values.push(LinkedValueUse {
-                owner_id: owner.0,
-                profile: owner.3.clone(),
-                table: owner.2.clone(),
-                column: output.3.clone(),
+                owner_id: owner.id,
+                profile: owner.profile.clone(),
+                table: owner.table_name.clone(),
+                column: output.display_name.clone(),
                 uses,
             });
         }

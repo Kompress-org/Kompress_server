@@ -671,7 +671,6 @@ async fn post_table_data_attempt(
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
-    super::link_projections::apply_presence(&derived_model, &mut projection_writes, &data)?;
     let mut script_data = data.clone();
     for projection in &projection_writes {
         script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
@@ -752,7 +751,8 @@ async fn post_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
 
-    derived_model.check_presence(&mut *tx, table_def.id, &validations, &script_data).await?;
+    let mut linked_inputs = crate::steel::snapshot::LinkedInputs::default();
+    derived_model.check_presence(&mut *tx, table_def.id, &validations, &script_data, &mut linked_inputs).await?;
     let order = derived_model.ordered_outputs()?;
     scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
     let mut ledger_effects_by_script = Vec::new();
@@ -790,7 +790,7 @@ async fn post_table_data_attempt(
             }
         };
 
-        let decision = derived_model.decision(&mut *tx, table_def.id, &target_column, &script_data).await?;
+        let decision = derived_model.decision(&mut *tx, table_def.id, &target_column, &script_data, &mut linked_inputs).await?;
         let expected_value = if decision == common::steel::presence::DerivationDecision::Empty
         {
             ledger_effects_by_script.push((script_id, Default::default()));
@@ -805,6 +805,7 @@ async fn post_table_data_attempt(
                 &table_name,
                 None,
                 &script_data,
+                &mut linked_inputs,
             )
             .await?;
             let context_elapsed_ms = phase_start.elapsed().as_millis();
@@ -858,7 +859,7 @@ async fn post_table_data_attempt(
         )? {
             let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                 &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
-                &table_name, None, &script_data, decision,
+                &table_name, None, &script_data, decision, &mut linked_inputs,
             ).await;
             return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                 "server-detail-03b9bf6b9b80",

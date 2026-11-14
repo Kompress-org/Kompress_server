@@ -36,6 +36,7 @@ pub async fn prepare_script_context(
     current_table: &str,
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<Cell>,
+    linked: &mut LinkedInputs,
 ) -> Result<SteelContext, Status> {
     let target = sqlx::query_as::<_, ScriptTargetMetadata>(
         r#"SELECT script.target_column_type, target_column.currency,
@@ -146,7 +147,7 @@ pub async fn prepare_script_context(
                     match row_data.get(&foreign_key).and_then(Cell::link_id) {
                         Some(row_id) => {
                             let target_table_id: i64 = dependency.try_get("target_table_id").map_err(internal_row_error)?;
-                            load_linked_input(tx, target_table_id, &column, row_id).await?
+                            linked.get(tx, target_table_id, &column, row_id).await?
                                 .script_value(field_type.as_ref())?
                         }
                         None => ScriptValue::Empty,
@@ -217,8 +218,9 @@ pub(crate) async fn import_script_details(
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<Cell>,
     decision: common::steel::presence::DerivationDecision,
+    linked: &mut LinkedInputs,
 ) -> (String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>) {
-    explain_script_reads(tx, script_id, script, schema_name, current_table, current_row_id, row_data, decision)
+    explain_script_reads(tx, script_id, script, schema_name, current_table, current_row_id, row_data, decision, linked)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(script_id, error = %error.message(), "Failed to explain a calculated value mismatch");
@@ -235,6 +237,7 @@ async fn explain_script_reads(
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<Cell>,
     decision: common::steel::presence::DerivationDecision,
+    linked: &mut LinkedInputs,
 ) -> Result<(String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>), Status> {
     use common::proto::komp_ac::tables_data::ImportScriptInput;
 
@@ -249,7 +252,7 @@ async fn explain_script_reads(
         tx, owner.try_get("schema_id").map_err(internal_row_error)?, owner.try_get("id").map_err(internal_row_error)?,
     ).await?;
     let public_script = naming.to_display(&naming.to_alias(script)?)?;
-    let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data).await?;
+    let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data, linked).await?;
     context.record_reads();
     if decision == common::steel::presence::DerivationDecision::Empty {
         let reads = context.available_columns().cloned().collect::<Vec<_>>();
@@ -330,24 +333,53 @@ async fn explain_script_reads(
     Ok((public_script, inputs))
 }
 
-pub(crate) async fn load_linked_input(
+/// Values read from linked rows during one row save, so presence checks, run
+/// decisions and script contexts load each linked value once.
+#[derive(Default)]
+pub(crate) struct LinkedInputs {
+    values: HashMap<(i64, String, i64), Cell>,
+}
+
+impl LinkedInputs {
+    pub(crate) async fn get(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+        column: &str,
+        row_id: i64,
+    ) -> Result<Cell, Status> {
+        let key = (table_id, column.to_owned(), row_id);
+        if let Some(value) = self.values.get(&key) {
+            return Ok(value.clone());
+        }
+        let value = load_linked_input(tx, table_id, column, row_id).await?;
+        self.values.insert(key, value.clone());
+        Ok(value)
+    }
+}
+
+async fn load_linked_input(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     column: &str,
     row_id: i64,
 ) -> Result<Cell, Status> {
-    let (field_type, currency): (String, Option<String>) = sqlx::query_as(
-        "SELECT field_type, currency FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+    let (field_type, currency, table_name): (String, Option<String>, String) = sqlx::query_as(
+        "SELECT c.field_type, c.currency, t.table_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.table_definition_id = $1 AND c.physical_name = $2",
     ).bind(table_id).bind(column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&field_type)?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
-    match row {
-        Some(row) => Cell::read(&row, "value", &field_type, currency.as_deref()),
-        None => Ok(Cell::Empty),
-    }
+    let row = row.ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-8222f13d0e36",
+            &[("v0", table_name), ("v1", row_id.to_string())],
+        )
+    })?;
+    Cell::read(&row, "value", &field_type, currency.as_deref())
 }
 
 fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<String, Status> {

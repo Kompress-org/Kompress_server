@@ -695,7 +695,6 @@ async fn put_table_data_attempt_with_transaction(
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
     final_context_data.extend(data.iter().map(|(key, value)| (key.clone(), value.clone())));
-    super::link_projections::apply_presence(&derived_model, &mut projection_writes, &final_context_data)?;
     for projection in &projection_writes {
         final_context_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
@@ -731,7 +730,8 @@ async fn put_table_data_attempt_with_transaction(
         }
     }
 
-    derived_model.check_presence(&mut tx, table_def.id, &validations, &final_context_data).await?;
+    let mut linked_inputs = crate::steel::snapshot::LinkedInputs::default();
+    derived_model.check_presence(&mut tx, table_def.id, &validations, &final_context_data, &mut linked_inputs).await?;
     let order = derived_model.ordered_outputs()?;
     scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
 
@@ -762,7 +762,7 @@ async fn put_table_data_attempt_with_transaction(
                 ))
             })?;
 
-        let decision = derived_model.decision(&mut tx, table_def.id, &target_column, &final_context_data).await?;
+        let decision = derived_model.decision(&mut tx, table_def.id, &target_column, &final_context_data, &mut linked_inputs).await?;
         let script_output = if decision == common::steel::presence::DerivationDecision::Empty
         {
             ledger_effects_by_script.push((script_id, Default::default()));
@@ -776,6 +776,7 @@ async fn put_table_data_attempt_with_transaction(
                 &table_name,
                 Some(record_id),
                 &final_context_data,
+                &mut linked_inputs,
             )
             .await?;
             let script_result = execution::execute_script_with_reused_engine(
@@ -817,7 +818,7 @@ async fn put_table_data_attempt_with_transaction(
             )? {
                 let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
-                    &table_name, Some(record_id), &final_context_data, decision,
+                    &table_name, Some(record_id), &final_context_data, decision, &mut linked_inputs,
                 ).await;
                 return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-03b9bf6b9b80",
@@ -867,7 +868,7 @@ async fn put_table_data_attempt_with_transaction(
                 }
                 let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
-                    &table_name, Some(record_id), &final_context_data, decision,
+                    &table_name, Some(record_id), &final_context_data, decision, &mut linked_inputs,
                 ).await;
                 return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-75555d3e4e5c",

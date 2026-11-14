@@ -55,8 +55,18 @@ pub(crate) async fn refresh_calculated_link(
     for output in model.projection_outputs() {
         inputs.remove(output);
     }
-    let mut writes = resolve_writes_with_versions(tx, table_id, &inputs, previous, accepted_versions).await?;
-    apply_presence(model, &mut writes.projections, row)?;
+    let writes = resolve_writes_with_versions(tx, table_id, &inputs, previous, accepted_versions).await?;
+    merge_link_writes(writes, row, versions, projections);
+    Ok(())
+}
+
+/// Replaces earlier writes of the same columns with the refreshed ones.
+fn merge_link_writes(
+    writes: LinkWrites,
+    row: &mut PhysicalRow<Cell>,
+    versions: &mut Vec<(String, Option<i64>)>,
+    projections: &mut Vec<ProjectionWrite>,
+) {
     for projection in writes.projections {
         row.insert(projection.output_physical_name.clone(), projection.cell.clone());
         projections.retain(|old| old.output_physical_name != projection.output_physical_name);
@@ -66,25 +76,6 @@ pub(crate) async fn refresh_calculated_link(
         versions.retain(|(old, _)| old != &column);
         versions.push((column, version));
     }
-    Ok(())
-}
-
-pub(crate) fn apply_presence(
-    model: &crate::table_script::derived::DerivedModel,
-    projections: &mut [ProjectionWrite],
-    row: &PhysicalRow<Cell>,
-) -> Result<(), Status> {
-    let mut effective = row.clone();
-    for projection in projections {
-        if model.projection_decision(&projection.output_physical_name, &effective, &projection.cell)?
-            == common::steel::presence::DerivationDecision::Empty
-        {
-            projection.cell = Cell::Empty;
-            projection.temporal_value = None;
-        }
-        effective.insert(projection.output_physical_name.clone(), projection.cell.clone());
-    }
-    Ok(())
 }
 
 struct ProjectionMetadata {
@@ -638,6 +629,35 @@ fn row_error(error: sqlx::Error) -> Status {
 mod tests {
     use super::*;
     use crate::column_types::temporal::{InstantText, read_temporal_text};
+
+    fn projection(output: &str, cell: Cell) -> ProjectionWrite {
+        ProjectionWrite {
+            target_row_id: None,
+            output_physical_name: output.into(),
+            storage: Storage::Text,
+            cell,
+            temporal_type: None,
+            temporal_value: None,
+        }
+    }
+
+    #[test]
+    fn refreshed_link_writes_replace_earlier_writes_of_the_same_columns() {
+        let mut row = PhysicalRow::from_storage(HashMap::from([
+            ("name".to_owned(), Cell::Text("old".into())),
+        ]));
+        let mut versions = vec![("customer_version".to_owned(), Some(1)), ("other_version".to_owned(), Some(7))];
+        let mut projections = vec![projection("name", Cell::Text("old".into())), projection("city", Cell::Text("kept".into()))];
+        let writes = LinkWrites {
+            versions: vec![("customer_version".to_owned(), Some(2))],
+            projections: vec![projection("name", Cell::Text("new".into()))],
+        };
+        merge_link_writes(writes, &mut row, &mut versions, &mut projections);
+        assert_eq!(row.get("name"), Some(&Cell::Text("new".into())));
+        assert_eq!(versions, vec![("other_version".to_owned(), Some(7)), ("customer_version".to_owned(), Some(2))]);
+        let cells = projections.iter().map(|write| (write.output_physical_name.as_str(), &write.cell)).collect::<Vec<_>>();
+        assert_eq!(cells, vec![("city", &Cell::Text("kept".into())), ("name", &Cell::Text("new".into()))]);
+    }
 
     #[test]
     fn an_accepted_version_is_taken_from_the_link_once() {
