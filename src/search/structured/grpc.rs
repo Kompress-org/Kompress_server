@@ -7,16 +7,18 @@ use crate::catalog::shared::column_mapping::{
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
+use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, display_value};
 use crate::table_definition::models::field_type_sql;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::search2::{
-    ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
+    ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::{Hit, LinkedRow},
     search2_server::Search2,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
+use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
 pub struct Search2Service {
@@ -83,6 +85,7 @@ impl Search2 for Search2Service {
                 match_info: Some(format!("SQL search on table: {}", req.table_name)),
                 row_display_values: row.row_display_values,
                 row_display_columns: row.row_display_columns,
+                linked_rows: row.linked_rows,
             })
             .collect();
 
@@ -96,6 +99,9 @@ struct QueryRow {
     content_json: String,
     row_display_values: Vec<String>,
     row_display_columns: Vec<String>,
+    /// The row's values by public name, which its links are read from.
+    values: HashMap<String, String>,
+    linked_rows: HashMap<String, LinkedRow>,
 }
 
 async fn build_search_query(
@@ -472,7 +478,7 @@ async fn execute_query(
         .await
         .map_err(|error| crate::error::internal(format!("Search query failed: {}", error)))?;
 
-    let results = rows
+    let mut results = rows
         .into_iter()
         .map(|row| -> Result<QueryRow, Status> {
             let mut raw_json = row
@@ -544,28 +550,55 @@ async fn execute_query(
             // column that is NULL for this row stays visible as an empty slot.
             let row_display_values = row_display_columns
                 .iter()
-                .map(|column| {
-                    remapped_json
-                        .get(column)
-                        .map(|v| match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            serde_json::Value::Number(n) => n.to_string(),
-                            serde_json::Value::Bool(b) => b.to_string(),
-                            _ => String::new(),
-                        })
-                        .unwrap_or_default()
-                })
+                .map(|column| remapped_json.get(column).map(json_text).unwrap_or_default())
+                .collect();
+            let values = remapped_json
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, value)| (name.clone(), json_text(value)))
                 .collect();
             Ok(QueryRow {
                 id,
                 content_json: remapped_json.to_string(),
                 row_display_values,
                 row_display_columns: row_display_columns.clone(),
+                values,
+                linked_rows: HashMap::new(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let database = crate::db::DatabaseContext::uncached(pool.clone());
+    let read_plans = crate::catalog::shared::read_plan_cache::read(&database).await;
+    let labels = LinkLabels {
+        db_pool: &database,
+        read_plans: &read_plans,
+        profile_name,
+        instants: InstantText::Canonical,
+    };
+    let values = results.iter().map(|row| &row.values).collect::<Vec<_>>();
+    let names = labels.of_rows(resolved, &values, Labelled::All).await?;
+    for (row, names) in results.iter_mut().zip(names) {
+        for (column, value) in row.row_display_columns.iter().zip(&mut row.row_display_values) {
+            *value = display_value(&names, column, value);
+        }
+        row.linked_rows = names
+            .into_iter()
+            .map(|(link, row_display_values)| (link, LinkedRow { row_display_values }))
+            .collect();
+    }
+
     Ok(results)
+}
+
+fn json_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]

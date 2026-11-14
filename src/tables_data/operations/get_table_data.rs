@@ -20,6 +20,9 @@ use tonic::Status;
 
 use crate::capabilities::ValueBindings;
 
+mod link_labels;
+pub(crate) use link_labels::{Labelled, LinkLabels, display_value};
+
 pub async fn get_table_data(
     db_pool: &DatabaseContext,
     request: GetTableDataRequest,
@@ -135,6 +138,16 @@ pub(crate) async fn load_table_data_version_with_resolved(
         user_timezone,
     )
     .await?;
+    let labels = LinkLabels {
+        db_pool,
+        read_plans,
+        profile_name: &profile_name,
+        instants: InstantText::UserZone(user_timezone),
+    };
+    let names = labels
+        .of_plan_rows(&source_plan, &[&loaded.response.data], Labelled::Display)
+        .await?;
+    loaded.response.row_display_values = link_labels::display_values(&loaded.response, &names[0]);
     source_plan
         .value_bindings
         .decorate_read_response(
@@ -174,7 +187,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
             .collect::<Vec<_>>();
         let target_readable =
             readable_link_targets.is_none_or(|targets| targets.contains(&target_table_id));
-        let batched_rows = load_link_rows_batch(
+        let mut batched_rows = load_link_rows_batch(
             db_pool,
             &profile_name,
             &target_plan,
@@ -183,6 +196,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
             target_readable,
         )
         .await?;
+        labels.name_batched(&target_plan, &mut batched_rows).await?;
 
         for (link, id) in pending_links {
             let Some(saved) = batched_rows.get(&(id, link.saved_version)) else {

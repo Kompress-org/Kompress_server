@@ -23,6 +23,8 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
+use crate::column_types::temporal::InstantText;
+use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, display_value};
 
 pub struct AuthorizedSearchService {
     inner: Arc<SearcherService>,
@@ -114,22 +116,33 @@ async fn read_hits(
             db_pool,
             &read_plans,
             profile_name,
-            resolved,
+            resolved.clone(),
             &rows,
         )
         .await?;
-        tables.insert(table_name.to_string(), (rows, projections, bindings));
+        let labels = LinkLabels {
+            db_pool,
+            read_plans: &read_plans,
+            profile_name,
+            instants: InstantText::Canonical,
+        };
+        let keys = rows.keys().copied().collect::<Vec<_>>();
+        let data = keys.iter().map(|key| &rows[key].data).collect::<Vec<_>>();
+        let names = labels.of_rows(resolved, &data, Labelled::Display).await?;
+        let names = keys.into_iter().zip(names).collect::<HashMap<_, _>>();
+        tables.insert(table_name.to_string(), (rows, names, projections, bindings));
     }
 
     let mut hits = Vec::with_capacity(found.len());
     for row in found {
         // A row changed or deleted since it was found has nothing to show.
-        let Some((rows, projections, bindings)) = tables.get(&row.table_name) else {
+        let Some((rows, names, projections, bindings)) = tables.get(&row.table_name) else {
             continue;
         };
         let Some(read) = rows.get(&(row.id, row.version)) else {
             continue;
         };
+        let names = &names[&(row.id, row.version)];
         let mut content = read
             .data
             .iter()
@@ -147,11 +160,11 @@ async fn read_hits(
         let row_display_values = row_display_columns
             .iter()
             .map(|column| {
-                content
+                let value = content
                     .get(column)
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
+                    .unwrap_or_default();
+                display_value(names, column, value)
             })
             .collect();
         hits.push(Hit {
