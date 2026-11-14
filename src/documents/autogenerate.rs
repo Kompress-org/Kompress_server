@@ -342,10 +342,14 @@ async fn read_row(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
     record: i64,
+    columns: &[TableColumnMapping],
 ) -> Result<Option<PgRow>> {
     let qualified = load(&mut **tx, table).await?.read_sql();
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
+    let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
+    let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
     Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT * FROM {qualified} WHERE id = $1 AND deleted = FALSE"
+        "SELECT current_row.*{currencies} FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE"
     )))
     .bind(record)
     .fetch_optional(&mut **tx)
@@ -358,10 +362,7 @@ fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
     if raw.is_null() {
         return Ok(String::new());
     }
-    let currency = match column.row_currency.currency_column() {
-        Some(name) => row.try_get::<Option<String>, _>(name)?,
-        None => column.currency.clone(),
-    };
+    let currency = crate::column_types::row_currency::currency_on_row(row, &column.field_type, column.currency.as_deref(), &column.row_currency)?;
     Ok(match raw.type_info().name() {
         "INT8" => row.try_get::<i64, _>(name)?.to_string(),
         "INT4" => row.try_get::<i32, _>(name)?.to_string(),
@@ -401,10 +402,10 @@ fn hydrate<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
         let scope = &scopes[path];
-        let row = read_row(tx, scope.table, record).await?
+        let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
+        let row = read_row(tx, scope.table, record, &columns).await?
             .ok_or_else(|| anyhow::anyhow!("Document scope row is missing"))?;
         source_record(tx, scope.table, record, sources, seen).await?;
-        let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let mut data = json!({});
         for binding in bindings.iter().filter(|binding| binding.scope == path) {
             let column = columns.iter().find(|column| column.id == binding.column)
@@ -412,11 +413,11 @@ fn hydrate<'a>(
             let value = if let Some((table, source_column)) = binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
                 let linked: Option<i64> = row.try_get(column.physical_name.as_str())?;
+                let linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
                 if let Some((record, linked_row)) = match linked {
-                    Some(record) => read_row(tx, table, record).await?.map(|row| (record, row)),
+                    Some(record) => read_row(tx, table, record, &linked_columns).await?.map(|row| (record, row)),
                     None => None,
                 } {
-                    let linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
                     let column = linked_columns.iter().find(|column| column.id == source_column)
                         .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
                     source_record(tx, table, record, sources, seen).await?;

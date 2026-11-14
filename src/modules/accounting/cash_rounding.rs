@@ -62,14 +62,12 @@ struct Rule {
     enabled: bool,
 }
 
-#[derive(sqlx::FromRow)]
 struct Column {
     table_definition_id: i64,
     physical_name: String,
-    #[sqlx(try_from = "String")]
     field_type: FieldType,
     currency: Option<String>,
-    currency_column: Option<String>,
+    row_currency: crate::column_types::row_currency::RowCurrency,
 }
 
 struct Binding {
@@ -84,10 +82,11 @@ async fn column(
     schema: i64,
     id: i64,
 ) -> Result<Column, Status> {
-    sqlx::query_as(
+    let row = sqlx::query(
         "SELECT column_definition.table_definition_id, column_definition.physical_name,
                 column_definition.field_type, column_definition.currency,
-                column_definition.currency_column
+                column_definition.currency_column, column_definition.currency_fill,
+                column_definition.currency_source_link, column_definition.currency_source_column
          FROM table_definition_columns column_definition
          JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
          WHERE column_definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted",
@@ -97,7 +96,16 @@ async fn column(
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::invalid_argument("Cash rounding columns must belong to this profile"))
+    .ok_or_else(|| Status::invalid_argument("Cash rounding columns must belong to this profile"))?;
+    Ok(Column {
+        table_definition_id: row.try_get("table_definition_id").map_err(crate::error::internal)?,
+        physical_name: row.try_get("physical_name").map_err(crate::error::internal)?,
+        field_type: crate::table_definition::models::read_field_type(&row, "field_type")
+            .map_err(crate::error::internal)?,
+        currency: row.try_get("currency").map_err(crate::error::internal)?,
+        row_currency: crate::column_types::row_currency::RowCurrency::read(&row)
+            .map_err(crate::error::internal)?,
+    })
 }
 
 fn validate_increment(increment: Decimal) -> Result<(), Status> {
@@ -178,7 +186,7 @@ async fn bind(
     }
     for money in [&due, &paid] {
         if !money.field_type.is_money()
-            || (money.currency.as_deref() != Some("EUR") && money.currency_column.is_none())
+            || (money.currency.as_deref() != Some("EUR") && !money.row_currency.is_row_money())
         {
             return Err(Status::invalid_argument(
                 "Cash rounding amount columns must have type MONEY in EUR or per row",
@@ -372,16 +380,31 @@ pub(super) async fn prepare(
     let binding = bind(tx, schema, &rule).await?;
     let source = load(&mut **tx, table).await?;
     let due_source = load(&mut **tx, binding.due.table_definition_id).await?;
-    // A per-row amount says its currency in its own column; any other is EUR.
-    let currency_expression = |table: &str, column: &Column| match &column.currency_column {
-        Some(currency) => format!("{table}.{}", quote(currency)),
-        None => "'EUR'::TEXT".to_string(),
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut **tx, table, &[],
+    ).await.map_err(crate::error::internal)?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(
+        &mut **tx, table, &columns,
+    ).await?;
+    let due_sources = if binding.due.table_definition_id == table {
+        sources.clone()
+    } else {
+        let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut **tx, binding.due.table_definition_id, &[],
+        ).await.map_err(crate::error::internal)?;
+        crate::column_types::row_currency::CurrencySources::load(
+            &mut **tx, binding.due.table_definition_id, &columns,
+        ).await?
     };
-    let paid_currency = currency_expression("source", &binding.paid);
+    let currency_expression = |table: &str, column: &Column, sources: &crate::column_types::row_currency::CurrencySources| {
+        crate::column_types::row_currency::currency_sql(&column.row_currency, &format!("{table}."), sources)
+            .map(|currency| currency.unwrap_or_else(|| "'EUR'::TEXT".to_string()))
+    };
+    let paid_currency = currency_expression("source", &binding.paid, &sources)?;
     let (due_expression, due_currency, join) = match &binding.link {
         Some(link) => (
             format!("invoice.{}", quote(&binding.due.physical_name)),
-            currency_expression("invoice", &binding.due),
+            currency_expression("invoice", &binding.due, &due_sources)?,
             format!(
                 "LEFT JOIN {} invoice ON invoice.id = source.{} AND NOT invoice.deleted",
                 due_source.read_sql(),
@@ -390,7 +413,7 @@ pub(super) async fn prepare(
         ),
         None => (
             format!("source.{}", quote(&binding.due.physical_name)),
-            currency_expression("source", &binding.due),
+            currency_expression("source", &binding.due, &due_sources)?,
             String::new(),
         ),
     };

@@ -86,8 +86,8 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
         return Ok(Vec::new());
     }
 
-    // The currency is what the declaring client chooses, so this asks with none
-    // and reports which companions would have carried it.
+    // Ask without a fixed currency; amounts taking their currency from a row
+    // or a linked source do not inherit one or need a generated currency column.
     let definition_row = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
     // The default names, which is what this catalog reports: an alias is the
     // declaring client's choice, made per table rather than per type.
@@ -242,7 +242,6 @@ mod tests {
                 ("debit", "money", false),
                 ("credit", "money", false),
                 ("account", "link(ledger_accounts)", false),
-                ("currency", "currency", false),
             ]
         );
     }

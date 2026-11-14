@@ -15,7 +15,7 @@ use common::alias::canonical_alias;
 use common::field_type::FieldType;
 use common::proto::komp_ac::table_definition::LedgerPostingDefinition;
 use common::steel::ScriptValue;
-use sqlx::{Postgres, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
 use super::ContributionOrigin;
@@ -105,8 +105,9 @@ pub(crate) async fn record_declared(
     for posting in declared {
         let source = &posting.source_column;
         let definition = &posting.definition;
-        let (source_id, source_currency) = sqlx::query_as::<_, (i64, Option<String>)>(
-            "SELECT id, currency FROM table_definition_columns
+        let source_row = sqlx::query(
+            "SELECT id, currency, currency_column, currency_fill, currency_source_link, currency_source_column
+             FROM table_definition_columns
              WHERE table_definition_id = $1 AND canonical_display_name = $2",
         )
         .bind(table_definition_id)
@@ -114,6 +115,10 @@ pub(crate) async fn record_declared(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        let source_id: i64 = source_row.try_get("id").map_err(crate::error::internal)?;
+        let source_currency: Option<String> = source_row.try_get("currency").map_err(crate::error::internal)?;
+        let source_row_currency = crate::column_types::row_currency::RowCurrency::read(&source_row)
+            .map_err(crate::error::internal)?;
 
         let (link_id, target_table_id) = sqlx::query_as::<_, (i64, i64)>(
             "SELECT link.column_id, link.linked_table_id
@@ -166,6 +171,7 @@ pub(crate) async fn record_declared(
         if !fits(
             posting,
             source_currency.as_deref(),
+            &source_row_currency,
             target,
             target_currency.as_deref(),
         ) {
@@ -228,6 +234,7 @@ pub(crate) async fn record_declared(
 fn fits(
     posting: &DeclaredPosting,
     source_currency: Option<&str>,
+    source_row_currency: &crate::column_types::row_currency::RowCurrency,
     target: &ColumnDeclaration,
     target_currency: Option<&str>,
 ) -> bool {
@@ -238,7 +245,7 @@ fn fits(
             FieldType::Numeric => source.is_integer() || *source == FieldType::Numeric,
             FieldType::Money => {
                 source.is_money()
-                    && source_currency.is_none_or(|currency| Some(currency) == target_currency)
+                    && (source_row_currency.is_row_money() || source_currency == target_currency)
             }
             _ => false,
         },

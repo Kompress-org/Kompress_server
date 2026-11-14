@@ -1387,8 +1387,6 @@ async fn load_profile_contract(
 /// module tables that mention the table, or a link column pointing to it, count
 /// as reading it.
 fn blueprint_reads_table_columns(blueprint: &Blueprint, kept: &TableContract) -> Result<bool, Status> {
-    use crate::column_types::row_currency::RowCurrency;
-
     let is_kept = |global: bool, name: &str| {
         global == kept.global
             && common::alias::canonical_table_name(name) == common::alias::canonical_table_name(&kept.name)
@@ -1406,8 +1404,8 @@ fn blueprint_reads_table_columns(blueprint: &Blueprint, kept: &TableContract) ->
         let reads_through_link = table.projections.iter().any(|projection| links.contains(&projection.link_physical_column.as_str()))
             || table.conversions.iter().any(|conversion| links.contains(&conversion.link_physical_column.as_str()))
             || table.ledger_postings.iter().any(|posting| links.contains(&posting.link_physical_column.as_str()))
-            || table.columns.iter().any(|column| matches!(&column.row_currency, RowCurrency::Currency { fill }
-                if fill.source().is_some_and(|source| links.contains(&source.link_column.as_str()))));
+            || table.columns.iter().any(|column| column.row_currency.source()
+                .is_some_and(|source| links.contains(&source.link_column.as_str())));
         if reads_through_link {
             return Ok(true);
         }

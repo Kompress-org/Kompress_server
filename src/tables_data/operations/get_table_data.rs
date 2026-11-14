@@ -277,6 +277,7 @@ pub(crate) struct TableReadPlan {
     value_bindings: ValueBindings,
     column_visibility: crate::capabilities::ColumnVisibility,
     option_aliases: crate::catalog::shared::option_aliases::OutputAliases,
+    currency_sources: crate::column_types::row_currency::CurrencySources,
 }
 
 struct LoadedRowPayload {
@@ -312,6 +313,10 @@ async fn load_table_read_plan(
         .iter()
         .map(|column| column.name.to_string())
         .collect::<Vec<_>>();
+    let currency_sources = {
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+        crate::column_types::row_currency::CurrencySources::load(&mut connection, resolved.table_definition_id, &column_mappings).await?
+    };
     all_column_names.extend(ordered_display_names(&column_mappings));
 
     let link_rows = sqlx::query(
@@ -387,6 +392,7 @@ async fn load_table_read_plan(
         value_bindings,
         column_visibility,
         option_aliases,
+        currency_sources,
     })
 }
 
@@ -459,22 +465,25 @@ async fn load_link_rows_batch(
     let currency_columns = plan
         .column_mappings
         .iter()
-        .filter_map(|mapping| mapping.row_currency.currency_column())
-        .collect::<HashSet<_>>();
-    for currency_column in currency_columns {
+        .filter_map(|mapping| mapping.row_currency.currency_key().map(|key| (key, &mapping.row_currency)))
+        .collect::<Vec<_>>();
+    let mut seen_currencies = HashSet::new();
+    for (currency_column, row_currency) in currency_columns {
+        if !seen_currencies.insert(currency_column) { continue; }
         let alias = crate::column_types::row_currency::currency_alias(currency_column);
-        let quoted = quote_identifier(currency_column);
+        let current = crate::column_types::row_currency::currency_sql(row_currency, "current_row.", &plan.currency_sources)?.unwrap();
         selected_columns.push(if plan.history == HistoryPolicy::CurrentOnly {
-            format!("current_row.{quoted}::TEXT AS {}", quote_identifier(&alias))
+            format!("{current} AS {}", quote_identifier(&alias))
         } else {
             format!(
                 "CASE WHEN requested.saved_version = current_row.version \
-                 THEN current_row.{quoted}::TEXT ELSE archived_row.{quoted}::TEXT END AS {}",
+                 THEN {current} ELSE {} END AS {}",
+                crate::column_types::row_currency::currency_sql(row_currency, "archived_row.", &plan.currency_sources)?.unwrap(),
                 quote_identifier(&alias)
             )
         });
         selected_columns.push(format!(
-            "current_row.{quoted}::TEXT AS {}",
+            "{current} AS {}",
             quote_identifier(&format!("__current{alias}"))
         ));
     }
@@ -646,7 +655,7 @@ fn decode_batched_row(
             .find(|mapping| mapping.display_name == *column_name);
         // The saved version and the current one each carry their own currency.
         let current_currency = mapping
-            .and_then(|mapping| mapping.row_currency.currency_column())
+            .and_then(|mapping| mapping.row_currency.currency_key())
             .filter(|_| alias_prefix == "__current_");
         let currency = match current_currency {
             Some(currency_column) => row
@@ -670,7 +679,25 @@ fn decode_batched_row(
         )?;
         data.insert(column_name.clone(), value);
     }
+    expose_source_currencies(row, &plan.column_mappings, &mut data, if alias_prefix == "__current_" { "__current" } else { "" })?;
     Ok(data)
+}
+
+fn expose_source_currencies(
+    row: &sqlx::postgres::PgRow,
+    columns: &[TableColumnMapping],
+    data: &mut HashMap<String, String>,
+    prefix: &str,
+) -> Result<(), Status> {
+    for (field, key) in crate::column_types::row_currency::source_currency_fields(columns) {
+        if !columns.iter().any(|column| column.row_currency.source_currency_field() == Some(field) && data.contains_key(&column.display_name)) {
+            continue;
+        }
+        let alias = format!("{prefix}{}", crate::column_types::row_currency::currency_alias(key));
+        let currency = row.try_get::<Option<String>, _>(alias.as_str()).map_err(crate::error::internal)?;
+        data.insert(field.to_owned(), currency.unwrap_or_default());
+    }
+    Ok(())
 }
 
 fn public_row_display_columns(plan: &TableReadPlan) -> Vec<String> {
@@ -770,7 +797,7 @@ async fn load_table_data_payload_with_plan(
             "server-60de363f3674",
         ));
     }
-    let qualifier = if archived { "restored." } else { "" };
+    let qualifier = if archived { "restored." } else { "current_source." };
     let mut select_columns = plan
         .all_column_names
         .iter()
@@ -811,7 +838,8 @@ async fn load_table_data_payload_with_plan(
     select_columns.extend(crate::column_types::row_currency::currency_select_items(
         plan.column_mappings.iter(),
         qualifier,
-    ));
+        &plan.currency_sources,
+    )?);
     let columns_clause = select_columns.join(", ");
 
     let sql = if archived {
@@ -871,6 +899,7 @@ async fn load_table_data_payload_with_plan(
         data.insert(column_name.clone(), value);
     }
     let mut links = Vec::new();
+    expose_source_currencies(&row, &plan.column_mappings, &mut data, "")?;
     for link in &plan.link_columns {
         if let Some(version) = row
             .try_get::<Option<i64>, _>(link.alias.as_str())

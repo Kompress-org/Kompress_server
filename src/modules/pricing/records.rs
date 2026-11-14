@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
@@ -27,23 +25,23 @@ pub(super) async fn read(
     .await
     .map_err(crate::error::internal)?;
     let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &columns).await?;
     let query = format!(
-        "SELECT {}, {} AS archived_snapshot, current_row.version AS current_version
+        "SELECT {}, current_row.version AS current_version
          FROM {} current_row
          LEFT JOIN table_row_archives archive ON archive.table_definition_id = $1
            AND archive.source_row_id = current_row.id AND archive.version_number = $3
          WHERE current_row.id = $2
            AND (($3::BIGINT IS NULL AND current_row.deleted = FALSE)
                 OR ($3 IS NOT NULL AND (current_row.version = $3 OR archive.id IS NOT NULL)))",
-        crate::tables_data::source_string_select(&columns, &extra, "current_row"),
-        table_source::exact_row_json("archive.snapshot"),
+        crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?,
         source.read_sql(),
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(table_id)
         .bind(row_id)
         .bind(version)
-        .fetch_optional(connection)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-67e319aa1d49"))?;
@@ -60,25 +58,21 @@ pub(super) async fn read(
         }
         return Ok(row);
     } else {
-        let snapshot: serde_json::Value = row
-            .try_get("archived_snapshot")
+        let query = format!(
+            "SELECT {} FROM table_row_archives archive
+             CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive.snapshot) restored
+             WHERE archive.table_definition_id = $1 AND archive.source_row_id = $2 AND archive.version_number = $3",
+            crate::tables_data::source_string_select(&columns, &extra, "restored", &sources)?,
+            source.physical_relation(),
+        );
+        let archived = sqlx::query(sqlx::AssertSqlSafe(query))
+            .bind(table_id)
+            .bind(row_id)
+            .bind(version)
+            .fetch_one(&mut *connection)
+            .await
             .map_err(crate::error::internal)?;
-        let object = snapshot
-            .as_object()
-            .ok_or_else(|| Status::data_loss("Invalid archived pricing row"))?;
-        object
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    match value {
-                        serde_json::Value::Null => String::new(),
-                        serde_json::Value::String(value) => value.clone(),
-                        value => value.to_string(),
-                    },
-                )
-            })
-            .collect::<HashMap<_, _>>()
+        crate::tables_data::source_row_strings(&archived, &columns, &extra)?
     };
     if values.get("deleted").is_some_and(|value| value == "true") {
         return Err(crate::i18n::status(
@@ -86,7 +80,7 @@ pub(super) async fn read(
             "server-2f259ec72964",
         ));
     }
-    Ok(PhysicalRow::from_storage(values))
+    Ok(values)
 }
 
 pub(super) fn text<'a>(row: &'a PhysicalRow<String>, physical: &str) -> Result<&'a str, Status> {

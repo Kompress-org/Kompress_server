@@ -145,7 +145,8 @@ pub(crate) fn source_string_select(
     columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
     extra: &[String],
     alias: &str,
-) -> String {
+    sources: &crate::column_types::row_currency::CurrencySources,
+) -> Result<String, tonic::Status> {
     let mut fields = vec![
         format!("{alias}.id::TEXT AS id"),
         format!("{alias}.deleted::TEXT AS deleted"),
@@ -173,8 +174,9 @@ pub(crate) fn source_string_select(
     fields.extend(crate::column_types::row_currency::currency_select_items(
         columns,
         &format!("{alias}."),
-    ));
-    fields.join(", ")
+        sources,
+    )?);
+    Ok(fields.join(", "))
 }
 
 pub(crate) fn source_row_strings(

@@ -60,7 +60,8 @@ pub(crate) struct DisplayColumn {
     field_type: FieldType,
     currency: Option<String>,
     /// The column of the row holding this amount's currency, when it has one.
-    currency_column: Option<String>,
+    row_currency: crate::column_types::row_currency::RowCurrency,
+    currency_sql: Option<String>,
 }
 
 /// Link metadata and label lookups already paid for, reused across the rows of
@@ -224,10 +225,10 @@ pub(crate) async fn resolve_label(
                 }
             })
             .chain(columns.iter().filter_map(|column| {
-                let currency_column = column.currency_column.as_deref()?;
+                let currency_column = column.row_currency.currency_key()?;
                 Some(format!(
-                    "{}::TEXT AS {}",
-                    quote(currency_column),
+                    "{} AS {}",
+                    column.currency_sql.as_deref()?,
                     quote(&crate::column_types::row_currency::currency_alias(currency_column)),
                 ))
             }))
@@ -247,7 +248,7 @@ pub(crate) async fn resolve_label(
             let parts = columns
                 .iter()
                 .map(|column| {
-                    let currency = match column.currency_column.as_deref() {
+                    let currency = match column.row_currency.currency_key() {
                         Some(currency_column) => row
                             .try_get::<Option<String>, _>(
                                 crate::column_types::row_currency::currency_alias(currency_column)
@@ -395,7 +396,8 @@ async fn target_columns(
     table_definition_id: i64,
 ) -> Result<Vec<(String, DisplayColumn)>, Status> {
     let rows = sqlx::query(
-        r#"SELECT display_name, physical_name, field_type, currency, currency_column
+        r#"SELECT display_name, physical_name, field_type, currency, currency_column,
+                  currency_fill, currency_source_link, currency_source_column
            FROM table_definition_columns
            WHERE table_definition_id = $1"#,
     )
@@ -406,6 +408,11 @@ async fn target_columns(
         crate::error::internal(format!("Failed to load display column mapping: {error}"))
     })?;
 
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(db_pool, table_definition_id, &[]).await.map_err(crate::error::internal)?;
+    let sources = {
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+        crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &mappings).await?
+    };
     let mut columns = Vec::with_capacity(rows.len());
     for row in rows {
         let row_error = |error| crate::error::internal(format!("Invalid column mapping: {error}"));
@@ -413,13 +420,16 @@ async fn target_columns(
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
         let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(row_error)?;
         let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
+        let row_currency = crate::column_types::row_currency::RowCurrency::read(&row).map_err(row_error)?;
+        let currency_sql = crate::column_types::row_currency::currency_sql(&row_currency, "candidate.", &sources)?;
         columns.push((
             display,
             DisplayColumn {
                 name: physical,
                 field_type,
                 currency,
-                currency_column: row.try_get("currency_column").map_err(row_error)?,
+                row_currency,
+                currency_sql,
             },
         ));
     }
@@ -497,7 +507,8 @@ mod tests {
             name: name.into(),
             field_type,
             currency: currency.map(Into::into),
-            currency_column: None,
+            row_currency: crate::column_types::row_currency::RowCurrency::None,
+            currency_sql: None,
         }
     }
 

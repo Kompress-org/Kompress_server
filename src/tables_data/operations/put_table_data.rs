@@ -588,12 +588,14 @@ async fn put_table_data_attempt_with_transaction(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table_def.id, &column_mappings).await?;
     let required_currencies = crate::column_types::row_currency::currency_select_items(
         column_mappings
             .iter()
             .filter(|mapping| required_columns.contains(&mapping.physical_name)),
-        "",
-    )
+        "current_source.",
+        &sources,
+    )?
     .into_iter()
     .map(|item| format!(", {item}"))
     .collect::<String>();

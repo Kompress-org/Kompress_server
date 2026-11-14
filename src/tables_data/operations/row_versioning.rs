@@ -74,7 +74,8 @@ pub async fn archive_table_data(
     .map_err(row_error)?;
     let extra =
         crate::tables_data::source_extra_columns(&mut *tx, target.table_definition_id).await?;
-    let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row");
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut *tx, target.table_definition_id, &columns).await?;
+    let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?;
     let mut json_fields = vec![
         "('id', to_jsonb(current_row.id))".to_owned(),
         "('deleted', to_jsonb(current_row.deleted))".to_owned(),

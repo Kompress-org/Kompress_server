@@ -166,6 +166,10 @@ async fn build_search_query(
     let internal_columns = load_internal_column_names(db_pool, table_definition_id)
         .await
         .map_err(|e| format!("Internal column lookup error: {e}"))?;
+    let currency_sources = {
+        let mut connection = db_pool.acquire().await.map_err(|e| e.to_string())?;
+        crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &column_mappings).await.map_err(|e| e.to_string())?
+    };
     let row_json = row_json_without_internal_columns(&internal_columns);
     let display_to_physical = display_to_physical_map(&column_mappings);
     let column_sql_types = column_mappings
@@ -266,7 +270,8 @@ async fn build_search_query(
     result_columns.extend(crate::column_types::row_currency::currency_select_items(
         column_mappings.iter(),
         "t.",
-    ));
+        &currency_sources,
+    ).map_err(|e| e.to_string())?);
     let sql = format!(
         "SELECT {} FROM {} t WHERE {} {} {}",
         result_columns.join(", "),
@@ -525,6 +530,10 @@ async fn execute_query(
             })?;
             projections.apply(id, &mut remapped_json)?;
             if let Some(object) = remapped_json.as_object_mut() {
+                for (field, key) in crate::column_types::row_currency::source_currency_fields(column_mappings) {
+                    let currency = row.try_get::<Option<String>, _>(crate::column_types::row_currency::currency_alias(key).as_str()).map_err(crate::error::internal)?;
+                    object.insert(field.to_owned(), serde_json::Value::String(currency.unwrap_or_default()));
+                }
                 crate::catalog::shared::option_aliases::expose_json_output_aliases(
                     object,
                     &option_aliases,

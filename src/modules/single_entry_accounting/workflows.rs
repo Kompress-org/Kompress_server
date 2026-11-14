@@ -653,8 +653,10 @@ pub(super) async fn row(
     let columns = load_table_column_mappings(&mut **tx, table, &[])
         .await
         .map_err(crate::error::internal)?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, &columns).await?;
+    let currencies = crate::column_types::row_currency::currency_select_items(&columns, "current_row.", &sources)?.into_iter().map(|item| format!(", {item}")).collect::<String>();
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT * FROM {} WHERE id = $1",
+        "SELECT current_row.*{currencies} FROM {} current_row WHERE id = $1",
         context.table.qualified_table
     )))
     .bind(record)
@@ -694,12 +696,7 @@ pub(super) async fn row(
                     .to_jiff()
                     .to_string(),
                 "NUMERIC" => {
-                    let currency = match column.row_currency.currency_column() {
-                        Some(currency_column) => {
-                            storage::field::<Option<String>>(&row, currency_column)?
-                        }
-                        None => column.currency.clone(),
-                    };
+                    let currency = crate::column_types::row_currency::currency_on_row(&row, &column.field_type, column.currency.as_deref(), &column.row_currency)?;
                     column_text(
                         &row,
                         &column.physical_name,

@@ -164,10 +164,7 @@ async fn resolve_row_currencies(
     };
     for column in additions.iter_mut() {
         column.row_currency.resolve_columns(physical)?;
-        let RowCurrency::Currency { fill } = &mut column.row_currency else {
-            continue;
-        };
-        let Some(source) = fill.source_mut() else {
+        let Some(source) = column.row_currency.source_mut() else {
             continue;
         };
         let linked_table = match new_links
@@ -416,7 +413,7 @@ pub(crate) async fn execute_add_columns(
             .await
             .map_err(crate::error::internal)?;
     for column in &mut prepared.columns {
-        if column.field_type.is_money() && column.row_currency.currency_column().is_none() {
+        if column.field_type.is_money() && !column.row_currency.is_row_money() {
             column.currency = Some(super::post_table_definition::resolve_money_currency(
                 column.currency.as_deref(),
                 default_currency.as_deref(),
@@ -444,7 +441,7 @@ pub(crate) async fn execute_add_columns(
     for column in &prepared.columns {
         let shares_currency = matches!(column.row_currency, RowCurrency::Currency { .. })
             && prepared.columns.iter().any(|amount| {
-                amount.row_currency.currency_column().is_some_and(|currency| {
+                amount.row_currency.stored_currency_column().is_some_and(|currency| {
                     canonical_alias(currency) == canonical_alias(&column.display_name)
                 })
             })

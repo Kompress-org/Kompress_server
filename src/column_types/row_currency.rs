@@ -183,6 +183,22 @@ impl RowCurrency {
         }
     }
 
+    /// The source a currency column is filled from or an amount is always in.
+    pub(crate) fn source(&self) -> Option<&CurrencySource> {
+        match self {
+            Self::Currency { fill } => fill.source(),
+            other => other.amount_source(),
+        }
+    }
+
+    pub(crate) fn source_mut(&mut self) -> Option<&mut CurrencySource> {
+        match self {
+            Self::Currency { fill } => fill.source_mut(),
+            Self::SourceAmount { source, .. } => Some(source),
+            Self::None | Self::Amount { .. } => None,
+        }
+    }
+
     /// Whether this is money whose currency differs from row to row.
     pub(crate) fn is_row_money(&self) -> bool {
         matches!(self, Self::Amount { .. } | Self::SourceAmount { .. })
@@ -215,11 +231,8 @@ impl RowCurrency {
         match self {
             Self::None => {}
             Self::Amount { currency_column } => *currency_column = physical(currency_column)?,
-            Self::SourceAmount { source, .. } => {
-                source.link_column = physical(&source.link_column)?;
-            }
-            Self::Currency { fill } => {
-                if let Some(source) = fill.source_mut() {
+            Self::SourceAmount { .. } | Self::Currency { .. } => {
+                if let Some(source) = self.source_mut() {
                     source.link_column = physical(&source.link_column)?;
                 }
             }
@@ -377,11 +390,7 @@ pub(crate) async fn validate_table(
                 &[("v0", column.display_name.clone())],
             ));
         }
-        let source = match &column.row_currency {
-            RowCurrency::Currency { fill } => fill.source(),
-            other => other.amount_source(),
-        };
-        let Some(source) = source else {
+        let Some(source) = column.row_currency.source() else {
             continue;
         };
         let unusable = || {
@@ -675,10 +684,7 @@ pub(crate) async fn source_for_column(
                 &[("v0", currency_column.to_string())],
             )
         })?;
-    Ok(match &column.row_currency {
-        RowCurrency::Currency { fill } => fill.source().cloned(),
-        other => other.amount_source().cloned(),
-    })
+    Ok(column.row_currency.source().cloned())
 }
 
 /// Which currency a row ends up with.

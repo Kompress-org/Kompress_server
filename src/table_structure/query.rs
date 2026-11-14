@@ -49,6 +49,13 @@ fn column_row_currency(
             currency_column: display(currency_column),
             ..Default::default()
         },
+        // No column holds this currency: the amount names the field each row
+        // carries it under, and the link it is read through.
+        RowCurrency::SourceAmount { field, source } => ColumnRowCurrency {
+            currency_column: field.clone(),
+            currency_fill: CurrencyFill::LockedToSource as i32,
+            currency_source_link: display(&source.link_column),
+        },
         RowCurrency::Currency { fill } => ColumnRowCurrency {
             currency_column: String::new(),
             currency_fill: fill.to_proto() as i32,
@@ -560,7 +567,6 @@ pub async fn get_table_structure(
         let read_only = system_tables.contains(&table_name)
             || presentation.read_only
             || ledger_backed
-            || row_currency.currency_fill == CurrencyFill::LockedToSource as i32
             || behavior.is_some_and(|behavior| behavior.read_only);
         let data_type = presentation
             .data_type

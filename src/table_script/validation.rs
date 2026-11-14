@@ -1168,7 +1168,7 @@ pub(crate) async fn validate_money_expression(
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
         {
             if let Some(mapping) = mappings.iter().find(|mapping| mapping.physical_name == column.name
-                && mapping.row_currency.currency_column().is_some()) {
+                && mapping.row_currency.is_row_money()) {
                 column_types.insert((table.clone(), column.name), ScriptValueType::RowMoney(mapping.display_name.clone()));
                 continue;
             }

@@ -935,10 +935,10 @@ mod tests {
         declaration
     }
 
-    /// Debit and credit stand under one currency column, named by its alias,
-    /// and an account's currency is what fills it.
+    /// Debit and credit are in the account's currency: no currency column is
+    /// created, and its alias names the read-only field a row shows it under.
     #[test]
-    fn accounting_generates_one_currency_locked_to_the_account() {
+    fn accounting_amounts_take_the_currency_of_the_account() {
         let mut definition_row = column("accounting", AccountingField::Accounting.into());
         definition_row.currency = "EUR".to_string();
         let expanded = expand_generated_columns(
@@ -946,20 +946,25 @@ mod tests {
             &aliases(&[alias(DEFAULT_CURRENCY_COLUMN, "Mena")]),
         )
         .unwrap();
-        let currencies = expanded
-            .iter()
-            .filter(|column| column.definition.field_type == FieldType::Currency)
-            .collect::<Vec<_>>();
-        assert_eq!(currencies.len(), 1);
-        assert_eq!(currencies[0].definition.name, "Mena");
-        let fill = currencies[0].definition.row_currency.as_ref().unwrap();
-        assert_eq!(
-            fill.fill,
-            common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32
+        assert!(
+            expanded
+                .iter()
+                .all(|column| column.definition.field_type != FieldType::Currency)
         );
-        assert_eq!(fill.source_column, "denomination_currency");
-        for amount in expanded.iter().filter(|column| column.definition.field_type.is_money()) {
-            assert_eq!(amount.definition.row_currency.as_ref().unwrap().column, "Mena");
+        let amounts = expanded
+            .iter()
+            .filter(|column| column.definition.field_type.is_money())
+            .collect::<Vec<_>>();
+        assert_eq!(amounts.len(), 2);
+        for amount in amounts {
+            let currency = amount.definition.row_currency.as_ref().unwrap();
+            assert_eq!(currency.column, "Mena");
+            assert_eq!(
+                currency.fill,
+                common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32
+            );
+            assert_eq!(currency.source_link_column, ACCOUNT_API_COLUMN);
+            assert_eq!(currency.source_column, "denomination_currency");
         }
     }
 

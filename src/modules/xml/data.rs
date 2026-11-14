@@ -58,6 +58,8 @@ impl TableReader {
         let mappings = column_mappings(&mut *connection, table_id).await?;
         let source = crate::catalog::shared::table_source::load(&mut *connection, table_id).await?;
         let mut expressions = vec!["id".to_string()];
+        let sources = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &mappings).await?;
+        expressions.extend(crate::column_types::row_currency::currency_select_items(&mappings, "xml_row.", &sources)?);
         let mut columns = Vec::with_capacity(mappings.len());
         for (position, mapping) in mappings.into_iter().enumerate() {
             let alias = format!("c{position}");
@@ -81,7 +83,7 @@ impl TableReader {
         Ok(Self {
             expressions: expressions.join(", "),
             from: format!(
-                "FROM {} WHERE {live} AND {}",
+                "FROM {} xml_row WHERE {live} AND {}",
                 source.physical_relation(),
                 source.scope_predicate()
             ),

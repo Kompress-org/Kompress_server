@@ -93,9 +93,9 @@ pub(crate) fn column_money(
 ) -> Result<Option<IsoMoney>, Status> {
     use crate::catalog::shared::cell::Cell;
 
-    // The row's own currency column decides this one: checked when the row's
-    // currency is settled, once its links are known.
-    if column.row_currency.currency_column().is_some() {
+    // The row's currency column or source decides this one: checked when the
+    // row's currency is settled, once its links are known.
+    if column.row_currency.is_row_money() {
         return match value {
             value if value.is_empty() => Ok(None),
             Cell::Money(money) => Ok(Some(round_money(*money, column.rounding))),

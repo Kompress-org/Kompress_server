@@ -333,7 +333,6 @@ async fn resolve_currency_sources(
     columns: &mut [SqlColumnDefinition],
     links: &[(i64, String)],
 ) -> Result<(), Status> {
-    use crate::column_types::row_currency::RowCurrency;
     let link_tables = columns
         .iter()
         .filter_map(|column| {
@@ -342,10 +341,7 @@ async fn resolve_currency_sources(
         })
         .collect::<std::collections::HashMap<_, _>>();
     for column in columns.iter_mut() {
-        let RowCurrency::Currency { fill } = &mut column.row_currency else {
-            continue;
-        };
-        let Some(source) = fill.source_mut() else {
+        let Some(source) = column.row_currency.source_mut() else {
             continue;
         };
         let linked_table = link_tables.get(&source.link_column).ok_or_else(|| {
@@ -831,7 +827,7 @@ pub(crate) async fn execute_table_definition(
     .map_err(crate::error::internal)?;
     let default_currency = default_currency.or(profile_currency);
     for (column, stored) in sql_columns.iter_mut().zip(&mut stored_columns) {
-        if column.field_type.is_money() && column.row_currency.currency_column().is_none() {
+        if column.field_type.is_money() && !column.row_currency.is_row_money() {
             column.currency = Some(resolve_money_currency(
                 column.currency.as_deref(),
                 default_currency.as_deref(),

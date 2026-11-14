@@ -19,8 +19,7 @@ pub(super) struct Column {
     pub physical: String,
     pub kind: FieldType,
     pub currency: Option<String>,
-    /// The column holding this amount's currency, when each row has its own.
-    pub own_currency: Option<String>,
+    pub row_currency: crate::column_types::row_currency::RowCurrency,
     pub linked: Option<i64>,
 }
 
@@ -28,7 +27,8 @@ pub(super) async fn columns(
     connection: &mut PgConnection,
     table: i64,
 ) -> Result<Vec<Column>, Status> {
-    sqlx::query("SELECT c.id, c.display_name, c.physical_name, c.field_type, c.currency, c.currency_column, link.linked_table_id
+    sqlx::query("SELECT c.id, c.display_name, c.physical_name, c.field_type, c.currency, c.currency_column,
+                        c.currency_fill, c.currency_source_link, c.currency_source_column, link.linked_table_id
                  FROM table_definition_columns c LEFT JOIN table_definition_links link ON link.column_id = c.id
                  WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
         .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| Ok(Column {
@@ -37,7 +37,7 @@ pub(super) async fn columns(
             kind: crate::table_definition::models::read_field_type(row, "field_type")
                 .map_err(crate::error::internal)?,
             currency: row.try_get("currency").map_err(crate::error::internal)?,
-            own_currency: row.try_get("currency_column").map_err(crate::error::internal)?,
+            row_currency: crate::column_types::row_currency::RowCurrency::read(row).map_err(crate::error::internal)?,
             linked: row.try_get("linked_table_id").map_err(crate::error::internal)?,
         })).collect()
 }
@@ -83,9 +83,6 @@ fn amount_currency_column(
     chosen: Option<Column>,
     columns: &[Column],
 ) -> Result<Option<Column>, Status> {
-    let Some(own) = &amount.own_currency else {
-        return Ok(chosen);
-    };
     let refused = || {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -93,12 +90,18 @@ fn amount_currency_column(
             &[("v0", amount.name.clone())],
         )
     };
-    if chosen.as_ref().is_some_and(|chosen| chosen.physical != *own) {
+    if amount.row_currency.amount_source().is_some() {
+        return Err(refused());
+    }
+    let Some(own) = amount.row_currency.stored_currency_column() else {
+        return Ok(chosen);
+    };
+    if chosen.as_ref().is_some_and(|chosen| chosen.physical != own) {
         return Err(refused());
     }
     columns
         .iter()
-        .find(|column| column.physical == *own)
+        .find(|column| column.physical == own)
         .cloned()
         .map(Some)
         .ok_or_else(refused)
@@ -190,7 +193,7 @@ pub(super) async fn source(
             require_type(credit, &[FieldType::Money, FieldType::Numeric])?;
             if credit.id == source.amount.id
                 || credit.currency != source.amount.currency
-                || credit.own_currency != source.amount.own_currency
+                || credit.row_currency != source.amount.row_currency
             {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -398,10 +401,13 @@ pub(super) async fn read_record(
     )
     .await
     .map_err(crate::error::internal)?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(
+        &mut *connection, table_id, &columns,
+    ).await?;
     let extra = crate::tables_data::source_extra_columns(&mut *connection, table_id).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} record WHERE record.id = $1 AND record.deleted = FALSE",
-        crate::tables_data::source_string_select(&columns, &extra, "record"),
+        crate::tables_data::source_string_select(&columns, &extra, "record", &sources)?,
         table.read_sql(),
     )))
     .bind(id)
@@ -546,10 +552,13 @@ pub(super) async fn records(
     )
     .await
     .map_err(crate::error::internal)?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(
+        &mut *connection, source.table_id, &columns,
+    ).await?;
     let extra = crate::tables_data::source_extra_columns(&mut *connection, source.table_id).await?;
     let sql = format!(
         "SELECT {} FROM {} record WHERE record.deleted = FALSE AND {} ORDER BY record.id LIMIT 100001",
-        crate::tables_data::source_string_select(&columns, &extra, "record"),
+        crate::tables_data::source_string_select(&columns, &extra, "record", &sources)?,
         source.table.read_sql(),
         condition,
     );
@@ -584,7 +593,7 @@ mod tests {
             physical: physical.into(),
             kind: kind.clone(),
             currency: kind.is_money().then(|| "EUR".into()),
-            own_currency: None,
+            row_currency: Default::default(),
             linked: None,
         }
     }
@@ -641,7 +650,7 @@ mod tests {
     fn a_per_row_amount_is_only_read_in_its_own_currency_column() {
         let mut amount = column(10, "price", FieldType::Money);
         amount.currency = None;
-        amount.own_currency = Some("mena".into());
+        amount.row_currency = crate::column_types::row_currency::RowCurrency::Amount { currency_column: "mena".into() };
         let own = column(11, "mena", FieldType::Currency);
         let other = column(12, "other", FieldType::Currency);
         let columns = [amount.clone(), own.clone(), other.clone()];

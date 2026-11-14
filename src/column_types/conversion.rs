@@ -26,6 +26,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::table_source::TableSource;
 use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
 use crate::column_types::stored_decimal;
+use crate::column_types::row_currency::{RowCurrency, CurrencySources, currency_alias, currency_sql};
 use crate::currency_conversion::{
     ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
     CurrencyConversionOptions, RecordReference,
@@ -309,8 +310,7 @@ pub(crate) async fn guard_column_removal(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConversionColumn {
     amount: String,
-    /// `None` when the amount's currency is fixed.
-    currency_column: Option<String>,
+    row_currency: RowCurrency,
     fixed_currency: Option<String>,
     converted: String,
     link: String,
@@ -355,7 +355,7 @@ pub(crate) async fn load(
                 .as_deref()
                 .ok_or_else(|| crate::error::internal("A converted column has no currency"))?;
             Ok(ConversionColumn {
-                currency_column: amount_mapping.row_currency.currency_column().map(str::to_owned),
+                row_currency: amount_mapping.row_currency.clone(),
                 fixed_currency: amount_mapping.currency.clone(),
                 target: require_iso_currency_code(target).map_err(crate::error::internal)?,
                 rate_mode: companion(mappings, &amount, companion_role::RATE_MODE)?.physical_name.clone(),
@@ -472,8 +472,8 @@ fn read_saved_row(
 ) -> Result<SavedConversion, sqlx::Error> {
     Ok(SavedConversion {
         amount: stored_decimal::read_optional(row, &format!("amount_{index}"))?,
-        currency: match &conversion.currency_column {
-            Some(_) => row.try_get(format!("currency_{index}").as_str())?,
+        currency: match conversion.row_currency.currency_key() {
+            Some(key) => row.try_get(currency_alias(key).as_str())?,
             None => conversion.fixed_currency.clone(),
         },
         date: row
@@ -492,6 +492,7 @@ fn read_saved_row(
 async fn read_row(
     tx: &mut Transaction<'_, Postgres>,
     conversions: &[ConversionColumn],
+    currency_sources: &CurrencySources,
     source: &TableSource,
     record_id: i64,
 ) -> Result<(i64, Vec<SavedConversion>), Status> {
@@ -499,13 +500,14 @@ async fn read_row(
         .iter()
         .enumerate()
         .map(|(index, conversion)| {
-            let currency = conversion
-                .currency_column
-                .as_deref()
-                .map_or("NULL::TEXT".to_string(), quote_identifier);
-            format!(
-                "{} AS amount_{index}, {currency} AS currency_{index}, {} AS date_{index}, {} AS converted_{index}, {} AS link_{index}, {} AS rate_mode_{index}, {} AS rate_date_{index}, {} AS rate_{index}, {} AS rate_version_{index}",
+            let currency = currency_sql(&conversion.row_currency, "current_source.", currency_sources)?
+                .unwrap_or_else(|| "NULL::TEXT".to_string());
+            let currency_name = conversion.row_currency.currency_key()
+                .map_or_else(|| format!("currency_{index}"), currency_alias);
+            Ok(format!(
+                "{} AS amount_{index}, {currency} AS {}, {} AS date_{index}, {} AS converted_{index}, {} AS link_{index}, {} AS rate_mode_{index}, {} AS rate_date_{index}, {} AS rate_{index}, {} AS rate_version_{index}",
                 quote_identifier(&conversion.amount),
+                quote_identifier(&currency_name),
                 quote_identifier(&conversion.date),
                 quote_identifier(&conversion.converted),
                 quote_identifier(&conversion.link),
@@ -513,9 +515,9 @@ async fn read_row(
                 quote_identifier(&conversion.rate_date),
                 quote_identifier(&conversion.rate),
                 quote_identifier(&link_version_column_name(&conversion.rate)),
-            )
+            ))
         })
-        .collect::<Vec<_>>()
+        .collect::<Result<Vec<_>, Status>>()?
         .join(", ");
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision, {columns} FROM {} current_source WHERE id = $1",
@@ -539,13 +541,14 @@ async fn read_row(
 pub(crate) async fn read_saved(
     tx: &mut Transaction<'_, Postgres>,
     conversions: &[ConversionColumn],
+    currency_sources: &CurrencySources,
     source: &TableSource,
     record_id: i64,
 ) -> Result<Vec<SavedConversion>, Status> {
     if conversions.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(read_row(tx, conversions, source, record_id).await?.1)
+    Ok(read_row(tx, conversions, currency_sources, source, record_id).await?.1)
 }
 
 pub(crate) struct SaveContext<'a> {
@@ -562,13 +565,14 @@ pub(crate) struct SaveContext<'a> {
 pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     conversions: &[ConversionColumn],
+    currency_sources: &CurrencySources,
     context: SaveContext<'_>,
     before: Option<Vec<SavedConversion>>,
 ) -> Result<(), Status> {
     if conversions.is_empty() {
         return Ok(());
     }
-    let (revision, current) = read_row(tx, conversions, context.source, context.record_id).await?;
+    let (revision, current) = read_row(tx, conversions, currency_sources, context.source, context.record_id).await?;
     // The update below is the row's next revision, and the one holding the value.
     let revision = revision + 1;
     let accounting_source = crate::capabilities::for_profile_on(&mut **tx, context.profile_name).await?.contains("accounting")
@@ -758,6 +762,7 @@ pub(crate) struct WaitingRow {
 pub(crate) async fn waiting_rows(
     connection: &mut sqlx::PgConnection,
     conversions: &[ConversionColumn],
+    currency_sources: &CurrencySources,
     source: &TableSource,
     names: &ColumnNames,
     limit: i64,
@@ -765,22 +770,25 @@ pub(crate) async fn waiting_rows(
     let mut waiting = Vec::new();
     for conversion in conversions {
         if waiting.len() as i64 >= limit { break; }
-        let currency = conversion.currency_column.as_deref().map(quote_identifier)
+        let currency = currency_sql(&conversion.row_currency, "current_source.", currency_sources)?
             .unwrap_or_else(|| "NULL::TEXT".to_string());
         let currency = format!("COALESCE({currency}, $2::TEXT)");
-        let fixed_currency = if conversion.currency_column.is_none() {
+        let fixed_currency = if !conversion.row_currency.is_row_money() {
             conversion.fixed_currency.as_deref()
         } else {
             None
         };
+        let currency_name = conversion.row_currency.currency_key()
+            .map_or_else(|| "currency_0".to_string(), currency_alias);
         let sql = format!(
-            "SELECT id, {amount} AS amount_0, {currency} AS currency_0, {date} AS date_0,
+            "SELECT id, {amount} AS amount_0, {currency} AS {currency_name}, {date} AS date_0,
                     {converted} AS converted_0, {link} AS link_0, {rate_mode} AS rate_mode_0, {rate_date} AS rate_date_0, {rate} AS rate_0, {rate_version} AS rate_version_0
              FROM {source} current_source
              WHERE NOT deleted AND {amount} IS NOT NULL AND {currency} <> $1 AND {date} IS NOT NULL
                AND {converted} IS NULL AND {link} IS NULL
              ORDER BY id LIMIT $3",
             amount = quote_identifier(&conversion.amount), date = quote_identifier(&conversion.date),
+            currency_name = quote_identifier(&currency_name),
             converted = quote_identifier(&conversion.converted), link = quote_identifier(&conversion.link),
             rate_mode = quote_identifier(&conversion.rate_mode), rate_date = quote_identifier(&conversion.rate_date), rate = quote_identifier(&conversion.rate), rate_version = quote_identifier(&link_version_column_name(&conversion.rate)),
             source = source.read_sql(),
@@ -832,10 +840,11 @@ pub(crate) async fn require_converted_until(
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, id, &columns)
             .await
             .map_err(crate::error::internal)?;
+        let currency_sources = CurrencySources::load(&mut *connection, id, &mappings).await?;
         let conversions = load(&mut *connection, id, &mappings).await?;
         let source = crate::catalog::shared::table_source::load(&mut *connection, id).await?;
         let names = ColumnNames::from_mappings(&mappings)?;
-        for row in waiting_rows(connection, &conversions, &source, &names, i64::MAX).await? {
+        for row in waiting_rows(connection, &conversions, &currency_sources, &source, &names, i64::MAX).await? {
             if row.date <= until {
                 unconverted.push(format!("{table} #{}", row.record_id));
             }
@@ -888,7 +897,7 @@ mod tests {
     fn fixed_usd() -> ConversionColumn {
         ConversionColumn {
             amount: "1".into(),
-            currency_column: None,
+            row_currency: RowCurrency::None,
             fixed_currency: Some("USD".into()),
             converted: "2".into(),
             link: "3".into(),

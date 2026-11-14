@@ -400,7 +400,8 @@ async fn resolve_source_column(
             })?;
     let row = sqlx::query(
         r#"SELECT source.id, source.physical_name, source.field_type,
-                  source.rounding, source.currency, source.currency_column
+                  source.rounding, source.currency, source.currency_column, source.currency_fill,
+                  source.currency_source_link, source.currency_source_column
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
     )
@@ -437,10 +438,9 @@ async fn resolve_source_column(
         crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
     // A snapshot of the amount alone would lose which currency it is in.
-    if row
-        .try_get::<Option<String>, _>("currency_column")
+    if crate::column_types::row_currency::RowCurrency::read(&row)
         .map_err(row_error)?
-        .is_some()
+        .is_row_money()
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
