@@ -245,6 +245,7 @@ fn validation_problem(status: Status, title: &str, column: &str, received: Optio
         received,
         database,
         help: String::new(),
+        ..Default::default()
     })
 }
 

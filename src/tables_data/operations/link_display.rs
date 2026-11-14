@@ -349,6 +349,7 @@ pub(crate) async fn resolve_label(
                         (false, false) => "server-import-link-display-many",
                     }, args),
                     help: crate::i18n::text_args(if none { "server-import-link-missing-help" } else { "server-import-link-many-help" }, args),
+                    ..Default::default()
                 }));
         }
     };
@@ -404,6 +405,30 @@ pub(crate) async fn load_link_targets(
 
 fn joined_label(parts: &[String]) -> String {
     parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) async fn row_reference(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    row_id: i64,
+    column: &str,
+) -> Result<common::proto::komp_ac::tables_data::ImportRowReference, Status> {
+    let row = sqlx::query(
+        r#"SELECT schema_meta.name, definition.table_name, definition.row_display_columns
+           FROM table_definitions definition
+           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+           WHERE definition.id = $1"#,
+    )
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let display_columns: Vec<String> = row.try_get("row_display_columns").map_err(crate::error::internal)?;
+    let label = if display_columns.is_empty() { String::new() } else { row_label(tx, table_id, row_id).await? };
+    Ok(common::proto::komp_ac::tables_data::ImportRowReference {
+        profile_name: row.try_get("name").map_err(crate::error::internal)?,
+        table: row.try_get("table_name").map_err(crate::error::internal)?,
+        row_id,
+        label,
+        column: column.to_owned(),
+    })
 }
 
 pub(crate) async fn row_label(

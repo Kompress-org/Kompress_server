@@ -1199,14 +1199,14 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         table_name: "companies".to_string(),
         data: HashMap::from([("name".to_string(), text("Firma ABC s.r.o."))]),
     }, &indexer_tx).await.expect("company must be insertable").inserted_id;
-    post_table_data(&pool, PostTableDataRequest {
+    let order_id = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: "orders".to_string(),
         data: HashMap::from([
             ("number".to_string(), text("1003")),
             ("customer".to_string(), text(&company_id.to_string())),
         ]),
-    }, &indexer_tx).await.expect("order must be insertable");
+    }, &indexer_tx).await.expect("order must be insertable").inserted_id;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
         .fetch_one(&pool)
         .await
@@ -1252,7 +1252,17 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         if accepted {
             assert_eq!(committed.expect("matching customer must commit").into_inner().inserted_rows, 1, "{customer}");
         } else {
-            assert_eq!(committed.unwrap_err().code(), tonic::Code::InvalidArgument, "{customer}");
+            let error = committed.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument, "{customer}");
+            let problem = common::grpc_error::import_row_problem(&error).expect("mismatch must explain the source row");
+            let row = problem.database_row.expect("copied value must identify its order");
+            assert_eq!(row.profile_name, profile_name);
+            assert_eq!(row.table, "orders");
+            assert_eq!(row.row_id, order_id);
+            assert_eq!(row.label, "1003");
+            assert_eq!(row.column, "customer");
+            assert!(problem.script.is_empty());
+            assert!(problem.script_inputs.is_empty());
         }
     }
 }

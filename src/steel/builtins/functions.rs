@@ -164,9 +164,18 @@ pub enum FunctionError {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ScriptRead {
+    pub table: String,
+    pub column: String,
+    pub aggregate: Option<(AggregateOperation, String)>,
+    pub value: ScriptValue,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SteelContext {
     column_values: HashMap<(String, String), ScriptValue>,
+    reads: Option<Arc<Mutex<Vec<ScriptRead>>>>,
     aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
@@ -243,11 +252,35 @@ impl SteelContext {
     ) -> Self {
         Self {
             column_values,
+            reads: None,
             aggregate_values,
             present_variables,
             target_money_currency,
             target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             ledger_effects: Arc::new(Mutex::new(ScriptLedgerEffects::default())),
+        }
+    }
+
+    pub(crate) fn record_reads(&mut self) {
+        self.reads = Some(Arc::new(Mutex::new(Vec::new())));
+    }
+
+    pub(crate) fn recorded_reads(&self) -> Result<Vec<ScriptRead>, String> {
+        match &self.reads {
+            Some(reads) => reads.lock().map(|reads| reads.clone())
+                .map_err(|_| "Script read state is unavailable".to_owned()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn record_read(&self, table: &str, column: &str, aggregate: Option<(AggregateOperation, &str)>, value: &ScriptValue) {
+        if let Some(reads) = &self.reads {
+            reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ScriptRead {
+                table: table.to_owned(),
+                column: column.to_owned(),
+                aggregate: aggregate.map(|(operation, anchor)| (operation, anchor.to_owned())),
+                value: value.clone(),
+            });
         }
     }
 
@@ -359,6 +392,7 @@ impl SteelContext {
                     .into(),
                 )
             })?;
+        self.record_read(table, column, None, &value);
         value.into_steel_value()
     }
 
@@ -380,9 +414,7 @@ impl SteelContext {
         table: &str,
         anchor: &str,
     ) -> Result<SteelVal, SteelVal> {
-        self.aggregate_value(AggregateOperation::CountRows, table, "", anchor)
-            .map_err(|error| SteelVal::StringV(error.to_string().into()))?
-            .into_steel_value()
+        self.steel_related_aggregate(AggregateOperation::CountRows, table, "", anchor)
     }
 
     pub fn steel_related_exists(&self, table: &str, anchor: &str) -> Result<SteelVal, SteelVal> {
@@ -411,7 +443,7 @@ impl SteelContext {
         column: &str,
         anchor: &str,
     ) -> Result<ScriptValue, FunctionError> {
-        self.aggregate_values
+        let value = self.aggregate_values
             .get(&(
                 operation,
                 table.to_string(),
@@ -423,7 +455,9 @@ impl SteelContext {
                 operation,
                 table: table.to_string(),
                 anchor: anchor.to_string(),
-            })
+            })?;
+        self.record_read(table, column, Some((operation, anchor)), &value);
+        Ok(value)
     }
 }
 
@@ -431,6 +465,66 @@ impl SteelContext {
 mod tests {
     use super::*;
     use steel_decimal::ScriptDecimal;
+
+    #[test]
+    fn script_reads_are_not_recorded_by_default() {
+        let context = SteelContext::new(
+            HashMap::from([(("orders".into(), "quantity".into()), ScriptValue::Decimal(Decimal::ONE))]),
+            HashMap::new(), HashSet::new(), None,
+        );
+        context.steel_get_column("orders", "quantity").unwrap();
+        assert!(context.reads.is_none());
+        assert!(context.recorded_reads().unwrap().is_empty());
+    }
+
+    #[test]
+    fn script_reads_keep_own_and_linked_inputs_in_reading_order() {
+        let mut context = SteelContext::new(
+            HashMap::from([
+                (("orders".into(), "quantity".into()), ScriptValue::Decimal(Decimal::ONE)),
+                (("product_link".into(), "price".into()), ScriptValue::Money(
+                    crate::column_types::money::money_from_decimal(Decimal::new(120, 2), "EUR").unwrap(),
+                )),
+            ]),
+            HashMap::new(), HashSet::new(), None,
+        );
+        context.record_reads();
+        let execution_context = context.clone();
+        execution_context.steel_get_column("orders", "quantity").unwrap();
+        execution_context.steel_get_column("product_link", "price").unwrap();
+        execution_context.steel_get_column("orders", "quantity").unwrap();
+        let reads = context.recorded_reads().unwrap();
+        assert_eq!(reads.len(), 3);
+        assert_eq!((&*reads[0].table, &*reads[0].column), ("orders", "quantity"));
+        assert_eq!((&*reads[1].table, &*reads[1].column), ("product_link", "price"));
+        assert!(matches!(&reads[1].value, ScriptValue::Money(value) if common::iso_money::money_text(value) == "1.20"));
+        assert_eq!(reads[2].table, "orders");
+        assert!(reads.iter().all(|read| read.aggregate.is_none()));
+    }
+
+    #[test]
+    fn script_reads_record_each_related_builtin() {
+        let mut context = SteelContext::new(
+            HashMap::new(),
+            HashMap::from([
+                ((AggregateOperation::Sum, "items".into(), "amount".into(), "orders".into()), ScriptValue::Decimal(Decimal::TEN)),
+                ((AggregateOperation::CountRows, "items".into(), String::new(), "orders".into()), ScriptValue::Decimal(Decimal::ONE)),
+                ((AggregateOperation::Exists, "items".into(), String::new(), "orders".into()), ScriptValue::Boolean(true)),
+            ]),
+            HashSet::new(), None,
+        );
+        context.steel_related_count_rows("items", "orders").unwrap();
+        assert!(context.recorded_reads().unwrap().is_empty());
+        context.record_reads();
+        context.steel_related_aggregate(AggregateOperation::Sum, "items", "amount", "orders").unwrap();
+        context.steel_related_count_rows("items", "orders").unwrap();
+        context.steel_related_exists("items", "orders").unwrap();
+        let reads = context.recorded_reads().unwrap();
+        assert_eq!(reads.len(), 3);
+        for (read, operation) in reads.iter().zip([AggregateOperation::Sum, AggregateOperation::CountRows, AggregateOperation::Exists]) {
+            assert_eq!(read.aggregate, Some((operation, "orders".into())));
+        }
+    }
 
     #[test]
     fn money_quantity_effect_keeps_its_money_value() {

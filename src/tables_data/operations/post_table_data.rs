@@ -818,7 +818,7 @@ async fn post_table_data_attempt(
         script_context_ms += context_elapsed_ms;
         let script_engine_started = Instant::now();
         let script_result = execution::execute_script_with_reused_engine(
-            script_record.script,
+            script_record.script.clone(),
             script_context,
         )
         .await
@@ -858,6 +858,10 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )? {
+            let (script, script_inputs) = crate::steel::snapshot::import_script_details(
+                &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
+                &table_name, None, &script_data,
+            ).await?;
             return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                 "server-detail-03b9bf6b9b80",
                 &[
@@ -871,6 +875,9 @@ async fn post_table_data_attempt(
                 received: Some(user_value.to_string()),
                 database: crate::i18n::text_args("server-import-calculated-database", &[("column", target_label.to_owned()), ("value", expected_value.to_string())]),
                 help: crate::i18n::text_args("server-import-calculated-help", &[("column", target_label.to_owned())]),
+                script,
+                script_inputs,
+                ..Default::default()
             }));
         }
     }

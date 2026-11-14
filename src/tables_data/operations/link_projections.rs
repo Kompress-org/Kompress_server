@@ -422,6 +422,7 @@ pub(crate) async fn verify_import_assertions(
                     received: Some(supplied.to_string()),
                     database: String::new(),
                     help: crate::i18n::text_args("server-import-projection-no-link-help", args),
+                    ..Default::default()
                 }));
         };
         let expected = projection_text(expected_cell);
@@ -456,6 +457,10 @@ pub(crate) async fn verify_import_assertions(
                     ("v5", supplied.clone().unwrap_or_default()),
                 ],
             );
+            let database_row = match *target_row_id {
+                Some(id) => Some(super::link_display::row_reference(tx, target_id, id, &projection.source_display_name).await?),
+                None => None,
+            };
             return Err(common::grpc_error::with_import_row_problem(status,
                 &common::proto::komp_ac::tables_data::ImportRowProblem {
                     title: crate::i18n::text_args("server-import-projection-mismatch", &[]),
@@ -466,6 +471,8 @@ pub(crate) async fn verify_import_assertions(
                         ("column", projection.source_display_name.clone()), ("value", expected_display),
                     ]),
                     help: crate::i18n::text_args("server-import-projection-help", args),
+                    database_row,
+                    ..Default::default()
                 }));
         }
     }

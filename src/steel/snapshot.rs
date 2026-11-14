@@ -281,6 +281,96 @@ pub async fn prepare_script_context(
     .with_money_rounding(target.rounding))
 }
 
+pub(crate) async fn import_script_details(
+    tx: &mut Transaction<'_, Postgres>,
+    script_id: i64,
+    script: &str,
+    schema_name: &str,
+    current_table: &str,
+    current_row_id: Option<i64>,
+    row_data: &PhysicalRow<Cell>,
+) -> Result<(String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>), Status> {
+    use common::proto::komp_ac::tables_data::ImportScriptInput;
+
+    let owner = sqlx::query(
+        r#"SELECT owner.id, owner.schema_id
+           FROM table_scripts script
+           JOIN table_definitions owner ON owner.id = script.table_definitions_id
+           WHERE script.id = $1"#,
+    )
+        .bind(script_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let naming = crate::script_support::naming::ScriptNaming::load(
+        tx, owner.try_get("schema_id").map_err(internal_row_error)?, owner.try_get("id").map_err(internal_row_error)?,
+    ).await?;
+    let public_script = naming.to_display(&naming.to_alias(script)?)?;
+    let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data).await?;
+    context.record_reads();
+    // The replay's ledger effects are deliberately discarded.
+    super::execution::execute_script_with_reused_engine(script.to_owned(), context.clone())
+        .await.map_err(|error| crate::error::internal(format!("Failed to explain script: {error}")))?;
+    let dependencies = sqlx::query(
+        r#"SELECT target.id AS table_id, target.table_name, dependency.context_info,
+                  link_column.physical_name AS link_column
+           FROM script_dependencies dependency
+           JOIN table_definitions target ON target.id = dependency.target_table_id
+           LEFT JOIN table_definition_columns link_column ON link_column.id = dependency.link_column_id
+           WHERE dependency.script_id = $1"#,
+    ).bind(script_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut inputs = Vec::new();
+    for read in context.recorded_reads().map_err(crate::error::internal)? {
+        let mut matched = false;
+        for dependency in &dependencies {
+            let table: String = dependency.try_get("table_name").map_err(internal_row_error)?;
+            let info: serde_json::Value = dependency.try_get("context_info").map_err(internal_row_error)?;
+            let info: ScriptDependencyContext = serde_json::from_value(info).map_err(crate::error::internal)?;
+            let (column, row, aggregate, aggregated_rows) = match (&read.aggregate, info) {
+                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script })
+                    if name_in_script == read.table && column == read.column => {
+                    let column = naming.column_to_alias(&table, &column)?;
+                    let row = if table == current_table {
+                        None
+                    } else {
+                        let link: String = dependency.try_get::<Option<String>, _>("link_column")
+                            .map_err(internal_row_error)?.ok_or_else(|| crate::error::internal("Missing script input link"))?;
+                        let id = row_data.get(&link).and_then(Cell::link_id)
+                            .ok_or_else(|| crate::error::internal("Missing script input row"))?;
+                        Some(crate::tables_data::operations::link_display::row_reference(
+                            tx, dependency.try_get("table_id").map_err(internal_row_error)?, id, &column,
+                        ).await?)
+                    };
+                    (column, row, String::new(), 0)
+                }
+                (Some((read_operation, anchor)), ScriptDependencyContext::RelatedAggregate { operation, column, via_table, path })
+                    if table == read.table && operation == *read_operation && column.as_deref().unwrap_or_default() == read.column && via_table == *anchor => {
+                    let count = aggregate_dependency_value(tx, schema_name, current_table, current_row_id, row_data,
+                        &table, AggregateOperation::CountRows, None, &path, None, None).await?;
+                    let ScriptValue::Decimal(count) = count else {
+                        return Err(crate::error::internal("Invalid aggregate row count"));
+                    };
+                    let count = count.to_string().parse::<i64>().map_err(crate::error::internal)?;
+                    let column = column.map(|column| naming.column_to_alias(&table, &column)).transpose()?.unwrap_or_default();
+                    (column, None, operation.to_string(), count)
+                }
+                _ => continue,
+            };
+            let value = match &read.value {
+                ScriptValue::Empty => String::new(),
+                ScriptValue::Text(value) => value.clone(),
+                ScriptValue::Decimal(value) => common::decimal::format_decimal(value),
+                ScriptValue::Boolean(value) => value.to_string(),
+                ScriptValue::Money(value) => common::iso_money::money_text(value),
+            };
+            inputs.push(ImportScriptInput { table, column, value, row, aggregate, aggregated_rows });
+            matched = true;
+            break;
+        }
+        if !matched {
+            return Err(crate::error::internal("Recorded script input has no declared dependency"));
+        }
+    }
+    Ok((public_script, inputs))
+}
+
 fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<String, Status> {
     ensure_identifier(column, "physical column")?;
     Ok(format!(

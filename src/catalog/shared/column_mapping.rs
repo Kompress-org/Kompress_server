@@ -331,6 +331,7 @@ pub fn duplicate_value_status(
         received: None,
         database: crate::i18n::text_args("server-import-unique-database", args),
         help: crate::i18n::text_args("server-import-unique-help", args),
+        ..Default::default()
     }))
 }
 

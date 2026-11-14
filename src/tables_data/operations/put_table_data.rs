@@ -855,14 +855,28 @@ async fn put_table_data_attempt_with_transaction(
                 target_mapping,
                 ComparedValueSource::Request,
             )? {
-                return Err(computed_value_mismatch_status(crate::i18n::text_args(
+                let (script, script_inputs) = crate::steel::snapshot::import_script_details(
+                    &mut tx, script_record.id, &script_record.script, &storage_schema_name,
+                    &table_name, Some(record_id), &final_context_data,
+                ).await?;
+                return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-03b9bf6b9b80",
                     &[
                         ("v0", format!("{}", target_label)),
                         ("v1", format!("{}", script_output)),
                         ("v2", format!("{}", user_value)),
                     ],
-                )));
+                )),
+                    &common::proto::komp_ac::tables_data::ImportRowProblem {
+                        title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
+                        column: target_label.to_owned(),
+                        received: Some(user_value.to_string()),
+                        database: crate::i18n::text_args("server-import-calculated-database", &[("column", target_label.to_owned()), ("value", script_output.to_string())]),
+                        help: crate::i18n::text_args("server-import-calculated-help", &[("column", target_label.to_owned())]),
+                        script,
+                        script_inputs,
+                        ..Default::default()
+                    }));
             }
         } else {
             let current_value = current_row_data
@@ -887,7 +901,11 @@ async fn put_table_data_attempt_with_transaction(
                     final_context_data.insert(target_column.clone(), script_output);
                     continue;
                 }
-                return Err(computed_value_mismatch_status(crate::i18n::text_args(
+                let (script, script_inputs) = crate::steel::snapshot::import_script_details(
+                    &mut tx, script_record.id, &script_record.script, &storage_schema_name,
+                    &table_name, Some(record_id), &final_context_data,
+                ).await?;
+                return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-75555d3e4e5c",
                     &[
                         ("v0", format!("{}", target_label)),
@@ -895,7 +913,17 @@ async fn put_table_data_attempt_with_transaction(
                         ("v2", format!("{}", script_output)),
                         ("v3", format!("{}", target_label)),
                     ],
-                )));
+                )),
+                    &common::proto::komp_ac::tables_data::ImportRowProblem {
+                        title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
+                        column: target_label.to_owned(),
+                        received: Some(current_value.to_string()),
+                        database: crate::i18n::text_args("server-import-calculated-database", &[("column", target_label.to_owned()), ("value", script_output.to_string())]),
+                        help: crate::i18n::text_args("server-import-calculated-help", &[("column", target_label.to_owned())]),
+                        script,
+                        script_inputs,
+                        ..Default::default()
+                    }));
             }
         }
     }
