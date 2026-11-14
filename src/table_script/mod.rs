@@ -1,10 +1,12 @@
 // src/table_script/mod.rs
 
 pub(crate) mod dependencies;
+pub(crate) mod derived;
 pub mod dependency_graph;
 pub mod grpc;
 pub(crate) mod operations;
 mod repo;
+pub(crate) mod usage;
 pub(crate) mod validation;
 
 pub use dependencies::{

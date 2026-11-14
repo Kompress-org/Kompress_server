@@ -238,7 +238,7 @@ fn length_rule(key: &str, column: &str, limit: u32, mode: i32) -> String {
     crate::i18n::text_args(key, &[("column", column.to_owned()), ("limit", limit.to_string()), ("unit", crate::i18n::text_args(unit, &[]))])
 }
 
-fn validation_problem(status: Status, title: &str, column: &str, received: Option<String>, database: String) -> Status {
+pub(crate) fn validation_problem(status: Status, title: &str, column: &str, received: Option<String>, database: String) -> Status {
     common::grpc_error::with_import_row_problem(status, &common::proto::komp_ac::tables_data::ImportRowProblem {
         title: crate::i18n::text_args(title, &[]),
         column: column.to_owned(),

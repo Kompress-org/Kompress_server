@@ -64,10 +64,6 @@ pub async fn get_table_import_descriptor(
         .iter()
         .map(|mapping| (mapping.display_name.as_str(), mapping))
         .collect::<HashMap<_, _>>();
-    let required_by_name = stored_columns
-        .iter()
-        .map(|column| (column.name.as_str(), column.required))
-        .collect::<HashMap<_, _>>();
     let script_targets = sqlx::query_scalar::<_, String>(
         r#"SELECT target.physical_name
            FROM table_scripts script
@@ -98,6 +94,8 @@ pub async fn get_table_import_descriptor(
         }
     }
 
+    let requirements = crate::table_script::derived::display_requirements(db_pool, &[resolved.table_definition_id]).await?
+        .remove(&resolved.table_definition_id).unwrap_or_default();
     let fields = structure
         .columns
         .into_iter()
@@ -122,15 +120,10 @@ pub async fn get_table_import_descriptor(
                 && !column.read_only
                 && (!system || column.name == "deleted");
             let calculated = mapping.is_some_and(|mapping| script_targets.contains(&mapping.physical_name));
-            let required = writable
-                && !system
-                && (required_by_name
-                    .get(column.name.as_str())
-                    .copied()
-                    .unwrap_or(false)
-                    || calculated);
+            let required = requirements.contains_key(&column.name);
+            let required_by = requirements.get(&column.name).cloned().unwrap_or_default();
             let deleted = column.name == "deleted";
-            let accepts_null = writable && !required && !deleted;
+            let (may_omit, accepts_null) = import_presence(writable, required, calculated, deleted, column.generated_role == common::proto::komp_ac::table_structure::CompanionRole::RateMode as i32);
             let accepted_kinds = accepted_kinds(
                 writable,
                 CellKind::try_from(column.cell_kind).map_err(crate::error::internal)?,
@@ -144,7 +137,8 @@ pub async fn get_table_import_descriptor(
                 storage_type,
                 writable,
                 required,
-                may_omit: writable && (!required || calculated || deleted || column.generated_role == common::proto::komp_ac::table_structure::CompanionRole::RateMode as i32),
+                required_by,
+                may_omit,
                 accepts_null,
                 system,
                 generated: column.generated,
@@ -245,6 +239,10 @@ async fn load_links(
     Ok(links)
 }
 
+fn import_presence(writable: bool, required: bool, calculated: bool, deleted: bool, rate_mode: bool) -> (bool, bool) {
+    (writable && (!required || calculated || deleted || rate_mode), writable && !required && !deleted)
+}
+
 fn system_logical_type(name: &str) -> Option<FieldType> {
     match name {
         "id" | "row_revision" => Some(FieldType::BigInt),
@@ -272,6 +270,20 @@ fn accepted_kinds(writable: bool, kind: CellKind, link: bool, module_reference: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_import_requirement_preserves_calculated_omission() {
+        use crate::table_script::derived::{DerivedColumn, Input, effective_requirements};
+        let derived = vec![DerivedColumn { output: "total".into(), inputs: vec![Input::SameRow("amount".into())] }];
+        let optional = effective_requirements(&derived, []);
+        assert!(!optional.contains_key(&Input::SameRow("total".into())));
+        assert_eq!(import_presence(true, false, true, false, false), (true, true));
+        let required = effective_requirements(&derived, ["total".into()]);
+        assert!(required.contains_key(&Input::SameRow("total".into())));
+        assert_eq!(required[&Input::SameRow("amount".into())].iter().cloned().collect::<Vec<_>>(), vec!["total"]);
+        assert_eq!(import_presence(true, true, true, false, false), (true, false));
+        assert_eq!(import_presence(true, true, false, false, false), (false, false));
+    }
 
     #[test]
     fn import_kinds_describe_typed_values_and_optional_link_labels() {

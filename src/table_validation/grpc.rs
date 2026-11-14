@@ -105,6 +105,17 @@ impl TableValidationService for TableValidationSvc {
             }
         }
 
+        let requirements = crate::table_script::derived::display_requirements(&self.db, &[table_def_id]).await?.remove(&table_def_id).unwrap_or_default();
+        for (name, required_by) in requirements {
+            if let Some(field) = fields_out.iter_mut().find(|field| field.data_key == name) {
+                field.required_by = required_by;
+            } else {
+                let mut field = empty_field_validation(name);
+                field.required_by = required_by;
+                fields_out.push(field);
+            }
+        }
+
         Ok(Response::new(TableValidationResponse {
             fields: fields_out,
         }))

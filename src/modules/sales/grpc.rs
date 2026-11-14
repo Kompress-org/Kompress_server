@@ -29,17 +29,19 @@ impl SalesService {
              LEFT JOIN table_storage_bindings b ON b.table_definition_id = t.id
              WHERE t.schema_id = $1 AND t.deleted = FALSE AND t.table_kind = 'dynamic' AND b.table_definition_id IS NULL ORDER BY t.table_name")
             .bind(schema).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        let table_ids = tables.iter().map(|table| table.0).collect::<Vec<_>>();
+        let mut requirements_by_table = crate::table_script::derived::display_requirements_on(&mut tx, &table_ids).await?;
         for (id, name) in tables {
             match rbac::authorize_catalogue_on(&mut tx, role, id, action::READ).await {
                 Ok(()) => {}
                 Err(error) if error.code() == tonic::Code::PermissionDenied => continue,
                 Err(error) => return Err(error),
             }
+            let requirements = requirements_by_table.remove(&id).unwrap_or_default();
             let columns = sqlx::query(
-                "SELECT c.id, c.display_name, c.field_type, c.currency, l.linked_table_id, v.config,
+                "SELECT c.id, c.display_name, c.field_type, c.currency, l.linked_table_id,
                         EXISTS (SELECT 1 FROM table_scripts script WHERE script.table_definitions_id = c.table_definition_id AND script.target_column = c.physical_name) AS calculated
                  FROM table_definition_columns c LEFT JOIN table_definition_links l ON l.column_id = c.id
-                 LEFT JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
                  WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
                 .bind(id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?
                 .into_iter().map(|row| Ok(api::Column {
@@ -48,9 +50,8 @@ impl SalesService {
                     field_type: crate::table_definition::models::read_field_type(&row, "field_type")
                         .map_err(crate::error::internal)?.to_string(),
                     linked_table_id: row.try_get::<Option<i64>, _>("linked_table_id").map_err(crate::error::internal)?.map(|id| id.to_string()).unwrap_or_default(),
-                    required: row.try_get::<Option<serde_json::Value>, _>("config").map_err(crate::error::internal)?
-                        .map(|config| crate::table_validation::config::deserialize_field_validation(String::new(), config))
-                        .transpose().map_err(crate::error::internal)?.is_some_and(|validation| validation.required),
+                    required: requirements.contains_key(&row.try_get::<String, _>("display_name").map_err(crate::error::internal)?),
+                    required_by: requirements.get(&row.try_get::<String, _>("display_name").map_err(crate::error::internal)?).cloned().unwrap_or_default(),
                     calculated: row.try_get("calculated").map_err(crate::error::internal)?,
                     currency: row.try_get::<Option<String>, _>("currency").map_err(crate::error::internal)?.unwrap_or_default(),
                 })).collect::<Result<Vec<_>, Status>>()?;

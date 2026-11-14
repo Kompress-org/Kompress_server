@@ -2,7 +2,6 @@ use common::field_type::FieldType;
 // src/tables_data/operations/put_table_data.rs
 
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::table_script::dependencies::DependencyKind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
@@ -33,7 +32,7 @@ use crate::search::{
 };
 use crate::steel::execution;
 use crate::table_definition::models::is_ledger_backed;
-use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
+use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
 
@@ -463,7 +462,6 @@ async fn put_table_data_attempt_with_transaction(
         }
     }
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
-    validate_put_input(&validations, &column_types, &data)?;
 
     let owns_transaction = external_transaction.is_none();
     let mut transaction = match external_transaction {
@@ -481,7 +479,7 @@ async fn put_table_data_attempt_with_transaction(
                 crate::error::internal(format!("Failed to isolate data transaction: {}", error))
             })?;
     }
-    let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
+    let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script
            FROM table_scripts script
            JOIN table_definition_columns target_column
@@ -529,54 +527,10 @@ async fn put_table_data_attempt_with_transaction(
         }
     }
 
-    if !scripts.is_empty() {
-        let script_ids: Vec<i64> = scripts.iter().map(|s| s.id).collect();
-
-        let dependencies = sqlx::query!(
-            r#"SELECT sd.target_table_id, sd.dependency_type AS "dependency_type!", sd.context_info,
-                      td.table_name AS "target_table!",
-                      link_column.physical_name AS "link_column?",
-                      column_meta.physical_name AS "physical_column?"
-               FROM script_dependencies sd
-               JOIN table_definitions td ON sd.target_table_id = td.id
-               LEFT JOIN table_definition_columns link_column
-                 ON link_column.id = sd.link_column_id
-               LEFT JOIN table_definition_columns column_meta
-                 ON column_meta.table_definition_id = td.id
-                AND column_meta.physical_name = sd.context_info->>'column'
-               WHERE sd.script_id = ANY($1)"#,
-            &script_ids
-        )
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| {
-            crate::error::internal(format!("Failed to fetch script dependencies: {}", e))
-        })?;
-
-        for dep in dependencies {
-            let dependency_kind: DependencyKind = dep.dependency_type.parse().map_err(|error| {
-                crate::error::internal(format!("Invalid script dependency kind: {error}"))
-            })?;
-            if dependency_kind == DependencyKind::RelatedAggregate {
-                continue;
-            }
-            if dep.target_table == table_name {
-                // Script references this table - add specific columns it uses
-                match dependency_kind {
-                    DependencyKind::ColumnAccess => {
-                        if let Some(column) = dep.physical_column {
-                            required_columns.insert(column);
-                        }
-                    }
-                    _ => {}
-                }
-            } else if let Some(link_column) = dep.link_column {
-                // The script reaches another table through a link resolved at
-                // save time; that link's column carries the row id it needs.
-                required_columns.insert(link_column);
-            }
-        }
-    }
+    let derived_model = crate::table_script::derived::DerivedModel::load(&mut tx, table_def.id).await?;
+    required_columns.extend(derived_model.row_columns().map(str::to_owned));
+    required_columns.extend(validations.keys().cloned());
+    required_columns.extend(logical_types.keys().cloned());
 
     let columns_clause = required_columns
         .iter()
@@ -715,14 +669,8 @@ async fn put_table_data_attempt_with_transaction(
         &accepted_link_versions,
     )
     .await?;
-    let link_version_writes = link_writes.versions;
-    let projection_writes = link_writes.projections;
-    validate_put_input(
-        &validations,
-        &column_types,
-        &super::link_projections::validation_values(&projection_writes),
-    )?;
-
+    let mut link_version_writes = link_writes.versions;
+    let mut projection_writes = link_writes.projections;
     let current_revision = match current_row_data.get("row_revision") {
         Some(Cell::Integer(revision)) => *revision,
         _ => return Err(crate::error::internal("Stored row revision is invalid")),
@@ -747,6 +695,7 @@ async fn put_table_data_attempt_with_transaction(
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
     final_context_data.extend(data.iter().map(|(key, value)| (key.clone(), value.clone())));
+    super::link_projections::apply_presence(&derived_model, &mut projection_writes, &final_context_data)?;
     for projection in &projection_writes {
         final_context_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
@@ -782,6 +731,10 @@ async fn put_table_data_attempt_with_transaction(
         }
     }
 
+    derived_model.check_presence(&mut tx, table_def.id, &validations, &final_context_data).await?;
+    let order = derived_model.ordered_outputs()?;
+    scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
+
     // Execute and validate scripts for computed columns
     let mut ledger_effects_by_script = Vec::new();
     for script_record in scripts {
@@ -809,43 +762,50 @@ async fn put_table_data_attempt_with_transaction(
                 ))
             })?;
 
-        // Execute script with current context
-        let script_context = crate::steel::snapshot::prepare_script_context(
-            &mut tx,
-            script_record.id,
-            &storage_schema_name,
-            &table_name,
-            Some(record_id),
-            &final_context_data,
-        )
-        .await?;
-        let script_result = execution::execute_script_with_reused_engine(
-            script_record.script.clone(),
-            script_context,
-        )
-        .await
-        .map_err(|e| {
-            error!("Script execution failed for '{}': {:?}", target_column, e);
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-bd3109af328e",
-                &[
-                    ("v0", format!("{}", target_label)),
-                    ("detail1", format!("{}", e)),
-                ],
+        let decision = derived_model.decision(&mut tx, table_def.id, &target_column, &final_context_data).await?;
+        let script_output = if decision == common::steel::presence::DerivationDecision::Empty
+        {
+            ledger_effects_by_script.push((script_id, Default::default()));
+            Cell::Empty
+        } else {
+            // Execute script with current context
+            let script_context = crate::steel::snapshot::prepare_script_context(
+                &mut tx,
+                script_record.id,
+                &storage_schema_name,
+                &table_name,
+                Some(record_id),
+                &final_context_data,
             )
-        })?;
+            .await?;
+            let script_result = execution::execute_script_with_reused_engine(
+                script_record.script.clone(),
+                script_context,
+            )
+            .await
+            .map_err(|e| {
+                error!("Script execution failed for '{}': {:?}", target_column, e);
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-bd3109af328e",
+                    &[
+                        ("v0", format!("{}", target_label)),
+                        ("detail1", format!("{}", e)),
+                    ],
+                )
+            })?;
 
-        let (mut script_output_vec, effects) = script_result.into_values_and_ledger_effects();
-        ledger_effects_by_script.push((script_id, effects));
+            let (mut script_output_vec, effects) = script_result.into_values_and_ledger_effects();
+            ledger_effects_by_script.push((script_id, effects));
 
-        let script_output = request_value(
-            target_storage,
-            target_mapping,
-            script_output_vec
-                .pop()
-                .ok_or_else(|| crate::error::internal("Script returned no values"))?,
-        )?;
+            request_value(
+                target_storage,
+                target_mapping,
+                script_output_vec
+                    .pop()
+                    .ok_or_else(|| crate::error::internal("Script returned no values"))?,
+            )?
+        };
 
         if let Some(user_value) = data.get(&target_column) {
             // Case A: Column is being updated - validate user input against script output
@@ -857,7 +817,7 @@ async fn put_table_data_attempt_with_transaction(
             )? {
                 let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
-                    &table_name, Some(record_id), &final_context_data,
+                    &table_name, Some(record_id), &final_context_data, decision,
                 ).await;
                 return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-03b9bf6b9b80",
@@ -899,11 +859,15 @@ async fn put_table_data_attempt_with_transaction(
                 if computed == ComputedValues::Server {
                     data.insert(target_column.clone(), script_output.clone());
                     final_context_data.insert(target_column.clone(), script_output);
+                    super::link_projections::refresh_calculated_link(
+                        &mut tx, table_def.id, &derived_model, &target_column, &mut final_context_data,
+                        Some(&current_row_data), &accepted_link_versions, &mut link_version_writes, &mut projection_writes,
+                    ).await?;
                     continue;
                 }
                 let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
-                    &table_name, Some(record_id), &final_context_data,
+                    &table_name, Some(record_id), &final_context_data, decision,
                 ).await;
                 return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                     "server-detail-75555d3e4e5c",
@@ -926,7 +890,13 @@ async fn put_table_data_attempt_with_transaction(
                     }));
             }
         }
+        final_context_data.insert(target_column.clone(), script_output);
+        super::link_projections::refresh_calculated_link(
+            &mut tx, table_def.id, &derived_model, &target_column, &mut final_context_data,
+            Some(&current_row_data), &accepted_link_versions, &mut link_version_writes, &mut projection_writes,
+        ).await?;
     }
+    validate_post_input(&validations, &column_types, &final_context_data)?;
 
     crate::modules::company_directory::check_company_sources(
         &mut tx, table_def.id, schema_id, &logical_types, &companions,

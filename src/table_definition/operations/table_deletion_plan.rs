@@ -86,22 +86,11 @@ pub(crate) async fn build(
     if history {
         plan.blockers.push(blocker(BlockerKind::RowHistory));
     }
-    let dependencies: Vec<(i32, String, String, String)> = sqlx::query_as(
+    let mut dependencies: Vec<(i32, String, String, String)> = sqlx::query_as(
         "SELECT DISTINCT dependency.kind, profile.name, owner.table_name, COALESCE(c.display_name, '')
          FROM (
              SELECT 3 AS kind, l.source_table_id AS owner_id, l.column_id
              FROM table_definition_links l WHERE l.linked_table_id = $1
-             UNION ALL
-             SELECT 4, output.table_definition_id, output.id
-             FROM table_definition_link_projections p
-             JOIN table_definition_columns source ON source.id = p.source_column_id
-             JOIN table_definition_columns output ON output.id = p.output_column_id
-             WHERE source.table_definition_id = $1
-             UNION ALL
-             SELECT 5, s.table_definitions_id, c.id
-             FROM script_dependencies d JOIN table_scripts s ON s.id = d.script_id
-             JOIN table_definition_columns c ON c.table_definition_id = s.table_definitions_id AND c.physical_name = s.target_column
-             WHERE d.target_table_id = $1
              UNION ALL
              SELECT 6, source.table_definition_id, source.id
              FROM table_definition_ledger_postings p
@@ -144,6 +133,17 @@ pub(crate) async fn build(
          WHERE owner.id <> $1
          ORDER BY dependency.kind, profile.name, owner.table_name, COALESCE(c.display_name, '')",
     ).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let usage = crate::table_script::usage::TableUsage::load(tx, id).await?;
+    for dependency in usage.deletion_uses(id)? {
+        use crate::table_script::usage::TableUseKind;
+        let kind = match dependency.kind {
+            TableUseKind::LinkedValueSource => BlockerKind::LinkedValueSource,
+            TableUseKind::ScriptReads => BlockerKind::ScriptReads,
+        };
+        dependencies.push((kind as i32, dependency.profile, dependency.table, dependency.column));
+    }
+    dependencies.sort();
+    dependencies.dedup();
     for (kind, profile_name, table, column) in dependencies {
         let kind = BlockerKind::try_from(kind).map_err(crate::error::internal)?;
         plan.blockers.push(TableDeletionBlocker {

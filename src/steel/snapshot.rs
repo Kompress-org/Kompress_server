@@ -66,7 +66,7 @@ pub async fn prepare_script_context(
                   dependency.context_info, column_meta.physical_name,
                   column_meta.field_type, column_meta.currency,
                   link_column.physical_name AS link_column,
-                  dependency.link_column_id
+                  dependency.link_column_id, dependency.target_table_id
            FROM script_dependencies dependency
            JOIN table_definitions target ON target.id = dependency.target_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
@@ -91,9 +91,6 @@ pub async fn prepare_script_context(
             .map_err(internal_row_error)?;
         let dependency_type: DependencyKind = dependency
             .try_get("dependency_type")
-            .map_err(internal_row_error)?;
-        let dependency_schema: String = dependency
-            .try_get("target_schema_name")
             .map_err(internal_row_error)?;
         let context: serde_json::Value = dependency
             .try_get("context_info")
@@ -129,14 +126,8 @@ pub async fn prepare_script_context(
                     ));
                 }
 
-                let value = if table == current_table {
-                    let value = row_data.get(&column).ok_or_else(|| {
-                        crate::i18n::status_args(
-                            tonic::Code::FailedPrecondition,
-                            "server-template-4eb7e03d54d1",
-                            &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
-                        )
-                    })?;
+                let value = if dependency.try_get::<Option<i64>, _>("link_column_id").map_err(internal_row_error)?.is_none() {
+                    let value = row_data.get(&column).unwrap_or(&Cell::Empty);
                     value.script_value(field_type.as_ref())?
                 } else {
                     // The link this dependency travels was resolved when the
@@ -152,82 +143,14 @@ pub async fn prepare_script_context(
                                 &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
                             )
                         })?;
-                    let row_id = row_data
-                        .get(&foreign_key)
-                        .ok_or_else(|| {
-                            crate::i18n::status_args(
-                                tonic::Code::FailedPrecondition,
-                                "server-template-d593ab9f207b",
-                                &[
-                                    ("v0", format!("{}", table)),
-                                    ("v1", format!("{}", column)),
-                                    ("v2", format!("{}", foreign_key)),
-                                ],
-                            )
-                        })?
-                        .link_id()
-                        .ok_or_else(|| {
-                            crate::i18n::status_args(
-                                tonic::Code::FailedPrecondition,
-                                "server-template-7c907eacb149",
-                                &[("v0", format!("{}", foreign_key))],
-                            )
-                        })?;
-
-                    let physical_column: Option<String> = dependency
-                        .try_get("physical_name")
-                        .map_err(internal_row_error)?;
-                    let physical_column = physical_column.ok_or_else(|| {
-                        crate::i18n::status_args(
-                            tonic::Code::FailedPrecondition,
-                            "server-template-d5e270f228e9",
-                            &[("v0", format!("{}", table)), ("v1", format!("{}", column))],
-                        )
-                    })?;
-                    ensure_identifier(&dependency_schema, "schema")?;
-                    ensure_table_identifier(&table)?;
-                    ensure_identifier(&physical_column, "physical column")?;
-                    let source =
-                        crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-                            &mut **tx,
-                            &dependency_schema,
-                            &table,
-                        )
-                        .await?;
-                    let field_type = field_type.as_ref().ok_or_else(|| {
-                        crate::error::internal(format!(
-                            "Script input '{table}.{column}' has no column type"
-                        ))
-                    })?;
-                    if field_type.is_money() && currency.is_none() {
-                        return Err(crate::i18n::status(
-                            tonic::Code::FailedPrecondition,
-                            "server-c8717a5eb368",
-                        ));
+                    match row_data.get(&foreign_key).and_then(Cell::link_id) {
+                        Some(row_id) => {
+                            let target_table_id: i64 = dependency.try_get("target_table_id").map_err(internal_row_error)?;
+                            load_linked_input(tx, target_table_id, &column, row_id).await?
+                                .script_value(field_type.as_ref())?
+                        }
+                        None => ScriptValue::Empty,
                     }
-                    let sql = dependency_column_sql(&source, &physical_column, read_cast(field_type))?;
-                    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                        .bind(row_id)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(|error| {
-                            crate::error::internal(format!(
-                                "Failed to load declared script input '{}.{}': {}",
-                                table, column, error
-                            ))
-                        })?
-                        .ok_or_else(|| {
-                            crate::i18n::status_args(
-                                tonic::Code::FailedPrecondition,
-                                "server-template-8222f13d0e36",
-                                &[
-                                    ("v0", format!("{}", table)),
-                                    ("v1", format!("{}", row_id)),
-                                ],
-                            )
-                        })?;
-                    Cell::read(&row, "value", field_type, currency.as_deref())?
-                        .script_value(Some(field_type))?
                 };
 
                 // The Steel runtime asks for its inputs by the text the script
@@ -293,8 +216,9 @@ pub(crate) async fn import_script_details(
     current_table: &str,
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<Cell>,
+    decision: common::steel::presence::DerivationDecision,
 ) -> (String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>) {
-    explain_script_reads(tx, script_id, script, schema_name, current_table, current_row_id, row_data)
+    explain_script_reads(tx, script_id, script, schema_name, current_table, current_row_id, row_data, decision)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(script_id, error = %error.message(), "Failed to explain a calculated value mismatch");
@@ -310,6 +234,7 @@ async fn explain_script_reads(
     current_table: &str,
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<Cell>,
+    decision: common::steel::presence::DerivationDecision,
 ) -> Result<(String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>), Status> {
     use common::proto::komp_ac::tables_data::ImportScriptInput;
 
@@ -326,9 +251,16 @@ async fn explain_script_reads(
     let public_script = naming.to_display(&naming.to_alias(script)?)?;
     let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data).await?;
     context.record_reads();
-    // The replay's ledger effects are deliberately discarded.
-    super::execution::execute_script_with_reused_engine(script.to_owned(), context.clone())
-        .await.map_err(|error| crate::error::internal(format!("Failed to explain script: {error}")))?;
+    if decision == common::steel::presence::DerivationDecision::Empty {
+        let reads = context.available_columns().cloned().collect::<Vec<_>>();
+        for (table, column) in reads {
+            let _ = context.steel_get_column(&table, &column);
+        }
+    } else {
+        // The replay's ledger effects are deliberately discarded.
+        super::execution::execute_script_with_reused_engine(script.to_owned(), context.clone())
+            .await.map_err(|error| crate::error::internal(format!("Failed to explain script: {error}")))?;
+    }
     let dependencies = sqlx::query(
         r#"SELECT target.id AS table_id, target.table_name, dependency.context_info,
                   link_column.physical_name AS link_column
@@ -396,6 +328,26 @@ async fn explain_script_reads(
         }
     }
     Ok((public_script, inputs))
+}
+
+pub(crate) async fn load_linked_input(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    column: &str,
+    row_id: i64,
+) -> Result<Cell, Status> {
+    let (field_type, currency): (String, Option<String>) = sqlx::query_as(
+        "SELECT field_type, currency FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+    ).bind(table_id).bind(column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let field_type = crate::table_definition::models::parse_field_type(&field_type)?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
+        .await.map_err(crate::error::internal)?;
+    match row {
+        Some(row) => Cell::read(&row, "value", &field_type, currency.as_deref()),
+        None => Ok(Cell::Empty),
+    }
 }
 
 fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<String, Status> {

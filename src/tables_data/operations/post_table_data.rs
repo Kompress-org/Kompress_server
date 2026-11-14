@@ -581,18 +581,6 @@ async fn post_table_data_attempt(
 
     if let Some(links) = import_links {
         links.resolve(db_pool, table_def.id, &mut data).await?;
-        if let Some(assertions) = import_assertions {
-            let transaction = external_transaction
-                .as_deref_mut()
-                .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
-            super::link_projections::verify_import_assertions(
-                transaction,
-                table_def.id,
-                &data,
-                assertions,
-            )
-            .await?;
-        }
     }
 
     // A link may arrive as the name its target displays rows under rather than
@@ -608,7 +596,7 @@ async fn post_table_data_attempt(
         link_display_cache,
     )
     .await?;
-    let mut validations = load_runtime_validations(db_pool, table_def.id).await?;
+    let validations = load_runtime_validations(db_pool, table_def.id).await?;
 
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
@@ -660,8 +648,6 @@ async fn post_table_data_attempt(
         }
     }
 
-    let mut script_data = data.clone();
-
     crate::modules::company_directory::check_company_sources(
         &mut *tx, table_def.id, schema_id, &logical_types, &companions, &data, None,
     ).await?;
@@ -682,30 +668,11 @@ async fn post_table_data_attempt(
         .await?;
     let link_writes =
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
-    let link_version_writes = link_writes.versions;
-    let projection_writes = link_writes.projections;
-    let mut validation_data = data.clone();
-    validation_data.extend(super::link_projections::validation_values(
-        &projection_writes,
-    ));
-    // A writer the server calculates for may leave a calculated column out;
-    // that column's rules then apply to what its script calculates, below.
-    let mut calculated_validations = HashMap::new();
-    if computed == ComputedValues::Server {
-        let targets = sqlx::query_scalar::<_, String>(
-            "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
-        )
-        .bind(table_def.id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to fetch script targets: {}", e)))?;
-        for target in targets.into_iter().filter(|target| !validation_data.contains_key(target)) {
-            if let Some(validation) = validations.remove(&target) {
-                calculated_validations.insert(target, validation);
-            }
-        }
-    }
-    validate_post_input(&validations, &validation_column_types, &validation_data)?;
+    let mut link_version_writes = link_writes.versions;
+    let mut projection_writes = link_writes.projections;
+    let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
+    super::link_projections::apply_presence(&derived_model, &mut projection_writes, &data)?;
+    let mut script_data = data.clone();
     for projection in &projection_writes {
         script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
@@ -771,7 +738,7 @@ async fn post_table_data_attempt(
         }
     }
     let phase_start = Instant::now();
-    let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
+    let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script
            FROM table_scripts script
            JOIN table_definition_columns target_column
@@ -785,6 +752,9 @@ async fn post_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
 
+    derived_model.check_presence(&mut *tx, table_def.id, &validations, &script_data).await?;
+    let order = derived_model.ordered_outputs()?;
+    scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
     let mut ledger_effects_by_script = Vec::new();
     let mut script_execution_ms = 0;
     let mut script_context_ms = 0;
@@ -820,53 +790,64 @@ async fn post_table_data_attempt(
             }
         };
 
-        // Execute script to calculate expected value
-        let phase_start = Instant::now();
-        let script_context = crate::steel::snapshot::prepare_script_context(
-            &mut *tx,
-            script_record.id,
-            &storage_schema_name,
-            &table_name,
-            None,
-            &script_data,
-        )
-        .await?;
-        let context_elapsed_ms = phase_start.elapsed().as_millis();
-        script_context_ms += context_elapsed_ms;
-        let script_engine_started = Instant::now();
-        let script_result = execution::execute_script_with_reused_engine(
-            script_record.script.clone(),
-            script_context,
-        )
-        .await
-        .map_err(|e| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-bd3109af328e",
-                &[
-                    ("v0", format!("{}", target_label)),
-                    ("detail1", format!("{}", e)),
-                ],
+        let decision = derived_model.decision(&mut *tx, table_def.id, &target_column, &script_data).await?;
+        let expected_value = if decision == common::steel::presence::DerivationDecision::Empty
+        {
+            ledger_effects_by_script.push((script_id, Default::default()));
+            Cell::Empty
+        } else {
+            // Execute script to calculate expected value
+            let phase_start = Instant::now();
+            let script_context = crate::steel::snapshot::prepare_script_context(
+                &mut *tx,
+                script_record.id,
+                &storage_schema_name,
+                &table_name,
+                None,
+                &script_data,
             )
-        })?;
-        let elapsed_ms = phase_start.elapsed().as_millis();
-        script_engine_ms += script_engine_started.elapsed().as_millis();
-        script_execution_ms += elapsed_ms;
+            .await?;
+            let context_elapsed_ms = phase_start.elapsed().as_millis();
+            script_context_ms += context_elapsed_ms;
+            let script_engine_started = Instant::now();
+            let script_result = execution::execute_script_with_reused_engine(
+                script_record.script.clone(),
+                script_context,
+            )
+            .await
+            .map_err(|e| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-bd3109af328e",
+                    &[
+                        ("v0", format!("{}", target_label)),
+                        ("detail1", format!("{}", e)),
+                    ],
+                )
+            })?;
+            let elapsed_ms = phase_start.elapsed().as_millis();
+            script_engine_ms += script_engine_started.elapsed().as_millis();
+            script_execution_ms += elapsed_ms;
 
-        let (mut script_output, effects) = script_result.into_values_and_ledger_effects();
-        ledger_effects_by_script.push((script_id, effects));
+            let (mut script_output, effects) = script_result.into_values_and_ledger_effects();
+            ledger_effects_by_script.push((script_id, effects));
 
-        let expected_value = request_value(
-            target_storage,
-            target_mapping,
-            script_output
-                .pop()
-                .ok_or_else(|| crate::error::internal("Script returned no values"))?,
-        )?;
+            request_value(
+                target_storage,
+                target_mapping,
+                script_output
+                    .pop()
+                    .ok_or_else(|| crate::error::internal("Script returned no values"))?,
+            )?
+        };
 
         let Some(user_value) = user_value else {
             data.insert(target_column.clone(), expected_value.clone());
-            script_data.insert(target_column, expected_value);
+            script_data.insert(target_column.clone(), expected_value);
+            super::link_projections::refresh_calculated_link(
+                &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
+                None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+            ).await?;
             continue;
         };
         if !values_match(
@@ -877,7 +858,7 @@ async fn post_table_data_attempt(
         )? {
             let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                 &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
-                &table_name, None, &script_data,
+                &table_name, None, &script_data, decision,
             ).await;
             return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                 "server-detail-03b9bf6b9b80",
@@ -897,12 +878,17 @@ async fn post_table_data_attempt(
                 ..Default::default()
             }));
         }
+        script_data.insert(target_column.clone(), expected_value.clone());
+        data.insert(target_column.clone(), expected_value);
+        super::link_projections::refresh_calculated_link(
+            &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
+            None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+        ).await?;
     }
-    let calculated_data = calculated_validations
-        .keys()
-        .filter_map(|column| data.get(column).map(|value| (column.clone(), value.clone())))
-        .collect::<HashMap<_, _>>();
-    validate_post_input(&calculated_validations, &validation_column_types, &calculated_data)?;
+    if let Some(assertions) = import_assertions {
+        super::link_projections::verify_import_assertions(&mut *tx, &projection_writes, assertions).await?;
+    }
+    validate_post_input(&validations, &validation_column_types, &script_data)?;
 
     crate::column_types::row_currency::hold_locked_sources(
         &mut *tx,

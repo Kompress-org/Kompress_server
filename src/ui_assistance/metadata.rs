@@ -8,17 +8,11 @@ struct Column {
     name: String,
     kind: FieldType,
     required: bool,
+    required_by: Vec<String>,
     hidden: bool,
 }
 async fn columns(pool: &PgPool, id: i64) -> Result<Vec<Column>, Status> {
-    let declarations: serde_json::Value =
-        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-            .bind(id)
-            .fetch_one(pool)
-            .await
-            .map_err(internal)?;
-    let declarations: Vec<crate::table_definition::models::ColumnDeclaration> =
-        serde_json::from_value(declarations).map_err(internal)?;
+    let requirements = crate::table_script::derived::display_requirements(pool, &[id]).await?.remove(&id).unwrap_or_default();
     let rows = sqlx::query_as::<_, (String, String, bool)>(
         "SELECT display_name, field_type, hidden_from_forms
          FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
@@ -29,15 +23,13 @@ async fn columns(pool: &PgPool, id: i64) -> Result<Vec<Column>, Status> {
     .map_err(internal)?;
     rows.into_iter()
         .map(|(name, kind, hidden)| {
-            // Declarations are keyed by display name. A generated column has none.
-            let required = declarations
-                .iter()
-                .find(|d| d.name == name)
-                .is_some_and(|d| d.required);
+            let required = requirements.contains_key(&name);
+            let required_by = requirements.get(&name).cloned().unwrap_or_default();
             Ok(Column {
                 name,
                 kind: FieldType::parse(&kind).map_err(internal)?,
                 required,
+                required_by,
                 hidden,
             })
         })
@@ -75,6 +67,7 @@ pub(super) async fn field(
         return Ok(Some(g::FieldExplanation {
             field_type: projections::field_type(&c.kind)?,
             required: c.required,
+            required_by: c.required_by,
             format_hint: projections::format_hint(&c.kind),
             meaning,
         }));
@@ -93,6 +86,7 @@ pub(super) async fn field(
             Ok(g::FieldExplanation {
                 field_type: projections::field_type(&kind)?,
                 required: false,
+                required_by: Vec::new(),
                 format_hint: projections::format_hint(&kind),
                 meaning,
             })
@@ -121,6 +115,7 @@ pub(super) async fn schema(
             name: UserText::new(&c.name),
             field_type: projections::field_type(&c.kind)?,
             required: c.required,
+            required_by: c.required_by,
             hidden: c.hidden,
         });
     }

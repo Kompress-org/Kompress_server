@@ -41,6 +41,7 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
         mask: None,
         required: false,
         locked: false,
+        required_by: Vec::new(),
     }
 }
 
@@ -311,6 +312,7 @@ fn settings_to_field_validation(
         mask: settings.display_mask.map(core_mask_to_proto),
         required: settings.required,
         locked: false,
+        required_by: Vec::new(),
     })
 }
 

@@ -37,11 +37,54 @@ pub(crate) struct LinkWrites {
     pub(crate) projections: Vec<ProjectionWrite>,
 }
 
-pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<String, Cell> {
-    projections
-        .iter()
-        .map(|projection| (projection.output_physical_name.clone(), projection.cell.clone()))
-        .collect()
+pub(crate) async fn refresh_calculated_link(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    model: &crate::table_script::derived::DerivedModel,
+    output: &str,
+    row: &mut PhysicalRow<Cell>,
+    previous: Option<&PhysicalRow<Cell>>,
+    accepted_versions: &HashMap<String, i64>,
+    versions: &mut Vec<(String, Option<i64>)>,
+    projections: &mut Vec<ProjectionWrite>,
+) -> Result<(), Status> {
+    if !model.is_calculated_link(table_id, output) {
+        return Ok(());
+    }
+    let mut inputs = row.clone();
+    for output in model.projection_outputs() {
+        inputs.remove(output);
+    }
+    let mut writes = resolve_writes_with_versions(tx, table_id, &inputs, previous, accepted_versions).await?;
+    apply_presence(model, &mut writes.projections, row)?;
+    for projection in writes.projections {
+        row.insert(projection.output_physical_name.clone(), projection.cell.clone());
+        projections.retain(|old| old.output_physical_name != projection.output_physical_name);
+        projections.push(projection);
+    }
+    for (column, version) in writes.versions {
+        versions.retain(|(old, _)| old != &column);
+        versions.push((column, version));
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_presence(
+    model: &crate::table_script::derived::DerivedModel,
+    projections: &mut [ProjectionWrite],
+    row: &PhysicalRow<Cell>,
+) -> Result<(), Status> {
+    let mut effective = row.clone();
+    for projection in projections {
+        if model.projection_decision(&projection.output_physical_name, &effective, &projection.cell)?
+            == common::steel::presence::DerivationDecision::Empty
+        {
+            projection.cell = Cell::Empty;
+            projection.temporal_value = None;
+        }
+        effective.insert(projection.output_physical_name.clone(), projection.cell.clone());
+    }
+    Ok(())
 }
 
 struct ProjectionMetadata {
@@ -396,19 +439,15 @@ pub(crate) async fn take_import_assertions(
 
 pub(crate) async fn verify_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    data: &PhysicalRow<Cell>,
+    projections: &[ProjectionWrite],
     assertions: ImportAssertions,
 ) -> Result<(), Status> {
     let ImportAssertions(asserted) = assertions;
     if asserted.is_empty() {
         return Ok(());
     }
-    let expected = resolve_writes(tx, table_definition_id, data, None)
-        .await?
-        .projections
-        .into_iter()
-        .map(|projection| (projection.output_physical_name, (projection.cell, projection.target_row_id)))
+    let expected = projections.iter()
+        .map(|projection| (projection.output_physical_name.clone(), (projection.cell.clone(), projection.target_row_id)))
         .collect::<HashMap<_, _>>();
     for (projection, supplied, target_table, link_display, target_id) in asserted {
         let args = &[("column", projection.output_display.clone()), ("link", link_display.clone())];

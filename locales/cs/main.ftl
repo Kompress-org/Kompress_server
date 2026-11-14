@@ -2736,3 +2736,6 @@ server-table-deletion-ledger = tabulka { $table }: zápis do evidence pro „{ $
 server-table-deletion-carried = tabulka { $table } je z ní přenesena
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
+
+server-derived-input-required = {$input} je povinné, protože ho potřebuje {$output}
+server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, které potřebuje {$output}

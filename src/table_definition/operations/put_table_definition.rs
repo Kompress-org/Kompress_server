@@ -691,8 +691,8 @@ async fn reject_managed_or_scripted_columns(
         }
     }
 
-    let (table_name, schema_id) = sqlx::query_as::<_, (String, i64)>(
-        "SELECT table_name, schema_id FROM table_definitions WHERE id = $1",
+    let table_name = sqlx::query_scalar::<_, String>(
+        "SELECT table_name FROM table_definitions WHERE id = $1",
     )
     .bind(table_definition_id)
     .fetch_one(&mut **tx)
@@ -705,31 +705,10 @@ async fn reject_managed_or_scripted_columns(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Removed column lookup failed: {error}")))?;
-    // Paths can cross the removed table without either endpoint being that table.
-    let candidates = sqlx::query_as::<_, ScriptColumnUse>(
-        r#"SELECT script.table_definitions_id AS script_table_id,
-                  owner.table_name AS script_table, script.target_column,
-                  calculated.display_name AS script_column,
-                  dependency.target_table_id, dependency.link_column_id,
-                  dependency.context_info AS context
-           FROM table_scripts script
-           JOIN table_definitions owner ON owner.id = script.table_definitions_id
-           JOIN table_definition_columns calculated
-             ON calculated.table_definition_id = owner.id
-            AND calculated.physical_name = script.target_column
-           LEFT JOIN script_dependencies dependency ON dependency.script_id = script.id
-           WHERE script.schema_id = $1 OR dependency.target_table_id = $2
-              OR dependency.link_column_id = ANY($3)
-           ORDER BY script.id, dependency.id"#,
-    )
-    .bind(schema_id)
-    .bind(table_definition_id)
-    .bind(remove_ids.iter().copied().collect::<Vec<_>>())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Script dependency lookup failed: {error}")))?;
+    let usage = crate::table_script::usage::TableUsage::load(tx, table_definition_id).await?;
+    let candidates = &usage.scripts;
     for (id, physical_name, display_name) in columns {
-        for candidate in &candidates {
+        for candidate in candidates {
             if let Some(reason) = script_column_removal_reason(
                 table_definition_id, &table_name, id, &physical_name, candidate,
             ) {
@@ -752,57 +731,14 @@ async fn reject_managed_or_scripted_columns(
     Ok(())
 }
 
-#[derive(FromRow)]
-struct ScriptColumnUse {
-    script_table_id: i64,
-    script_table: String,
-    target_column: String,
-    script_column: String,
-    target_table_id: Option<i64>,
-    link_column_id: Option<i64>,
-    context: Option<sqlx::types::Json<crate::table_script::dependencies::ScriptDependencyContext>>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ScriptColumnRemovalReason {
-    Calculated,
-    Used,
-}
-
-fn script_column_removal_reason(
-    table_id: i64,
-    table_name: &str,
-    column_id: i64,
-    physical_name: &str,
-    candidate: &ScriptColumnUse,
-) -> Option<ScriptColumnRemovalReason> {
-    use crate::table_script::dependencies::ScriptDependencyContext;
-
-    if candidate.script_table_id == table_id && candidate.target_column == physical_name {
-        return Some(ScriptColumnRemovalReason::Calculated);
-    }
-    if candidate.link_column_id == Some(column_id) {
-        return Some(ScriptColumnRemovalReason::Used);
-    }
-    let context = &candidate.context.as_ref()?.0;
-    let (column, path_used) = match context {
-        ScriptDependencyContext::ColumnAccess { column, .. }
-        | ScriptDependencyContext::LedgerEffect { column, .. } => (Some(column), false),
-        ScriptDependencyContext::RelatedAggregate { column, path, .. } => (
-            column.as_ref(),
-            path.iter().any(|hop| {
-                hop.fk_source_table == table_name && hop.fk_column == physical_name
-            }),
-        ),
-    };
-    (path_used || (candidate.target_table_id == Some(table_id)
-        && column.is_some_and(|column| column == physical_name)))
-        .then_some(ScriptColumnRemovalReason::Used)
-}
+use crate::table_script::usage::{
+    ScriptColumnRemovalReason, script_column_removal_reason,
+};
 
 #[cfg(test)]
 mod script_column_removal_tests {
     use super::*;
+    use crate::table_script::usage::ScriptColumnUse;
     use crate::table_script::dependencies::{
         AggregateOperation, RelationshipHop, ScriptDependencyContext,
     };

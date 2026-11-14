@@ -403,6 +403,8 @@ pub async fn get_profile_details(
     let postings_by_column =
         crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
 
+    let requirements_by_table = crate::table_script::derived::display_requirements(db_pool, &visible_table_ids).await?;
+
     let tables = table_records
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
@@ -503,6 +505,7 @@ pub async fn get_profile_details(
                     Ok((
                         column_name.clone(),
                         ColumnBehavior {
+                            required_by: requirements_by_table.get(&rec.id).and_then(|requirements| requirements.get(&column_name)).cloned().unwrap_or_default(),
                             generated: semantics.generated,
                             read_only: semantics.read_only,
                             generated_from: semantics.generated_from,

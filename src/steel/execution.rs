@@ -216,7 +216,9 @@ fn process_results(
     let mut values = Vec::new();
 
     for result in results {
-        let value = if let Some(expected_currency) = target_money_currency {
+        let value = if matches!(result, SteelVal::Void) {
+            ScriptValue::Empty
+        } else if let Some(expected_currency) = target_money_currency {
             let money = ScriptMoney::from_steelval(&result).map_err(|_| {
                 ExecutionError::TypeConversionError(crate::i18n::text_args(
                     "server-detail-b571edf6858b",
@@ -242,7 +244,6 @@ fn process_results(
             ScriptValue::Money(*money.inner())
         } else {
             match result {
-                SteelVal::Void => ScriptValue::Empty,
                 SteelVal::StringV(value) => ScriptValue::Text(value.to_string()),
                 SteelVal::NumV(value) => {
                     return Err(ExecutionError::TypeConversionError(crate::i18n::text_args(
@@ -855,4 +856,14 @@ mod regression_tests {
             vec!["10.00".to_string()]
         );
     }
+    #[test]
+    fn derived_presence_empty_money_result_reaches_final_validation() {
+        let result = process_results(
+            vec![SteelVal::Void], Some("EUR"),
+            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            ScriptLedgerEffects::default(),
+        ).unwrap();
+        assert!(matches!(result.values.as_slice(), [ScriptValue::Empty]));
+    }
+
 }
