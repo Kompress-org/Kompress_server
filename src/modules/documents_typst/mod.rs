@@ -1,7 +1,8 @@
 pub(crate) mod tables;
 
 use crate::capabilities::contracts::{
-    Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase, RowContext, RowPhase,
+    Capability, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
+    ProfileCopyPhase, RowContext, RowPhase,
 };
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
@@ -50,6 +51,16 @@ impl Capability for TypstCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         self.activate(tx, context).await
+    }
+    async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: DefinitionPhase,
+        table: DefinitionContext<'_>,
+        _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
+        _state: Option<&()>,
+    ) -> Result<(), Status> {
+        lifecycle::before_table_delete(tx, phase, table).await
     }
     async fn validate_deactivation(
         &self,

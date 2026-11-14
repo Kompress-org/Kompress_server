@@ -224,6 +224,13 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
     let refused = delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "customers".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name: profile_name.clone(),
             table_name: "customers".to_string(),
         },
@@ -231,7 +238,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
     )
     .await
     .expect_err("a source table must stay");
-    assert!(refused.message().contains("Cascade"), "{}", refused.message());
+    assert!(refused.message().contains("invoices"), "{}", refused.message());
 
     remove("invoices", vec![link, price])
         .await

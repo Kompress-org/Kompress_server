@@ -2,7 +2,9 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::DocumentFormat;
-use crate::capabilities::contracts::{ModuleContext, ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{
+    DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
+};
 
 pub(crate) const PROFILE_TABLES: &[&str] = &[
     "active_templates",
@@ -36,6 +38,36 @@ pub(crate) async fn activate(
         ));
     }
     format.require_on(&mut **tx, context.profile_name).await?;
+    Ok(())
+}
+
+/// A table that a document template is built on or reads from stays until the
+/// template stops using it.
+pub(crate) async fn before_table_delete(
+    tx: &mut Transaction<'_, Postgres>,
+    phase: DefinitionPhase,
+    table: DefinitionContext<'_>,
+) -> Result<(), Status> {
+    let Some(table_id) = table.table_definition_id else {
+        return Ok(());
+    };
+    if phase != DefinitionPhase::BeforeDelete {
+        return Ok(());
+    }
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if used {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-table-deletion-document",
+        ));
+    }
     Ok(())
 }
 

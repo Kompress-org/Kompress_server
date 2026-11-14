@@ -314,6 +314,15 @@ impl TableDefinition for TableDefinitionService {
         Ok(Response::new(response))
     }
 
+    async fn get_table_deletion_plan(
+        &self,
+        request: Request<common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest>,
+    ) -> Result<Response<common::proto::komp_ac::table_definition::TableDeletionPlan>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = super::operations::get_table_deletion_plan(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
     async fn delete_table(
         &self,
         request: Request<DeleteTableRequest>,

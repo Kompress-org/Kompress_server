@@ -60,6 +60,13 @@ async fn deleting_an_empty_account_catalogue_unregisters_it() {
     delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "chart_of_accounts".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
         },
@@ -116,6 +123,13 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
     let error = delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "chart_of_accounts".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
         },
@@ -125,7 +139,7 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
     .expect_err("a nonempty account catalogue must not be deleted");
 
     assert_eq!(error.code(), Code::FailedPrecondition);
-    assert!(error.message().contains("after data has been posted"));
+    assert!(error.message().contains("the table has rows"));
     assert!(account_catalogue_exists(&pool, &profile_name).await);
 }
 
@@ -156,6 +170,13 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     let error = delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "chart_of_accounts".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
         },
@@ -172,6 +193,13 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
         delete_table(
             &pool,
             DeleteTableRequest {
+                expected_table_revision: server::table_definition::get_table_deletion_plan(
+                    &pool,
+                    common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                        profile_name: profile_name.clone(),
+                        table_name: table_name.to_string(),
+                    },
+                ).await.expect("deletion plan should load").table_revision,
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
             },
@@ -184,6 +212,13 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "chart_of_accounts".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name,
             table_name: "chart_of_accounts".to_string(),
         },
@@ -443,4 +478,120 @@ async fn profile_deletion_is_rejected_when_an_import_contains_staged_user_data()
 
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("import"));
+}
+
+async fn deletion_plan(pool: &DatabaseContext, profile: &str, table: &str) -> common::proto::komp_ac::table_definition::TableDeletionPlan {
+    server::table_definition::get_table_deletion_plan(
+        pool,
+        common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+            profile_name: profile.to_string(),
+            table_name: table.to_string(),
+        },
+    ).await.expect("deletion plan should load")
+}
+
+async fn create_deletion_fixture(pool: &DatabaseContext, profile: &str) -> i64 {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.to_string(),
+            table_name: "goods".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "Price".to_string(),
+                field_type: "numeric".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ).await.expect("fixture table should be created");
+    let id: i64 = sqlx::query_scalar("SELECT d.id FROM table_definitions d JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND d.table_name = 'goods'")
+        .bind(profile).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO table_scripts (table_definitions_id, target_table, target_column, target_column_type, script, description, schema_id)
+        SELECT d.id, d.table_name, c.physical_name, c.field_type, '1', 'Calculated price', d.schema_id
+        FROM table_definitions d JOIN table_definition_columns c ON c.table_definition_id = d.id
+        WHERE d.id = $1 AND c.display_name = 'Price'")
+        .bind(id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config)
+        SELECT table_definition_id, physical_name, '{}'::jsonb FROM table_definition_columns
+        WHERE table_definition_id = $1 AND display_name = 'Price'
+        ON CONFLICT (table_def_id, data_key) DO UPDATE SET config = EXCLUDED.config")
+        .bind(id).execute(pool).await.unwrap();
+    id
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn deletion_plan_removes_owned_scripts_and_validation_rules() {
+    use common::proto::komp_ac::table_definition::TableDeletionRemovalKind;
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_plan_{}", Uuid::new_v4().simple());
+    let id = create_deletion_fixture(&pool, &profile).await;
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    assert!(plan.removals.iter().any(|r| r.kind == TableDeletionRemovalKind::Script as i32 && r.column == "Price" && r.description == "Calculated price"));
+    assert!(plan.removals.iter().any(|r| r.kind == TableDeletionRemovalKind::ValidationRule as i32 && r.column == "Price"));
+    delete_table(&pool, DeleteTableRequest {
+        profile_name: profile,
+        table_name: "goods".to_string(),
+        expected_table_revision: plan.table_revision,
+    }, false).await.expect("owned logic should be removed with the table");
+    let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM table_scripts WHERE table_definitions_id = $1), (SELECT COUNT(*) FROM table_validation_rules WHERE table_def_id = $1)")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (0, 0));
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn incoming_link_blocks_deletion_without_removing_owned_logic() {
+    use common::proto::komp_ac::table_definition::TableDeletionBlockerKind;
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_link_{}", Uuid::new_v4().simple());
+    let id = create_deletion_fixture(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "invoices".to_string(),
+        columns: vec![ColumnDefinition {
+            name: "Item".to_string(),
+            field_type: "link(goods)".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    assert!(plan.blockers.iter().any(|b| b.kind == TableDeletionBlockerKind::IncomingLink as i32 && b.table == "invoices" && b.column == "Item" && b.profile_name == profile));
+    let error = delete_table(&pool, DeleteTableRequest {
+        profile_name: profile.clone(),
+        table_name: "goods".to_string(),
+        expected_table_revision: plan.table_revision,
+    }, false).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("invoices"));
+    assert!(error.message().contains("Item"));
+    let after = deletion_plan(&pool, &profile, "goods").await;
+    assert_eq!(after, plan);
+    let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM table_scripts WHERE table_definitions_id = $1), (SELECT COUNT(*) FROM table_validation_rules WHERE table_def_id = $1)")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts.0, 1);
+    assert!(counts.1 > 0);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn stale_deletion_plan_is_refused() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_stale_{}", Uuid::new_v4().simple());
+    let id = create_deletion_fixture(&pool, &profile).await;
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    sqlx::query("UPDATE table_definitions SET row_revision = row_revision + 1 WHERE id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    let error = delete_table(&pool, DeleteTableRequest {
+        profile_name: profile.clone(),
+        table_name: "goods".to_string(),
+        expected_table_revision: plan.table_revision,
+    }, false).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("changed"));
+    let after = deletion_plan(&pool, &profile, "goods").await;
+    assert!(after.table_revision > plan.table_revision);
+    assert_eq!(after.removals, plan.removals);
 }

@@ -436,6 +436,13 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
     delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "orders".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name,
             table_name: "orders".to_string(),
         },

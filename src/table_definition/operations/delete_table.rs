@@ -1,7 +1,6 @@
 use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 // src/table_definition/operations/delete_table.rs
-use crate::catalog::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
@@ -15,6 +14,9 @@ pub async fn delete_table(
     request: DeleteTableRequest,
     allow_profile_deletion: bool,
 ) -> Result<DeleteTableResponse, Status> {
+    if request.expected_table_revision <= 0 {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-table-deletion-revision-required"));
+    }
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(crate::i18n::status(
@@ -38,8 +40,8 @@ pub async fn delete_table(
     )
     .await?;
     let schema_id = resolved.schema_id;
-    let schema_name = resolved.schema_name;
-    let table_name = resolved.table_name;
+    let schema_name = resolved.schema_name.clone();
+    let table_name = resolved.table_name.clone();
 
     // Get table definition and validate existence
     let table_def = sqlx::query(
@@ -87,12 +89,22 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
-    reject_if_table_has_rows(
-        table_has_rows_in_tx(&mut transaction, &schema_name, &table_name).await?,
-        "Deleting tables",
-        &schema_name,
-        &table_name,
-    )?;
+    sqlx::query("SELECT id FROM table_definitions WHERE id = $1 FOR UPDATE")
+        .bind(table_def_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(crate::error::internal)?;
+    let plan = super::table_deletion_plan::build(&mut transaction, &resolved).await?;
+    if plan.table_revision != request.expected_table_revision {
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,
+            "server-table-deletion-stale", &[("table", table_name.clone())]));
+    }
+    if !plan.blockers.is_empty() {
+        let reasons = plan.blockers.iter().map(super::table_deletion_plan::blocker_message)
+            .collect::<Result<Vec<_>, _>>()?.join("; ");
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,
+            "server-table-deletion-blocked", &[("reasons", reasons)]));
+    }
 
     crate::column_types::row_currency::guard_table_removal(
         &mut transaction,
@@ -117,6 +129,11 @@ pub async fn delete_table(
             None,
         )
         .await?;
+
+    sqlx::query("DELETE FROM table_scripts WHERE table_definitions_id = $1")
+        .bind(table_def_id).execute(&mut *transaction).await.map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1")
+        .bind(table_def_id).execute(&mut *transaction).await.map_err(crate::error::internal)?;
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking

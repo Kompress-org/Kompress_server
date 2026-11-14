@@ -12,7 +12,8 @@ mod transport;
 pub mod worker;
 
 use crate::capabilities::contracts::{
-    Capability, ColumnRestrictions, IntrinsicOptions, ModuleContext, RowContext, RowPhase,
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
+    ModuleContext, RowContext, RowPhase,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
@@ -83,6 +84,37 @@ impl Capability for EshopCapability {
         if context.global {
             return Err(Status::invalid_argument(
                 "Eshop connections belong to a profile",
+            ));
+        }
+        Ok(())
+    }
+    async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: DefinitionPhase,
+        table: DefinitionContext<'_>,
+        _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
+        _state: Option<&()>,
+    ) -> Result<(), Status> {
+        let Some(table_id) = table.table_definition_id else {
+            return Ok(());
+        };
+        if phase != DefinitionPhase::BeforeDelete {
+            return Ok(());
+        }
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM shop_links WHERE table_id = $1)
+                 OR EXISTS (SELECT 1 FROM shop_syncs WHERE table_id = $1)
+                 OR EXISTS (SELECT 1 FROM eshop_outbox WHERE table_id = $1)",
+        )
+        .bind(table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if used {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-table-deletion-shop",
             ));
         }
         Ok(())

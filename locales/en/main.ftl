@@ -2718,3 +2718,16 @@ server-import-rule-mask = { $column } uses mask "{ $mask }"
 server-import-unit-characters = characters
 server-import-unit-bytes = bytes
 server-import-unit-width = display units
+
+server-table-deletion-revision-required = A positive table revision is required.
+server-table-deletion-stale = { $table } changed since you opened this page. Review again.
+server-table-deletion-blocked = Cannot delete this table: { $reasons }
+server-table-deletion-has-rows = the table has rows
+server-table-deletion-history = the table has row history
+server-table-deletion-link = table { $table } links to it (column { $column })
+server-table-deletion-source = table { $table }: column { $column } reads it
+server-table-deletion-script = table { $table }: the script for "{ $column }" reads it
+server-table-deletion-ledger = table { $table }: a ledger posting for "{ $column }" uses it
+server-table-deletion-carried = table { $table } is carried from it
+server-table-deletion-document = an active document template uses the table
+server-table-deletion-shop = an online shop binding or synchronization record uses the table

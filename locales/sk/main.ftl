@@ -2718,3 +2718,16 @@ server-import-rule-mask = { $column } používa masku "{ $mask }"
 server-import-unit-characters = znakov
 server-import-unit-bytes = bajtov
 server-import-unit-width = jednotiek šírky zobrazenia
+
+server-table-deletion-revision-required = Vyžaduje sa kladná revízia tabuľky.
+server-table-deletion-stale = Tabuľka { $table } sa od otvorenia tejto stránky zmenila. Skontrolujte ju znova.
+server-table-deletion-blocked = Tabuľku nemožno odstrániť: { $reasons }
+server-table-deletion-has-rows = tabuľka obsahuje riadky
+server-table-deletion-history = tabuľka obsahuje históriu riadkov
+server-table-deletion-link = tabuľka { $table } na ňu odkazuje (stĺpec { $column })
+server-table-deletion-source = tabuľka { $table }: stĺpec { $column } z nej číta
+server-table-deletion-script = tabuľka { $table }: skript pre „{ $column }“ z nej číta
+server-table-deletion-ledger = tabuľka { $table }: zápis do evidencie pre „{ $column }“ ju používa
+server-table-deletion-carried = tabuľka { $table } je z nej prenesená
+server-table-deletion-document = tabuľku používa aktívna šablóna dokumentu
+server-table-deletion-shop = tabuľku používa prepojenie internetového obchodu alebo záznam synchronizácie

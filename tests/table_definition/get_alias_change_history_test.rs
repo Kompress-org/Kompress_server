@@ -186,6 +186,13 @@ async fn get_alias_change_history_returns_rows_after_table_and_profile_are_delet
     delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "orders".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
         },
@@ -227,6 +234,13 @@ async fn deleting_the_final_table_without_superadmin_authority_keeps_the_profile
     delete_table(
         &pool,
         DeleteTableRequest {
+            expected_table_revision: server::table_definition::get_table_deletion_plan(
+                &pool,
+                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "orders".to_string(),
+                },
+            ).await.expect("deletion plan should load").table_revision,
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
         },

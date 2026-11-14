@@ -2718,3 +2718,16 @@ server-import-rule-mask = a(z) { $column } ezt a maszkot használja: "{ $mask }"
 server-import-unit-characters = karaktert
 server-import-unit-bytes = bájtot
 server-import-unit-width = megjelenítési egységet
+
+server-table-deletion-revision-required = Pozitív táblarevízió szükséges.
+server-table-deletion-stale = A(z) { $table } tábla megváltozott az oldal megnyitása óta. Tekintse át újra.
+server-table-deletion-blocked = A tábla nem törölhető: { $reasons }
+server-table-deletion-has-rows = a tábla sorokat tartalmaz
+server-table-deletion-history = a tábla sorelőzményeket tartalmaz
+server-table-deletion-link = a(z) { $table } tábla hivatkozik rá ({ $column } oszlop)
+server-table-deletion-source = { $table } tábla: a(z) { $column } oszlop ebből olvas
+server-table-deletion-script = { $table } tábla: a(z) „{ $column }” parancsfájlja ebből olvas
+server-table-deletion-ledger = { $table } tábla: a(z) „{ $column }” nyilvántartási bejegyzése használja
+server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
+server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
+server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát

@@ -50,3 +50,6 @@ pub use set_column_required::set_column_required;
 pub use set_column_unique::set_column_unique;
 pub use set_row_display_columns::set_row_display_columns;
 pub use set_table_indexes::set_table_indexes;
+
+pub mod table_deletion_plan;
+pub use table_deletion_plan::get_table_deletion_plan;
