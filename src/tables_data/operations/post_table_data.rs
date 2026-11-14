@@ -858,14 +858,20 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )? {
-            return Err(computed_value_mismatch_status(crate::i18n::text_args(
+            return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
                 "server-detail-03b9bf6b9b80",
                 &[
                     ("v0", format!("{}", target_label)),
                     ("v1", format!("{}", expected_value)),
                     ("v2", format!("{}", user_value)),
                 ],
-            )));
+            )), &common::proto::komp_ac::tables_data::ImportRowProblem {
+                title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
+                column: target_label.to_owned(),
+                received: Some(user_value.to_string()),
+                database: crate::i18n::text_args("server-import-calculated-database", &[("column", target_label.to_owned()), ("value", expected_value.to_string())]),
+                help: crate::i18n::text_args("server-import-calculated-help", &[("column", target_label.to_owned())]),
+            }));
         }
     }
 

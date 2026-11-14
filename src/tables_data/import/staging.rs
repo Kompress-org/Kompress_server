@@ -242,6 +242,18 @@ pub(crate) async fn stage(
             }
             Ok(row)
         })
+        .enumerate()
+        .map(|(row_index, row)| {
+            row.map_err(|mut status| {
+                if let Ok(value) = row_index.to_string().parse() {
+                    status.metadata_mut().insert(
+                        common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY,
+                        value,
+                    );
+                }
+                status
+            })
+        })
         .collect::<Result<Vec<_>, Status>>()?;
 
     let mut insert = QueryBuilder::<Postgres>::new(

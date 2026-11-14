@@ -73,11 +73,11 @@ pub fn validate_post_input(
         })?;
 
         if validation.required && !request_data.contains_key(field_name) {
-            return Err(crate::i18n::status_args(
+            return Err(validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-63eac22b0b25",
                 &[("v0", format!("{}", validation.data_key))],
-            ));
+            ), "server-import-value-required", &validation.data_key, None, String::new()));
         }
 
         if let Some(value) = request_data.get(field_name) {
@@ -135,7 +135,13 @@ fn validate_field_value(
 
     let raw_value = if let Some(mask) = &validation.mask {
         let compiled_mask = compile_mask(mask)?;
-        validate_masked_value(field_name, stored_value, &compiled_mask)?
+        validate_masked_value(field_name, stored_value, &compiled_mask).map_err(|status| {
+            if let Some(mut problem) = common::grpc_error::import_row_problem(&status) {
+                problem.database = crate::i18n::text_args("server-import-rule-mask", &[("column", field_name.to_owned()), ("mask", mask.pattern.clone())]);
+                return common::grpc_error::with_import_row_problem(status, &problem);
+            }
+            status
+        })?
     } else {
         stored_value.clone()
     };
@@ -144,30 +150,36 @@ fn validate_field_value(
         let count = count_text(&raw_value, limits.count_mode)?;
 
         if limits.min > 0 && count < limits.min as usize {
-            return Err(crate::i18n::status_args(
+            return Err(validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-f68f607ac40f",
                 &[
                     ("v0", format!("{}", field_name)),
                     ("v1", format!("{}", limits.min)),
                 ],
-            ));
+            ), "server-import-value-short", field_name, Some(stored_value.to_owned()), length_rule("server-import-rule-min", field_name, limits.min, limits.count_mode)));
         }
 
         if limits.max > 0 && count > limits.max as usize {
-            return Err(crate::i18n::status_args(
+            return Err(validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-327eda8768b4",
                 &[
                     ("v0", format!("{}", field_name)),
                     ("v1", format!("{}", limits.max)),
                 ],
-            ));
+            ), "server-import-value-long", field_name, Some(stored_value.to_owned()), length_rule("server-import-rule-max", field_name, limits.max, limits.count_mode)));
         }
     }
 
     if let Some(pattern_rules) = &validation.pattern {
-        validate_pattern_rules(field_name, &raw_value, pattern_rules)?;
+        validate_pattern_rules(field_name, &raw_value, pattern_rules).map_err(|status| {
+            if let Some(mut problem) = common::grpc_error::import_row_problem(&status) {
+                problem.received = Some(stored_value.clone());
+                return common::grpc_error::with_import_row_problem(status, &problem);
+            }
+            status
+        })?;
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
@@ -184,11 +196,11 @@ fn validate_field_value(
         };
 
         if !matches {
-            return Err(crate::i18n::status_args(
+            return Err(validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-bd763efeaab0",
                 &[("v0", format!("{}", field_name))],
-            ));
+            ), "server-import-value-option", field_name, Some(stored_value.to_owned()), crate::i18n::text_args("server-import-rule-options", &[("column", field_name.to_owned()), ("values", allowed_values.values.join(", "))])));
         }
     }
 
@@ -197,24 +209,43 @@ fn validate_field_value(
 
 fn validate_empty_value(field_name: &str, validation: &FieldValidation) -> Result<(), Status> {
     if validation.required {
-        return Err(crate::i18n::status_args(
+        return Err(validation_problem(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-63eac22b0b25",
             &[("v0", format!("{}", field_name))],
-        ));
+        ), "server-import-value-required", field_name, Some(String::new()), String::new()));
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
         if !allowed_values.allow_empty {
-            return Err(crate::i18n::status_args(
+            return Err(validation_problem(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-ed5b348e1899",
                 &[("v0", format!("{}", field_name))],
-            ));
+            ), "server-import-value-empty", field_name, Some(String::new()), String::new()));
         }
     }
 
     Ok(())
+}
+
+fn length_rule(key: &str, column: &str, limit: u32, mode: i32) -> String {
+    let unit = match CountMode::try_from(mode) {
+        Ok(CountMode::Bytes) => "server-import-unit-bytes",
+        Ok(CountMode::DisplayWidth) => "server-import-unit-width",
+        _ => "server-import-unit-characters",
+    };
+    crate::i18n::text_args(key, &[("column", column.to_owned()), ("limit", limit.to_string()), ("unit", crate::i18n::text_args(unit, &[]))])
+}
+
+fn validation_problem(status: Status, title: &str, column: &str, received: Option<String>, database: String) -> Status {
+    common::grpc_error::with_import_row_problem(status, &common::proto::komp_ac::tables_data::ImportRowProblem {
+        title: crate::i18n::text_args(title, &[]),
+        column: column.to_owned(),
+        received,
+        database,
+        help: String::new(),
+    })
 }
 
 fn count_text(text: &str, count_mode: i32) -> Result<usize, Status> {
@@ -280,26 +311,26 @@ fn validate_masked_value(
             .display_mask
             .parse_stored(stored_value)
             .map_err(|error| {
-                crate::i18n::status_args(
+                validation_problem(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-77f0c6c06fdf",
                     &[
                         ("v0", format!("{}", field_name)),
                         ("detail1", format!("{}", error)),
                     ],
-                )
+                ), "server-import-value-mask", field_name, Some(stored_value.to_owned()), String::new())
             })?,
     };
 
     if raw_value.chars().count() > compiled_mask.raw_slot_count {
-        return Err(crate::i18n::status_args(
+        return Err(validation_problem(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-d3a9ecaee1d6",
             &[
                 ("v0", format!("{}", field_name)),
                 ("v1", format!("{}", compiled_mask.raw_slot_count)),
             ],
-        ));
+        ), "server-import-value-mask", field_name, Some(stored_value.to_owned()), String::new()));
     }
 
     if compiled_mask.storage_mode == CoreMaskStorageMode::Raw
@@ -307,14 +338,14 @@ fn validate_masked_value(
             .chars()
             .find(|ch| compiled_mask.literal_chars.contains(ch))
     {
-        return Err(crate::i18n::status_args(
+        return Err(validation_problem(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-6cc9552122f8",
             &[
                 ("v0", format!("{}", field_name)),
                 ("v1", format!("{}", literal)),
             ],
-        ));
+        ), "server-import-value-mask", field_name, Some(stored_value.to_owned()), String::new()));
     }
 
     Ok(raw_value)
@@ -346,7 +377,7 @@ fn validate_pattern_rules(
             }
 
             if !constraint_accepts(ch, constraint, &mut compiled_regex)? {
-                return Err(crate::i18n::status_args(
+                return Err(validation_problem(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-23fffe63afce",
                     &[
@@ -354,7 +385,7 @@ fn validate_pattern_rules(
                         ("v1", format!("{}", ch)),
                         ("v2", format!("{}", index)),
                     ],
-                ));
+                ), "server-import-value-pattern", field_name, Some(raw_value.to_owned()), String::new()));
             }
         }
     }
@@ -485,6 +516,25 @@ mod tests {
                 regex: Some(regex.to_string()),
                 ..Default::default()
             }),
+        }
+    }
+
+    #[test]
+    fn length_rules_describe_the_stored_count_mode() {
+        for (mode, unit) in [(CountMode::Chars, "characters"), (CountMode::Bytes, "bytes"), (CountMode::DisplayWidth, "display units")] {
+            let rule = length_rule("server-import-rule-max", "Name", 40, mode as i32);
+            assert_eq!(rule, format!("Name allows at most 40 {unit}"));
+        }
+    }
+
+    #[test]
+    fn validation_problem_preserves_empty_and_missing_values() {
+        for received in [None, Some(String::new()), Some(" text ".to_owned())] {
+            let status = validation_problem(Status::invalid_argument("full sentence"), "server-import-value-required", "Name", received.clone(), String::new());
+            let problem = common::grpc_error::import_row_problem(&status).unwrap();
+            assert_eq!(problem.column, "Name");
+            assert_eq!(problem.received, received);
+            assert_eq!(status.message(), "full sentence");
         }
     }
 

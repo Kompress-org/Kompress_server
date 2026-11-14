@@ -355,7 +355,14 @@ mod tests {
 
     #[test]
     fn row_failure_preserves_message_and_identifies_the_failed_row() {
-        let status = import_row_failure(Status::internal("reference: example"), 7);
+        let problem = common::proto::komp_ac::tables_data::ImportRowProblem {
+            title: "example".into(),
+            ..Default::default()
+        };
+        let status = import_row_failure(common::grpc_error::with_import_row_problem(
+            Status::internal("reference: example"), &problem,
+        ), 7);
+        assert_eq!(common::grpc_error::import_row_problem(&status), Some(problem));
 
         assert_eq!(status.message(), "reference: example");
         assert_eq!(

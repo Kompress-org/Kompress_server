@@ -267,13 +267,7 @@ pub(crate) async fn resolve_label(
                     )
                 })
                 .collect::<Result<Vec<_>, Status>>()?;
-            if parts
-                .iter()
-                .filter(|part| !part.is_empty())
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(" ")
-                == label
+            if joined_label(&parts) == label
             {
                 matches.push(row);
                 if matches.len() == 2 {
@@ -309,7 +303,7 @@ pub(crate) async fn resolve_label(
             .map_err(|error| crate::error::internal(format!("Invalid linked row id: {error}")))?,
         found => {
             let none = found.is_empty();
-            return Err(match matched_column {
+            let status = match matched_column {
                 Some(column) => crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     if none {
@@ -337,7 +331,25 @@ pub(crate) async fn resolve_label(
                         ("v2", format!("{}", label)),
                     ],
                 ),
-            });
+            };
+            let args = &[
+                ("table", link.target_table.clone()),
+                ("column", matched_column.unwrap_or_default().to_owned()),
+                ("value", label.to_owned()),
+            ];
+            return Err(common::grpc_error::with_import_row_problem(status,
+                &common::proto::komp_ac::tables_data::ImportRowProblem {
+                    title: crate::i18n::text_args(if none { "server-import-link-not-found" } else { "server-import-link-several" }, &[]),
+                    column: link.display_name.clone(),
+                    received: Some(label.to_owned()),
+                    database: crate::i18n::text_args(match (matched_column.is_some(), none) {
+                        (true, true) => "server-import-link-column-none",
+                        (true, false) => "server-import-link-column-many",
+                        (false, true) => "server-import-link-display-none",
+                        (false, false) => "server-import-link-display-many",
+                    }, args),
+                    help: crate::i18n::text_args(if none { "server-import-link-missing-help" } else { "server-import-link-many-help" }, args),
+                }));
         }
     };
 
@@ -388,6 +400,52 @@ pub(crate) async fn load_link_targets(
         });
     }
     Ok(links)
+}
+
+fn joined_label(parts: &[String]) -> String {
+    parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) async fn row_label(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    row_id: i64,
+) -> Result<String, Status> {
+    let names = sqlx::query_scalar::<_, Vec<String>>("SELECT row_display_columns FROM table_definitions WHERE id = $1")
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if names.is_empty() {
+        return Ok(format!("#{row_id}"));
+    }
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_id, &[])
+        .await.map_err(crate::error::internal)?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table_id, &mappings).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let mut selections = Vec::new();
+    let mut columns = Vec::new();
+    for name in names {
+        let column = mappings.iter().find(|column| column.display_name == name)
+            .ok_or_else(|| crate::error::internal("Missing row display column"))?;
+        let quoted = quote(&column.physical_name);
+        selections.push(if reads_natively(&column.field_type) { quoted } else { format!("{quoted}::TEXT AS {quoted}") });
+        if let Some(key) = column.row_currency.currency_key() {
+            let expression = crate::column_types::row_currency::currency_sql(&column.row_currency, "candidate.", &sources)?
+                .ok_or_else(|| crate::error::internal("Missing row display currency"))?;
+            selections.push(format!("{expression} AS {}", quote(&crate::column_types::row_currency::currency_alias(key))));
+        }
+        columns.push(column);
+    }
+    let sql = format!("SELECT {} FROM {} candidate WHERE id = $1", selections.join(", "), source.read_sql());
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut parts = Vec::new();
+    for column in columns {
+        let currency = match column.row_currency.currency_key() {
+            Some(key) => row.try_get::<Option<String>, _>(crate::column_types::row_currency::currency_alias(key).as_str()).map_err(crate::error::internal)?,
+            None => column.currency.clone(),
+        };
+        let part = column_text(&row, &column.physical_name, &column.physical_name, Some(&column.field_type), currency.as_deref(), InstantText::Canonical)?;
+        if !part.is_empty() { parts.push(part); }
+    }
+    Ok(joined_label(&parts))
 }
 
 /// Every column of a link's target, under its public name.
@@ -468,6 +526,13 @@ mod tests {
 
     fn string(value: &str) -> Cell {
         Cell::Text(value.to_string())
+    }
+
+    #[test]
+    fn row_labels_skip_empty_parts_and_preserve_spaces() {
+        assert_eq!(joined_label(&["".into(), "Acme".into(), "".into(), "10.50".into()]), "Acme 10.50");
+        assert_eq!(joined_label(&[" Acme ".into(), "".into()]), " Acme ");
+        assert_eq!(joined_label(&[]), "");
     }
 
     #[test]

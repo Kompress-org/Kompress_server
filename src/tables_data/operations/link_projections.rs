@@ -13,6 +13,7 @@ use crate::column_types::storage::Storage;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
+    target_row_id: Option<i64>,
     pub(crate) output_physical_name: String,
     pub(crate) storage: Storage,
     /// The source's value. Validation, scripts and import checks read this.
@@ -44,6 +45,8 @@ pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<Stri
 }
 
 struct ProjectionMetadata {
+    output_display: String,
+    linked_table_id: Option<i64>,
     output_physical_name: String,
     source_physical_name: String,
     storage: Storage,
@@ -150,7 +153,7 @@ pub(crate) async fn resolve_writes_with_versions(
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-4cd5edf2259e",
-            &[("v0", format!("{}", output.output_physical_name))],
+            &[("v0", format!("{}", output.output_display))],
         ));
     }
 
@@ -324,6 +327,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     )?;
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
+                        target_row_id: Some(row_id),
                         output_physical_name: projection.output_physical_name,
                         storage: projection.storage,
                         cell,
@@ -341,6 +345,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     }
                     effective_data.insert(projection.output_physical_name.clone(), Cell::Empty);
                     ProjectionWrite {
+                        target_row_id: None,
                         output_physical_name: projection.output_physical_name,
                         storage: projection.storage,
                         cell: Cell::Empty,
@@ -364,7 +369,7 @@ pub(crate) async fn resolve_writes_with_versions(
 /// each exactly matches the text of the value the selected target row would
 /// project; money is compared padded, so `10.5` matches `10.50` EUR. Ordinary writes never call this function and continue to
 /// reject projection columns as read-only.
-pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, Cell, String, String)>);
+pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, Cell, String, String, i64)>);
 
 pub(crate) async fn take_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
@@ -380,7 +385,8 @@ pub(crate) async fn take_import_assertions(
                     projection,
                     value,
                     link.target_table.clone(),
-                    link.physical_name.clone(),
+                    link.display_name.clone(),
+                    link.target_table_id,
                 ));
             }
         }
@@ -402,32 +408,57 @@ pub(crate) async fn verify_import_assertions(
         .await?
         .projections
         .into_iter()
-        .map(|projection| (projection.output_physical_name, projection_text(&projection.cell)))
+        .map(|projection| (projection.output_physical_name, (projection.cell, projection.target_row_id)))
         .collect::<HashMap<_, _>>();
-    for (projection, supplied, target_table, link_name) in asserted {
-        let expected = expected
-            .get(&projection.output_physical_name)
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-93c20c8fcc07",
-                    &[("v0", format!("{}", link_name))],
-                )
-            })?;
+    for (projection, supplied, target_table, link_display, target_id) in asserted {
+        let args = &[("column", projection.output_display.clone()), ("link", link_display.clone())];
+        let Some((expected_cell, target_row_id)) = expected.get(&projection.output_physical_name) else {
+            let status = crate::i18n::status_args(tonic::Code::InvalidArgument,
+                "server-template-93c20c8fcc07", &[("v0", link_display.clone())]);
+            return Err(common::grpc_error::with_import_row_problem(status,
+                &common::proto::komp_ac::tables_data::ImportRowProblem {
+                    title: crate::i18n::text_args("server-import-projection-no-link", &[]),
+                    column: projection.output_display.clone(),
+                    received: Some(supplied.to_string()),
+                    database: String::new(),
+                    help: crate::i18n::text_args("server-import-projection-no-link-help", args),
+                }));
+        };
+        let expected = projection_text(expected_cell);
         let supplied = projection_text(&supplied);
-        if &supplied != expected {
-            return Err(crate::i18n::status_args(
+        if supplied != expected {
+            let label = match *target_row_id {
+                Some(id) => super::link_display::row_label(tx, target_id, id).await?,
+                None => crate::i18n::text_args("server-import-empty", &[]),
+            };
+            let expected_display = match (expected_cell, projection.linked_table_id) {
+                (Cell::Link { id, .. }, Some(table_id)) => super::link_display::row_label(tx, table_id, *id).await?,
+                (Cell::Money(money), _) => format!("{} {}", common::iso_money::money_text(money), money.currency().iso_alpha_code),
+                _ => expected.clone().unwrap_or_else(|| crate::i18n::text_args("server-import-empty", &[])),
+            };
+            let status = crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-8e201d28eb67",
                 &[
-                    ("v0", format!("{}", projection.output_physical_name)),
-                    ("v1", format!("{}", target_table)),
-                    ("v2", format!("{}", projection.source_display_name)),
-                    ("v3", format!("{}", link_name)),
-                    ("v4", format!("{}", expected.as_deref().unwrap_or("NULL"))),
-                    ("v5", format!("{}", supplied.as_deref().unwrap_or("NULL"))),
+                    ("v0", projection.output_display.clone()),
+                    ("v1", target_table.clone()),
+                    ("v2", projection.source_display_name.clone()),
+                    ("v3", link_display.clone()),
+                    ("v4", expected_display.clone()),
+                    ("v5", supplied.clone().unwrap_or_default()),
                 ],
-            ));
+            );
+            return Err(common::grpc_error::with_import_row_problem(status,
+                &common::proto::komp_ac::tables_data::ImportRowProblem {
+                    title: crate::i18n::text_args("server-import-projection-mismatch", &[]),
+                    column: projection.output_display.clone(),
+                    received: Some(supplied.unwrap_or_default()),
+                    database: crate::i18n::text_args("server-import-projection-database", &[
+                        ("table", target_table), ("label", label),
+                        ("column", projection.source_display_name.clone()), ("value", expected_display),
+                    ]),
+                    help: crate::i18n::text_args("server-import-projection-help", args),
+                }));
         }
     }
     Ok(())
@@ -447,6 +478,7 @@ async fn load_links(
                   source_column.physical_name AS source_physical,
                   source_column.display_name AS source_display,
                   source_link.version_column_name AS source_version_column,
+                  source_link.linked_table_id AS source_linked_table_id,
                   output_link.version_column_name AS output_version_column
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
@@ -492,6 +524,8 @@ async fn load_links(
                 .expect("link was just inserted")
                 .projections
                 .push(ProjectionMetadata {
+                    output_display: row.try_get("output_display").map_err(row_error)?,
+                    linked_table_id: row.try_get("source_linked_table_id").map_err(row_error)?,
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     storage: Storage::of(&field_type).ok_or_else(|| crate::error::internal("Projection has a compound field type"))?,
@@ -612,6 +646,7 @@ mod tests {
                 None => Cell::Empty,
             };
             ProjectionWrite {
+                target_row_id: None,
                 output_physical_name: name.into(),
                 storage: Storage::of(&kind).unwrap(),
                 cell,

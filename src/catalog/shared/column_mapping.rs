@@ -320,11 +320,18 @@ pub fn duplicate_value_status(
     let mapping = mappings.iter().find(|mapping| {
         column_unique_index_name(table_name, &mapping.physical_name) == index_name
     })?;
-    Some(crate::i18n::status_args(
+    let args = &[("table", table_name.to_owned()), ("column", mapping.display_name.clone())];
+    Some(common::grpc_error::with_import_row_problem(crate::i18n::status_args(
         tonic::Code::AlreadyExists,
         "server-unique-value-exists",
         &[("v0", mapping.display_name.clone())],
-    ))
+    ), &common::proto::komp_ac::tables_data::ImportRowProblem {
+        title: crate::i18n::text_args("server-import-unique-title", &[]),
+        column: mapping.display_name.clone(),
+        received: None,
+        database: crate::i18n::text_args("server-import-unique-database", args),
+        help: crate::i18n::text_args("server-import-unique-help", args),
+    }))
 }
 
 #[cfg(test)]
