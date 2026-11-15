@@ -1936,7 +1936,9 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     let mut accounts = Vec::new();
     if source_currency {
         let mut amount = column("amount", "money");
-        amount.row_currency = Some(RowCurrencyDefinition::default());
+        amount.row_currency = Some(RowCurrencyDefinition {
+            fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32, ..Default::default()
+        });
         post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: "currencies".into(), columns: vec![amount],
             ..Default::default()
@@ -1954,12 +1956,17 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
             column: "denomination".into(), fill: common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32,
             source_link_column: "account".into(), source_column: "currency".into(),
         }
-    } else { RowCurrencyDefinition { column: "denomination".into(), ..Default::default() } });
+    } else { RowCurrencyDefinition {
+        column: "denomination".into(), fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
+        ..Default::default()
+    } });
     let mut product_columns = vec![price];
     if source_currency { product_columns.push(column("account", "link(currencies)")); }
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "products".into(),
-        columns: product_columns, row_display_columns: vec!["price".into(), "denomination".into()],
+        // A currency locked to its source is read through the link, so it has no column to show.
+        columns: product_columns,
+        row_display_columns: if source_currency { vec!["price".into()] } else { vec!["price".into(), "denomination".into()] },
         ..Default::default()
     }).await.unwrap();
     let mut product_link = column("product", "link(products)");
@@ -2017,7 +2024,8 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
             let target = read.resolved_links["product"].saved.as_ref().unwrap();
             assert_eq!(target.data["price"], amount);
             assert_eq!(target.data["denomination"], currency);
-            assert_eq!(target.row_display_values, vec![amount, currency]);
+            let shown = if source_currency { vec![amount] } else { vec![amount, currency] };
+            assert_eq!(target.row_display_values, shown);
         }
     }
     put_table_data(&pool, PutTableDataRequest {
@@ -2035,7 +2043,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
     let mut stock = column("stock", "numeric");
     stock.quantity_ledger = true;
     post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "products".into(), columns: vec![stock],
+        profile_name: profile.clone(), table_name: "products".into(), columns: vec![column("name", "text"), stock],
         ..Default::default()
     }).await.unwrap();
     post_table_definition(&pool, PostTableDefinitionRequest {
@@ -2069,7 +2077,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
     }).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let product = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "products".into(), data: HashMap::new(),
+        profile_name: profile.clone(), table_name: "products".into(), data: HashMap::from([("name".into(), text("Bolt"))]),
     }, &indexer).await.unwrap();
     let balance = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "balances".into(),
@@ -2081,6 +2089,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
             data: HashMap::from([
                 ("product".into(), row_id(product.inserted_id)),
                 ("quantity".into(), crate::common::decimal_cell(amount)),
+                ("processed".into(), crate::common::decimal_cell(amount)),
             ]),
         }, &indexer).await.unwrap();
         let target = get_table_data(&pool, GetTableDataRequest {
@@ -2112,9 +2121,11 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
     let mut value = column("ledger_value", field_type);
     value.quantity_ledger = quantity_ledger;
     value.boolean_ledger = boolean_ledger;
-    if field_type == "money" { value.currency = "USD".into(); }
+    // The script below copies the ledger into `note`, which holds the same kind of value.
+    let mut note = column("note", if field_type == "money" { "money" } else { "text" });
+    if field_type == "money" { value.currency = "USD".into(); note.currency = "USD".into(); }
     post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: "targets".into(), columns: vec![value, column("note", "text")],
+        profile_name: profile.clone(), table_name: "targets".into(), columns: vec![value, note],
         ..Default::default()
     }).await.unwrap();
     // A table's own ledger is read live, so its own scripts may use it.
@@ -2158,7 +2169,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
 #[case(LinkMode::Copied)]
 #[case(LinkMode::Lookup)]
 #[tokio::test]
-async fn copied_labels_freeze_their_rows_and_the_links_inside_them(
+async fn copied_linked_values_freeze_the_lookup_rows_behind_them(
     #[future] pool: DatabaseContext,
     #[case] invoice_mode: LinkMode,
 ) {
@@ -2169,28 +2180,32 @@ async fn copied_labels_freeze_their_rows_and_the_links_inside_them(
         row_display_columns: vec![display.into()], ..Default::default()
     };
     post_table_definition(&pool, table("countries", vec![column("name", "text")], "name")).await.unwrap();
-    post_table_definition(&pool, table("addresses", vec![column("country", "link(countries)")], "country")).await.unwrap();
+    // The address shows its country only in its label: no linked value reads it.
+    post_table_definition(&pool, table("addresses", vec![column("country", "link(countries)"), column("street", "text")], "country")).await.unwrap();
     let mut address = column("address", "link(addresses)");
     address.link_mode = invoice_mode as i32;
-    post_table_definition(&pool, table("invoices", vec![address], "address")).await.unwrap();
+    post_table_definition(&pool, table("invoices", vec![address, linked_value("street", "address", "street")], "address")).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), data,
     };
     let country = post_table_data(&pool, insert("countries", HashMap::from([("name".into(), text("Oldland"))])), &indexer).await.unwrap();
-    let address = post_table_data(&pool, insert("addresses", HashMap::from([("country".into(), row_id(country.inserted_id))])), &indexer).await.unwrap();
+    let address = post_table_data(&pool, insert("addresses", HashMap::from([
+        ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main"))]),
+    ), &indexer).await.unwrap();
     post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
     let rename = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id,
         expected_revision: country.row_revision, data: HashMap::from([("name".into(), text("Newland"))]),
     }, &indexer).await;
     match invoice_mode {
-        // The invoice shows the address label at its saved version, and that label shows the country.
+        // The invoice keeps the address at its saved version, and that address's label shows the country.
         LinkMode::Copied => {
             let error = rename.unwrap_err();
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
             assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
         }
+        // Everything is live: the country is edited in place.
         LinkMode::Lookup => assert!(rename.is_ok()),
     }
 }

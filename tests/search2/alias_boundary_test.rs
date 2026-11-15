@@ -1194,13 +1194,19 @@ mod linked_index {
                 assert_eq!(response.hits[0].row_display_values, ["Oldname"]);
             }
         }
+        // The COPIED invoice shows this version, so later edits need a new one.
+        let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
+            expected_revision: revision,
+        }, uuid::Uuid::nil()).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
         // Leave sentinel jobs unavailable: any dependent enqueue would advance their generation.
         for (name, id) in &owners {
             sqlx::query("INSERT INTO search_index_outbox (profile_name, table_name, row_id, operation, available_at) VALUES ($1, $2, $3, 'upsert', CURRENT_TIMESTAMP + INTERVAL '1 day')")
                 .bind(&profile).bind(name).bind(id).execute(&pool).await.unwrap();
         }
         let updated = put_table_data(&pool, PutTableDataRequest {
-            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: revision,
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: archived.row_revision,
             data: HashMap::from([("private_note".into(), value("Unshown"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
@@ -1217,13 +1223,9 @@ mod linked_index {
             profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
             expected_revision: invoice_row.data["row_revision"].parse().unwrap(),
         }, uuid::Uuid::nil()).await.unwrap();
-        let archived = archive_table_data(&pool, ArchiveTableDataRequest {
-            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: updated.row_revision,
-        }, uuid::Uuid::nil()).await.unwrap();
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: archived.row_revision,
+            expected_revision: updated.row_revision,
             data: HashMap::from([("name".into(), value("Newname")), ("ico".into(), value("ICObeta"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
@@ -1252,6 +1254,40 @@ mod linked_index {
             assert_eq!(archived.hits.len(), 1);
             assert_eq!(archived.hits[0].id, lookup_invoice);
         }
+    }
+
+    #[tokio::test]
+    #[parallel(db)]
+    async fn switching_between_same_named_rows_still_updates_dependents() {
+        let pool = setup_isolated_db().await;
+        let _ = server::auth::rbac::init_rbac(&pool).await;
+        let profile = unique_profile_name();
+        table(&pool, &profile, "customers", vec![column("name", "text"), column("ico", "text")], &["name"]).await;
+        table(&pool, &profile, "orders", vec![column("customer", "link(customers)")], &["customer"]).await;
+        table(&pool, &profile, "invoices", vec![column("order", "link(orders)"), ColumnDefinition {
+            name: "order_customer".into(),
+            linked_value: Some(LinkedValueDefinition { link_column: "order".into(), source_column: "customer".into() }),
+            ..Default::default()
+        }, ColumnDefinition {
+            name: "customer_ico".into(),
+            linked_value: Some(LinkedValueDefinition { link_column: "order_customer".into(), source_column: "ico".into() }),
+            ..Default::default()
+        }], &["order"]).await;
+        let (sender, _receiver) = mpsc::channel(100);
+        let (first, _) = insert(&pool, &profile, "customers", &[("name", value("Acme")), ("ico", value("Firstico"))], &sender).await;
+        let (second, _) = insert(&pool, &profile, "customers", &[("name", value("Acme")), ("ico", value("Secondico"))], &sender).await;
+        let (order, revision) = insert(&pool, &profile, "orders", &[("customer", link(first))], &sender).await;
+        let (invoice, _) = insert(&pool, &profile, "invoices", &[("order", link(order))], &sender).await;
+        synchronize_search_index(&pool).await.unwrap();
+        assert_eq!(hits(&pool, &profile, Some("invoices"), "Firstico").await, [("invoices".into(), invoice)]);
+        // The order's label stays "Acme"; only the linked id changes.
+        put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "orders".into(), id: order,
+            expected_revision: revision, data: HashMap::from([("customer".into(), link(second))]),
+        }, &sender).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
+        assert!(hits(&pool, &profile, Some("invoices"), "Firstico").await.is_empty());
+        assert_eq!(hits(&pool, &profile, Some("invoices"), "Secondico").await, [("invoices".into(), invoice)]);
     }
 
     #[tokio::test]

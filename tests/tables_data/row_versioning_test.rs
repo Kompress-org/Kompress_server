@@ -408,13 +408,12 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         ("registered_on", "2024-01-15"),
         ("parent", parent_id_text.as_str()),
     ];
-    let padded_parent_id = format!("00{parent_id_text}");
-    // Fuzzy constraints by column, then free text with no column.
+    // Fuzzy constraints by column (a link by the label it shows), then free text with no column.
     let typed_numbers = [
         (Some("amount"), "10.50"),
         (Some("amount"), "10.5"),
         (Some("balance"), "25.50"),
-        (Some("parent"), padded_parent_id.as_str()),
+        (Some("parent"), "Parent"),
         (None, "10.50"),
         (None, "Term 10.500"),
         (None, "25.50"),

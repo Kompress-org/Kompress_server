@@ -320,25 +320,31 @@ pub(crate) async fn require_archive_for_linked_table(
     row_id: i64,
     version: i64,
 ) -> Result<(), Status> {
-    require_unfrozen(tx, table_definition_id, vec![(row_id, version)], crate::catalog::shared::link_paths::MAX_DEPTH).await
+    require_unfrozen(tx, table_definition_id, vec![(row_id, version)], &mut BTreeSet::new()).await
 }
 
-/// Refuses editing `rows` (id, version) in place while a saved version shows
-/// them: through linked values, a COPIED link, or a link in the label of a
-/// row that is itself shown that way.
+/// Refuses editing `rows` (id, version) in place while saved linked values show
+/// them: through a COPIED link, or through a LOOKUP link (its linked values or
+/// label) of a row that is itself shown that way. A COPIED link without linked
+/// values only asks for confirmation (`affected_profiles_for_put`). `seen` ends cycles.
 fn require_unfrozen<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
     table_definition_id: i64,
     rows: Vec<(i64, i64)>,
-    depth: usize,
+    seen: &'a mut BTreeSet<(i64, i64, i64)>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Status>> + Send + 'a>> {
     Box::pin(async move {
+        let rows = rows.into_iter()
+            .filter(|(id, version)| seen.insert((table_definition_id, *id, *version)))
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            return Ok(());
+        }
         let (ids, versions): (Vec<i64>, Vec<i64>) = rows.into_iter().unzip();
         let links = load_incoming_links(tx, table_definition_id).await?;
         for link in links {
-            let frozen = link.has_linked_values
-                || link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied;
-            if !frozen && !(link.in_label && depth > 0) {
+            let copied = link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied;
+            if copied && !link.has_linked_values || !copied && !link.has_linked_values && !link.in_label {
                 continue;
             }
             let referencing = format!(
@@ -348,7 +354,7 @@ fn require_unfrozen<'a, 'c: 'a>(
                 quote(&link.link_column),
                 quote(&link.version_column),
             );
-            if frozen {
+            if copied {
                 if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 {referencing})")))
                     .bind(&ids)
                     .bind(&versions)
@@ -370,9 +376,9 @@ fn require_unfrozen<'a, 'c: 'a>(
             .bind(&versions)
             .fetch_all(&mut **tx)
             .await
-            .map_err(internal("check labels showing the row"))?;
+            .map_err(internal("check rows showing the row"))?;
             if !shown_in.is_empty() {
-                require_unfrozen(tx, link.source_table_id, shown_in, depth - 1).await?;
+                require_unfrozen(tx, link.source_table_id, shown_in, seen).await?;
             }
         }
         Ok(())

@@ -176,21 +176,19 @@ pub async fn enqueue_table_search_reindex(
 ) -> Result<(), sqlx::Error> {
     // Definition changes affect saved labels too: metadata is not versioned.
     let tables = sqlx::query_as::<_, (i64, String, String, bool)>(
-        "WITH RECURSIVE dependents(id, depth) AS (
-             SELECT definition.id, 0 FROM table_definitions definition
+        "WITH RECURSIVE dependents(id) AS (
+             SELECT definition.id FROM table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
              WHERE definition.table_name = $2 AND NOT definition.deleted
                AND (owner.name = $1 OR definition.is_global)
              UNION
-             SELECT link.source_table_id, dependents.depth + 1 FROM dependents
+             SELECT link.source_table_id FROM dependents
              JOIN table_definition_links link ON link.linked_table_id = dependents.id
-             WHERE dependents.depth < $3
          )
          SELECT DISTINCT definition.id, owner.name, definition.table_name, definition.is_global
          FROM dependents JOIN table_definitions definition ON definition.id = dependents.id
          JOIN schemas owner ON owner.id = definition.schema_id WHERE NOT definition.deleted",
     ).bind(profile_name).bind(table_name)
-        .bind(crate::catalog::shared::link_paths::MAX_DEPTH as i32)
         .fetch_all(&mut **tx).await?;
     for (id, owner, table, global) in tables {
         let source = crate::catalog::shared::table_source::load(&mut **tx, id).await
@@ -208,6 +206,10 @@ pub async fn enqueue_table_search_reindex(
     }
     Ok(())
 }
+
+/// How many link hops one change fans out through. Cycles settle on their own
+/// (a row reached again compares equal); this only caps a value that never does.
+const FANOUT_MAX_DEPTH: i16 = 24;
 
 /// Compare the indexed view, rather than write requests: imports, ledgers and
 /// module triggers all enter the same durable queue. Snapshot and fan-out commit
@@ -257,8 +259,7 @@ pub(crate) async fn record_indexed_values(
         for link in links {
             let shown: Vec<String> = link.try_get("shown")?;
             let affected = changed.iter().filter(|(_, columns, depth)| {
-                usize::try_from(*depth).is_ok_and(|depth| depth < crate::catalog::shared::link_paths::MAX_DEPTH)
-                    && shown.iter().any(|column| columns.contains(column))
+                *depth < FANOUT_MAX_DEPTH && shown.iter().any(|column| columns.contains(column))
             }).collect::<Vec<_>>();
             if affected.is_empty() { continue; }
             let source = crate::catalog::shared::table_source::load(&mut *connection, link.try_get("source_table_id")?).await?;

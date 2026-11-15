@@ -1279,10 +1279,10 @@ impl PreparedIndexBatch {
         priority: i16,
     ) -> anyhow::Result<()> {
         let live = self.rows.iter().filter(|(_, row)| !row.deleted)
-            .map(|(id, row)| (*id, &row.values)).collect::<HashMap<_, _>>();
+            .map(|(id, row)| (*id, row)).collect::<HashMap<_, _>>();
         let rows = self.row_ids.iter().map(|id| {
-            (*id, live.get(id).map(|values| values.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
-                .unwrap_or_default(), depths.get(id).copied().unwrap_or_default())
+            (*id, live.get(id).map(|row| compared_values(row)).unwrap_or_default(),
+                depths.get(id).copied().unwrap_or_default())
         }).collect::<Vec<_>>();
         crate::search::outbox::record_indexed_values(connection, &self.profile_name,
             self.table_definition_id, &rows, fanout, priority).await
@@ -1477,6 +1477,17 @@ fn delete_row_from_writer(
 }
 
 /// Builds the indexable JSON view of a row.
+/// What dependents compare: the shown values plus link ids, so switching to
+/// another row with the same label still counts as a change.
+fn compared_values(row: &IndexedRow) -> HashMap<String, String> {
+    let mut values = row.values.iter().map(|(key, value)| (key.clone(), value.clone())).collect::<HashMap<_, _>>();
+    for (column, id) in &row.link_ids {
+        let label = values.remove(column).unwrap_or_default();
+        values.insert(column.clone(), format!("{id}\u{1f}{label}"));
+    }
+    values
+}
+
 fn indexed_object(values: &PhysicalRow<String>) -> BTreeMap<String, OwnedValue> {
     values
         .iter()
