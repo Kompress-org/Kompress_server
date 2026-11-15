@@ -180,8 +180,10 @@ fn compile_table(
         let row_currency = crate::column_types::row_currency::RowCurrency::read(row)
             .map_err(crate::error::internal)?;
         let currency_target_id: Option<i64> = row.try_get("currency_target_id").map_err(crate::error::internal)?;
+        // Only an amount locked to its source reads the currency through the
+        // link; the catalog loads that table for exactly this case.
         let currency_target = match currency_target_id {
-            Some(id) if field_type == common::field_type::FieldType::Currency =>
+            Some(id) if field_type == common::field_type::FieldType::Currency && row_currency.amount_source().is_some() =>
                 Some(compile_table(id, catalog, compiled, visiting)?),
             _ => None,
         };
@@ -316,6 +318,6 @@ pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str
     )
 }
 
-pub(super) fn frozen_link(mode: common::proto::komp_ac::table_definition::LinkMode, frozen: bool) -> bool {
+pub(crate) fn frozen_link(mode: common::proto::komp_ac::table_definition::LinkMode, frozen: bool) -> bool {
     frozen || mode == common::proto::komp_ac::table_definition::LinkMode::Copied
 }

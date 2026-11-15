@@ -1077,3 +1077,214 @@ async fn account_number_search_uses_catalog_column_and_current_alias() {
     assert_eq!(response.hits.len(), 1);
     assert_eq!(response.hits[0].id, ids[0]);
 }
+
+#[cfg(feature = "tantivy")]
+mod linked_index {
+    use super::*;
+    use common::proto::komp_ac::common::{CellValue, LinkValue, cell_value::Kind};
+    use common::proto::komp_ac::search::{ColumnConstraint, LinkedConstraint, MatchMode};
+    use common::proto::komp_ac::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::komp_ac::tables_data::{
+        ArchiveTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    };
+    use server::db::DatabaseContext;
+    use server::search::IndexCommand;
+    use server::tables_data::{archive_table_data, post_table_data, put_table_data};
+    use tokio::sync::mpsc;
+
+    fn column(name: &str, kind: &str) -> ColumnDefinition {
+        ColumnDefinition { name: name.into(), field_type: kind.into(), ..Default::default() }
+    }
+
+    fn value(text: &str) -> CellValue {
+        CellValue { kind: Some(Kind::Text(text.into())) }
+    }
+
+    fn link(id: i64) -> CellValue {
+        CellValue { kind: Some(Kind::Link(LinkValue { id, version: None })) }
+    }
+
+    async fn table(pool: &DatabaseContext, profile: &str, name: &str, columns: Vec<ColumnDefinition>, display: &[&str]) {
+        post_table_definition(pool, PostTableDefinitionRequest {
+            profile_name: profile.into(), table_name: name.into(), columns,
+            row_display_columns: display.iter().map(|name| (*name).into()).collect(),
+            ..Default::default()
+        }).await.unwrap();
+    }
+
+    async fn insert(
+        pool: &DatabaseContext, profile: &str, table: &str, data: &[(&str, CellValue)],
+        sender: &mpsc::Sender<IndexCommand>,
+    ) -> (i64, i64) {
+        let row = post_table_data(pool, PostTableDataRequest {
+            profile_name: profile.into(), table_name: table.into(),
+            data: data.iter().map(|(key, value)| ((*key).into(), value.clone())).collect(),
+        }, sender).await.unwrap();
+        (row.inserted_id, row.row_revision)
+    }
+
+    async fn hits(pool: &DatabaseContext, profile: &str, table: Option<&str>, query: &str) -> Vec<(String, i64)> {
+        // A fresh service also makes reader reload timing irrelevant to these assertions.
+        AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+            profile_name: profile.into(), table_name: table.map(str::to_string),
+            free_query: query.into(), limit: Some(100), ..Default::default()
+        })).await.unwrap().into_inner().hits.into_iter().map(|hit| (hit.table_name, hit.id)).collect()
+    }
+
+    #[tokio::test]
+    #[parallel(db)]
+    async fn copied_and_lookup_index_the_shown_label_and_linked_values() {
+        let pool = setup_isolated_db().await;
+        let _ = server::auth::rbac::init_rbac(&pool).await;
+        let profile = unique_profile_name();
+        table(&pool, &profile, "customers", vec![column("name", "text"), column("ico", "text"), column("private_note", "text"), column("amount", "numeric"), column("date", "date")], &["name"]).await;
+        for (name, mode) in [("copied_invoices", LinkMode::Copied), ("lookup_invoices", LinkMode::Lookup)] {
+            let mut customer = column("customer", "link(customers)");
+            customer.link_mode = mode as i32;
+            table(&pool, &profile, name, vec![customer, ColumnDefinition {
+                name: "customer_ico".into(),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "ico".into() }),
+                ..Default::default()
+            }, ColumnDefinition {
+                name: "customer_amount".into(),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "amount".into() }),
+                ..Default::default()
+            }, ColumnDefinition {
+                name: "customer_date".into(),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "date".into() }),
+                ..Default::default()
+            }], &["customer"]).await;
+        }
+        let (sender, _receiver) = mpsc::channel(100);
+        // Keep the target id distinct from owner ids and ordinary date/revision text.
+        sqlx::query("SELECT setval(pg_get_serial_sequence($1, 'id'), 987654320)")
+            .bind(format!("\"{profile}\".\"customers\""))
+            .execute(&pool).await.unwrap();
+        let (customer, revision) = insert(&pool, &profile, "customers", &[("name", value("Oldname")), ("ico", value("ICOalpha")),
+            ("amount", CellValue { kind: Some(Kind::Decimal("123.4500".into())) }),
+            ("date", CellValue { kind: Some(Kind::Temporal("2026-11-15".into())) })], &sender).await;
+        let mut owners = Vec::new();
+        for name in ["copied_invoices", "lookup_invoices"] {
+            let (id, _) = insert(&pool, &profile, name, &[("customer", link(customer))], &sender).await;
+            owners.push((name.to_string(), id));
+        }
+        synchronize_search_index(&pool).await.unwrap();
+        for (name, id) in &owners {
+            for query in ["Oldname", "ICOalpha"] {
+                assert!(hits(&pool, &profile, Some(name), query).await.contains(&(name.clone(), *id)));
+                assert!(hits(&pool, &profile, None, query).await.contains(&(name.clone(), *id)));
+            }
+            assert!(hits(&pool, &profile, Some(name), &customer.to_string()).await.is_empty());
+            for request in [
+                SearchRequest { linked: vec![LinkedConstraint { link_column: "customer".into(), query: "Oldname".into() }], ..Default::default() },
+                // Child lists, counts and picked links filter by the link's id.
+                SearchRequest { must: vec![ColumnConstraint { column: "customer".into(), query: customer.to_string(), mode: MatchMode::Exact as i32 }], ..Default::default() },
+                SearchRequest { must: vec![ColumnConstraint { column: "customer_ico".into(), query: "ICOalpha".into(), mode: MatchMode::Exact as i32 }], ..Default::default() },
+                // The filter form sends typed text as a fuzzy match, often only part of the value.
+                SearchRequest { must: vec![ColumnConstraint { column: "customer_ico".into(), query: "ICOal".into(), mode: MatchMode::Fuzzy as i32 }], ..Default::default() },
+                SearchRequest { must: vec![ColumnConstraint { column: "customer".into(), query: "Oldna".into(), mode: MatchMode::Fuzzy as i32 }], ..Default::default() },
+                SearchRequest { must: vec![ColumnConstraint { column: "customer_amount".into(), query: "123.4500".into(), mode: MatchMode::Exact as i32 }], ..Default::default() },
+                SearchRequest { must: vec![ColumnConstraint { column: "customer_date".into(), query: "2026-11-15".into(), mode: MatchMode::Exact as i32 }], ..Default::default() },
+            ] {
+                let response = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+                    profile_name: profile.clone(), table_name: Some(name.clone()), limit: Some(10), ..request
+                })).await.unwrap().into_inner();
+                assert_eq!(response.hits.len(), 1);
+                assert_eq!(response.hits[0].id, *id);
+                assert_eq!(response.hits[0].row_display_values, ["Oldname"]);
+            }
+        }
+        // Leave sentinel jobs unavailable: any dependent enqueue would advance their generation.
+        for (name, id) in &owners {
+            sqlx::query("INSERT INTO search_index_outbox (profile_name, table_name, row_id, operation, available_at) VALUES ($1, $2, $3, 'upsert', CURRENT_TIMESTAMP + INTERVAL '1 day')")
+                .bind(&profile).bind(name).bind(id).execute(&pool).await.unwrap();
+        }
+        let updated = put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: revision,
+            data: HashMap::from([("private_note".into(), value("Unshown"))]),
+        }, &sender).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
+        let generations = sqlx::query_scalar::<_, i64>("SELECT generation FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('copied_invoices', 'lookup_invoices')")
+            .bind(&profile).fetch_all(&pool).await.unwrap();
+        assert_eq!(generations, [0, 0]);
+        sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1").bind(&profile).execute(&pool).await.unwrap();
+        let lookup_invoice = owners.iter().find(|(name, _)| name == "lookup_invoices").unwrap().1;
+        let invoice_row = server::tables_data::get_table_data(&pool,
+            common::proto::komp_ac::tables_data::GetTableDataRequest {
+                profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
+            }).await.unwrap();
+        archive_table_data(&pool, ArchiveTableDataRequest {
+            profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
+            expected_revision: invoice_row.data["row_revision"].parse().unwrap(),
+        }, uuid::Uuid::nil()).await.unwrap();
+        let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
+            expected_revision: updated.row_revision,
+        }, uuid::Uuid::nil()).await.unwrap();
+        put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
+            expected_revision: archived.row_revision,
+            data: HashMap::from([("name".into(), value("Newname")), ("ico".into(), value("ICObeta"))]),
+        }, &sender).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
+        for (name, id) in &owners {
+            let (present, absent, ico) = if name == "copied_invoices" { ("Oldname", "Newname", "ICOalpha") } else { ("Newname", "Oldname", "ICObeta") };
+            assert_eq!(hits(&pool, &profile, Some(name), present).await, [(name.clone(), *id)]);
+            assert!(hits(&pool, &profile, Some(name), absent).await.is_empty());
+            assert_eq!(hits(&pool, &profile, Some(name), ico).await, [(name.clone(), *id)]);
+            let response = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+                profile_name: profile.clone(), table_name: Some(name.clone()),
+                linked: vec![LinkedConstraint { link_column: "customer".into(), query: present.into() }],
+                ..Default::default()
+            })).await.unwrap().into_inner();
+            assert_eq!(response.hits.len(), 1);
+        }
+        let customer_id = customer.to_string();
+        for (column, query) in [("customer", customer_id.as_str()), ("customer_ico", "ICOalpha"), ("customer_amount", "123.45"), ("customer_date", "2026-11-15")] {
+            let archived = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+                profile_name: profile.clone(), table_name: Some("lookup_invoices".into()),
+                version_scope: common::proto::komp_ac::search::SearchVersionScope::Archived as i32,
+                must: vec![ColumnConstraint { column: column.into(), query: query.into(), mode: MatchMode::Exact as i32 }],
+                ..Default::default()
+            })).await.unwrap().into_inner();
+            assert_eq!(archived.hits.len(), 1);
+            assert_eq!(archived.hits[0].id, lookup_invoice);
+        }
+    }
+
+    #[tokio::test]
+    #[parallel(db)]
+    async fn lookup_label_changes_fan_out_through_country_address_invoice() {
+        let pool = setup_isolated_db().await;
+        let _ = server::auth::rbac::init_rbac(&pool).await;
+        let profile = unique_profile_name();
+        table(&pool, &profile, "countries", vec![column("name", "text"), column("code", "text")], &["name"]).await;
+        table(&pool, &profile, "addresses", vec![column("country", "link(countries)")], &["country"]).await;
+        table(&pool, &profile, "invoices", vec![column("address", "link(addresses)")], &["address"]).await;
+        let (sender, _receiver) = mpsc::channel(100);
+        let (country, revision) = insert(&pool, &profile, "countries", &[("name", value("Oldland")), ("code", value("Countrycode"))], &sender).await;
+        let (address, _) = insert(&pool, &profile, "addresses", &[("country", link(country))], &sender).await;
+        let (invoice, _) = insert(&pool, &profile, "invoices", &[("address", link(address))], &sender).await;
+        synchronize_search_index(&pool).await.unwrap();
+        assert_eq!(hits(&pool, &profile, Some("invoices"), "Oldland").await, [("invoices".into(), invoice)]);
+        put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "countries".into(), id: country,
+            expected_revision: revision, data: HashMap::from([("name".into(), value("Newland"))]),
+        }, &sender).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
+        assert!(hits(&pool, &profile, Some("invoices"), "Oldland").await.is_empty());
+        assert_eq!(hits(&pool, &profile, Some("invoices"), "Newland").await, [("invoices".into(), invoice)]);
+        let table_revision = sqlx::query_scalar::<_, i64>(
+            "SELECT definition.row_revision FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
+             WHERE owner.name = $1 AND definition.table_name = 'countries'",
+        ).bind(&profile).fetch_one(&pool).await.unwrap();
+        server::table_definition::set_row_display_columns(&pool,
+            common::proto::komp_ac::table_definition::SetRowDisplayColumnsRequest {
+                profile_name: profile.clone(), table_name: "countries".into(),
+                row_display_columns: vec!["code".into()], expected_row_version: table_revision,
+            }).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
+        assert!(hits(&pool, &profile, Some("invoices"), "Newland").await.is_empty());
+        assert_eq!(hits(&pool, &profile, Some("invoices"), "Countrycode").await, [("invoices".into(), invoice)]);
+    }
+}

@@ -472,6 +472,8 @@ async fn resolve_source_column(
             row_currency: row_currency.is_row_money().then(|| {
                 common::proto::komp_ac::table_definition::RowCurrencyDefinition {
                     column: format!("{}_currency", projection.name),
+                    // The companion is read through the link like the amount; it is never filled.
+                    fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
                     ..Default::default()
                 }
             }),

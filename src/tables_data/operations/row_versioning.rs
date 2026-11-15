@@ -296,10 +296,12 @@ async fn profiles_using_version(
 struct IncomingLink {
     schema: String,
     read_source: String,
+    source_table_id: i64,
     source_is_global: bool,
     link_column: String,
     version_column: String,
     has_linked_values: bool,
+    in_label: bool,
     mode: common::proto::komp_ac::table_definition::LinkMode,
 }
 
@@ -318,28 +320,63 @@ pub(crate) async fn require_archive_for_linked_table(
     row_id: i64,
     version: i64,
 ) -> Result<(), Status> {
-    let links = load_incoming_links(tx, table_definition_id).await?;
-    for link in links.into_iter().filter(|link| link.has_linked_values) {
-        let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {} referencing_rows WHERE {} = $1 AND {} = $2)",
-            link.read_source,
-            quote(&link.link_column),
-            quote(&link.version_column),
-        );
-        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-            .bind(row_id)
-            .bind(version)
-            .fetch_one(&mut **tx)
+    require_unfrozen(tx, table_definition_id, vec![(row_id, version)], crate::catalog::shared::link_paths::MAX_DEPTH).await
+}
+
+/// Refuses editing `rows` (id, version) in place while a saved version shows
+/// them: through linked values, a COPIED link, or a link in the label of a
+/// row that is itself shown that way.
+fn require_unfrozen<'a, 'c: 'a>(
+    tx: &'a mut Transaction<'c, Postgres>,
+    table_definition_id: i64,
+    rows: Vec<(i64, i64)>,
+    depth: usize,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Status>> + Send + 'a>> {
+    Box::pin(async move {
+        let (ids, versions): (Vec<i64>, Vec<i64>) = rows.into_iter().unzip();
+        let links = load_incoming_links(tx, table_definition_id).await?;
+        for link in links {
+            let frozen = link.has_linked_values
+                || link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied;
+            if !frozen && !(link.in_label && depth > 0) {
+                continue;
+            }
+            let referencing = format!(
+                "FROM {} referencing_rows JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) target(id, version)
+                   ON referencing_rows.{} = target.id AND referencing_rows.{} = target.version",
+                link.read_source,
+                quote(&link.link_column),
+                quote(&link.version_column),
+            );
+            if frozen {
+                if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 {referencing})")))
+                    .bind(&ids)
+                    .bind(&versions)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(internal("check stored linked values"))?
+                {
+                    return Err(crate::i18n::status(
+                        tonic::Code::FailedPrecondition,
+                        "server-a8f87ed39a56",
+                    ));
+                }
+                continue;
+            }
+            let shown_in = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT referencing_rows.id, referencing_rows.version {referencing}"
+            )))
+            .bind(&ids)
+            .bind(&versions)
+            .fetch_all(&mut **tx)
             .await
-            .map_err(internal("check stored linked values"))?
-        {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-a8f87ed39a56",
-            ));
+            .map_err(internal("check labels showing the row"))?;
+            if !shown_in.is_empty() {
+                require_unfrozen(tx, link.source_table_id, shown_in, depth - 1).await?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 async fn load_incoming_links(
@@ -350,7 +387,8 @@ async fn load_incoming_links(
         r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
                   source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name, link.mode,
                   EXISTS (SELECT 1 FROM table_definition_link_projections projection
-                          WHERE projection.link_column_id = link.column_id) AS has_linked_values
+                          WHERE projection.link_column_id = link.column_id) AS has_linked_values,
+                  source_column.display_name = ANY(source.row_display_columns) AS in_label
            FROM table_definition_links link
            JOIN table_definitions source ON source.id = link.source_table_id
            JOIN schemas source_schema ON source_schema.id = source.schema_id
@@ -368,10 +406,12 @@ async fn load_incoming_links(
         links.push(IncomingLink {
             schema: row.try_get("schema_name").map_err(row_error)?,
             read_source: source.read_sql(),
+            source_table_id: row.try_get("source_id").map_err(row_error)?,
             source_is_global: row.try_get("is_global").map_err(row_error)?,
             link_column: row.try_get("physical_name").map_err(row_error)?,
             version_column: row.try_get("version_column_name").map_err(row_error)?,
             has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
+            in_label: row.try_get::<Option<bool>, _>("in_label").map_err(row_error)?.unwrap_or(false),
             mode: crate::table_definition::models::read_link_mode(&row)?,
         });
     }

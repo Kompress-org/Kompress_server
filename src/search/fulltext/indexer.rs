@@ -24,10 +24,8 @@ use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
 use crate::search::outbox::SearchIndexOperation;
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
-use common::field_type::{FieldPrecision, FieldType};
 use common::search::archived_search_row_key;
 use common::search::normalize_column_name;
-use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
@@ -81,7 +79,7 @@ async fn initialize_search_indexes_with_writer(
             common::search::search_index_path(&common::search::search_index_root(), &profile_name);
         let ready_marker = index_path.join("postgresql_snapshot_complete");
         let expected_marker = format!(
-            "{}:account-full-path-v1:{database_oid}:{profile_id}\n",
+            "{}:resolved-links-v1:{database_oid}:{profile_id}\n",
             common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
         );
         let marker_path = ready_marker.clone();
@@ -331,6 +329,14 @@ enum IndexedColumnKind {
 struct IndexedColumn {
     physical_name: String,
     kind: IndexedColumnKind,
+    link: Option<IndexedLink>,
+}
+
+#[derive(Debug)]
+struct IndexedLink {
+    target: i64,
+    version: String,
+    mode: common::proto::komp_ac::table_definition::LinkMode,
 }
 
 /// One row as the index stores it. Each value is already the search spelling
@@ -340,6 +346,9 @@ struct IndexedRow {
     row_revision: u64,
     deleted: bool,
     values: PhysicalRow<String>,
+    /// Link ids by physical column: exact matches find rows by the id while
+    /// text searches see the label.
+    link_ids: HashMap<String, String>,
 }
 
 /// The catalog is the authority for what is searchable. This includes public
@@ -351,16 +360,14 @@ async fn load_indexed_columns(
 ) -> anyhow::Result<Vec<IndexedColumn>> {
     let internal_columns =
         load_internal_column_names(&mut *connection, table_definition_id).await?;
-    let virtual_columns = sqlx::query_scalar::<_, String>(
-        "SELECT output.physical_name FROM table_definition_link_projections projection
-         JOIN table_definition_columns output ON output.id = projection.output_column_id
-         WHERE output.table_definition_id = $1",
+    let links = sqlx::query(
+        "SELECT column_id, linked_table_id, version_column_name, mode
+         FROM table_definition_links WHERE source_table_id = $1",
     ).bind(table_definition_id).fetch_all(&mut *connection).await?;
     load_table_column_mappings(&mut *connection, table_definition_id, &[])
         .await?
         .into_iter()
-        .filter(|column| !internal_columns.contains(&column.physical_name)
-            && !virtual_columns.contains(&column.physical_name))
+        .filter(|column| !internal_columns.contains(&column.physical_name))
         .map(|column| -> anyhow::Result<IndexedColumn> {
             let kind = if let Ok(temporal_type) = TemporalType::try_from(&column.field_type) {
                 IndexedColumnKind::Temporal(temporal_type)
@@ -369,10 +376,16 @@ async fn load_indexed_columns(
             } else {
                 IndexedColumnKind::Text
             };
-            Ok(IndexedColumn {
-                physical_name: column.physical_name,
-                kind,
-            })
+            let link = links.iter().find(|row| matches!(column.field_type, common::field_type::FieldType::Link(_))
+                && row.get::<i64, _>("column_id") == column.id)
+                .map(|row| -> anyhow::Result<IndexedLink> {
+                    Ok(IndexedLink {
+                        target: row.try_get("linked_table_id")?,
+                        version: row.try_get("version_column_name")?,
+                        mode: crate::table_definition::models::read_link_mode(row)?,
+                    })
+                }).transpose()?;
+            Ok(IndexedColumn { physical_name: column.physical_name, kind, link })
         })
         .collect()
 }
@@ -387,6 +400,10 @@ fn indexed_row_select(columns: &[IndexedColumn]) -> String {
         "t.created_at".to_string(),
     ];
     for (index, column) in columns.iter().enumerate() {
+        if let Some(link) = &column.link {
+            fields.push(format!("t.{} AS \"__link_version_{index}\"",
+                crate::catalog::shared::table_source::quote(&link.version)));
+        }
         let name = crate::catalog::shared::table_source::quote(&column.physical_name);
         fields.push(match column.kind {
             IndexedColumnKind::Text => format!("t.{name}::TEXT AS \"__column_{index}\""),
@@ -438,61 +455,9 @@ fn decode_current_row(
             row_revision: u64::try_from(row_revision)?,
             deleted: row.try_get("deleted")?,
             values: PhysicalRow::from_storage(values),
+            link_ids: HashMap::new(),
         },
     ))
-}
-
-/// Row archiving writes numeric and temporal columns as their canonical text
-/// and every other column as PostgreSQL's JSON, so each value is read by the
-/// kind of its catalog column. An archive is only taken of a live row.
-fn decode_archived_row(
-    snapshot: &Value,
-    row_id: i64,
-    row_revision: i64,
-    columns: &[IndexedColumn],
-) -> anyhow::Result<IndexedRow> {
-    let object = snapshot
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("Archived row {row_id} is not an object"))?;
-    let mut values = HashMap::from([
-        ("id".to_string(), row_id.to_string()),
-        ("row_revision".to_string(), row_revision.to_string()),
-    ]);
-    let created_at = IndexedColumn {
-        physical_name: "created_at".to_string(),
-        kind: IndexedColumnKind::Temporal(TemporalType::try_from(&FieldType::Instant(FieldPrecision::ZERO))?),
-    };
-    for column in columns.iter().chain([&created_at]) {
-        let value = match (object.get(&column.physical_name), column.kind) {
-            (None | Some(Value::Null), _) => None,
-            (Some(Value::String(text)), IndexedColumnKind::Decimal) => Some(
-                common::decimal::parse_decimal_exact(text)
-                    .map(|value| common::search::canonical_search_decimal(&value))
-                    .map_err(|error| anyhow::anyhow!("Archived row {row_id}: {error}"))?,
-            ),
-            (Some(Value::String(text)), _) => Some(text.clone()).filter(|text| !text.is_empty()),
-            (Some(Value::Number(number)), IndexedColumnKind::Text)
-                if number.is_i64() || number.is_u64() =>
-            {
-                Some(number.to_string())
-            }
-            (Some(Value::Bool(flag)), IndexedColumnKind::Text) => Some(flag.to_string()),
-            (Some(value), _) => {
-                return Err(anyhow::anyhow!(
-                    "Archived row {row_id} has an unexpected value in '{}': {value}",
-                    column.physical_name
-                ));
-            }
-        };
-        if let Some(value) = value {
-            values.insert(column.physical_name.clone(), value);
-        }
-    }
-    Ok(IndexedRow {
-        row_revision: u64::try_from(row_revision)?,
-        deleted: false,
-        values: PhysicalRow::from_storage(values),
-    })
 }
 
 pub fn notify_indexer(sender: &tokio::sync::mpsc::Sender<IndexCommand>, command: IndexCommand) {
@@ -514,6 +479,7 @@ struct SearchIndexOutboxJob {
     operation: SearchIndexOperation,
     priority: i16,
     generation: i64,
+    fanout_depth: i16,
 }
 
 /// The main loop for the background indexer task.
@@ -863,7 +829,7 @@ async fn rebuild_profile(
             std::fs::write(
                 rebuild_path.join("postgresql_snapshot_complete"),
                 format!(
-                    "{}:account-full-path-v1:{database_oid}:{profile_id}\n",
+                    "{}:resolved-links-v1:{database_oid}:{profile_id}\n",
                     common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
                 ),
             )?;
@@ -985,7 +951,7 @@ async fn drain_search_index_outbox(
                    LIMIT 1
                )
                SELECT job.id, job.profile_name, job.table_name, job.row_id,
-                      job.operation, job.priority, job.generation
+                      job.operation, job.priority, job.generation, job.fanout_depth
                FROM search_index_outbox job
                JOIN next_bucket bucket
                  ON bucket.profile_name = job.profile_name
@@ -1119,6 +1085,7 @@ async fn process_outbox_jobs(
         .first()
         .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
     let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
+    let depths = jobs.iter().map(|job| (job.row_id, job.fanout_depth)).collect::<HashMap<_, _>>();
     let result = async {
         match first.operation {
             SearchIndexOperation::Upsert => {
@@ -1131,11 +1098,22 @@ async fn process_outbox_jobs(
                     },
                 )
                 .await?;
+                batch.record_values(connection, &depths, true, first.priority).await?;
                 writers
                     .apply_and_commit(&first.profile_name, move |writer| batch.apply(writer))
                     .await
             }
             SearchIndexOperation::Delete => {
+                let table_id = sqlx::query_scalar::<_, i64>(
+                    "SELECT definition.id FROM table_definitions definition
+                     JOIN schemas owner ON owner.id = definition.schema_id
+                     WHERE definition.table_name = $2 AND (owner.name = $1 OR definition.is_global)
+                     ORDER BY definition.is_global LIMIT 1",
+                ).bind(&first.profile_name).bind(&first.table_name).fetch_optional(&mut *connection).await?;
+                if let Some(table_id) = table_id {
+                    let values = jobs.iter().map(|job| (job.row_id, HashMap::new(), job.fanout_depth)).collect::<Vec<_>>();
+                    crate::search::outbox::record_indexed_values(connection, &first.profile_name, table_id, &values, true, first.priority).await?;
+                }
                 let table_name = first.table_name.clone();
                 writers
                     .apply_and_commit(&first.profile_name, move |writer| {
@@ -1208,6 +1186,7 @@ async fn handle_bulk_add_or_update(
         return Ok(());
     }
     let batch = prepare_index_batch(connection, data).await?;
+    batch.record_values(connection, &HashMap::new(), false, crate::search::SearchIndexPriority::Rebuild.value()).await?;
     index_writer
         .execute(move |writer| batch.apply(writer))
         .await
@@ -1246,11 +1225,9 @@ async fn prepare_index_batch(
         .fetch_all(&mut *connection)
         .await?;
 
-    let mut prepared_rows = Vec::with_capacity(rows.len());
-    for row in rows {
-        let (row_id, mut indexed) = decode_current_row(&row, &columns)?;
-        projections.apply(row_id, &mut indexed.values)?;
-        prepared_rows.push((row_id, indexed));
+    let mut prepared_rows = decode_labelled_rows(connection, &rows, &columns, false).await?;
+    for (row_id, indexed) in &mut prepared_rows {
+        projections.apply(*row_id, &mut indexed.values)?;
     }
     let archive_row_ids = if source.storage.is_some() {
         prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
@@ -1294,6 +1271,23 @@ struct PreparedIndexBatch {
 }
 
 impl PreparedIndexBatch {
+    async fn record_values(
+        &self,
+        connection: &mut PgConnection,
+        depths: &HashMap<i64, i16>,
+        fanout: bool,
+        priority: i16,
+    ) -> anyhow::Result<()> {
+        let live = self.rows.iter().filter(|(_, row)| !row.deleted)
+            .map(|(id, row)| (*id, &row.values)).collect::<HashMap<_, _>>();
+        let rows = self.row_ids.iter().map(|id| {
+            (*id, live.get(id).map(|values| values.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+                .unwrap_or_default(), depths.get(id).copied().unwrap_or_default())
+        }).collect::<Vec<_>>();
+        crate::search::outbox::record_indexed_values(connection, &self.profile_name,
+            self.table_definition_id, &rows, fanout, priority).await
+    }
+
     fn apply(self, index_writer: &mut ProfileIndexWriter) -> anyhow::Result<()> {
         let requested_rows = self.row_ids.len();
         let fetched_rows = self.rows.len();
@@ -1403,7 +1397,9 @@ fn add_document_to_writer(
     document.add_text(fields.all_text, aggregate_text(&object));
     document.add_object(fields.data_word, object.clone());
     document.add_object(fields.data_ngram, object.clone());
-    document.add_object(fields.data_exact, object);
+    let mut exact = object;
+    exact.extend(row.link_ids.iter().map(|(key, id)| (normalize_column_name(key), OwnedValue::from(id.clone()))));
+    document.add_object(fields.data_exact, exact);
 
     writer.add_document(document)?;
     Ok(true)
@@ -1417,47 +1413,56 @@ async fn load_archived_rows(
     columns: &[IndexedColumn],
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
-    if source.link_paths.is_some() {
-        let query = format!(
-            "SELECT archive.source_row_id AS archive_row_id, archive.version_number AS archive_version, {}
-             FROM table_row_archives archive CROSS JOIN LATERAL {} t
-             WHERE archive.table_definition_id = $1 AND archive.source_row_id = ANY($2)
-             ORDER BY archive.source_row_id, archive.version_number",
-            indexed_row_select(columns), source.snapshot_sql("archive.snapshot"),
-        );
-        return sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_definition_id).bind(row_ids)
-            .fetch_all(&mut *connection).await?.into_iter().map(|row| {
-                let id = row.try_get("archive_row_id")?;
-                let version = row.try_get("archive_version")?;
-                let (_, mut indexed) = decode_current_row(&row, columns)?;
-                projections.apply(id, &mut indexed.values)?;
-                Ok((id, version, indexed))
-            }).collect();
-    }
-    let archives = sqlx::query(
-        "SELECT source_row_id, version_number, source_row_revision, snapshot
-         FROM table_row_archives
-         WHERE table_definition_id = $1 AND source_row_id = ANY($2)
-         ORDER BY source_row_id, version_number",
-    )
-    .bind(table_definition_id)
-    .bind(row_ids)
-    .fetch_all(&mut *connection)
-    .await?;
+    let query = format!(
+        "SELECT archive.source_row_id AS archive_row_id, archive.version_number AS archive_version, {}
+         FROM table_row_archives archive CROSS JOIN LATERAL {} t
+         WHERE archive.table_definition_id = $1 AND archive.source_row_id = ANY($2)
+         ORDER BY archive.source_row_id, archive.version_number",
+        indexed_row_select(columns), source.snapshot_sql("archive.snapshot"),
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_definition_id).bind(row_ids)
+        .fetch_all(&mut *connection).await?;
+    let decoded = decode_labelled_rows(connection, &rows, columns, true).await?;
+    rows.iter().zip(decoded).map(|(row, (id, mut indexed))| {
+        projections.apply(id, &mut indexed.values)?;
+        Ok((id, row.try_get("archive_version")?, indexed))
+    }).collect()
+}
 
-    archives
-        .into_iter()
-        .map(|archive| {
-            let source_row_id: i64 = archive.try_get("source_row_id")?;
-            let version_number: i64 = archive.try_get("version_number")?;
-            let row_revision: i64 = archive.try_get("source_row_revision")?;
-            let snapshot: Value = archive.try_get("snapshot")?;
-            let mut archived =
-                decode_archived_row(&snapshot, source_row_id, row_revision, columns)?;
-            projections.apply(source_row_id, &mut archived.values)?;
-            Ok((source_row_id, version_number, archived))
-        })
-        .collect()
+/// Resolve labels in batches using the same saved versions and recursion as record reads.
+async fn decode_labelled_rows(
+    connection: &mut PgConnection,
+    rows: &[PgRow],
+    columns: &[IndexedColumn],
+    frozen: bool,
+) -> anyhow::Result<Vec<(i64, IndexedRow)>> {
+    use crate::catalog::shared::link_paths::{self, frozen_link};
+    let mut decoded = rows.iter().map(|row| decode_current_row(row, columns))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    for (index, column) in columns.iter().enumerate() {
+        let Some(link) = &column.link else { continue; };
+        let keys = rows.iter().zip(&decoded).map(|(row, (_, indexed))| -> anyhow::Result<_> {
+            let id = indexed.values.get(&column.physical_name).and_then(|id| id.parse::<i64>().ok());
+            let version = if frozen_link(link.mode, frozen) {
+                row.try_get::<Option<i64>, _>(format!("__link_version_{index}").as_str())?
+            } else { Some(0) };
+            Ok(id.zip(version))
+        }).collect::<anyhow::Result<Vec<_>>>()?;
+        let requested = keys.iter().flatten().copied().collect::<std::collections::BTreeSet<_>>()
+            .into_iter().collect::<Vec<_>>();
+        let names = link_paths::label_rows(connection, link.target, &requested, None,
+            link_paths::MAX_DEPTH - 1, InstantText::Canonical).await?;
+        for ((_, indexed), key) in decoded.iter_mut().zip(keys) {
+            if let Some(id) = indexed.values.remove(&column.physical_name) {
+                indexed.link_ids.insert(column.physical_name.clone(), id);
+            }
+            if let Some(parts) = key.and_then(|key| names.get(&key)) {
+                let label = link_paths::joined(parts);
+                if !label.is_empty() { indexed.values.insert(column.physical_name.clone(), label); }
+            }
+        }
+    }
+    Ok(decoded)
 }
 
 fn delete_row_from_writer(
@@ -1498,7 +1503,6 @@ mod tests {
     use super::*;
     use crate::modules::accounting::index_projection::project_account_number;
     use common::search::{create_search_schema, json_path_term, register_tokenizers};
-    use serde_json::json;
     use tantivy::Term;
 
     #[test]
@@ -1525,19 +1529,13 @@ mod tests {
         IndexedRow {
             row_revision: 1,
             deleted: false,
+            link_ids: HashMap::new(),
             values: PhysicalRow::from_storage(
                 values
                     .iter()
                     .map(|(name, value)| (name.to_string(), value.to_string()))
                     .collect(),
             ),
-        }
-    }
-
-    fn indexed_column(physical_name: &str, kind: IndexedColumnKind) -> IndexedColumn {
-        IndexedColumn {
-            physical_name: physical_name.to_string(),
-            kind,
         }
     }
 
@@ -1741,79 +1739,6 @@ mod tests {
     }
 
     #[test]
-    fn archived_rows_index_catalog_columns_by_kind_but_not_version_companions() {
-        let instant = TemporalType::try_from(&FieldType::Instant(FieldPrecision::ZERO)).unwrap();
-        let columns = [
-            indexed_column("1", IndexedColumnKind::Text),
-            indexed_column("account_id", IndexedColumnKind::Text),
-            indexed_column("2", IndexedColumnKind::Text),
-            indexed_column("3", IndexedColumnKind::Decimal),
-            indexed_column("4", IndexedColumnKind::Temporal(instant)),
-            indexed_column("5", IndexedColumnKind::Text),
-            indexed_column("6", IndexedColumnKind::Text),
-        ];
-        let archived = decode_archived_row(
-            &json!({
-                "id": 2,
-                "deleted": false,
-                "version": 8,
-                "row_revision": 5,
-                "1": 12,
-                "1_version": 3,
-                "account_id": 501100,
-                "account_id_version": 4,
-                "2": "Invoice Alpha",
-                "3": "10.50",
-                "4": "2026-10-12T10:00:00Z",
-                "5": true,
-                "6": null,
-                "created_at": "2026-10-01T08:00:00Z"
-            }),
-            2,
-            5,
-            &columns,
-        )
-        .unwrap();
-
-        assert_eq!(archived.row_revision, 5);
-        assert!(!archived.deleted);
-        let mut values = archived.values.into_inner().into_iter().collect::<Vec<_>>();
-        values.sort();
-        let expected = [
-            ("1", "12"),
-            ("2", "Invoice Alpha"),
-            ("3", "10.5"),
-            ("4", "2026-10-12T10:00:00Z"),
-            ("5", "true"),
-            ("account_id", "501100"),
-            ("created_at", "2026-10-01T08:00:00Z"),
-            ("id", "2"),
-            ("row_revision", "5"),
-        ]
-        .map(|(name, value)| (name.to_string(), value.to_string()));
-        assert_eq!(values, expected);
-    }
-
-    #[test]
-    fn archived_rows_refuse_values_their_column_kind_cannot_hold() {
-        for (kind, value) in [
-            (IndexedColumnKind::Decimal, json!(10.5)),
-            (IndexedColumnKind::Decimal, json!("1e2")),
-            (IndexedColumnKind::Text, json!(10.5)),
-            (IndexedColumnKind::Text, json!({"nested": 1})),
-            (
-                IndexedColumnKind::Temporal(TemporalType::try_from(&FieldType::Date).unwrap()),
-                json!(20261012),
-            ),
-        ] {
-            let columns = [indexed_column("1", kind)];
-            assert!(decode_archived_row(&json!({ "1": value }), 1, 1, &columns).is_err());
-        }
-        let columns = [indexed_column("1", IndexedColumnKind::Text)];
-        assert!(decode_archived_row(&json!(["1"]), 1, 1, &columns).is_err());
-    }
-
-    #[test]
     fn account_number_is_searchable_in_dynamic_and_journal_columns() {
         for column in ["7", "account_id"] {
             let paths = HashMap::from([
@@ -1828,6 +1753,7 @@ mod tests {
                         row_revision: 1,
                         deleted: false,
                         values: project_account_number(values, Some(column), &paths).unwrap(),
+                        link_ids: HashMap::new(),
                     },
                 )
             });

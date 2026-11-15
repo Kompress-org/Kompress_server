@@ -222,6 +222,11 @@ pub(crate) async fn store_row_display_columns(
         })?
     };
 
+    if row_version != table.row_revision {
+        crate::search::enqueue_table_search_reindex(tx, &source.schema, &source.relation)
+            .await.map_err(crate::error::internal)?;
+    }
+
     Ok(SetRowDisplayColumnsResponse {
         success: true,
         row_display_columns: display_columns,

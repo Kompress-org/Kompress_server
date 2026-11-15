@@ -5,6 +5,7 @@ CREATE TABLE search_index_outbox (
     row_id BIGINT NOT NULL,
     operation TEXT NOT NULL CHECK (operation IN ('upsert', 'delete')),
     priority SMALLINT NOT NULL DEFAULT 0 CHECK (priority IN (0, 10, 20)),
+    fanout_depth SMALLINT NOT NULL DEFAULT 0,
     generation BIGINT NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     available_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -17,3 +18,11 @@ CREATE INDEX search_index_outbox_available
 
 CREATE UNIQUE INDEX search_index_outbox_pending_row
     ON search_index_outbox (profile_name, table_name, row_id);
+
+CREATE TABLE search_index_row_values (
+    profile_name TEXT NOT NULL REFERENCES schemas(name) ON UPDATE CASCADE ON DELETE CASCADE,
+    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    row_id BIGINT NOT NULL,
+    row_values JSONB NOT NULL,
+    PRIMARY KEY (profile_name, table_definition_id, row_id)
+);

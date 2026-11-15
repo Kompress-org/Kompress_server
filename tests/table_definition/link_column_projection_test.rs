@@ -2153,3 +2153,44 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         }
     }
 }
+
+#[rstest]
+#[case(LinkMode::Copied)]
+#[case(LinkMode::Lookup)]
+#[tokio::test]
+async fn copied_labels_freeze_their_rows_and_the_links_inside_them(
+    #[future] pool: DatabaseContext,
+    #[case] invoice_mode: LinkMode,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let table = |name: &str, columns: Vec<ColumnDefinition>, display: &str| PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: name.into(), columns,
+        row_display_columns: vec![display.into()], ..Default::default()
+    };
+    post_table_definition(&pool, table("countries", vec![column("name", "text")], "name")).await.unwrap();
+    post_table_definition(&pool, table("addresses", vec![column("country", "link(countries)")], "country")).await.unwrap();
+    let mut address = column("address", "link(addresses)");
+    address.link_mode = invoice_mode as i32;
+    post_table_definition(&pool, table("invoices", vec![address], "address")).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
+        profile_name: profile.clone(), table_name: name.into(), data,
+    };
+    let country = post_table_data(&pool, insert("countries", HashMap::from([("name".into(), text("Oldland"))])), &indexer).await.unwrap();
+    let address = post_table_data(&pool, insert("addresses", HashMap::from([("country".into(), row_id(country.inserted_id))])), &indexer).await.unwrap();
+    post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
+    let rename = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id,
+        expected_revision: country.row_revision, data: HashMap::from([("name".into(), text("Newland"))]),
+    }, &indexer).await;
+    match invoice_mode {
+        // The invoice shows the address label at its saved version, and that label shows the country.
+        LinkMode::Copied => {
+            let error = rename.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
+        }
+        LinkMode::Lookup => assert!(rename.is_ok()),
+    }
+}

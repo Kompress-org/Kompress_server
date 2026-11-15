@@ -196,6 +196,7 @@ mod tests {
                 "name".to_string(),
                 value.to_string(),
             )])),
+            link_ids: HashMap::new(),
         }
     }
 
