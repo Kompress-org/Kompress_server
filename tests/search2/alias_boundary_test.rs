@@ -1238,6 +1238,8 @@ mod linked_index {
                 ..Default::default()
             })).await.unwrap().into_inner();
             assert_eq!(response.hits.len(), 1);
+            // A current hit shows what the row shows now: LOOKUP the new name, COPIED the frozen one.
+            assert_eq!(response.hits[0].row_display_values, [present]);
         }
         let customer_id = customer.to_string();
         for (column, query) in [("customer", customer_id.as_str()), ("customer_ico", "ICOalpha"), ("customer_amount", "123.45"), ("customer_date", "2026-11-15")] {

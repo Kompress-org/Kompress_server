@@ -79,7 +79,7 @@ async fn read_hits(
         requested
             .entry(&row.table_name)
             .or_default()
-            .push((row.id, row.version));
+            .push(read_key(row));
     }
     let mut tables = HashMap::new();
     for (table_name, rows) in requested {
@@ -139,10 +139,10 @@ async fn read_hits(
         let Some((rows, names, projections, bindings)) = tables.get(&row.table_name) else {
             continue;
         };
-        let Some(read) = rows.get(&(row.id, row.version)) else {
+        let Some(read) = rows.get(&read_key(&row)) else {
             continue;
         };
-        let names = &names[&(row.id, row.version)];
+        let names = &names[&read_key(&row)];
         let mut content = read
             .data
             .iter()
@@ -180,6 +180,12 @@ async fn read_hits(
         });
     }
     Ok(hits)
+}
+
+/// Current hits read the live row (version 0), so LOOKUP values follow their
+/// targets; archived hits read the version that matched.
+fn read_key(row: &FoundRow) -> (i64, i64) {
+    (row.id, if row.archived { row.version } else { 0 })
 }
 
 async fn resolve_option_alias_constraints(
