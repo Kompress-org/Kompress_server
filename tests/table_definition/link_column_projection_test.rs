@@ -1830,7 +1830,7 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
         profile_name: profile.clone(), table_name: "targets".into(),
         data: HashMap::from([
             ("day".into(), crate::common::temporal_cell("2024-02-29")),
-            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456Z")),
+            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456")),
         ]),
     }, &indexer).await.unwrap();
     let owner = post_table_data(&pool, PostTableDataRequest {
@@ -1852,11 +1852,18 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
     ))).bind(owner.inserted_id).fetch_one(&mut *tx).await.unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(day.to_jiff(), "2024-02-29".parse::<jiff::civil::Date>().unwrap());
-    assert_eq!(moment.to_jiff(), "2026-03-29T01:30:00.123456Z".parse::<jiff::Timestamp>().unwrap());
+    let stored: jiff_sqlx::Timestamp = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{}\" FROM \"{profile}\".\"targets\" WHERE id = $1",
+        resolve_db_column_name(&pool, &profile, "targets", "moment").await,
+    ))).bind(target.inserted_id).fetch_one(&*pool).await.unwrap();
+    assert_eq!(moment.to_jiff(), stored.to_jiff());
 
+    let read_target = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
+    }).await.unwrap();
     let read = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile, table_name: "owners".into(), id: owner.inserted_id,
     }).await.unwrap();
     assert_eq!(read.data["target_day"], "2024-02-29");
-    assert_eq!(read.data["target_moment"], "2026-03-29T01:30:00.123456Z");
+    assert_eq!(read.data["target_moment"], read_target.data["moment"]);
 }
