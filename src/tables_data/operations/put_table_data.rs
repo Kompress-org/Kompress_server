@@ -565,38 +565,6 @@ async fn put_table_data_attempt_with_transaction(
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
 
-    if !data.is_empty() || capability_options.is_some() {
-        let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
-            crate::error::internal(format!("Failed to read current row version: {}", e))
-        })?;
-        super::row_versioning::require_archive_for_linked_values(
-            &mut tx,
-            &resolved,
-            record_id,
-            row_version,
-        )
-        .await?;
-        let affected = super::row_versioning::affected_profiles_for_put(
-            &mut tx,
-            &resolved,
-            record_id,
-            row_version,
-        )
-        .await?;
-        let mut expected = expected_affected_profiles.to_vec();
-        expected.sort();
-        expected.dedup();
-        if !affected.is_empty() && (!confirmed || affected != expected) {
-            return Err(super::versioned_update_confirmation_status(
-                crate::i18n::text_args(
-                    "server-detail-81237c035382",
-                    &[("v0", format!("{}", affected.join(", ")))],
-                ),
-                &affected,
-            ));
-        }
-    }
-
     let mut current_row_data =
         crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
     for col_name in &required_columns {
@@ -690,6 +658,49 @@ async fn put_table_data_attempt_with_transaction(
                 ("v2", format!("{}", current_revision)),
             ],
         )));
+    }
+
+    if !data.is_empty() || capability_options.is_some() {
+        let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
+            crate::error::internal(format!("Failed to read current row version: {}", e))
+        })?;
+        // What this edit really changes; scripts run later, so their targets count.
+        let mut changed = data
+            .iter()
+            .filter(|(column, value)| current_row_data.get(*column) != Some(*value))
+            .map(|(column, _)| column.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        changed.extend(accepted_link_versions.keys().cloned());
+        changed.extend(scripts.iter().map(|script| script.target_column.clone()));
+        changed.extend(projection_writes.iter().map(|projection| projection.output_physical_name.clone()));
+        let impact = super::row_versioning::update_impact(
+            &mut tx,
+            table_def.id,
+            record_id,
+            row_version,
+            Some(changed),
+        )
+        .await?;
+        if impact.refused {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-a8f87ed39a56",
+            ));
+        }
+        // A confirmation may name more profiles than this edit reaches, e.g.
+        // when it came from the impact preview, which counts every column.
+        let affected = impact.profiles.into_iter().collect::<Vec<_>>();
+        if !affected.is_empty()
+            && (!confirmed || !affected.iter().all(|profile| expected_affected_profiles.contains(profile)))
+        {
+            return Err(super::versioned_update_confirmation_status(
+                crate::i18n::text_args(
+                    "server-detail-81237c035382",
+                    &[("v0", format!("{}", affected.join(", ")))],
+                ),
+                &affected,
+            ));
+        }
     }
 
     // Create final context by merging current data with updates
@@ -931,7 +942,6 @@ async fn put_table_data_attempt_with_transaction(
     .await?;
     crate::column_types::row_currency::guard_source_currency_change(
         &mut tx,
-        db_pool,
         table_def.id,
         record_id,
         &column_mappings,

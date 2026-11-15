@@ -1102,7 +1102,6 @@ pub(crate) async fn hold_locked_sources(
 /// written earlier in the same transaction.
 pub(crate) async fn guard_source_currency_change(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    pool: &sqlx::PgPool,
     table_definition_id: i64,
     record_id: i64,
     columns: &[TableColumnMapping],
@@ -1123,7 +1122,7 @@ pub(crate) async fn guard_source_currency_change(
     )
     .bind(FILL_LOCKED)
     .bind(table_definition_id)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?;
     for (source_column, owner_id, owner_name, link_column, amount_column) in dependents {
@@ -1133,7 +1132,7 @@ pub(crate) async fn guard_source_currency_change(
         if !changed {
             continue;
         }
-        let relation = crate::catalog::shared::table_source::load(pool, owner_id)
+        let relation = crate::catalog::shared::table_source::load(&mut **tx, owner_id)
             .await?
             .read_sql();
         let sql = format!(
@@ -1161,7 +1160,7 @@ pub(crate) async fn guard_source_currency_change(
                 .bind(owner_id)
                 .bind(&link_column)
                 .bind(&amount_column)
-                .fetch_one(pool)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|error| {
                     crate::error::internal(format!("Currency source use check failed: {error}"))

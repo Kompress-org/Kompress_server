@@ -1,0 +1,84 @@
+//! What a link shows of its target row: the target's row label and the
+//! columns its linked values read. Search fan-out and in-place edit checks
+//! both follow a change through links with this, so they agree.
+
+use std::collections::BTreeSet;
+
+use sqlx::PgConnection;
+
+pub(crate) struct LinkReads {
+    /// Target columns in the target's row label.
+    label: Vec<String>,
+    /// (target column read, linked-value column on the linking table).
+    values: Vec<(String, String)>,
+}
+
+impl LinkReads {
+    /// Every target column this link shows.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = &str> {
+        self.label.iter().chain(self.values.iter().map(|(source, _)| source)).map(String::as_str)
+    }
+
+    /// Whether changing `changed` target columns changes the link's label.
+    pub(crate) fn label_changed(&self, changed: &BTreeSet<String>) -> bool {
+        self.label.iter().any(|column| changed.contains(column))
+    }
+
+    /// The linked-value columns that change when `changed` target columns change.
+    pub(crate) fn changed_values(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
+        self.values
+            .iter()
+            .filter(|(source, _)| changed.contains(source))
+            .map(|(_, output)| output.clone())
+            .collect()
+    }
+}
+
+pub(crate) async fn load(
+    connection: &mut PgConnection,
+    link_column_id: i64,
+) -> Result<LinkReads, sqlx::Error> {
+    let label = sqlx::query_scalar::<_, String>(
+        "SELECT target.physical_name FROM table_definition_links link
+         JOIN table_definitions target_table ON target_table.id = link.linked_table_id
+         JOIN table_definition_columns target ON target.table_definition_id = target_table.id
+         WHERE link.column_id = $1 AND target.display_name = ANY(target_table.row_display_columns)",
+    )
+    .bind(link_column_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    // A linked money value also shows its source amount's currency.
+    let values = sqlx::query_as::<_, (String, String)>(
+        "SELECT read.column_name, output.physical_name
+         FROM table_definition_link_projections projection
+         JOIN table_definition_columns source ON source.id = projection.source_column_id
+         JOIN table_definition_columns output ON output.id = projection.output_column_id
+         CROSS JOIN LATERAL (VALUES (source.physical_name), (source.currency_column), (source.currency_source_link)) read(column_name)
+         WHERE projection.link_column_id = $1 AND read.column_name IS NOT NULL",
+    )
+    .bind(link_column_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(LinkReads { label, values })
+}
+
+/// Adds the columns generated from `changed` ones (converted amounts, rates,
+/// currency companions): they change with their source.
+pub(crate) async fn with_generated(
+    connection: &mut PgConnection,
+    table_definition_id: i64,
+    mut changed: BTreeSet<String>,
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let sources = changed.iter().cloned().collect::<Vec<_>>();
+    changed.extend(
+        sqlx::query_scalar::<_, String>(
+            "SELECT physical_name FROM table_definition_columns
+             WHERE table_definition_id = $1 AND generated_from_physical_column = ANY($2)",
+        )
+        .bind(table_definition_id)
+        .bind(&sources)
+        .fetch_all(&mut *connection)
+        .await?,
+    );
+    Ok(changed)
+}

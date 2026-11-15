@@ -240,14 +240,7 @@ pub(crate) async fn record_indexed_values(
     if fanout && changed.iter().any(|(_, columns, _)| !columns.is_empty()) {
         let links = sqlx::query(
             "SELECT link.source_table_id, link.column_id, column_meta.physical_name,
-                    definition.table_name,
-                    ARRAY(SELECT target.physical_name FROM table_definition_columns target
-                          JOIN table_definitions target_table ON target_table.id = target.table_definition_id
-                          WHERE target.table_definition_id = $1
-                            AND target.display_name = ANY(target_table.row_display_columns))
-                    || ARRAY(SELECT source.physical_name FROM table_definition_link_projections projection
-                             JOIN table_definition_columns source ON source.id = projection.source_column_id
-                             WHERE projection.link_column_id = link.column_id) AS shown
+                    definition.table_name
              FROM table_definition_links link
              JOIN table_definition_columns column_meta ON column_meta.id = link.column_id
              JOIN table_definitions definition ON definition.id = link.source_table_id
@@ -257,7 +250,8 @@ pub(crate) async fn record_indexed_values(
         ).bind(table_id).bind(common::proto::komp_ac::table_definition::LinkMode::Lookup as i16)
             .bind(profile).fetch_all(&mut *connection).await?;
         for link in links {
-            let shown: Vec<String> = link.try_get("shown")?;
+            let reads = crate::catalog::shared::link_reads::load(&mut *connection, link.try_get("column_id")?).await?;
+            let shown = reads.shown().map(str::to_string).collect::<Vec<_>>();
             let affected = changed.iter().filter(|(_, columns, depth)| {
                 *depth < FANOUT_MAX_DEPTH && shown.iter().any(|column| columns.contains(column))
             }).collect::<Vec<_>>();

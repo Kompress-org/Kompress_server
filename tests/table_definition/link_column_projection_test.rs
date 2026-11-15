@@ -2166,12 +2166,14 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
 }
 
 #[rstest]
-#[case(LinkMode::Copied)]
-#[case(LinkMode::Lookup)]
+#[case::label_only("", "confirm")]
+#[case::unrelated_linked_value("street", "confirm")]
+#[case::linked_value_through_the_chain("country_name", "refuse")]
 #[tokio::test]
-async fn copied_linked_values_freeze_the_lookup_rows_behind_them(
+async fn saved_records_decide_by_what_they_show(
     #[future] pool: DatabaseContext,
-    #[case] invoice_mode: LinkMode,
+    #[case] invoice_value: &str,
+    #[case] rename: &str,
 ) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
@@ -2180,32 +2182,51 @@ async fn copied_linked_values_freeze_the_lookup_rows_behind_them(
         row_display_columns: vec![display.into()], ..Default::default()
     };
     post_table_definition(&pool, table("countries", vec![column("name", "text")], "name")).await.unwrap();
-    // The address shows its country only in its label: no linked value reads it.
-    post_table_definition(&pool, table("addresses", vec![column("country", "link(countries)"), column("street", "text")], "country")).await.unwrap();
-    let mut address = column("address", "link(addresses)");
-    address.link_mode = invoice_mode as i32;
-    post_table_definition(&pool, table("invoices", vec![address, linked_value("street", "address", "street")], "address")).await.unwrap();
+    // The address shows its country in its label and reads its name live.
+    post_table_definition(&pool, table("addresses", vec![
+        column("country", "link(countries)"), column("street", "text"), column("note", "text"),
+        linked_value("country_name", "country", "name"),
+    ], "country")).await.unwrap();
+    let mut invoice_columns = vec![copied_link("address", "link(addresses)")];
+    if !invoice_value.is_empty() {
+        invoice_columns.push(linked_value("shown_value", "address", invoice_value));
+    }
+    post_table_definition(&pool, table("invoices", invoice_columns, "address")).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), data,
     };
     let country = post_table_data(&pool, insert("countries", HashMap::from([("name".into(), text("Oldland"))])), &indexer).await.unwrap();
     let address = post_table_data(&pool, insert("addresses", HashMap::from([
-        ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main"))]),
-    ), &indexer).await.unwrap();
+        ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main")),
+    ])), &indexer).await.unwrap();
     post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
-    let rename = put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id,
-        expected_revision: country.row_revision, data: HashMap::from([("name".into(), text("Newland"))]),
-    }, &indexer).await;
-    match invoice_mode {
-        // The invoice keeps the address at its saved version, and that address's label shows the country.
-        LinkMode::Copied => {
-            let error = rename.unwrap_err();
+    let put = |name: &str, id: i64, revision: i64, column: &str, value: &str| PutTableDataRequest {
+        profile_name: profile.clone(), table_name: name.into(), id, expected_revision: revision,
+        data: HashMap::from([(column.into(), text(value))]),
+    };
+
+    // Nothing the saved invoice shows changes: no question.
+    put_table_data(&pool, put("addresses", address.inserted_id, address.row_revision, "note", "Back door"), &indexer)
+        .await.unwrap();
+
+    // The rename reaches the saved invoice through the address it froze.
+    let error = put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"), &indexer)
+        .await.unwrap_err();
+    match rename {
+        "confirm" => {
+            assert_eq!(
+                error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+                common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
+            );
+            put_table_data_confirmed_for_timezone(
+                &pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"),
+                &indexer, "UTC", None, vec![profile.clone()],
+            ).await.unwrap();
+        }
+        _ => {
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
             assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
         }
-        // Everything is live: the country is edited in place.
-        LinkMode::Lookup => assert!(rename.is_ok()),
     }
 }
