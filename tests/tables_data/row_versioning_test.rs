@@ -182,6 +182,8 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Archived as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         }))
         .await
         .unwrap()
@@ -229,6 +231,8 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Current as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         })
         .await
         .unwrap();
@@ -258,6 +262,8 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Current as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         })
         .await
         .unwrap();
@@ -580,6 +586,8 @@ async fn fuzzy_versioned_search(
             offset: None,
             order: None,
             version_scope: version_scope as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         })
         .await
         .expect("fuzzy versioned search should succeed")
@@ -672,6 +680,8 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
             offset: Some(0),
             order: None,
             version_scope: SearchVersionScope::Current as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         })
         .await
         .unwrap();
@@ -817,6 +827,8 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
             offset: None,
             order: None,
             version_scope: SearchVersionScope::Current as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         })
         .await
         .unwrap();
@@ -958,6 +970,8 @@ async fn exact_versioned_search(
             offset: None,
             order: None,
             version_scope: version_scope as i32,
+            linked: Vec::new(),
+            children: Vec::new(),
         })
         .await
         .expect("versioned search should succeed")

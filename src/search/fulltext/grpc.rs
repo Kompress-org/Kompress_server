@@ -210,6 +210,18 @@ async fn resolve_option_alias_constraints(
     Ok(())
 }
 
+impl AuthorizedSearchService {
+    /// Linked and child conditions search other tables, so each of them must be readable too;
+    /// otherwise their matches would reveal rows the caller may not see.
+    async fn authorize_related_tables(&self, request: &Request<SearchRequest>) -> Result<(), Status> {
+        let profile_name = &request.get_ref().profile_name;
+        for table_name in self.inner.related_tables(request.get_ref()).await? {
+            rbac::authorize_table(&self.db_pool, request, profile_name, &table_name, rbac::action::READ).await?;
+        }
+        Ok(())
+    }
+}
+
 #[tonic::async_trait]
 impl Searcher for AuthorizedSearchService {
     async fn search(
@@ -231,8 +243,11 @@ impl Searcher for AuthorizedSearchService {
                 rbac::action::READ,
             )
             .await?;
+            self.authorize_related_tables(&request).await?;
             resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
-            if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty() {
+            if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty()
+                || !request.get_ref().linked.is_empty() || !request.get_ref().children.is_empty()
+            {
                 self.require_ready()?;
             }
             let found = self
@@ -298,7 +313,9 @@ impl Searcher for AuthorizedSearchService {
                 "server-1e288026a718",
             ));
         }
-        if query.free_query.trim().is_empty() && query.must.is_empty() {
+        if query.free_query.trim().is_empty() && query.must.is_empty()
+            && query.linked.is_empty() && query.children.is_empty()
+        {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-3ee4e6e9c227",
@@ -409,6 +426,7 @@ impl Searcher for AuthorizedSearchService {
             rbac::action::READ,
         )
         .await?;
+        self.authorize_related_tables(&request).await?;
         resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
         self.require_ready()?;
         let count = self

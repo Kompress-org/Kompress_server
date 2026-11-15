@@ -275,6 +275,8 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             direction: SearchOrderDirection::Asc as i32,
         }),
         version_scope: 0,
+        linked: Vec::new(),
+        children: Vec::new(),
     };
 
     service
@@ -366,6 +368,8 @@ async fn search_omits_row_and_link_version_columns() {
             offset: None,
             order: None,
             version_scope: 0,
+            linked: Vec::new(),
+            children: Vec::new(),
         }))
         .await
         .expect("internal version columns must not break search")
@@ -719,6 +723,8 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
             offset: None,
             order: None,
             version_scope: 0,
+            linked: Vec::new(),
+            children: Vec::new(),
         }))
         .await
         .expect("replayed document must remain searchable")
