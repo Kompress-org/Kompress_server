@@ -112,12 +112,13 @@ async fn read_hits(
         let bindings = crate::capabilities::registry()
             .load_value_bindings(db_pool, resolved.table_definition_id)
             .await?;
-        let rows = crate::tables_data::operations::get_table_data::read_row_versions(
-            db_pool,
-            &read_plans,
-            profile_name,
-            resolved.clone(),
-            &rows,
+        let plan = read_plans
+            .load(resolved.table_definition_id, || {
+                crate::tables_data::operations::get_table_data::load_table_read_plan(db_pool, resolved)
+            })
+            .await?;
+        let loaded = crate::tables_data::operations::get_table_data::load_link_rows_batch(
+            db_pool, profile_name, &plan, &rows, InstantText::Canonical, true,
         )
         .await?;
         let labels = LinkLabels {
@@ -126,10 +127,8 @@ async fn read_hits(
             profile_name,
             instants: InstantText::Canonical,
         };
-        let keys = rows.keys().copied().collect::<Vec<_>>();
-        let data = keys.iter().map(|key| &rows[key].data).collect::<Vec<_>>();
-        let names = labels.of_rows(resolved, &data, Labelled::Display).await?;
-        let names = keys.into_iter().zip(names).collect::<HashMap<_, _>>();
+        let names = labels.of_versions(&plan, &loaded, Labelled::Display).await?;
+        let rows = loaded.into_iter().map(|(key, row)| (key, row.saved)).collect::<HashMap<_, _>>();
         tables.insert(table_name.to_string(), (rows, names, projections, bindings));
     }
 

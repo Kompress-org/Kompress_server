@@ -87,6 +87,24 @@ impl LinkLabels<'_> {
         self.links(plan, rows, &versions, labelled, MAX_DEPTH, false).await
     }
 
+    /// Names for rows read at a version. An archived version (nonzero) is
+    /// named as it was saved: its links at their saved versions, all frozen.
+    pub(crate) async fn of_versions(
+        &self,
+        plan: &TableReadPlan,
+        rows: &HashMap<(i64, i64), BatchedLinkRow>,
+        labelled: Labelled,
+    ) -> Result<HashMap<(i64, i64), Names>, Status> {
+        let mut names = HashMap::new();
+        for frozen in [true, false] {
+            let keys = rows.keys().filter(|(_, version)| frozen == (*version != 0)).copied().collect::<Vec<_>>();
+            let data = keys.iter().map(|key| &rows[key].saved.data).collect::<Vec<_>>();
+            let versions = keys.iter().map(|key| rows[key].saved_link_versions.clone()).collect::<Vec<_>>();
+            names.extend(keys.into_iter().zip(self.links(plan, &data, &versions, labelled, MAX_DEPTH, frozen).await?));
+        }
+        Ok(names)
+    }
+
     pub(crate) async fn name_batched(
         &self,
         plan: &TableReadPlan,

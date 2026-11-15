@@ -426,27 +426,6 @@ fn plan_row_error(error: sqlx::Error) -> Status {
 /// Rows of one table at the given `(id, version)`, current or archived, read
 /// like any other row. A row missing at that version, or deleted in its
 /// current version, is left out. Instants keep their canonical spelling.
-pub(crate) async fn read_row_versions(
-    db_pool: &DatabaseContext,
-    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
-    profile_name: &str,
-    resolved: ResolvedTable,
-    rows: &[(i64, i64)],
-) -> Result<HashMap<(i64, i64), GetTableDataResponse>, Status> {
-    let plan = read_plans
-        .load(resolved.table_definition_id, || {
-            load_table_read_plan(db_pool, resolved)
-        })
-        .await?;
-    let loaded =
-        load_link_rows_batch(db_pool, profile_name, &plan, rows, InstantText::Canonical, true)
-            .await?;
-    Ok(loaded
-        .into_iter()
-        .map(|(key, row)| (key, row.saved))
-        .collect())
-}
-
 pub(crate) struct BatchedLinkRow {
     pub(crate) saved: GetTableDataResponse,
     pub(crate) current: Option<GetTableDataResponse>,

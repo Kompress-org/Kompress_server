@@ -1325,4 +1325,41 @@ mod linked_index {
         assert!(hits(&pool, &profile, Some("invoices"), "Newland").await.is_empty());
         assert_eq!(hits(&pool, &profile, Some("invoices"), "Countrycode").await, [("invoices".into(), invoice)]);
     }
+
+    #[tokio::test]
+    #[parallel(db)]
+    async fn archived_hits_show_the_labels_they_were_saved_with() {
+        use common::proto::komp_ac::search::SearchVersionScope;
+        let pool = setup_isolated_db().await;
+        let _ = server::auth::rbac::init_rbac(&pool).await;
+        let profile = unique_profile_name();
+        table(&pool, &profile, "customers", vec![column("name", "text")], &["name"]).await;
+        table(&pool, &profile, "invoices", vec![column("customer", "link(customers)")], &["customer"]).await;
+        let (sender, _receiver) = mpsc::channel(100);
+        let (customer, customer_revision) = insert(&pool, &profile, "customers", &[("name", value("Oldname"))], &sender).await;
+        let (invoice, invoice_revision) = insert(&pool, &profile, "invoices", &[("customer", link(customer))], &sender).await;
+        let archive = |table: &str, id: i64, expected_revision: i64| ArchiveTableDataRequest {
+            profile_name: profile.clone(), table_name: table.into(), id, expected_revision,
+        };
+        archive_table_data(&pool, archive("invoices", invoice, invoice_revision), uuid::Uuid::nil()).await.unwrap();
+        let archived = archive_table_data(&pool, archive("customers", customer, customer_revision), uuid::Uuid::nil()).await.unwrap();
+        put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer,
+            expected_revision: archived.row_revision, data: HashMap::from([("name".into(), value("Newname"))]),
+        }, &sender).await.unwrap();
+        synchronize_search_index(&pool).await.unwrap();
+        for (scope, query, shown) in [
+            (SearchVersionScope::Archived, "Oldname", "Oldname"),
+            (SearchVersionScope::Current, "Newname", "Newname"),
+        ] {
+            let response = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+                profile_name: profile.clone(), table_name: Some("invoices".into()), free_query: query.into(),
+                version_scope: scope as i32, limit: Some(10), ..Default::default()
+            })).await.unwrap().into_inner();
+            assert_eq!(response.hits.len(), 1, "{query}");
+            assert_eq!(response.hits[0].id, invoice);
+            // The LOOKUP link inside the archived invoice is read at its saved version.
+            assert_eq!(response.hits[0].row_display_values, [shown]);
+        }
+    }
 }
