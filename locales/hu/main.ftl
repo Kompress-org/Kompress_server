@@ -2739,3 +2739,6 @@ server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási re
 
 server-derived-input-required = {$input} kötelező, mert {$output} igényli
 server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányzik {$column}, amelyet {$output} igényel
+
+server-input-requires-copied = A(z) „{ $input }” bemenet „{ $link }” hivatkozásának COPIED típusúnak kell lennie
+server-row-has-lookup-references = Más sorok még hivatkoznak erre a sorra; törlés előtt távolítsa el ezeket a hivatkozásokat

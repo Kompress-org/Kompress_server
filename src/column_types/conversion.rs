@@ -109,15 +109,17 @@ pub(crate) fn expand(
     let mut converted = ColumnDeclaration::new(generated_name(default_name.clone())?, field_type.clone());
     converted.currency = target.to_string();
     converted.rounding = MoneyRounding::HalfUp.into();
-    let link = ColumnDeclaration::new(
+    let mut link = ColumnDeclaration::new(
         generated_name(link_default)?,
         FieldType::Link(CONVERSIONS_TABLE.into()),
     );
+    link.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
     let mut mode = ColumnDeclaration::new(generated_name(format!("{default_name} rate mode"))?, ExchangeRatesField::RateMode);
     mode.required = true;
     let rate_date = ColumnDeclaration::new(generated_name(format!("{default_name} rate date"))?, FieldType::Date);
-    let rate = ColumnDeclaration::new(generated_name(format!("{default_name} rate"))?, FieldType::Link(
+    let mut rate = ColumnDeclaration::new(generated_name(format!("{default_name} rate"))?, FieldType::Link(
         crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()));
+    rate.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
     Ok([
         ExpandedColumn {
             definition: converted,

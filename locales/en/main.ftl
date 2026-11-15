@@ -2739,3 +2739,6 @@ server-table-deletion-shop = an online shop binding or synchronization record us
 
 server-derived-input-required = {$input} is required because {$output} needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
+
+server-input-requires-copied = Input '{ $input }' requires link '{ $link }' to be COPIED
+server-row-has-lookup-references = Rows still link to this row; remove those links before deleting it

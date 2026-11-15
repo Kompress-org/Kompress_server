@@ -524,6 +524,30 @@ pub(crate) async fn validate_script_column_references(
     resolver: &LinkResolver,
     dependencies: &[Dependency],
 ) -> Result<(), Status> {
+    for dependency in dependencies {
+        let DependencyType::ColumnAccess { column } = &dependency.dependency_type else {
+            continue;
+        };
+        let resolved = resolver.resolve_stored(&dependency.name_in_script).map_err(Status::from)?;
+        let referenced_column = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+        ).bind(resolved.target_table_id).bind(column)
+            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+        let input = format!("{}.{}",
+            resolved.link.as_ref().map(|link| link.display_name.as_str()).unwrap_or(&resolved.target_table),
+            referenced_column.as_ref().map(|(_, name)| name.as_str()).unwrap_or(column),
+        );
+        if let Some(link) = resolved.link {
+            crate::table_definition::operations::link_column_projection::require_copied_input(
+                connection, link.column_id, true, &input,
+            ).await?;
+        } else if let Some((column_id, _)) = referenced_column {
+            crate::table_definition::operations::link_column_projection::require_copied_input(
+                connection, column_id, false, &input,
+            ).await?;
+        }
+    }
+
     // Dependencies came from Steel's parser, so comments and quoted data never
     // become references merely because their text resembles a call.
     let references = dependencies

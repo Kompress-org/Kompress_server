@@ -138,6 +138,9 @@ pub(crate) fn expand_column(
             // columns need no provenance here.
             let mut declaration = ColumnDeclaration::new(name, companion_type.clone());
             declaration.rounding = rounding;
+            if matches!(companion_type, FieldType::Link(_)) {
+                declaration.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+            }
             // An account has one currency, so the debit and the credit of a row
             // are always in the currency of the row's account.
             declaration.row_currency = (companion_type == FieldType::Money).then(|| {
@@ -164,11 +167,13 @@ pub(crate) fn expand_column(
                     &[("v0", format!("{}", name))],
                 ));
             }
+            let mut conversion = ColumnDeclaration::new(
+                name,
+                FieldType::Link(crate::column_types::conversion::CONVERSIONS_TABLE.into()),
+            );
+            conversion.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
             expanded.push(ExpandedColumn {
-                definition: ColumnDeclaration::new(
-                    name,
-                    FieldType::Link(crate::column_types::conversion::CONVERSIONS_TABLE.into()),
-                ),
+                definition: conversion,
                 generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
                 generated_role: Some(companion_role::CONVERSION),
             });
@@ -183,6 +188,9 @@ pub(crate) fn expand_column(
                     return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-34c320955266", &[("v0", name.to_string())]));
                 }
                 let mut definition = ColumnDeclaration::new(name, field_type);
+                if matches!(definition.field_type, FieldType::Link(_)) {
+                    definition.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+                }
                 definition.required = role == companion_role::RATE_MODE;
                 expanded.push(ExpandedColumn {
                     definition,

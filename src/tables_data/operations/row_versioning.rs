@@ -27,9 +27,8 @@ pub async fn table_update_impact(
     let target =
         resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let version = current_version(&mut tx, &target, request.id).await?;
-    let profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
     Ok(TableUpdateImpactResponse {
-        affected_profiles: profiles.into_iter().collect(),
+        affected_profiles: affected_profiles_for_put(&mut tx, &target, request.id, version).await?,
     })
 }
 
@@ -239,7 +238,12 @@ pub async fn affected_profiles_for_put(
     row_id: i64,
     version: i64,
 ) -> Result<Vec<String>, Status> {
-    let links = load_incoming_links(tx, target.table_definition_id).await?;
+    // Only COPIED links keep a saved version that this put supersedes.
+    let links: Vec<_> = load_incoming_links(tx, target.table_definition_id)
+        .await?
+        .into_iter()
+        .filter(|link| link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied)
+        .collect();
     if links.is_empty() {
         return Ok(Vec::new());
     }
@@ -247,6 +251,25 @@ pub async fn affected_profiles_for_put(
         .await?
         .into_iter()
         .collect())
+}
+
+pub async fn row_has_lookup_references(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    row_id: i64,
+) -> Result<bool, Status> {
+    let links: Vec<_> = load_incoming_links(tx, target.table_definition_id)
+        .await?
+        .into_iter()
+        .filter(|link| link.mode == common::proto::komp_ac::table_definition::LinkMode::Lookup)
+        .collect();
+    if links.is_empty() {
+        return Ok(false);
+    }
+    // LOOKUP references match any version, so the version is not used.
+    Ok(!profiles_using_incoming_links(tx, links, row_id, 0)
+        .await?
+        .is_empty())
 }
 
 pub async fn row_version_has_references(
@@ -277,6 +300,7 @@ struct IncomingLink {
     link_column: String,
     version_column: String,
     has_linked_values: bool,
+    mode: common::proto::komp_ac::table_definition::LinkMode,
 }
 
 pub(crate) async fn require_archive_for_linked_values(
@@ -324,7 +348,7 @@ async fn load_incoming_links(
 ) -> Result<Vec<IncomingLink>, Status> {
     let rows = sqlx::query(
         r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
-                  source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name,
+                  source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name, link.mode,
                   EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = source.id) AS lookup,
                   EXISTS (SELECT 1 FROM table_definition_link_projections projection
                           WHERE projection.link_column_id = link.column_id) AS has_linked_values
@@ -356,6 +380,7 @@ async fn load_incoming_links(
                 link_column: row.try_get("physical_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
                 has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
+                mode: crate::table_definition::models::read_link_mode(&row)?,
             })
         })
         .collect()
@@ -386,11 +411,16 @@ async fn profiles_using_incoming_links(
     let mut branches = Vec::with_capacity(links.len());
     let mut next_parameter = if has_global_source { 4 } else { 3 };
     for link in links {
+        let version_condition = match link.mode {
+            common::proto::komp_ac::table_definition::LinkMode::Lookup => String::new(),
+            common::proto::komp_ac::table_definition::LinkMode::Copied => {
+                format!(" AND {} = $2", quote(&link.version_column))
+            }
+        };
         let reference_exists = format!(
-            "EXISTS (SELECT 1 FROM {} referencing_rows WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
+            "EXISTS (SELECT 1 FROM {} referencing_rows WHERE {} = $1{version_condition} AND deleted = FALSE)",
             link.read_source,
             quote(&link.link_column),
-            quote(&link.version_column),
         );
         if link.source_is_global {
             branches.push(format!(
@@ -407,7 +437,7 @@ async fn profiles_using_incoming_links(
         }
     }
     let sql = format!(
-        "SELECT DISTINCT profile FROM ({}) incoming_references ORDER BY profile",
+        "SELECT DISTINCT profile FROM ({}) incoming_references WHERE $2::BIGINT IS NOT NULL ORDER BY profile",
         branches.join(" UNION ALL "),
     );
     let profiles = sqlx::query_scalar_with::<_, String, _>(sqlx::AssertSqlSafe(sql), params)

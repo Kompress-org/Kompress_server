@@ -106,7 +106,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             table_name: "invoice_line".to_string(),
             columns: vec![
                 ColumnDefinition {
-                    link_mode: 0,
+                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

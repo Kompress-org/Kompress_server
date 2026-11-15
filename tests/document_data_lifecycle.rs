@@ -1946,9 +1946,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         let mut buyer = regular_binding("buyer.name", "", "Buyer");
         buyer.source_table_name = shared_table.clone();
         buyer.source_column_name = "Company Name".into();
-        apply_invoice_template_table(
-            &pool,
-            ApplyInvoiceTemplateTableRequest {
+        let mut request = ApplyInvoiceTemplateTableRequest {
                 profile_name: profile.clone(),
                 template_name: template_name.clone(),
                 template_version_id: template.id,
@@ -1974,10 +1972,13 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                     }),
                 }],
                 field_bindings: vec![regular_binding("invoice.number", "", "Invoice No"), buyer],
-            },
-        )
-        .await
-        .unwrap();
+            };
+        let error = apply_invoice_template_table(&pool, request.clone()).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("COPIED"));
+        request.tables[0].definition.as_mut().unwrap().columns[1].link_mode =
+            common::proto::komp_ac::table_definition::LinkMode::Copied as i32;
+        apply_invoice_template_table(&pool, request).await.unwrap();
         let bindings =
             server::documents::list_document_template_field_bindings(&pool, &profile, template.id)
                 .await

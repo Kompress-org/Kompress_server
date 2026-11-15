@@ -2739,3 +2739,6 @@ server-table-deletion-shop = tabuľku používa prepojenie internetového obchod
 
 server-derived-input-required = {$input} je povinné, pretože ho potrebuje {$output}
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, ktoré potrebuje {$output}
+
+server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link }“ v režime COPIED
+server-row-has-lookup-references = Na tento riadok ešte odkazujú iné riadky; pred vymazaním tieto odkazy odstráňte

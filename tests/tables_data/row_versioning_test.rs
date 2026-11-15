@@ -1011,7 +1011,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
                 },
                 profile_name: profile.clone(),
                 table_name: local_table.to_string(),
-                columns: vec![column("company", &format!("link({global_table})"))],
+                columns: vec![ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({global_table})")) }],
                 accounting_currency: String::new(),
                 ..Default::default()
             },
@@ -1094,7 +1094,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
             rate_source_id: String::new(),
             profile_name: late_profile.clone(),
             table_name: local_table.to_string(),
-            columns: vec![column("company", &format!("link({global_table})"))],
+            columns: vec![ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({global_table})")) }],
             accounting_currency: String::new(),
             ..Default::default()
         },
@@ -1325,8 +1325,8 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
-                column("customer", &format!("link({companies})")),
-                column("supplier", &format!("link({companies})")),
+                ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("customer", &format!("link({companies})")) },
+                ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("supplier", &format!("link({companies})")) },
             ],
             accounting_currency: String::new(),
             ..Default::default()
@@ -1738,7 +1738,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
-                column("company", &format!("link({companies})")),
+                ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({companies})")) },
                 column("product", &format!("link({products})")),
             ],
             accounting_currency: String::new(),

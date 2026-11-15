@@ -1146,6 +1146,7 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
         profile_name: profile.clone(), table_name: "chained".into(), id: chained.inserted_id,
     }).await.unwrap();
     assert_eq!(chained.data["phone_ext"], "123");
+    assert_eq!(chained.data["stock"], read_copy.data["stock"]);
     assert_eq!(chained.data["partner"], partner.inserted_id.to_string());
     assert_eq!(chained.resolved_links["partner"].saved.as_ref().unwrap().data["name"], "Original partner");
 
@@ -1696,4 +1697,166 @@ async fn invalid_link_modes_are_rejected(
         columns: vec![invalid], ..Default::default()
     }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
+}
+
+#[rstest]
+#[case(LinkMode::Lookup)]
+#[case(LinkMode::Copied)]
+#[tokio::test]
+async fn deletion_checks_lookup_references_at_any_version(
+    #[future] pool: DatabaseContext,
+    #[case] mode: LinkMode,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        columns: vec![column("name", "text")], ..Default::default()
+    }).await.unwrap();
+    let mut link = column("target", "link(targets)");
+    link.link_mode = mode as i32;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        columns: vec![link], ..Default::default()
+    }).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let target = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        data: HashMap::from([("name".into(), text("Target"))]),
+    }, &indexer).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let delete = |revision| common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        record_id: target.inserted_id, expected_revision: revision,
+    };
+    assert_eq!(server::tables_data::delete_table_data(
+        &pool, delete(target.row_revision), &indexer, None,
+    ).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
+        expected_revision: target.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    let impact = server::tables_data::table_update_impact(&pool,
+        common::proto::komp_ac::tables_data::TableUpdateImpactRequest {
+            profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
+        },
+    ).await.unwrap();
+    assert!(!impact.affected_profiles.contains(&profile));
+    let deleted = server::tables_data::delete_table_data(
+        &pool, delete(archived.row_revision), &indexer, None,
+    ).await;
+    match mode {
+        LinkMode::Lookup => {
+            let error = deleted.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-row-has-lookup-references");
+        }
+        LinkMode::Copied => assert!(deleted.is_ok()),
+    }
+}
+
+#[rstest]
+#[case(LinkMode::Lookup, false)]
+#[case(LinkMode::Lookup, true)]
+#[case(LinkMode::Copied, false)]
+#[case(LinkMode::Copied, true)]
+#[tokio::test]
+async fn script_inputs_require_copied_links(
+    #[future] pool: DatabaseContext,
+    #[case] mode: LinkMode,
+    #[case] forward: bool,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        columns: vec![column("name", "text")], ..Default::default()
+    }).await.unwrap();
+    let mut link = column("target", "link(targets)");
+    link.link_mode = mode as i32;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        columns: vec![link, linked_value("target_name", "target", "name"), column("result", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile,
+    })).await.unwrap().into_inner();
+    let owner = details.tables.iter().find(|table| table.name == "owners").unwrap();
+    let result = server::table_script::post_table_script(&pool,
+        common::proto::komp_ac::table_script::PostTableScriptRequest {
+            table_definition_id: owner.id, target_column: "result".into(),
+            script: if forward { r#"(steel_get_column "target" "name")"# } else {
+                r#"(steel_get_column "owners" "target_name")"#
+            }.into(),
+            description: String::new(),
+        },
+    ).await;
+    match mode {
+        LinkMode::Lookup => {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+            assert!(error.message().contains("COPIED"));
+        }
+        LinkMode::Copied => assert!(result.is_ok(), "{result:?}"),
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn temporal_linked_values_stay_typed_under_database_display_settings(
+    #[future] pool: DatabaseContext,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        columns: vec![column("day", "date"), column("moment", "instant(6)")], ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        columns: vec![
+            column("target", "link(targets)"),
+            linked_value("target_day", "target", "day"),
+            linked_value("target_moment", "target", "moment"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let target = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        data: HashMap::from([
+            ("day".into(), crate::common::temporal_cell("2024-02-29")),
+            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456Z")),
+        ]),
+    }, &indexer).await.unwrap();
+    let owner = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
+    }, &indexer).await.unwrap();
+
+    let owner_table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id
+         WHERE schema.name = $1 AND definition.table_name = 'owners'",
+    ).bind(&profile).fetch_one(&*pool).await.unwrap();
+    let day_column = resolve_db_column_name(&pool, &profile, "owners", "target_day").await;
+    let moment_column = resolve_db_column_name(&pool, &profile, "owners", "target_moment").await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL DateStyle TO 'SQL, DMY'").execute(&mut *tx).await.unwrap();
+    sqlx::query("SET LOCAL TIME ZONE 'Pacific/Honolulu'").execute(&mut *tx).await.unwrap();
+    let (day, moment): (jiff_sqlx::Date, jiff_sqlx::Timestamp) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{day_column}\", \"{moment_column}\" FROM \"{profile}\".__linked_values_{owner_table_id} WHERE id = $1"
+    ))).bind(owner.inserted_id).fetch_one(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(day.to_jiff(), "2024-02-29".parse::<jiff::civil::Date>().unwrap());
+    assert_eq!(moment.to_jiff(), "2026-03-29T01:30:00.123456Z".parse::<jiff::Timestamp>().unwrap());
+
+    let read = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile, table_name: "owners".into(), id: owner.inserted_id,
+    }).await.unwrap();
+    assert_eq!(read.data["target_day"], "2024-02-29");
+    assert_eq!(read.data["target_moment"], "2026-03-29T01:30:00.123456Z");
 }

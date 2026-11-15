@@ -114,7 +114,7 @@ async fn create_table_link(
     sqlx::query(
         r#"INSERT INTO table_definition_links
            (column_id, source_table_id, linked_table_id, version_column_name, mode)
-           VALUES ($1, $2, $3, $4, 0)"#,
+           VALUES ($1, $2, $3, $4, 1)"#,
     )
     .bind(column_id)
     .bind(source_table_id)

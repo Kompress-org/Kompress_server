@@ -1280,6 +1280,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
                 ColumnDefinition {
                     name: "Invoice".into(),
                     field_type: "link(invoices)".into(),
+                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
                     ..Default::default()
                 },
                 money("Paid"),
@@ -1365,6 +1366,17 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             ("enabled".into(), bool_value(true)),
         ]),
     };
+    sqlx::query("UPDATE table_definition_links SET mode = $2 WHERE column_id = $1")
+        .bind(columns["Invoice"]).bind(common::proto::komp_ac::table_definition::LinkMode::Lookup as i16)
+        .execute(&pool).await.unwrap();
+    let live_error = server::tables_data::post_table_data_idempotent_for_timezone(
+        &pool, settings.clone(), admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap_err();
+    assert_eq!(live_error.code(), Code::InvalidArgument);
+    assert!(live_error.message().contains("COPIED"));
+    sqlx::query("UPDATE table_definition_links SET mode = $2 WHERE column_id = $1")
+        .bind(columns["Invoice"]).bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
+        .execute(&pool).await.unwrap();
     let denied = server::tables_data::post_table_data_idempotent_for_timezone(
         &pool,
         settings.clone(),

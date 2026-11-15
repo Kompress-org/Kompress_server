@@ -467,12 +467,15 @@ pub(crate) async fn ensure_conversion_links(
                 profile_name,
                 &table,
                 ExpandedColumn {
-                    definition: ColumnDeclaration::new(
-                        name,
-                        FieldType::Link(
-                            crate::column_types::conversion::CONVERSIONS_TABLE.to_owned(),
-                        ),
-                    ),
+                    definition: ColumnDeclaration {
+                        link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                        ..ColumnDeclaration::new(
+                            name,
+                            FieldType::Link(
+                                crate::column_types::conversion::CONVERSIONS_TABLE.to_owned(),
+                            ),
+                        )
+                    },
                     generated_from: Some(display),
                     generated_role: Some(companion_role::CONVERSION),
                 },

@@ -397,6 +397,9 @@ fn normalize_rate_companions(table: &mut TableContract, exchange_rates: bool) ->
             });
             let mut declaration = ColumnDeclaration::new(display, field_type);
             declaration.required = role == companion_role::RATE_MODE;
+            if matches!(role, companion_role::RATE | companion_role::CONVERSION) {
+                declaration.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+            }
             table.columns_json.as_array_mut().ok_or_else(|| Status::invalid_argument("Blueprint columns must be an array"))?
                 .push(serde_json::to_value(declaration).map_err(crate::error::internal)?);
             if matches!(role, companion_role::RATE | companion_role::CONVERSION) {

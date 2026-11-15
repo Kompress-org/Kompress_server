@@ -605,6 +605,38 @@ fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
 }
 
+pub(crate) async fn require_copied_input(
+    connection: &mut sqlx::PgConnection,
+    column_id: i64,
+    follow_link: bool,
+    input: &str,
+) -> Result<(), Status> {
+    let links = sqlx::query(
+        "SELECT link.mode, column_definition.display_name
+         FROM table_definition_links link
+         JOIN table_definition_columns column_definition ON column_definition.id = link.column_id
+         WHERE ($2 AND link.column_id = $1)
+            OR EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = $1 AND projection.link_column_id = link.column_id)",
+    )
+    .bind(column_id)
+    .bind(follow_link)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    for link in links {
+        if crate::table_definition::models::read_link_mode(&link)?
+            != common::proto::komp_ac::table_definition::LinkMode::Copied
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-input-requires-copied",
+                &[("input", input.to_string()), ("link", link.try_get::<String, _>("display_name").map_err(crate::error::internal)?)],
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_projection_source_type, order_projections, projection_from_column};

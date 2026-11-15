@@ -648,6 +648,9 @@ pub(crate) async fn store_template_binding(
             "server-e4136314fb1f",
         ));
     }
+    crate::table_definition::operations::link_column_projection::require_copied_input(
+        &mut **tx, binding.column_id, binding.source_table_id.is_some(), binding.field_path,
+    ).await?;
     let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<crate::capabilities::contracts::ModuleColumnRole>)>(
         "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
     ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)

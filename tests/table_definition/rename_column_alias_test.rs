@@ -1431,7 +1431,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    link_mode: 0,
+                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

@@ -270,7 +270,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         table_name: product_table.clone(),
         columns: vec![
             TableColumnDefinition {
-                link_mode: 0,
+                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

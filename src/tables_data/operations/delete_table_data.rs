@@ -184,6 +184,14 @@ async fn delete_table_data_attempt_with_transaction(
             ],
         )));
     }
+    if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
+        .await?
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-row-has-lookup-references",
+        ));
+    }
     if super::row_versioning::row_version_has_references(
         &mut tx,
         &resolved,

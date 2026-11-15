@@ -65,6 +65,7 @@ struct Rule {
 struct Column {
     table_definition_id: i64,
     physical_name: String,
+    display_name: String,
     field_type: FieldType,
     currency: Option<String>,
     row_currency: crate::column_types::row_currency::RowCurrency,
@@ -84,7 +85,7 @@ async fn column(
 ) -> Result<Column, Status> {
     let row = sqlx::query(
         "SELECT column_definition.table_definition_id, column_definition.physical_name,
-                column_definition.field_type, column_definition.currency,
+                column_definition.display_name, column_definition.field_type, column_definition.currency,
                 column_definition.currency_column, column_definition.currency_fill,
                 column_definition.currency_source_link, column_definition.currency_source_column
          FROM table_definition_columns column_definition
@@ -100,6 +101,7 @@ async fn column(
     Ok(Column {
         table_definition_id: row.try_get("table_definition_id").map_err(crate::error::internal)?,
         physical_name: row.try_get("physical_name").map_err(crate::error::internal)?,
+        display_name: row.try_get("display_name").map_err(crate::error::internal)?,
         field_type: crate::table_definition::models::read_field_type(&row, "field_type")
             .map_err(crate::error::internal)?,
         currency: row.try_get("currency").map_err(crate::error::internal)?,
@@ -168,6 +170,9 @@ async fn bind(
                     "Amount due must be reached through the selected invoice link",
                 ));
             }
+            crate::table_definition::operations::link_column_projection::require_copied_input(
+                &mut **tx, id, true, &link.display_name,
+            ).await?;
             Some(link)
         }
         None => {
@@ -179,6 +184,33 @@ async fn bind(
             None
         }
     };
+    let mut inputs = vec![(rule.amount_paid_column_id, &paid), (rule.payment_method_column_id, &method)];
+    if link.is_none() {
+        inputs.push((rule.amount_due_column_id, &due));
+    }
+    for (id, column) in inputs {
+        crate::table_definition::operations::link_column_projection::require_copied_input(
+            &mut **tx, id, false, &column.display_name,
+        ).await?;
+        let currency_inputs = sqlx::query_as::<_, (i64, bool)>(
+            "SELECT currency.id, FALSE FROM table_definition_columns amount
+             JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id
+               AND currency.physical_name = amount.currency_column
+             WHERE amount.id = $1
+             UNION
+             SELECT link.id, TRUE FROM table_definition_columns amount
+             JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id
+               AND (currency.id = amount.id OR currency.physical_name = amount.currency_column)
+             JOIN table_definition_columns link ON link.table_definition_id = currency.table_definition_id
+               AND link.physical_name = currency.currency_source_link
+             WHERE amount.id = $1",
+        ).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for (currency_id, follow_link) in currency_inputs {
+            crate::table_definition::operations::link_column_projection::require_copied_input(
+                &mut **tx, currency_id, follow_link, &column.display_name,
+            ).await?;
+        }
+    }
     if paid.table_definition_id != rule.table_id || method.table_definition_id != rule.table_id {
         return Err(Status::invalid_argument(
             "Amount paid and payment method must be columns of the enabled table",

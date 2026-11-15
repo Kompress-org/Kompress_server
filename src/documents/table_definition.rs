@@ -452,6 +452,21 @@ fn validate_admin_bundle(
                         ],
                     ));
                 }
+                if let Some(linked) = definition.columns.iter()
+                    .find(|column| canonical_alias(&column.name) == canonical_alias(column_name))
+                    .and_then(|column| column.linked_value.as_ref())
+                {
+                    if definition.columns.iter().any(|column| {
+                        canonical_alias(&column.name) == canonical_alias(&linked.link_column)
+                            && column.link_mode != common::proto::komp_ac::table_definition::LinkMode::Copied
+                    }) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-input-requires-copied",
+                            &[("input", column_name.to_string()), ("link", linked.link_column.clone())],
+                        ));
+                    }
+                }
                 if !source_table_name.is_empty() {
                     let expected_link = FieldType::Link(source_table_name.to_string());
                     let source_link = definition.columns.iter().find(|column| {
@@ -467,6 +482,13 @@ fn validate_admin_bundle(
                                 ("v0", format!("{}", binding.field_path)),
                                 ("v1", format!("{}", source_table_name)),
                             ],
+                        ));
+                    }
+                    if source_link.is_some_and(|column| column.link_mode != common::proto::komp_ac::table_definition::LinkMode::Copied) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-input-requires-copied",
+                            &[("input", column_name.to_string()), ("link", column_name.to_string())],
                         ));
                     }
                 }
@@ -1012,6 +1034,8 @@ mod tests {
         let mut binding = regular("customer.name", "", "customer");
         binding.source_table_name = "customers".to_string();
         binding.source_column_name = "name".to_string();
+        let mut customer = column("customer", FieldType::Link("customers".to_string()));
+        customer.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied as i32;
         let result = validate_admin_bundle(
             "sales",
             "invoice",
@@ -1019,7 +1043,7 @@ mod tests {
             vec![table(
                 "",
                 "invoice",
-                vec![column("customer", FieldType::Link("customers".to_string()))],
+                vec![customer],
             )],
             vec![binding],
         )

@@ -664,8 +664,12 @@ pub(crate) fn expand_generated_columns_with_modules(
                     ],
                 ));
             }
+            let mut definition = ColumnDeclaration::new(name, companion_type);
+            if matches!(definition.field_type, FieldType::Link(_)) {
+                definition.link_mode = LinkMode::Copied;
+            }
             expanded.push(ExpandedColumn {
-                definition: ColumnDeclaration::new(name, companion_type),
+                definition,
                 generated_from: Some(source_name.clone()),
                 generated_role: Some(role),
             });
