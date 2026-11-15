@@ -275,13 +275,13 @@ pub(crate) async fn resolve_writes_with_versions(
                     "FOR SHARE"
                 };
                 let qualified = source.read_sql();
-                let physical = source.physical_relation();
+                let snapshot = source.snapshot_sql("archive_row.snapshot");
                 let sql = if inherited.is_some() && history {
                     format!(
                         "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row \
                         LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = {} \
                         AND archive_row.source_row_id = source_row.id AND archive_row.version_number = $2 \
-                        LEFT JOIN LATERAL jsonb_populate_record(NULL::{physical}, archive_row.snapshot) archived_row \
+                        LEFT JOIN LATERAL {snapshot} archived_row \
                         ON archive_row.id IS NOT NULL WHERE source_row.id = $1 \
                         AND (source_row.version = $2 OR archive_row.id IS NOT NULL) {lock} OF source_row",
                         link.target_table_id

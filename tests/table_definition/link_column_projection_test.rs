@@ -1113,7 +1113,7 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
     )
     .await
     .unwrap();
-    let virtual_source = post_table_definition(
+    post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             profile_name: profile.clone(),
@@ -1128,9 +1128,21 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
         },
     )
     .await
-    .unwrap_err();
-    assert_eq!(virtual_source.code(), tonic::Code::InvalidArgument);
-    assert_eq!(virtual_source.message(), "A linked value source must be a stored field");
+    .unwrap();
+    let chained = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "chained".into(),
+            data: HashMap::from([("copy".into(), row_id(copy.inserted_id))]),
+        },
+        &indexer,
+    ).await.unwrap();
+    let chained = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "chained".into(), id: chained.inserted_id,
+    }).await.unwrap();
+    assert_eq!(chained.data["phone_ext"], "123");
+    assert_eq!(chained.data["partner"], partner.inserted_id.to_string());
+    assert_eq!(chained.resolved_links["partner"].saved.as_ref().unwrap().data["name"], "Original partner");
 
     post_table_definition(
         &pool,
@@ -1352,7 +1364,7 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
     let table2 = get_table_data(&pool, load("table2", invoice.inserted_id)).await.unwrap();
     assert_eq!(table2.data["customer_name"], "Acme");
 
-    let through_lookup = add_table_columns(
+    add_table_columns(
         &pool,
         AddTableColumnsRequest {
             profile_name: profile.clone(),
@@ -1362,7 +1374,129 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
         },
     )
     .await
-    .unwrap_err();
-    assert_eq!(through_lookup.code(), tonic::Code::InvalidArgument);
-    assert_eq!(through_lookup.message(), "A linked value source must be a stored field");
+    .unwrap();
+    let table2 = get_table_data(&pool, load("table2", invoice.inserted_id)).await.unwrap();
+    assert_eq!(table2.data["direct_name"], "Acme");
+}
+
+#[rstest]
+#[tokio::test]
+async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
+        table_name: name.into(), columns, profile_name: profile.clone(), ..Default::default()
+    };
+    post_table_definition(&pool, table("directory", vec![column("street", "text")])).await.unwrap();
+    post_table_definition(&pool, table("adresar", vec![
+        column("firma", "link(directory)"), linked_value("ulica", "firma", "street"),
+    ])).await.unwrap();
+    post_table_definition(&pool, table("tovar", vec![
+        column("odberatel", "link(adresar)"), linked_value("ulica", "odberatel", "ulica"),
+    ])).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
+        profile_name: profile.clone(), table_name: name.into(), data,
+    };
+    let directory = post_table_data(&pool, insert("directory", HashMap::from([
+        ("street".into(), text("Old street")),
+    ])), &indexer).await.unwrap();
+    let adresar = post_table_data(&pool, insert("adresar", HashMap::from([
+        ("firma".into(), row_id(directory.inserted_id)),
+    ])), &indexer).await.unwrap();
+    let tovar = post_table_data(&pool, insert("tovar", HashMap::from([
+        ("odberatel".into(), row_id(adresar.inserted_id)),
+    ])), &indexer).await.unwrap();
+    let load = |name: &str, id: i64| GetTableDataRequest {
+        profile_name: profile.clone(), table_name: name.into(), id,
+    };
+    assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
+
+    // Rebuild both a stored source and a source with its own dependent view.
+    for name in ["directory", "adresar"] {
+        add_table_columns(&pool, AddTableColumnsRequest {
+            profile_name: profile.clone(), table_name: name.into(),
+            columns: vec![column("extra", "text")], ..Default::default()
+        }).await.unwrap();
+        assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "Old street");
+        assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
+    }
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
+        expected_revision: directory.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("street".into(), text("New street"))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "Old street");
+    assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
+        expected_revision: adresar.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("firma".into(), selection(directory.inserted_id, 2))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
+    let saved = get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap();
+    assert_eq!(saved.data["ulica"], "Old street");
+    assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["ulica"], "Old street");
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
+        expected_revision: tovar.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("odberatel".into(), selection(adresar.inserted_id, 2))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
+}
+
+#[rstest]
+#[tokio::test]
+async fn cross_table_lookup_cycle_rolls_back_definition(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "first".into(),
+        columns: vec![column("name", "text")], ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "second".into(),
+        columns: vec![column("parent", "link(first)"), linked_value("name", "parent", "name")],
+        ..Default::default()
+    }).await.unwrap();
+    let error = add_table_columns(&pool, AddTableColumnsRequest {
+        profile_name: profile.clone(), table_name: "first".into(),
+        columns: vec![column("back", "link(second)"), linked_value("loop", "back", "name")],
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.message(), "Linked value dependency cycle");
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let first = details.tables.iter().find(|table| table.name == "first").unwrap();
+    assert!(!first.columns.iter().any(|column| column.name == "back" || column.name == "loop"));
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(8);
+    let first = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "first".into(),
+        data: HashMap::from([("name".into(), text("Still readable"))]),
+    }, &indexer).await.unwrap();
+    let second = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "second".into(),
+        data: HashMap::from([("parent".into(), row_id(first.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let second = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "second".into(), id: second.inserted_id,
+    }).await.unwrap();
+    assert_eq!(second.data["name"], "Still readable");
 }

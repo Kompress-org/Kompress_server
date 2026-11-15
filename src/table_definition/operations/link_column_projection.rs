@@ -398,8 +398,7 @@ async fn resolve_source_column(
     let row = sqlx::query(
         r#"SELECT source.id, source.physical_name, source.field_type,
                   source.rounding, source.currency, source.currency_column, source.currency_fill,
-                  source.currency_source_link, source.currency_source_column,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = source.id) AS lookup
+                  source.currency_source_link, source.currency_source_column
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
     )
@@ -418,9 +417,6 @@ async fn resolve_source_column(
             ],
         )
     })?;
-    if row.try_get::<bool, _>("lookup").map_err(row_error)? {
-        return Err(Status::invalid_argument("A linked value source must be a stored field"));
-    }
     let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
         .map_err(row_error)?;
     if !is_projection_source_type(&field_type) {

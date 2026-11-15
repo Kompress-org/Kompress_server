@@ -135,6 +135,8 @@ pub async fn delete_table(
     sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1")
         .bind(table_def_id).execute(&mut *transaction).await.map_err(crate::error::internal)?;
 
+    super::link_lookup::drop_view(&mut transaction, table_def_id).await?;
+
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
     let drop_table_sql = format!(

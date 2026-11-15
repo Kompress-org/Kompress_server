@@ -289,17 +289,6 @@ async fn execute_put(
     }
 
     super::link_lookup::finish(tx, table.id).await?;
-    if rename_requested {
-        let owners = sqlx::query_scalar::<_, i64>(
-            "SELECT DISTINCT output.table_definition_id FROM table_definition_link_projections p
-             JOIN table_definition_columns output ON output.id = p.output_column_id
-             JOIN table_definition_columns source ON source.id = p.source_column_id
-             WHERE source.table_definition_id = $1",
-        ).bind(table.id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        for owner in owners {
-            super::link_lookup::finish(tx, owner).await?;
-        }
-    }
     crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, new_table_name).await
         .map_err(crate::error::internal)?;
     let row_version =
