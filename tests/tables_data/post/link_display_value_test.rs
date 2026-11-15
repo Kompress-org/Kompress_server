@@ -35,6 +35,7 @@ struct LinkedTables {
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
+        link_mode: 0,
         linked_value: None,
         row_currency: None,
         conversion: None,

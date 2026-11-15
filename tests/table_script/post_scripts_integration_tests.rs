@@ -127,8 +127,8 @@ impl TableScriptTestHelper {
 
         sqlx::query(
             r#"INSERT INTO table_definition_links
-               (column_id, source_table_id, linked_table_id, version_column_name)
-               VALUES ($1, $2, $3, $4)"#,
+               (column_id, source_table_id, linked_table_id, version_column_name, mode)
+               VALUES ($1, $2, $3, $4, 0)"#,
         )
         .bind(column_id)
         .bind(source_table_id)
@@ -172,6 +172,7 @@ mod integration_tests {
                 vec![
                     // Supported types for math operations
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -186,6 +187,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -200,6 +202,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -214,6 +217,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -229,6 +233,7 @@ mod integration_tests {
                     },
                     // Supported but not for math operations
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -243,6 +248,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -258,6 +264,7 @@ mod integration_tests {
                     },
                     // Prohibited types entirely
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -272,6 +279,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -286,6 +294,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -301,6 +310,7 @@ mod integration_tests {
                     },
                     // Result columns of various types
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -315,6 +325,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -329,6 +340,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -410,6 +422,7 @@ mod integration_tests {
                 "precision_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -424,6 +437,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // e.g., 999.99
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -438,6 +452,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // e.g., 999999.9999
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -452,6 +467,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Maximum PostgreSQL precision
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -466,6 +482,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Standard currency precision
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -480,6 +497,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // e.g., 0.9999 (99.99%)
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -494,6 +512,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -556,6 +575,7 @@ mod integration_tests {
                 "financial_instruments",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -570,6 +590,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Principal amount
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -584,6 +605,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Interest rate (e.g., 0.05250)
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -598,6 +620,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Time period
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -612,6 +635,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Compounding frequency
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -626,6 +650,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Transaction fees
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -677,6 +702,7 @@ mod integration_tests {
                 "scientific_data",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -691,6 +717,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -705,6 +732,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -750,6 +778,7 @@ mod integration_tests {
                 "table_a",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -764,6 +793,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -787,6 +817,7 @@ mod integration_tests {
                 "table_b",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -801,6 +832,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -910,6 +942,7 @@ mod integration_tests {
                 "self_ref_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -924,6 +957,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -983,6 +1017,7 @@ mod integration_tests {
                 "error_test_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -997,6 +1032,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1011,6 +1047,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1025,6 +1062,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1108,6 +1146,7 @@ mod integration_tests {
                 "performance_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1122,6 +1161,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1136,6 +1176,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1150,6 +1191,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1164,6 +1206,7 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1220,6 +1263,7 @@ mod integration_tests {
                 "boundary_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1234,6 +1278,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Minimum: single digit, no decimal
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1248,6 +1293,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Maximum PostgreSQL allows
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1262,6 +1308,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Integer-like numeric
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1276,6 +1323,7 @@ mod integration_tests {
                         currency: String::new(),
                     }, // Maximum scale
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1317,6 +1365,7 @@ mod integration_tests {
             .create_table_with_types(
                 "adresar",
                 vec![ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1336,6 +1385,7 @@ mod integration_tests {
             .create_table_with_types(
                 "faktura",
                 vec![ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1448,6 +1498,7 @@ mod integration_tests {
             .create_table_with_types(
                 "adresar",
                 vec![ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1467,6 +1518,7 @@ mod integration_tests {
             .create_table_with_types(
                 "faktura",
                 vec![ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1512,6 +1564,7 @@ mod integration_tests {
             .create_table_with_types(
                 "sklad",
                 vec![ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1531,6 +1584,7 @@ mod integration_tests {
             .create_table_with_types(
                 "faktura",
                 vec![ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -1618,6 +1672,7 @@ mod steel_decimal_integration_tests {
                 "test_execution_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1632,6 +1687,7 @@ mod steel_decimal_integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1646,6 +1702,7 @@ mod steel_decimal_integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1660,6 +1717,7 @@ mod steel_decimal_integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1758,6 +1816,7 @@ mod steel_decimal_integration_tests {
                 "precision_test_table",
                 vec![
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1772,6 +1831,7 @@ mod steel_decimal_integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,
@@ -1786,6 +1846,7 @@ mod steel_decimal_integration_tests {
                         currency: String::new(),
                     },
                     ColumnDefinition {
+                        link_mode: 0,
                         linked_value: None,
                         row_currency: None,
                         conversion: None,

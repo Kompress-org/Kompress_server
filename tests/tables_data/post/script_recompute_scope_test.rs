@@ -76,6 +76,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             columns: vec![ColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -105,6 +106,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             table_name: "invoice_line".to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -119,6 +121,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -133,6 +136,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

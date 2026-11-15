@@ -153,7 +153,7 @@ async fn finish_one(
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         "SELECT output.physical_name AS output, output.field_type, link_column.physical_name AS link,
-                link.version_column_name, source_column.physical_name AS source,
+                link.version_column_name, link.mode, source_column.physical_name AS source,
                 source_column.table_definition_id AS target_id,
                 source_link.version_column_name AS source_version,
                 output_link.version_column_name AS output_version
@@ -206,7 +206,14 @@ async fn finish_one(
             .map_err(crate::error::internal)?;
         let sql_type = crate::table_definition::models::field_type_sql(&field_type)
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
-        let lookup = |column: &str, sql_type: &str| {
+        let mode = crate::table_definition::models::read_link_mode(&row)?;
+        let lookup = |column: &str, sql_type: &str, frozen: bool| {
+            if !frozen && mode == common::proto::komp_ac::table_definition::LinkMode::Lookup {
+                return format!(
+                    "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = owner.{link})",
+                    column = quote(column), target = target.read_sql(), link = quote(&link),
+                );
+            }
             if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
                 return format!(
                     "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = owner.{link} AND owner.{version} = 1)",
@@ -215,32 +222,37 @@ async fn finish_one(
                 );
             }
             format!(
-                "(SELECT CASE WHEN owner.{version} = current_row.version THEN current_row.{column}::{sql_type} ELSE archived_row.{column}::{sql_type} END \
+                "(SELECT frozen_row.{column}::{sql_type} \
              FROM {target} current_row \
              LEFT JOIN table_row_archives archive ON archive.table_definition_id = {target_id} \
                AND archive.source_row_id = current_row.id AND archive.version_number = owner.{version} \
-             LEFT JOIN LATERAL {snapshot} archived_row ON archive.id IS NOT NULL \
+             LEFT JOIN LATERAL {snapshot} frozen_row ON owner.{version} = current_row.version OR archive.id IS NOT NULL \
              WHERE current_row.id = owner.{link})",
                 version = quote(&version),
                 column = quote(column),
-                target = target.read_sql(),
-                snapshot = target.snapshot_sql("archive.snapshot"),
+                target = target.physical_relation(),
+                snapshot = target.snapshot_sql(&format!(
+                    "CASE WHEN owner.{} = current_row.version THEN to_jsonb(current_row) ELSE archive.snapshot END",
+                    quote(&version),
+                )),
                 link = quote(&link),
             )
         };
-        let mut columns = format!("{} AS {}", lookup(&source, &sql_type), quote(&output));
+        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false), quote(&output));
+        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true), quote(&output));
         if let Some(output_version) = output_version {
             let source_version: String = row
                 .try_get("source_version")
                 .map_err(crate::error::internal)?;
-            columns.push_str(&format!(
-                ", {} AS {}",
-                lookup(&source_version, "BIGINT"),
-                quote(&output_version)
+            live_columns.push_str(&format!(
+                ", {} AS {}", lookup(&source_version, "BIGINT", false), quote(&output_version)
+            ));
+            frozen_columns.push_str(&format!(
+                ", {} AS {}", lookup(&source_version, "BIGINT", true), quote(&output_version)
             ));
         }
-        select = format!("SELECT owner.*, {columns} FROM ({select}) owner");
-        snapshot_select = format!("SELECT owner.*, {columns} FROM ({snapshot_select}) owner");
+        select = format!("SELECT owner.*, {live_columns} FROM ({select}) owner");
+        snapshot_select = format!("SELECT owner.*, {frozen_columns} FROM ({snapshot_select}) owner");
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE VIEW {} AS {select}",

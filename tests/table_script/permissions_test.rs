@@ -39,6 +39,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
             table_name,
             vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -53,6 +54,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

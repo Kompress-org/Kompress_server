@@ -1,7 +1,7 @@
 use crate::common::{resolve_db_column_name, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
-    MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest,
+    MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest, LinkMode, CopyProfileRequest,
 };
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -30,6 +30,7 @@ async fn pool() -> DatabaseContext {
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
+        link_mode: 0,
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,
@@ -43,6 +44,10 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         conversion: None,
         ledger_postings: Vec::new(),
     }
+}
+
+fn copied_link(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition { link_mode: LinkMode::Copied as i32, ..column(name, field_type) }
 }
 
 fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
@@ -272,8 +277,8 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             profile_name: profile.clone(),
             table_name: "orders".into(),
             columns: vec![
-                column("primary.link", "link(warehouses)"),
-                column("secondary.link", "link(warehouses)"),
+                copied_link("primary.link", "link(warehouses)"),
+                copied_link("secondary.link", "link(warehouses)"),
                 linked_value("primary_address", "primary.link", "address.v2"),
                 linked_value("primary_name", "primary.link", "name"),
                 linked_value("lookup_address", "primary.link", "address.v2"),
@@ -388,7 +393,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             columns: vec![
                 linked_value("secondary_address", "secondary.link", "address.v2"),
                 linked_value("late_lookup_address", "primary.link", "address.v2"),
-                column("third.link", "link(warehouses)"),
+                copied_link("third.link", "link(warehouses)"),
                 linked_value("third_address", "third.link", "address.v2"),
             ],
             ..Default::default()
@@ -743,7 +748,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             profile_name: profile.clone(),
             table_name: "empty_orders".into(),
             columns: vec![
-                column("warehouse", "link(warehouses)"),
+                copied_link("warehouse", "link(warehouses)"),
                 linked_value("address", "warehouse", "Street.v3"),
             ],
             ..Default::default()
@@ -890,7 +895,7 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
                 column("iban", "iban"),
                 stock,
                 flag,
-                column("partner", "link(partners)"),
+                copied_link("partner", "link(partners)"),
             ],
             ..Default::default()
         },
@@ -949,14 +954,14 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
             profile_name: profile.clone(),
             table_name: "copies".into(),
             columns: vec![
-                column("source", "link(projection_sources)"),
+                copied_link("source", "link(projection_sources)"),
                 linked_value("phone", "source", "phone"),
                 linked_value("iban", "source", "iban"),
                 linked_value("stock", "source", "stock"),
                 linked_value("flag", "source", "flag"),
-                linked_value("partner", "source", "partner"),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner", "source", "partner") },
                 linked_value("partner_name", "partner", "name"),
-                linked_value("partner_lookup", "source", "partner"),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner_lookup", "source", "partner") },
                 linked_value("partner_lookup_name", "partner_lookup", "name"),
                 linked_value("copied_lookup_name", "partner_lookup", "name"),
                 linked_value("extension", "source", "phone_ext"),
@@ -1119,10 +1124,10 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
             profile_name: profile.clone(),
             table_name: "chained".into(),
             columns: vec![
-                column("copy", "link(copies)"),
+                copied_link("copy", "link(copies)"),
                 linked_value("phone", "copy", "phone"),
                 linked_value("stock", "copy", "stock"),
-                linked_value("partner", "copy", "partner"),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner", "copy", "partner") },
             ],
             ..Default::default()
         },
@@ -1149,7 +1154,7 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
         PostTableDefinitionRequest {
             profile_name: profile.clone(),
             table_name: "backfilled".into(),
-            columns: vec![column("source", "link(projection_sources)")],
+            columns: vec![copied_link("source", "link(projection_sources)")],
             ..Default::default()
         },
     )
@@ -1212,9 +1217,9 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
             columns: vec![
                 linked_value("phone", "source", "phone"),
                 linked_value("iban", "source", "iban"),
-                linked_value("partner", "source", "partner"),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner", "source", "partner") },
                 linked_value("partner_name", "partner", "name"),
-                linked_value("partner_lookup", "source", "partner"),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner_lookup", "source", "partner") },
                 linked_value("partner_lookup_name", "partner_lookup", "name"),
                 linked_value("copied_lookup_name", "partner_lookup", "name"),
             ],
@@ -1389,10 +1394,10 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     };
     post_table_definition(&pool, table("directory", vec![column("street", "text")])).await.unwrap();
     post_table_definition(&pool, table("adresar", vec![
-        column("firma", "link(directory)"), linked_value("ulica", "firma", "street"),
+        copied_link("firma", "link(directory)"), linked_value("ulica", "firma", "street"),
     ])).await.unwrap();
     post_table_definition(&pool, table("tovar", vec![
-        column("odberatel", "link(adresar)"), linked_value("ulica", "odberatel", "ulica"),
+        copied_link("odberatel", "link(adresar)"), linked_value("ulica", "odberatel", "ulica"),
     ])).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
@@ -1499,4 +1504,196 @@ async fn cross_table_lookup_cycle_rolls_back_definition(#[future] pool: Database
         profile_name: profile.clone(), table_name: "second".into(), id: second.inserted_id,
     }).await.unwrap();
     assert_eq!(second.data["name"], "Still readable");
+}
+
+#[rstest]
+#[case(LinkMode::Lookup, "New name", ResolvedTableLinkStatus::Current)]
+#[case(LinkMode::Copied, "Old name", ResolvedTableLinkStatus::Superseded)]
+#[tokio::test]
+async fn link_mode_controls_values_resolution_and_labels(
+    #[future] pool: DatabaseContext,
+    #[case] mode: LinkMode,
+    #[case] expected: &str,
+    #[case] status: ResolvedTableLinkStatus,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        columns: vec![column("name", "text")], row_display_columns: vec!["name".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let mut link = column("target", "link(targets)");
+    link.link_mode = mode as i32;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        columns: vec![link, linked_value("target_name", "target", "name")],
+        row_display_columns: vec!["target".into()], ..Default::default()
+    }).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let target = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        data: HashMap::from([("name".into(), text("Old name"))]),
+    }, &indexer).await.unwrap();
+    let owner = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
+        expected_revision: target.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("name".into(), text("New name"))]),
+    }, &indexer).await.unwrap();
+    let owner = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "owners".into(), id: owner.inserted_id,
+    }).await.unwrap();
+    assert_eq!(owner.data["target_name"], expected);
+    assert_eq!(owner.row_display_values, vec![expected]);
+    let resolved = &owner.resolved_links["target"];
+    assert_eq!(resolved.status, status as i32);
+    let saved = resolved.saved.as_ref().unwrap();
+    assert_eq!(saved.data["name"], expected);
+    assert_eq!(saved.row_display_values, vec![expected]);
+    match mode {
+        LinkMode::Lookup => {
+            assert_eq!(saved.version, 2);
+            assert!(resolved.newer.is_none());
+        }
+        LinkMode::Copied => {
+            assert_eq!(saved.version, 1);
+            assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
+        }
+    }
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile,
+    })).await.unwrap().into_inner();
+    assert_eq!(details.tables.iter().find(|table| table.name == "owners").unwrap()
+        .columns.iter().find(|column| column.name == "target").unwrap().link_mode, mode as i32);
+}
+
+#[rstest]
+#[tokio::test]
+async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let table = |name: &str, columns: Vec<ColumnDefinition>, display: &str| PostTableDefinitionRequest {
+        table_name: name.into(), columns, profile_name: profile.clone(),
+        row_display_columns: vec![display.into()], ..Default::default()
+    };
+    post_table_definition(&pool, table("krajiny", vec![column("nazov", "text")], "nazov")).await.unwrap();
+    let mut krajina = column("krajina", "link(krajiny)");
+    krajina.link_mode = LinkMode::Lookup as i32;
+    post_table_definition(&pool, table("adresar", vec![
+        krajina, column("poznamka", "text"), linked_value("nazov_krajiny", "krajina", "nazov"),
+    ], "krajina")).await.unwrap();
+    post_table_definition(&pool, table("faktura", vec![
+        copied_link("odberatel", "link(adresar)"), linked_value("nazov_krajiny", "odberatel", "nazov_krajiny"),
+    ], "odberatel")).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
+        profile_name: profile.clone(), table_name: name.into(), data,
+    };
+    let country = post_table_data(&pool, insert("krajiny", HashMap::from([
+        ("nazov".into(), text("Old country")),
+    ])), &indexer).await.unwrap();
+    let address = post_table_data(&pool, insert("adresar", HashMap::from([
+        ("krajina".into(), row_id(country.inserted_id)),
+    ])), &indexer).await.unwrap();
+    let invoice = post_table_data(&pool, insert("faktura", HashMap::from([
+        ("odberatel".into(), row_id(address.inserted_id)),
+    ])), &indexer).await.unwrap();
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
+        expected_revision: country.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("nazov".into(), text("New country"))]),
+    }, &indexer).await.unwrap();
+    let load = |name: &str, id: i64| GetTableDataRequest {
+        profile_name: profile.clone(), table_name: name.into(), id,
+    };
+    let live = get_table_data(&pool, load("adresar", address.inserted_id)).await.unwrap();
+    assert_eq!(live.data["nazov_krajiny"], "New country");
+    assert_eq!(live.row_display_values, vec!["New country"]);
+    let saved = get_table_data(&pool, load("faktura", invoice.inserted_id)).await.unwrap();
+    assert_eq!(saved.data["nazov_krajiny"], "Old country");
+    assert_eq!(saved.row_display_values, vec!["Old country"]);
+    assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["nazov_krajiny"], "Old country");
+    assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().row_display_values, vec!["Old country"]);
+
+    // Exercise the archived-address branch as well as the current physical row.
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
+        expected_revision: address.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("poznamka".into(), text("Changed"))]),
+    }, &indexer).await.unwrap();
+    let saved = get_table_data(&pool, load("faktura", invoice.inserted_id)).await.unwrap();
+    assert_eq!(saved.data["nazov_krajiny"], "Old country");
+    assert_eq!(saved.row_display_values, vec!["Old country"]);
+    let resolved = &saved.resolved_links["odberatel"];
+    assert_eq!(resolved.saved.as_ref().unwrap().data["nazov_krajiny"], "Old country");
+    assert_eq!(resolved.saved.as_ref().unwrap().row_display_values, vec!["Old country"]);
+    assert_eq!(resolved.newer.as_ref().unwrap().data["nazov_krajiny"], "New country");
+    assert_eq!(resolved.newer.as_ref().unwrap().row_display_values, vec!["New country"]);
+}
+
+#[rstest]
+#[tokio::test]
+async fn profile_copy_preserves_copied_mode(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let target = crate::common::unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "targets".into(),
+        columns: vec![column("name", "text")], ..Default::default()
+    }).await.unwrap();
+    let mut link = column("target", "link(targets)");
+    link.link_mode = LinkMode::Copied as i32;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "owners".into(),
+        columns: vec![link], ..Default::default()
+    }).await.unwrap();
+    server::table_definition::copy_profile(&pool, CopyProfileRequest {
+        source_profile_name: profile, target_profile_name: target.clone(),
+        table_names: vec!["targets".into(), "owners".into()],
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: target.clone(),
+    })).await.unwrap().into_inner();
+    let owner = details.tables.iter().find(|table| table.name == "owners").unwrap();
+    assert_eq!(owner.columns.iter().find(|column| column.name == "target").unwrap().link_mode, LinkMode::Copied as i32);
+    let mode: i16 = sqlx::query_scalar("SELECT mode FROM table_definition_links WHERE source_table_id = $1")
+        .bind(owner.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(i32::from(mode), LinkMode::Copied as i32);
+}
+
+#[rstest]
+#[case("text", LinkMode::Copied as i32)]
+#[case("text", 99)]
+#[case("link(missing)", 99)]
+#[tokio::test]
+async fn invalid_link_modes_are_rejected(
+    #[future] pool: DatabaseContext,
+    #[case] field_type: &str,
+    #[case] mode: i32,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let mut invalid = column("invalid", field_type);
+    invalid.link_mode = mode;
+    let error = post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "invalid_mode".into(),
+        columns: vec![invalid], ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }

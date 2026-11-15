@@ -40,6 +40,7 @@ async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64)
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![ColumnDefinition {
+            link_mode: 0,
             linked_value: None,
             row_currency: None,
             conversion: None,

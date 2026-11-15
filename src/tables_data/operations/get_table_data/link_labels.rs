@@ -3,21 +3,22 @@
 //! A link column stores the id of a row in the table it points at, and that id
 //! means nothing to the person reading it. What the row is *called* is its
 //! table's `row_display_columns`, joined with single spaces and empty ones
-//! dropped --- the same label an import matches a link by. When one of those
-//! columns is a link itself, its part of the label is the label of the row it
+//! dropped. When one of those columns is a link itself, its part of the label
+//! is the label of the row it
 //! points at, so a link to a link still reads as a name.
 //!
 //! Where a link is shown on its own, its row's display values go out as they
 //! are and the client joins them the way it shows any row; only a label nested
 //! inside another row's display values is joined here.
 //!
-//! A label follows each link to its row as it is now. Past `MAX_DEPTH` links
-//! the id stays, which is also what ends a chain that comes back round to a
-//! table it started from.
+//! LOOKUP labels follow the current row. COPIED labels follow the saved
+//! version and freeze every link behind it at its stored version. Past
+//! `MAX_DEPTH` links the id stays, ending cycles too.
 
 use std::collections::{BTreeSet, HashMap};
 
 use common::proto::komp_ac::tables_data::GetTableDataResponse;
+use common::proto::komp_ac::table_definition::LinkMode;
 use futures::future::BoxFuture;
 use tonic::Status;
 
@@ -72,121 +73,107 @@ impl LinkLabels<'_> {
         rows: &[&HashMap<String, String>],
         labelled: Labelled,
     ) -> Result<Vec<Names>, Status> {
-        self.links(plan, rows, labelled, MAX_DEPTH).await
+        if plan.link_columns.is_empty() || rows.is_empty() {
+            return Ok(rows.iter().map(|_| Names::new()).collect());
+        }
+        // Lists and search results carry public row data, so fetch hidden link
+        // versions in one batch rather than exposing them in the API.
+        let keys = rows.iter().map(|row| {
+            row.get("id").and_then(|id| id.parse::<i64>().ok()).map(|id| (id, 0))
+        }).collect::<Vec<_>>();
+        let requested = keys.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let owners = load_link_rows_batch(self.db_pool, self.profile_name, plan, &requested, self.instants, false, false).await?;
+        let versions = keys.iter().map(|key| key.and_then(|key| owners.get(&key))
+            .map(|row| row.saved_link_versions.clone()).unwrap_or_default()).collect::<Vec<_>>();
+        self.links(plan, rows, &versions, labelled, MAX_DEPTH, false).await
     }
 
-    /// Shows the links among each batched row's display values by name, in
-    /// its saved version and its current one alike.
     pub(super) async fn name_batched(
         &self,
         plan: &TableReadPlan,
         rows: &mut HashMap<(i64, i64), BatchedLinkRow>,
     ) -> Result<(), Status> {
-        let responses = rows
-            .values_mut()
-            .flat_map(|row| std::iter::once(&mut row.saved).chain(row.current.as_mut()))
-            .collect::<Vec<_>>();
-        let data = responses.iter().map(|response| &response.data).collect::<Vec<_>>();
-        let names = self.of_plan_rows(plan, &data, Labelled::Display).await?;
-        for (response, names) in responses.into_iter().zip(names) {
-            response.row_display_values = display_values(response, &names);
+        for frozen in [true, false] {
+            let mut responses = Vec::new();
+            let mut versions = Vec::new();
+            for (&(_, version), row) in rows.iter_mut() {
+                if frozen == (version != 0) {
+                    versions.push(row.saved_link_versions.clone());
+                    responses.push(&mut row.saved);
+                }
+                if !frozen {
+                    if let Some(current) = row.current.as_mut() {
+                        versions.push(row.current_link_versions.clone());
+                        responses.push(current);
+                    }
+                }
+            }
+            let data = responses.iter().map(|response| &response.data).collect::<Vec<_>>();
+            let names = self.links(plan, &data, &versions, Labelled::Display, MAX_DEPTH, frozen).await?;
+            for (response, names) in responses.into_iter().zip(names) {
+                response.row_display_values = display_values(response, &names);
+            }
         }
         Ok(())
     }
 
-    fn links<'s>(
+    pub(super) fn links<'s>(
         &'s self,
         plan: &'s TableReadPlan,
         rows: &'s [&'s HashMap<String, String>],
+        versions: &'s [HashMap<String, i64>],
         labelled: Labelled,
         depth: usize,
+        frozen: bool,
     ) -> BoxFuture<'s, Result<Vec<Names>, Status>> {
         Box::pin(async move {
-            let links = plan
-                .link_columns
-                .iter()
-                .filter(|link| match labelled {
-                    Labelled::Display => plan.row_display_columns.contains(&link.display_name),
-                    Labelled::All => true,
-                })
-                .collect::<Vec<_>>();
-            let mut wanted = HashMap::<i64, (&ResolvedTable, BTreeSet<i64>)>::new();
+            let links = plan.link_columns.iter().filter(|link| match labelled {
+                Labelled::Display => plan.row_display_columns.contains(&link.display_name),
+                Labelled::All => true,
+            }).collect::<Vec<_>>();
+            let key = |row: &HashMap<String, String>, versions: &HashMap<String, i64>, link: &LinkColumnPlan| {
+                let id = linked_id(row, link)?;
+                let version = if !frozen && link.mode == LinkMode::Lookup { 0 }
+                    else { *versions.get(&link.display_name)? };
+                Some((id, version))
+            };
+            let mut wanted = HashMap::<i64, (&ResolvedTable, BTreeSet<(i64, i64)>)>::new();
             if depth > 0 {
-                for row in rows {
+                for (row, versions) in rows.iter().zip(versions) {
                     for link in &links {
-                        if let Some(id) = linked_id(row, link) {
-                            wanted
-                                .entry(link.target.table_definition_id)
-                                .or_insert_with(|| (&link.target, BTreeSet::new()))
-                                .1
-                                .insert(id);
+                        if let Some(key) = key(row, versions, link) {
+                            wanted.entry(link.target.table_definition_id)
+                                .or_insert_with(|| (&link.target, BTreeSet::new())).1.insert(key);
                         }
                     }
                 }
             }
-            let mut names = HashMap::<(i64, i64), Vec<String>>::new();
-            for (target_id, (target, ids)) in wanted {
-                let target_plan = self
-                    .read_plans
-                    .load(target_id, || load_table_read_plan(self.db_pool, target.clone()))
-                    .await?;
-                for (id, name) in self.names(&target_plan, ids, depth - 1).await? {
-                    names.insert((target_id, id), name);
+            let mut names = HashMap::<(i64, i64, i64), Vec<String>>::new();
+            for (target_id, (target, requested)) in wanted {
+                let target_plan = self.read_plans.load(target_id, || load_table_read_plan(self.db_pool, target.clone())).await?;
+                let requested = requested.into_iter().collect::<Vec<_>>();
+                let loaded = load_link_rows_batch(self.db_pool, self.profile_name, &target_plan, &requested, self.instants, false, true).await?;
+                for freeze_target in [true, false] {
+                    let loaded = loaded.iter().filter(|((_, version), row)| (*version != 0) == freeze_target && (!row.current_deleted || *version != 0)).collect::<Vec<_>>();
+                    let data = loaded.iter().map(|(_, row)| &row.saved.data).collect::<Vec<_>>();
+                    let versions = loaded.iter().map(|(_, row)| row.saved_link_versions.clone()).collect::<Vec<_>>();
+                    let nested = self.links(&target_plan, &data, &versions, Labelled::Display, depth - 1, freeze_target).await?;
+                    for ((&(id, version), row), nested) in loaded.into_iter().zip(nested) {
+                        let parts = display_values(&row.saved, &nested);
+                        if parts.iter().any(|part| !part.is_empty()) {
+                            names.insert((target_id, id, version), parts);
+                        }
+                    }
                 }
             }
-            Ok(rows
-                .iter()
-                .map(|row| {
-                    links
-                        .iter()
-                        .filter_map(|link| {
-                            let id = linked_id(row, link)?;
-                            let name = names.get(&(link.target.table_definition_id, id))?;
-                            Some((link.display_name.clone(), name.clone()))
-                        })
-                        .collect()
-                })
-                .collect())
+            Ok(rows.iter().zip(versions).map(|(row, versions)| {
+                links.iter().filter_map(|link| {
+                    let (id, version) = key(row, versions, link)?;
+                    let name = names.get(&(link.target.table_definition_id, id, version))?;
+                    Some((link.display_name.clone(), name.clone()))
+                }).collect()
+            }).collect())
         })
-    }
-
-    /// The display values of each row of `plan` among `ids` as it is now. A
-    /// row deleted since, or called nothing, has none.
-    async fn names(
-        &self,
-        plan: &TableReadPlan,
-        ids: BTreeSet<i64>,
-        depth: usize,
-    ) -> Result<HashMap<i64, Vec<String>>, Status> {
-        let sql = format!(
-            "SELECT id, version FROM {} current_source WHERE id = ANY($1) AND deleted = FALSE",
-            plan.qualified_table
-        );
-        let current: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(ids.into_iter().collect::<Vec<_>>())
-            .fetch_all(self.db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("Linked row lookup failed: {error}")))?;
-        let rows = load_link_rows_batch(
-            self.db_pool,
-            self.profile_name,
-            plan,
-            &current,
-            self.instants,
-            false,
-        )
-        .await?
-        .into_iter()
-        .map(|((id, _), row)| (id, row.saved))
-        .collect::<Vec<_>>();
-        let data = rows.iter().map(|(_, row)| &row.data).collect::<Vec<_>>();
-        let nested = self.links(plan, &data, Labelled::Display, depth).await?;
-        Ok(rows
-            .iter()
-            .zip(nested)
-            .map(|((id, row), nested)| (*id, display_values(row, &nested)))
-            .filter(|(_, parts)| parts.iter().any(|part| !part.is_empty()))
-            .collect())
     }
 }
 

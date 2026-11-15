@@ -8,7 +8,7 @@ use crate::catalog::shared::column_mapping::{load_table_column_mappings, ordered
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest, ResolvedTableLink,
     ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
@@ -144,9 +144,8 @@ pub(crate) async fn load_table_data_version_with_resolved(
         profile_name: &profile_name,
         instants: InstantText::UserZone(user_timezone),
     };
-    let names = labels
-        .of_plan_rows(&source_plan, &[&loaded.response.data], Labelled::Display)
-        .await?;
+    let versions = loaded.links.iter().map(|link| (link.display_name.clone(), link.saved_version)).collect();
+    let names = labels.links(&source_plan, &[&loaded.response.data], &[versions], Labelled::Display, 4, requested_version != 0).await?;
     loaded.response.row_display_values = link_labels::display_values(&loaded.response, &names[0]);
     source_plan
         .value_bindings
@@ -181,7 +180,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
         };
         let requested_rows = pending_links
             .iter()
-            .map(|(link, id)| (*id, link.saved_version))
+            .map(|(link, id)| (*id, if link.mode == LinkMode::Lookup { 0 } else { link.saved_version }))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -194,12 +193,14 @@ pub(crate) async fn load_table_data_version_with_resolved(
             &requested_rows,
             InstantText::UserZone(user_timezone),
             target_readable,
+            true,
         )
         .await?;
         labels.name_batched(&target_plan, &mut batched_rows).await?;
 
         for (link, id) in pending_links {
-            let Some(saved) = batched_rows.get(&(id, link.saved_version)) else {
+            let key_version = if link.mode == LinkMode::Lookup { 0 } else { link.saved_version };
+            let Some(saved) = batched_rows.get(&(id, key_version)) else {
                 loaded
                     .response
                     .resolved_links
@@ -212,7 +213,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
                     ResolvedTableLink {
                         id,
                         saved: Some(restricted_link_version(
-                            link.saved_version,
+                            saved.saved.row_version,
                             saved.saved.clone(),
                         )),
                         status: ResolvedTableLinkStatus::Restricted as i32,
@@ -223,7 +224,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
             }
             let (status, newer) = if saved.current_deleted {
                 (ResolvedTableLinkStatus::Deleted, None)
-            } else if saved.current_version == link.saved_version {
+            } else if link.mode == LinkMode::Lookup || saved.current_version == link.saved_version {
                 (ResolvedTableLinkStatus::Current, None)
             } else {
                 let current = saved.current.as_ref().ok_or_else(|| {
@@ -245,7 +246,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
                 ResolvedTableLink {
                     id,
                     saved: Some(ResolvedTableLinkVersion {
-                        version: link.saved_version,
+                        version: saved.saved.row_version,
                         data: saved.saved.data.clone(),
                         row_display_values: saved.saved.row_display_values.clone(),
                         row_display_columns: saved.saved.row_display_columns.clone(),
@@ -266,6 +267,7 @@ struct StoredLink {
     target: ResolvedTable,
     id: i64,
     saved_version: i64,
+    mode: LinkMode,
 }
 
 #[derive(Clone)]
@@ -273,6 +275,7 @@ struct LinkColumnPlan {
     display_name: String,
     target: ResolvedTable,
     version_column: String,
+    mode: LinkMode,
     alias: String,
 }
 
@@ -281,6 +284,8 @@ pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
     snapshot_source: String,
+    frozen_source: String,
+    current_snapshot_source: String,
     conversion_proof: bool,
     history: HistoryPolicy,
     text_storage_columns: HashSet<String>,
@@ -334,7 +339,7 @@ async fn load_table_read_plan(
     all_column_names.extend(ordered_display_names(&column_mappings));
 
     let link_rows = sqlx::query(
-        r#"SELECT source_column.display_name, link.version_column_name,
+        r#"SELECT source_column.display_name, link.version_column_name, link.mode,
                   target.id AS target_table_id, target.table_name AS target_table_name,
                   target.is_global AS target_is_global,
                   target_schema.id AS target_schema_id,
@@ -355,6 +360,7 @@ async fn load_table_read_plan(
         .enumerate()
         .map(|(index, row)| {
             Ok(LinkColumnPlan {
+                mode: crate::table_definition::models::read_link_mode(&row)?,
                 display_name: row.try_get("display_name").map_err(plan_row_error)?,
                 target: ResolvedTable {
                     schema_id: row.try_get("target_schema_id").map_err(plan_row_error)?,
@@ -389,6 +395,8 @@ async fn load_table_read_plan(
         resolved,
         qualified_table,
         snapshot_source: source.snapshot_sql("archive_row.snapshot"),
+        current_snapshot_source: source.snapshot_sql("to_jsonb(current_source)"),
+        frozen_source: source.snapshot_sql("CASE WHEN requested.saved_version = current_row.version THEN to_jsonb(current_row) ELSE archive_row.snapshot END"),
         conversion_proof: source.storage.as_ref().is_some_and(|storage| storage.relation == "conversions"),
         history: source.history(),
         text_storage_columns: source
@@ -430,7 +438,7 @@ pub(crate) async fn read_row_versions(
         })
         .await?;
     let loaded =
-        load_link_rows_batch(db_pool, profile_name, &plan, rows, InstantText::Canonical, true)
+        load_link_rows_batch(db_pool, profile_name, &plan, rows, InstantText::Canonical, true, false)
             .await?;
     Ok(loaded
         .into_iter()
@@ -443,6 +451,8 @@ struct BatchedLinkRow {
     current: Option<GetTableDataResponse>,
     current_version: i64,
     current_deleted: bool,
+    saved_link_versions: HashMap<String, i64>,
+    current_link_versions: HashMap<String, i64>,
 }
 
 fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<String> {
@@ -460,6 +470,7 @@ async fn load_link_rows_batch(
     requested_rows: &[(i64, i64)],
     instants: InstantText<'_>,
     include_full_data: bool,
+    frozen: bool,
 ) -> Result<HashMap<(i64, i64), BatchedLinkRow>, Status> {
     if requested_rows.is_empty() {
         return Ok(HashMap::new());
@@ -475,6 +486,19 @@ async fn load_link_rows_batch(
         "current_row.version AS __current_version".to_string(),
         "current_row.deleted AS __current_deleted".to_string(),
     ];
+    let frozen = frozen && plan.history != HistoryPolicy::CurrentOnly;
+    let saved_source = if frozen { "archived_row" } else { "current_row" };
+    for link in &plan.link_columns {
+        let column = quote_identifier(&link.version_column);
+        let expression = if plan.history == HistoryPolicy::CurrentOnly {
+            format!("current_row.{column}")
+        } else {
+            format!("CASE WHEN requested.saved_version = 0 THEN current_row.{column} WHEN requested.saved_version = current_row.version THEN {saved_source}.{column} ELSE archived_row.{column} END")
+        };
+        selected_columns.push(format!("{expression} AS {}", quote_identifier(&link.alias)));
+        selected_columns.push(format!("current_row.{} AS {}",
+            quote_identifier(&link.version_column), quote_identifier(&format!("__current{}", link.alias))));
+    }
     let selected_public_columns = selected_link_columns(plan, include_full_data);
     let currency_columns = plan
         .column_mappings
@@ -490,8 +514,9 @@ async fn load_link_rows_batch(
             format!("{current} AS {}", quote_identifier(&alias))
         } else {
             format!(
-                "CASE WHEN requested.saved_version = current_row.version \
-                 THEN {current} ELSE {} END AS {}",
+                "CASE WHEN requested.saved_version = 0 THEN {current} WHEN requested.saved_version = current_row.version \
+                 THEN {} ELSE {} END AS {}",
+                crate::column_types::row_currency::currency_sql(row_currency, &format!("{saved_source}."), &plan.currency_sources)?.unwrap(),
                 crate::column_types::row_currency::currency_sql(row_currency, "archived_row.", &plan.currency_sources)?.unwrap(),
                 quote_identifier(&alias)
             )
@@ -519,8 +544,8 @@ async fn load_link_rows_batch(
             format!("current_row.{physical_name}")
         } else {
             format!(
-                "CASE WHEN requested.saved_version = current_row.version \
-             THEN current_row.{physical_name} ELSE archived_row.{physical_name}{archived_cast} END"
+                "CASE WHEN requested.saved_version = 0 THEN current_row.{physical_name} WHEN requested.saved_version = current_row.version \
+             THEN {saved_source}.{physical_name}{archived_cast} ELSE archived_row.{physical_name}{archived_cast} END"
             )
         };
         let current_value = format!("current_row.{physical_name}");
@@ -545,7 +570,7 @@ async fn load_link_rows_batch(
         format!(
             "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
              SELECT {} FROM requested JOIN {} current_row ON current_row.id = requested.id
-             WHERE requested.saved_version = current_row.version",
+             WHERE requested.saved_version = 0 OR requested.saved_version = current_row.version",
             selected_columns.join(", "), plan.qualified_table,
         )
     } else {
@@ -561,12 +586,12 @@ async fn load_link_rows_batch(
           AND archive_row.source_row_id = requested.id \
           AND archive_row.version_number = requested.saved_version \
          LEFT JOIN LATERAL {} archived_row \
-           ON archive_row.id IS NOT NULL \
-         WHERE requested.saved_version = current_row.version OR archive_row.id IS NOT NULL",
+           ON requested.saved_version = current_row.version OR archive_row.id IS NOT NULL \
+         WHERE requested.saved_version = 0 OR requested.saved_version = current_row.version OR archive_row.id IS NOT NULL",
             selected_columns.join(", "),
             plan.qualified_table,
             plan.resolved.table_definition_id,
-            plan.snapshot_source,
+            if frozen { &plan.frozen_source } else { &plan.snapshot_source },
         )
     };
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -608,11 +633,11 @@ async fn load_link_rows_batch(
             row_display_values: saved_display_values,
             row_display_columns: row_display_columns.clone(),
             resolved_links: HashMap::new(),
-            row_version: saved_version,
+            row_version: if saved_version == 0 { current_version } else { saved_version },
             module_records: Vec::new(),
             navigation: None,
         };
-        let current = if !include_full_data || current_deleted || current_version == saved_version {
+        let current = if !include_full_data || current_deleted || saved_version == 0 || current_version == saved_version {
             None
         } else {
             let mut current_data = decode_batched_row(
@@ -647,10 +672,22 @@ async fn load_link_rows_batch(
                 current,
                 current_version,
                 current_deleted,
+                saved_link_versions: read_link_versions(&row, plan, "")?,
+                current_link_versions: read_link_versions(&row, plan, "__current")?,
             },
         );
     }
     Ok(loaded)
+}
+
+fn read_link_versions(row: &sqlx::postgres::PgRow, plan: &TableReadPlan, prefix: &str) -> Result<HashMap<String, i64>, Status> {
+    let mut versions = HashMap::new();
+    for link in &plan.link_columns {
+        if let Some(version) = row.try_get::<Option<i64>, _>(format!("{prefix}{}", link.alias).as_str()).map_err(plan_row_error)? {
+            versions.insert(link.display_name.clone(), version);
+        }
+    }
+    Ok(versions)
 }
 
 fn decode_batched_row(
@@ -811,7 +848,8 @@ async fn load_table_data_payload_with_plan(
             "server-60de363f3674",
         ));
     }
-    let qualifier = if archived { "restored." } else { "current_source." };
+    let frozen_current = requested_version != 0 && plan.history == HistoryPolicy::ManagedVersions;
+    let qualifier = if archived || frozen_current { "restored." } else { "current_source." };
     let mut select_columns = plan
         .all_column_names
         .iter()
@@ -863,6 +901,11 @@ async fn load_table_data_payload_with_plan(
              WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
                AND archive_row.version_number = $3",
             columns_clause, plan.snapshot_source,
+        )
+    } else if frozen_current {
+        format!(
+            "SELECT {} FROM {} current_source CROSS JOIN LATERAL {} restored WHERE current_source.id = $1 AND current_source.deleted = false",
+            columns_clause, plan.qualified_table, plan.current_snapshot_source,
         )
     } else {
         format!(
@@ -933,6 +976,7 @@ async fn load_table_data_payload_with_plan(
                 target: link.target.clone(),
                 id,
                 saved_version: version,
+                mode: if requested_version == 0 { link.mode } else { LinkMode::Copied },
             });
         }
     }

@@ -58,6 +58,7 @@ CREATE TABLE table_definition_links (
     source_table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     linked_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
     version_column_name TEXT NOT NULL,
+    mode SMALLINT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 

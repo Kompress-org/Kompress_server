@@ -28,6 +28,7 @@ struct ProjectionDefinition {
     link_column: String,
     source_column: String,
     required: bool,
+    link_mode: common::proto::komp_ac::table_definition::LinkMode,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -56,6 +57,8 @@ fn order_projections(mut pending: Vec<ColumnDefinition>) -> Result<Vec<ColumnDef
 }
 
 fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
+    let link_mode = common::proto::komp_ac::table_definition::LinkMode::try_from(column.link_mode)
+        .map_err(|_| Status::invalid_argument("Unknown link mode"))?;
     let LinkedValueDefinition {
         link_column,
         source_column,
@@ -97,6 +100,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         link_column,
         source_column,
         required: column.required,
+        link_mode,
     })
 }
 
@@ -445,6 +449,11 @@ async fn resolve_source_column(
             &[("v0", projection.source_column.clone())],
         ));
     }
+    if !matches!(field_type, FieldType::Link(_))
+        && projection.link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup
+    {
+        return Err(Status::invalid_argument("Only LINK columns may be COPIED"));
+    }
     Ok(ResolvedProjection {
         definition: projection.clone(),
         source_table_id: target_table_id,
@@ -452,6 +461,7 @@ async fn resolve_source_column(
         source_physical_name: row.try_get("physical_name").map_err(row_error)?,
         column: ColumnDeclaration {
             name: projection.name.clone(),
+            link_mode: projection.link_mode,
             field_type,
             // FROM is a value snapshot, not a currency conversion. MONEY
             // keeps the source column's denomination even when the owner

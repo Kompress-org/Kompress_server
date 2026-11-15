@@ -39,17 +39,17 @@ async fn create_financial_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(),
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(),
                 field_type: "text".into(),
                 currency: String::new(),
             },
             // Standard money column
-            TableColumnDefinition { ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(),
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(),
                 field_type: "numeric".into(),
                 currency: String::new(),
             },
             // Column for things like exchange rates or precise factors
-            TableColumnDefinition { ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(),
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(),
                 field_type: "numeric".into(),
                 currency: String::new(),
             },

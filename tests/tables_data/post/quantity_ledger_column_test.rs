@@ -125,6 +125,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             table_name: table.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -139,6 +140,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -280,6 +282,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             table_name: product_table.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -294,6 +297,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -321,6 +325,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             table_name: delivery_table.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -335,6 +340,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -349,6 +355,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -539,6 +546,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: product_table.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -553,6 +561,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -580,6 +589,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -594,6 +604,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,
@@ -608,6 +619,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    link_mode: 0,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

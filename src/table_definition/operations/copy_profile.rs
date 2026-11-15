@@ -56,6 +56,7 @@ struct ColumnMapping {
 }
 
 struct Link {
+    mode: common::proto::komp_ac::table_definition::LinkMode,
     source_table_id: i64,
     source_table_name: String,
     linked_table_id: i64,
@@ -311,6 +312,7 @@ async fn execute_copy_profile(
             column_id,
             &link.physical_name,
             linked_id,
+            link.mode,
         )
         .await?;
 
@@ -814,7 +816,7 @@ async fn load_links(
     let rows = sqlx::query(
         r#"
         SELECT
-            tdl.source_table_id,
+            tdl.source_table_id, tdl.mode,
             source.table_name AS source_table_name,
             tdl.linked_table_id,
             tdc.physical_name,
@@ -836,15 +838,16 @@ async fn load_links(
 
     Ok(rows
         .into_iter()
-        .map(|row| Link {
+        .map(|row| Ok(Link {
+            mode: crate::table_definition::models::read_link_mode(&row)?,
             source_table_id: row.get("source_table_id"),
             source_table_name: row.get("source_table_name"),
             linked_table_id: row.get("linked_table_id"),
             physical_name: row.get("physical_name"),
             linked_table_name: row.get("linked_table_name"),
             linked_table_global: row.get("linked_table_global"),
-        })
-        .collect())
+        }))
+        .collect::<Result<Vec<_>, Status>>()?)
 }
 
 fn managed_columns(

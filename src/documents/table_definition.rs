@@ -810,6 +810,7 @@ mod tests {
     };
     fn column(name: &str, field_type: FieldType) -> ColumnDefinition {
         ColumnDefinition {
+            link_mode: 0,
             name: name.to_string(),
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),

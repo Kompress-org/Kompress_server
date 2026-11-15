@@ -658,9 +658,15 @@ pub(super) async fn register(
         })
         .collect::<Result<Vec<_>, Status>>()?;
     desired_links.sort();
-    let stored_links = sqlx::query_as::<_, (i64, i64, String)>(
-        "SELECT column_id, linked_table_id, version_column_name FROM table_definition_links WHERE source_table_id = $1 ORDER BY column_id",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let stored_links = sqlx::query(
+        "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1 ORDER BY column_id",
+    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+        .into_iter().map(|row| {
+            if crate::table_definition::models::read_link_mode(&row)? != common::proto::komp_ac::table_definition::LinkMode::Copied {
+                return Err(crate::error::internal("Module table links must be COPIED"));
+            }
+            Ok((row.get::<i64, _>("column_id"), row.get::<i64, _>("linked_table_id"), row.get::<String, _>("version_column_name")))
+        }).collect::<Result<Vec<_>, Status>>()?;
 
     let mut desired_projections = Vec::with_capacity(spec.storage.projections.len());
     for projection in &spec.storage.projections {
@@ -748,10 +754,11 @@ pub(super) async fn register(
             .bind(table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         for (column, target, version) in &desired_links {
             sqlx::query(
-                "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (column_id) DO UPDATE
-                 SET linked_table_id = EXCLUDED.linked_table_id, version_column_name = EXCLUDED.version_column_name",
+                "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name, mode)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (column_id) DO UPDATE
+                 SET linked_table_id = EXCLUDED.linked_table_id, version_column_name = EXCLUDED.version_column_name, mode = EXCLUDED.mode",
             ).bind(column).bind(table_id).bind(target).bind(version)
+                .bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         let desired_columns = desired_links

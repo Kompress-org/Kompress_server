@@ -24,6 +24,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
             profile_name: source_profile.clone(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

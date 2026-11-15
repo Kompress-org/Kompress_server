@@ -726,6 +726,7 @@ mod tests {
         assert!(table_requires_account_catalog(&source).unwrap());
         source.settings = encode(TableSettings { accounting: None }).unwrap();
         source.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(),
             target_global: false,
             target_table: "LEDGER_ACCOUNTS".into(),

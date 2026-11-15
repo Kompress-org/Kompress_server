@@ -36,6 +36,7 @@ struct PreparedColumn {
     virtual_value: bool,
     display_name: String,
     field_type: FieldType,
+    link_mode: common::proto::komp_ac::table_definition::LinkMode,
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
@@ -56,6 +57,7 @@ struct SqlColumnAddition {
     physical_name: String,
     display_name: String,
     field_type: FieldType,
+    link_mode: common::proto::komp_ac::table_definition::LinkMode,
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
@@ -285,6 +287,7 @@ pub(crate) fn prepare_typed_add_columns(
                 || generated_from.as_ref().is_some_and(|parent| virtual_names.contains(parent)),
             display_name,
             field_type,
+            link_mode: column.link_mode,
             sql_type: field_type_sql(&column.field_type)
                 .ok_or_else(|| crate::error::internal("Compound column has no storage type"))?,
             rounding,
@@ -503,6 +506,7 @@ pub(crate) async fn execute_add_columns(
                 physical_name: physical_number.to_string(),
                 display_name: column.display_name,
                 field_type: column.field_type,
+                link_mode: column.link_mode,
                 sql_type: column.sql_type,
                 rounding: column.rounding,
                 currency: column.currency,
@@ -611,6 +615,7 @@ pub(crate) async fn execute_add_columns(
         stored_columns.push(ColumnDeclaration {
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
+            link_mode: column.link_mode,
             rounding: column.rounding.into(),
             quantity_ledger: column.quantity_ledger,
             currency: column.currency.clone().unwrap_or_default(),
@@ -770,13 +775,15 @@ pub(crate) async fn execute_add_columns(
 
         sqlx::query(
             r#"INSERT INTO table_definition_links
-               (column_id, source_table_id, linked_table_id, version_column_name)
-               VALUES ($1, $2, $3, $4)"#,
+               (column_id, source_table_id, linked_table_id, version_column_name, mode)
+               VALUES ($1, $2, $3, $4, $5)"#,
         )
         .bind(column_id)
         .bind(table_def.id)
         .bind(linked_id)
         .bind(link_version_column_name(physical_name))
+        .bind(additions.iter().find(|column| column.physical_name == *physical_name)
+            .ok_or_else(|| crate::error::internal("Added link has no column"))?.link_mode as i16)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;

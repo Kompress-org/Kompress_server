@@ -56,6 +56,7 @@ pub(crate) struct OptionAliasContract {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LinkContract {
+    pub mode: common::proto::komp_ac::table_definition::LinkMode,
     pub physical_column: String,
     pub target_global: bool,
     pub target_table: String,

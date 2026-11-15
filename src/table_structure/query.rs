@@ -208,6 +208,7 @@ pub async fn get_table_structure(
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut row_currency_by_table = HashMap::<String, HashMap<String, ColumnRowCurrency>>::new();
     let mut roles_by_table = HashMap::new();
+    let mut link_modes_by_table = HashMap::<String, HashMap<String, common::proto::komp_ac::table_definition::LinkMode>>::new();
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
     let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
@@ -249,6 +250,7 @@ pub async fn get_table_structure(
             .map_err(|e| {
                 crate::error::internal(format!("Failed to parse column metadata: {}", e))
             })?;
+        link_modes_by_table.insert(table_name.clone(), stored_columns.iter().map(|column| (column.name.clone(), column.link_mode)).collect());
         quantity_ledger_by_table.insert(
             table_name.clone(),
             stored_columns
@@ -614,6 +616,7 @@ pub async fn get_table_structure(
             .entry(table_name.clone())
             .or_default()
             .push(TableColumn {
+                link_mode: link_modes_by_table.get(&table_name).and_then(|columns| columns.get(&display_name)).copied().unwrap_or_default() as i32,
                 column_id,
                 field_type,
                 currency,

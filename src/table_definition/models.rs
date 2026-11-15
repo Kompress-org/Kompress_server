@@ -12,7 +12,7 @@ use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
     ConversionDefinition, LedgerPostingDefinition, MoneyRounding, PostTableDefinitionRequest,
-    RowCurrencyDefinition,
+    RowCurrencyDefinition, LinkMode,
 };
 
 /// The PostgreSQL type a column of this type is created as. `None` is a
@@ -80,6 +80,25 @@ pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldT
     })
 }
 
+mod link_mode_serde {
+    use common::proto::komp_ac::table_definition::LinkMode;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(mode: &LinkMode, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i32(*mode as i32)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LinkMode, D::Error> {
+        LinkMode::try_from(i32::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+pub(crate) fn read_link_mode(row: &sqlx::postgres::PgRow) -> Result<LinkMode, Status> {
+    use sqlx::Row;
+    let value: i16 = row.try_get("mode").map_err(crate::error::internal)?;
+    LinkMode::try_from(i32::from(value)).map_err(crate::error::internal)
+}
+
 /// A requested column whose type has been read. Everything after the request
 /// boundary works on this; [`ColumnDefinition`] carries the type as the text a
 /// client sent and is converted once, by [`ColumnDeclaration::from_request`].
@@ -88,6 +107,8 @@ pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldT
 pub struct ColumnDeclaration {
     pub name: String,
     pub field_type: FieldType,
+    #[serde(with = "link_mode_serde")]
+    pub link_mode: LinkMode,
     pub rounding: i32,
     pub quantity_ledger: bool,
     pub currency: String,
@@ -117,6 +138,7 @@ impl ColumnDeclaration {
         Self {
             name: name.into(),
             field_type: field_type.into(),
+            link_mode: LinkMode::Lookup,
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
@@ -136,8 +158,15 @@ impl ColumnDeclaration {
     }
 
     pub fn from_request(column: ColumnDefinition) -> Result<Self, Status> {
+        let field_type = parse_field_type(&column.field_type)?;
+        let link_mode = LinkMode::try_from(column.link_mode)
+            .map_err(|_| Status::invalid_argument("Unknown link mode"))?;
+        if !matches!(field_type, FieldType::Link(_)) && link_mode != LinkMode::Lookup {
+            return Err(Status::invalid_argument("Only LINK columns may be COPIED"));
+        }
         Ok(Self {
-            field_type: parse_field_type(&column.field_type)?,
+            field_type,
+            link_mode,
             name: column.name,
             rounding: column.rounding,
             quantity_ledger: column.quantity_ledger,
@@ -157,6 +186,7 @@ impl ColumnDeclaration {
         ColumnDefinition {
             name: self.name.clone(),
             field_type: self.field_type.to_string(),
+            link_mode: self.link_mode as i32,
             rounding: self.rounding,
             quantity_ledger: self.quantity_ledger,
             currency: self.currency.clone(),
@@ -763,6 +793,7 @@ mod tests {
         let value = serde_json::json!({
             "name": "Total",
             "field_type": "NUMERIC",
+            "link_mode": 0,
             "rounding": 0,
             "quantity_ledger": false,
             "currency": "",
@@ -776,6 +807,7 @@ mod tests {
         assert_eq!(column.boolean_ledger, 0);
         assert_eq!(serde_json::to_value(&column).unwrap()["field_type"], "numeric");
         for field in [
+            "link_mode",
             "rounding",
             "quantity_ledger",
             "currency",

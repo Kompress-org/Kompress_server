@@ -130,6 +130,7 @@ async fn existing_table(
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![TableColumnDefinition {
+            link_mode: 0,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -240,6 +241,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
         columns: vec![TableColumnDefinition {
+            link_mode: 0,
             linked_value: None,
             row_currency: None,
             conversion: None,
@@ -268,6 +270,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         table_name: product_table.clone(),
         columns: vec![
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -282,6 +285,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,

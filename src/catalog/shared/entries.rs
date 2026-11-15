@@ -175,6 +175,8 @@ async fn attach_catalog_links(
             *column_id,
             physical_name,
             *linked_id,
+            definition.stored_columns.iter().find(|column| &column.name == link_name)
+                .map_or(common::proto::komp_ac::table_definition::LinkMode::Lookup, |column| column.link_mode),
         )
         .await?;
     }
@@ -188,10 +190,11 @@ pub(crate) async fn attach_catalog_link(
     column_id: i64,
     physical: &str,
     target_id: i64,
+    mode: common::proto::komp_ac::table_definition::LinkMode,
 ) -> Result<(), Status> {
     sqlx::query(
-        "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name) VALUES ($1, $2, $3, $4)",
-    ).bind(column_id).bind(source_id).bind(target_id).bind(link_version_column_name(physical))
+        "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name, mode) VALUES ($1, $2, $3, $4, $5)",
+    ).bind(column_id).bind(source_id).bind(target_id).bind(link_version_column_name(physical)).bind(mode as i16)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

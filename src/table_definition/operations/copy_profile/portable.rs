@@ -400,7 +400,7 @@ fn normalize_rate_companions(table: &mut TableContract, exchange_rates: bool) ->
             table.columns_json.as_array_mut().ok_or_else(|| Status::invalid_argument("Blueprint columns must be an array"))?
                 .push(serde_json::to_value(declaration).map_err(crate::error::internal)?);
             if matches!(role, companion_role::RATE | companion_role::CONVERSION) {
-                table.links.push(LinkContract { physical_column: physical, target_global: false, target_table: if role == companion_role::RATE { "custom_rates" } else { "conversions" }.into() });
+                table.links.push(LinkContract { mode: common::proto::komp_ac::table_definition::LinkMode::Copied, physical_column: physical, target_global: false, target_table: if role == companion_role::RATE { "custom_rates" } else { "conversions" }.into() });
             }
         }
     }
@@ -484,6 +484,11 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 || stored[index].currency != column.currency.clone().unwrap_or_default()
                 || stored[index].quantity_ledger != column.quantity_ledger
                 || stored[index].boolean_ledger != column.boolean_ledger
+                || stored[index].link_mode != table.links.iter()
+                    .find(|link| link.physical_column == column.physical_name)
+                    .map_or(common::proto::komp_ac::table_definition::LinkMode::Lookup, |link| link.mode)
+                || (!matches!(column.field_type, FieldType::Link(_))
+                    && stored[index].link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup)
             {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -1275,7 +1280,7 @@ async fn load_table_contract(
         });
     }
     let mut links = sqlx::query(
-        r#"SELECT source_column.physical_name, target.table_name, target.is_global
+        r#"SELECT source_column.physical_name, target.table_name, target.is_global, link.mode
            FROM table_definition_links link
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
@@ -1286,12 +1291,13 @@ async fn load_table_contract(
     .await
     .map_err(internal("Failed to load blueprint links"))?
     .into_iter()
-    .map(|row| LinkContract {
+    .map(|row| Ok(LinkContract {
+        mode: crate::table_definition::models::read_link_mode(&row)?,
         physical_column: row.get("physical_name"),
         target_table: row.get("table_name"),
         target_global: row.get("is_global"),
-    })
-    .collect::<Vec<_>>();
+    }))
+    .collect::<Result<Vec<_>, Status>>()?;
     links.sort();
     let mut projections = sqlx::query(
         r#"SELECT output.physical_name AS output_physical, link_column.physical_name AS link_physical,
@@ -2195,9 +2201,11 @@ async fn apply_blueprint(
                 column_id,
                 &link.physical_column,
                 target_id,
+                link.mode,
             )
             .await?;
             let runtime_link = Link {
+                mode: link.mode,
                 source_table_id: source_id,
                 source_table_name: table.name.clone(),
                 linked_table_id: target_id,
@@ -2892,6 +2900,7 @@ mod tests {
         kept.global = true;
         let mut other = table("orders", true);
         other.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(), target_global: true, target_table: "directory".into(),
         });
         assert!(!blueprint_reads_table_columns(&blueprint(vec![kept.clone(), other]), &kept).unwrap());
@@ -2903,6 +2912,7 @@ mod tests {
         kept.global = true;
         let mut other = table("orders", true);
         other.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(), target_global: true, target_table: "directory".into(),
         });
         other.projections.push(ProjectionContract {
@@ -2923,6 +2933,7 @@ mod tests {
             invoice_template_managed: false, quantity_ledger: false, boolean_ledger: 0, option_aliases: Vec::new(),
         });
         other.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(), target_global: true, target_table: "directory".into(),
         });
         other.scripts.push(ScriptContract {
@@ -2936,6 +2947,7 @@ mod tests {
     fn generated_rate_links_match_stored_contract_order() {
         let mut table = table("payments", true);
         let account_link = LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "account_id".into(),
             target_global: false,
             target_table: "ledger_accounts".into(),
@@ -3223,6 +3235,7 @@ mod tests {
     fn blueprint_script_paths_require_unnamed_intermediate_tables() {
         let mut source = table("source", true);
         source.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(),
             target_global: false,
             target_table: "anchor".into(),
@@ -3236,6 +3249,7 @@ mod tests {
         let mut bridge = table("bridge", true);
         for target in ["anchor", "end"] {
             bridge.links.push(LinkContract {
+                mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
                 physical_column: target.into(),
                 target_global: false,
                 target_table: target.into(),
@@ -3333,6 +3347,7 @@ mod tests {
     fn blueprint_rejects_missing_link_target() {
         let mut source = table("orders", true);
         source.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(),
             target_global: true,
             target_table: "tax_codes".into(),
@@ -3366,6 +3381,7 @@ mod tests {
             boolean_ledger: 0,
         });
         source.links.push(LinkContract {
+            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
             physical_column: "1".into(),
             target_global: false,
             target_table: crate::modules::accounting::LEDGER_ACCOUNTS_TABLE_NAME.into(),

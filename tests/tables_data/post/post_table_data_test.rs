@@ -60,6 +60,7 @@ async fn create_adresar_table(
         table_name: table_name.into(),
         columns: vec![
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -74,6 +75,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -88,6 +90,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -102,6 +105,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -116,6 +120,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -130,6 +135,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -144,6 +150,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -158,6 +165,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -172,6 +180,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -186,6 +195,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -200,6 +210,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -214,6 +225,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -228,6 +240,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -242,6 +255,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
@@ -256,6 +270,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
             TableColumnDefinition {
+                link_mode: 0,
                 linked_value: None,
                 row_currency: None,
                 conversion: None,
