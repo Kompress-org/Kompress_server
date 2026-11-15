@@ -648,6 +648,11 @@ pub(crate) async fn store_template_binding(
             "server-e4136314fb1f",
         ));
     }
+    if let Some(source_column) = binding.source_column_id {
+        crate::table_definition::operations::link_column_projection::validate_ledger_input(
+            &mut **tx, source_column, true,
+        ).await?;
+    }
     crate::table_definition::operations::link_column_projection::require_copied_input(
         &mut **tx, binding.column_id, binding.source_table_id.is_some(), binding.field_path,
     ).await?;

@@ -852,7 +852,7 @@ fn text(value: &str) -> Value {
 
 #[rstest]
 #[tokio::test]
-async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
+async fn linked_sources_support_scripts_companions_and_fk_versions(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -881,10 +881,8 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
     )
     .await
     .unwrap();
-    let mut stock = column("stock", "numeric");
-    stock.quantity_ledger = true;
-    let mut flag = column("flag", "boolean");
-    flag.boolean_ledger = 1;
+    let stock = column("stock", "numeric");
+    let flag = column("flag", "boolean");
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -1917,4 +1915,241 @@ async fn assert_no_link_objects(pool: &DatabaseContext, profile: &str) {
                             WHERE schema.nspname = $1 AND starts_with(routine.proname, '__linked_values_'))",
     ).bind(profile).fetch_one(pool).await.unwrap();
     assert!(absent, "linked values must only exist in query-time sources");
+}
+
+#[rstest]
+#[case(LinkMode::Lookup, false)]
+#[case(LinkMode::Copied, false)]
+#[case(LinkMode::Lookup, true)]
+#[case(LinkMode::Copied, true)]
+#[tokio::test]
+async fn linked_row_money_keeps_its_currency_at_the_selected_version(
+    #[future] pool: DatabaseContext,
+    #[case] mode: LinkMode,
+    #[case] source_currency: bool,
+) {
+    use common::proto::komp_ac::table_definition::{GeneratedColumnAlias, RowCurrencyDefinition};
+    use common::proto::komp_ac::tables_data::{GetTableDataByPositionRequest, RowNavigationMode};
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let mut accounts = Vec::new();
+    if source_currency {
+        let mut amount = column("amount", "money");
+        amount.row_currency = Some(RowCurrencyDefinition::default());
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: "currencies".into(), columns: vec![amount],
+            ..Default::default()
+        }).await.unwrap();
+        for currency in ["USD", "EUR"] {
+            accounts.push(post_table_data(&pool, PostTableDataRequest {
+                profile_name: profile.clone(), table_name: "currencies".into(),
+                data: HashMap::from([("currency".into(), text(currency))]),
+            }, &indexer).await.unwrap().inserted_id);
+        }
+    }
+    let mut price = column("price", "money");
+    price.row_currency = Some(if source_currency {
+        RowCurrencyDefinition {
+            column: "denomination".into(), fill: common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32,
+            source_link_column: "account".into(), source_column: "currency".into(),
+        }
+    } else { RowCurrencyDefinition { column: "denomination".into(), ..Default::default() } });
+    let mut product_columns = vec![price];
+    if source_currency { product_columns.push(column("account", "link(currencies)")); }
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "products".into(),
+        columns: product_columns, row_display_columns: vec!["price".into(), "denomination".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let mut product_link = column("product", "link(products)");
+    product_link.link_mode = mode as i32;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "prices".into(),
+        columns: vec![product_link, linked_value("amount", "product", "price"), column("note", "text")],
+        generated_aliases: vec![GeneratedColumnAlias {
+            generated_name: "amount_currency".into(), alias: "price currency".into(),
+        }],
+        row_display_columns: vec!["amount".into(), "price currency".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let product = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "products".into(),
+        data: HashMap::from([
+            ("price".into(), crate::common::money_cell("10.5", "USD")),
+            if source_currency { ("account".into(), row_id(accounts[0])) }
+            else { ("denomination".into(), text("USD")) },
+        ]),
+    }, &indexer).await.unwrap();
+    let owner = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "prices".into(),
+        data: HashMap::from([("product".into(), row_id(product.inserted_id))]),
+    }, &indexer).await.unwrap();
+    for changed in [false, true] {
+        if changed {
+            let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+                profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
+                expected_revision: product.row_revision,
+            }, uuid::Uuid::nil()).await.unwrap();
+            put_table_data(&pool, PutTableDataRequest {
+                profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
+                expected_revision: archived.row_revision,
+                data: HashMap::from([
+                    ("price".into(), crate::common::money_cell("20.5", "EUR")),
+                    if source_currency { ("account".into(), row_id(accounts[1])) }
+                    else { ("denomination".into(), text("EUR")) },
+                ]),
+            }, &indexer).await.unwrap();
+        }
+        let (amount, currency) = if changed && mode == LinkMode::Lookup { ("20.50", "EUR") }
+            else { ("10.50", "USD") };
+        let record = get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "prices".into(), id: owner.inserted_id,
+        }).await.unwrap();
+        let position = server::tables_data::get_table_data_by_position(&pool, GetTableDataByPositionRequest {
+            profile_name: profile.clone(), table_name: "prices".into(), position: 1,
+            record_id: 0, navigation_mode: RowNavigationMode::Position as i32,
+        }).await.unwrap();
+        for read in [record, position] {
+            assert_eq!(read.data["amount"], amount);
+            assert_eq!(read.data["price currency"], currency);
+            assert_eq!(read.row_display_values, vec![amount, currency]);
+            let target = read.resolved_links["product"].saved.as_ref().unwrap();
+            assert_eq!(target.data["price"], amount);
+            assert_eq!(target.data["denomination"], currency);
+            assert_eq!(target.row_display_values, vec![amount, currency]);
+        }
+    }
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile, table_name: "prices".into(), id: owner.inserted_id,
+        expected_revision: owner.row_revision,
+        data: HashMap::from([("note".into(), text("Updated owner"))]),
+    }, &indexer).await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let mut stock = column("stock", "numeric");
+    stock.quantity_ledger = true;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "products".into(), columns: vec![stock],
+        ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "balances".into(),
+        columns: vec![column("product", "link(products)"), linked_value("balance", "product", "stock")],
+        ..Default::default()
+    }).await.unwrap();
+    for (name, target, source) in [("direct_copy", "products", "stock"), ("nested_copy", "balances", "balance")] {
+        let error = post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: name.into(),
+            columns: vec![copied_link("target", &format!("link({target})")), linked_value("value", "target", source)],
+            ..Default::default()
+        }).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
+        assert!(error.message().contains("stock"));
+    }
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "delivery".into(),
+        columns: vec![column("product", "link(products)"), column("quantity", "numeric"), column("processed", "numeric")],
+        ..Default::default()
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let delivery = details.tables.iter().find(|table| table.name == "delivery").unwrap();
+    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+        table_definition_id: delivery.id, target_column: "processed".into(),
+        script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#.into(),
+        description: String::new(),
+    }).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let product = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "products".into(), data: HashMap::new(),
+    }, &indexer).await.unwrap();
+    let balance = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "balances".into(),
+        data: HashMap::from([("product".into(), row_id(product.inserted_id))]),
+    }, &indexer).await.unwrap();
+    for amount in ["3", "7"] {
+        post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "delivery".into(),
+            data: HashMap::from([
+                ("product".into(), row_id(product.inserted_id)),
+                ("quantity".into(), crate::common::decimal_cell(amount)),
+            ]),
+        }, &indexer).await.unwrap();
+        let target = get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
+        }).await.unwrap();
+        let linked = get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "balances".into(), id: balance.inserted_id,
+        }).await.unwrap();
+        assert_eq!(linked.data["balance"], target.data["stock"]);
+        assert_eq!(target.row_version, 1);
+        assert_eq!(linked.data["balance"].parse::<f64>().unwrap(), if amount == "3" { 3.0 } else { 10.0 });
+    }
+}
+
+#[rstest]
+#[case("numeric", true, 0)]
+#[case("money", true, 0)]
+#[case("boolean", false, 1)]
+#[case("enum_ledger(expected, received)", false, 0)]
+#[tokio::test]
+async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
+    #[future] pool: DatabaseContext,
+    #[case] field_type: &str,
+    #[case] quantity_ledger: bool,
+    #[case] boolean_ledger: i32,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let mut value = column("ledger_value", field_type);
+    value.quantity_ledger = quantity_ledger;
+    value.boolean_ledger = boolean_ledger;
+    if field_type == "money" { value.currency = "USD".into(); }
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "targets".into(), columns: vec![value, column("note", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    // A table's own ledger is read live, so its own scripts may use it.
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let targets = details.tables.iter().find(|table| table.name == "targets").unwrap();
+    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+        table_definition_id: targets.id, target_column: "note".into(),
+        script: r#"(steel_get_column "targets" "ledger_value")"#.into(), description: String::new(),
+    }).await.unwrap();
+    for mode in [LinkMode::Lookup, LinkMode::Copied] {
+        let mut target = column("target", "link(targets)");
+        target.link_mode = mode as i32;
+        let definition = post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: if mode == LinkMode::Lookup { "lookup_owners" } else { "copied_owners" }.into(),
+            columns: vec![target, linked_value("value", "target", "ledger_value"), column("result", "text")],
+            ..Default::default()
+        }).await;
+        if mode == LinkMode::Copied {
+            let error = definition.unwrap_err();
+            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
+            continue;
+        }
+        definition.unwrap();
+        let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+            profile_name: profile.clone(),
+        })).await.unwrap().into_inner();
+        let owner = details.tables.iter().find(|table| table.name == "lookup_owners").unwrap();
+        for script in [r#"(steel_get_column "lookup_owners" "value")"#, r#"(steel_get_column "target" "ledger_value")"#] {
+            let error = server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+                table_definition_id: owner.id, target_column: "result".into(), script: script.into(),
+                description: String::new(),
+            }).await.unwrap_err();
+            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
+        }
+    }
 }

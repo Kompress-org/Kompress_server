@@ -2620,7 +2620,7 @@ server-row-currency-fill = The per-row currency must say who fills it, and a fil
 server-row-currency-source = The currency source '{ $v0 }' cannot be used: it must be a link of this table and a currency column of the linked table.
 server-row-currency-or-fixed = Column '{ $v0 }' cannot have both a fixed currency and a currency per row.
 server-row-currency-shared = Money columns sharing the currency column '{ $v0 }' must agree on who fills it.
-server-row-currency-projection = Column '{ $v0 }' has its currency per row, so it cannot be copied through a link.
+server-copied-ledger-column = Column '{ $v0 }' is a live ledger value and cannot be frozen through a COPIED link or used as a script input or document source.
 
 server-script-row-money = Column '{ $v0 }' uses per-row currency and cannot be read by scripts.
 

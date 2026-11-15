@@ -2620,7 +2620,7 @@ server-row-currency-fill = Mena na riadok musí určovať, kto ju vypĺňa, a me
 server-row-currency-source = Zdroj meny „{ $v0 }“ sa nedá použiť: musí to byť odkaz tejto tabuľky a menový stĺpec prepojenej tabuľky.
 server-row-currency-or-fixed = Stĺpec „{ $v0 }“ nemôže mať pevnú menu aj menu na riadok.
 server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „{ $v0 }“ musia mať rovnaký spôsob vypĺňania.
-server-row-currency-projection = Stĺpec „{ $v0 }“ má menu na riadok, nedá sa kopírovať cez odkaz.
+server-copied-ledger-column = Stĺpec „{ $v0 }“ je živá hodnota denníka a nemožno ho zmraziť cez odkaz COPIED ani použiť ako vstup skriptu alebo zdroj dokumentu.
 
 server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho nemôžu čítať.
 

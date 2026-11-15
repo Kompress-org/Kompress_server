@@ -170,7 +170,7 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .with_currency()
         .quantity_ledger(),
     ColumnTypeSpec::declarable(FieldType::Link(String::new())),
-    ColumnTypeSpec::declarable(FieldType::EnumLedger(EnumLedgerOptions::NONE)),
+    ColumnTypeSpec::declarable(FieldType::EnumLedger(EnumLedgerOptions::NONE)).projection_atomic(),
     ColumnTypeSpec::declarable(FieldType::Date)
         .projection_atomic()
         .in_group("temporal")
@@ -200,7 +200,7 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .projection_atomic()
         .in_group("gtin")
         .unique(),
-    ColumnTypeSpec::declarable(FieldType::Currency),
+    ColumnTypeSpec::declarable(FieldType::Currency).projection_atomic(),
     ColumnTypeSpec::generated(FieldType::PhoneExtension),
     ColumnTypeSpec::generated(FieldType::CompanySource).requiring_modules(&["company_directory"]),
     ColumnTypeSpec::generated(FieldType::PhoneType),

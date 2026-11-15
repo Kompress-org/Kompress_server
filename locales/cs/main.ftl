@@ -2620,7 +2620,7 @@ server-row-currency-fill = Měna na řádek musí určovat, kdo ji vyplňuje, a 
 server-row-currency-source = Zdroj měny „{ $v0 }“ nelze použít: musí to být odkaz této tabulky a měnový sloupec propojené tabulky.
 server-row-currency-or-fixed = Sloupec „{ $v0 }“ nemůže mít pevnou měnu i měnu na řádek.
 server-row-currency-shared = Peněžní sloupce se společným sloupcem měny „{ $v0 }“ musí mít stejný způsob vyplňování.
-server-row-currency-projection = Sloupec „{ $v0 }“ má měnu na řádek, nelze jej kopírovat přes odkaz.
+server-copied-ledger-column = Sloupec „{ $v0 }“ je živá hodnota deníku a nelze jej zmrazit přes odkaz COPIED ani použít jako vstup skriptu nebo zdroj dokumentu.
 
 server-script-row-money = Sloupec '{ $v0 }' používá měnu řádku a skripty jej nemohou číst.
 

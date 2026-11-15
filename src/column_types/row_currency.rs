@@ -507,6 +507,10 @@ pub(crate) struct CurrencySources {
 }
 
 impl CurrencySources {
+    pub(crate) fn from_relation(link: String, relation: String) -> Self {
+        Self { relations: std::collections::HashMap::from([(link, relation)]) }
+    }
+
     /// Reads nothing for a table none of whose amounts follow a source.
     pub(crate) async fn load(
         connection: &mut sqlx::PgConnection,
@@ -772,7 +776,11 @@ pub(crate) async fn settle_row_currencies(
     data: &mut PhysicalRow<Cell>,
     current_row: Option<i64>,
 ) -> Result<(), Status> {
+    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_definition_id).await?;
     for currency_mapping in columns {
+        if virtual_columns.contains(&currency_mapping.physical_name) {
+            continue;
+        }
         let RowCurrency::Currency { fill } = &currency_mapping.row_currency else {
             continue;
         };

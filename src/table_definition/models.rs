@@ -699,7 +699,7 @@ fn expand_row_currencies(
     generated_names: &mut HashSet<String>,
     claimed: &mut HashSet<String>,
 ) -> Result<(), Status> {
-    let mut currency_columns: Vec<RowCurrencyDefinition> = Vec::new();
+    let mut currency_columns: Vec<(RowCurrencyDefinition, Option<String>)> = Vec::new();
     for column in expanded.iter_mut() {
         let declaration = &mut column.definition;
         let label = declaration.name.clone();
@@ -722,9 +722,9 @@ fn expand_row_currencies(
         definition.column = aliases.of(&generated_name).to_string();
         match currency_columns
             .iter()
-            .find(|existing| canonical_alias(&existing.column) == canonical_alias(&definition.column))
+            .find(|(existing, _)| canonical_alias(&existing.column) == canonical_alias(&definition.column))
         {
-            Some(existing) if existing != definition => {
+            Some((existing, _)) if existing != definition => {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-row-currency-shared",
@@ -741,11 +741,11 @@ fn expand_row_currencies(
                         &[("v0", definition.column.clone())],
                     ));
                 }
-                currency_columns.push(definition.clone());
+                currency_columns.push((definition.clone(), declaration.linked_value.as_ref().map(|_| label)));
             }
         }
     }
-    for definition in currency_columns {
+    for (definition, parent) in currency_columns {
         // A currency always taken from a source is read through the link. The
         // name stays reserved for the read-only field clients see, and no
         // column is created for it.
@@ -755,7 +755,11 @@ fn expand_row_currencies(
         let mut declaration =
             ColumnDeclaration::new(definition.column.clone(), FieldType::Currency);
         declaration.row_currency = Some(definition);
-        expanded.push(ExpandedColumn::declared(declaration));
+        expanded.push(ExpandedColumn {
+            definition: declaration,
+            generated_role: parent.as_ref().map(|_| "currency"),
+            generated_from: parent,
+        });
     }
     Ok(())
 }

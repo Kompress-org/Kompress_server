@@ -63,14 +63,26 @@ async fn load_selected(
               ORDER BY definition.is_global ASC LIMIT 1), reachable(id) AS (
              SELECT id FROM root
              UNION
-             SELECT source.table_definition_id FROM reachable owner
+             SELECT dependency.table_definition_id FROM reachable owner
              JOIN table_definition_columns output ON output.table_definition_id = owner.id
              JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
              JOIN table_definition_columns source ON source.id = projection.source_column_id
+             LEFT JOIN table_definition_columns currency_link_column
+               ON currency_link_column.table_definition_id = source.table_definition_id
+              AND currency_link_column.physical_name = source.currency_source_link
+             LEFT JOIN table_definition_links currency_link ON currency_link.column_id = currency_link_column.id
+             JOIN table_definition_columns dependency
+               ON dependency.id = source.id OR (source.currency_fill = 'locked_to_source'
+                   AND dependency.table_definition_id = currency_link.linked_table_id
+                   AND dependency.physical_name = source.currency_source_column)
          )
          SELECT definition.id, (SELECT id FROM root) AS root_id, definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage,
                 output.physical_name AS output, output.field_type, link_column.physical_name AS link,
                 link.version_column_name, link.mode, source_column.physical_name AS source,
+                source_column.currency_column, source_column.currency_fill,
+                source_column.currency_source_link, source_column.currency_source_column,
+                currency_link.linked_table_id AS currency_target_id,
+                currency_link.version_column_name AS currency_version,
                 source_column.table_definition_id AS target_id,
                 source_link.version_column_name AS source_version,
                 output_link.version_column_name AS output_version
@@ -84,6 +96,10 @@ async fn load_selected(
          LEFT JOIN table_definition_links link ON link.column_id = projection.link_column_id
          LEFT JOIN table_definition_columns link_column ON link_column.id = link.column_id
          LEFT JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
+         LEFT JOIN table_definition_columns currency_link_column
+           ON currency_link_column.table_definition_id = source_column.table_definition_id
+          AND currency_link_column.physical_name = source_column.currency_source_link
+         LEFT JOIN table_definition_links currency_link ON currency_link.column_id = currency_link_column.id
          LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
          LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
          ORDER BY definition.id, output.ordinal",
@@ -161,45 +177,77 @@ fn compile_table(
         let sql_type = crate::table_definition::models::field_type_sql(&field_type)
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
         let mode = crate::table_definition::models::read_link_mode(&row)?;
+        let row_currency = crate::column_types::row_currency::RowCurrency::read(row)
+            .map_err(crate::error::internal)?;
+        let currency_target_id: Option<i64> = row.try_get("currency_target_id").map_err(crate::error::internal)?;
+        let currency_target = match currency_target_id {
+            Some(id) if field_type == common::field_type::FieldType::Currency =>
+                Some(compile_table(id, catalog, compiled, visiting)?),
+            _ => None,
+        };
         let owner_alias = format!("link_owner_{table_id}_{}", pending.len());
+        let value = |alias: &str, column: &str, frozen: bool| -> Result<String, Status> {
+            if field_type == common::field_type::FieldType::Currency && row_currency.is_row_money() && column == source {
+                let sources = if let Some(currency_target) = &currency_target {
+                    let currency_source = row_currency.amount_source().unwrap();
+                    let relation = if frozen && currency_target.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
+                        let version: String = row.try_get("currency_version").map_err(crate::error::internal)?;
+                        format!("(SELECT currency_frozen.* FROM {} currency_current {} WHERE {})",
+                            currency_target.physical_relation(),
+                            join_at_version(currency_target, currency_target_id.unwrap(), "currency_current",
+                                &format!("{alias}.{}", quote(&version)), "currency_frozen"),
+                            currency_target.owner_column().map(|column| format!("currency_current.{} = {}", quote(column), currency_target.schema_id))
+                                .unwrap_or_else(|| "TRUE".into()))
+                    } else if frozen {
+                        let version: String = row.try_get("currency_version").map_err(crate::error::internal)?;
+                        format!("(SELECT * FROM {} currency_current WHERE {alias}.{} = 1)",
+                            currency_target.read_sql(), quote(&version))
+                    } else { currency_target.read_sql() };
+                    crate::column_types::row_currency::CurrencySources::from_relation(currency_source.link_column.clone(), relation)
+                } else { crate::column_types::row_currency::CurrencySources::default() };
+                return crate::column_types::row_currency::currency_sql(&row_currency, &format!("{alias}."), &sources)?
+                    .ok_or_else(|| crate::error::internal("Linked money has no currency"));
+            }
+            Ok(format!("{alias}.{}", quote(column)))
+        };
         let target_scope = target.owner_column().map(|column| {
             format!(" AND current_row.{} = {}", quote(column), target.schema_id)
         }).unwrap_or_default();
-        let lookup = |column: &str, sql_type: &str, frozen: bool| {
+        let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
             if !frozen_link(mode, frozen) {
-                return format!(
-                    "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
-                    column = quote(column), target = target.read_sql(), link = quote(&link),
-                );
+                return Ok(format!(
+                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
+                    value = value("current_row", column, false)?, target = target.read_sql(), link = quote(&link),
+                ));
             }
             if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-                return format!(
-                    "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} AND {owner_alias}.{version} = 1)",
-                    column = quote(column), target = target.read_sql(),
+                return Ok(format!(
+                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} AND {owner_alias}.{version} = 1)",
+                    value = value("current_row", column, true)?, target = target.read_sql(),
                     link = quote(&link), version = quote(&version),
-                );
+                ));
             }
-            format!(
-                "(SELECT frozen_row.{column}::{sql_type} FROM {target} current_row {at_version} \
+            Ok(format!(
+                "(SELECT {value}::{sql_type} FROM {target} current_row {at_version} \
              WHERE current_row.id = {owner_alias}.{link}{target_scope})",
-                column = quote(column),
+                value = value("frozen_row", column, true)?,
                 target = target.physical_relation(),
                 at_version = join_at_version(&target, target_id, "current_row",
                     &format!("{owner_alias}.{}", quote(&version)), "frozen_row"),
                 link = quote(&link),
-            )
+            ))
         };
-        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false), quote(&output));
-        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true), quote(&output));
+        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false)?, quote(&output));
+        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true)?, quote(&output));
         if let Some(output_version) = output_version {
             let source_version: String = row
                 .try_get("source_version")
                 .map_err(crate::error::internal)?;
             live_columns.push_str(&format!(
-                ", {} AS {}", lookup(&source_version, "BIGINT", false), quote(&output_version)
+                ", {} AS {}", lookup(&source_version, "BIGINT", false)?, quote(&output_version)
             ));
             frozen_columns.push_str(&format!(
-                ", {} AS {}", lookup(&source_version, "BIGINT", true), quote(&output_version)
+                ", {} AS {}", lookup(&source_version, "BIGINT", true)?, quote(&output_version)
             ));
         }
         select = format!("SELECT {owner_alias}.*, {live_columns} FROM ({select}) {owner_alias}");
@@ -219,6 +267,16 @@ pub(crate) async fn validate_definition(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<(), Status> {
+    let columns = sqlx::query_scalar::<_, i64>(
+        "SELECT output.id FROM table_definition_columns output
+         JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
+         WHERE output.table_definition_id = $1",
+    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    for column in columns {
+        crate::table_definition::operations::link_column_projection::validate_ledger_input(
+            &mut **tx, column, false,
+        ).await?;
+    }
     load(&mut **tx, table_id, true, None).await?;
     Ok(())
 }

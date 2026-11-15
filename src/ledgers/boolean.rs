@@ -365,11 +365,11 @@ async fn lock_target(
     target: &BooleanTarget,
 ) -> Result<(), Status> {
     let sql = format!(
-        "SELECT deleted, version FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
         quote_identifier(profile_name),
         quote_identifier(&target.table_name)
     );
-    let (deleted, version) = sqlx::query_as::<_, (bool, i64)>(sqlx::AssertSqlSafe(sql))
+    let deleted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
         .bind(target.row_id)
         .fetch_optional(&mut **tx)
         .await
@@ -385,13 +385,7 @@ async fn lock_target(
             "server-dd2d3bc144df",
         ));
     }
-    crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
-        tx,
-        target.table_definition_id,
-        target.row_id,
-        version,
-    )
-    .await
+    Ok(())
 }
 
 async fn project_target(

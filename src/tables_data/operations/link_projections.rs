@@ -67,6 +67,7 @@ struct ProjectionMetadata {
     source_physical_name: String,
     field_type: FieldType,
     currency: Option<String>,
+    row_currency: crate::column_types::row_currency::RowCurrency,
     source_display_name: String,
     source_version_column: Option<String>,
     output_version_column: Option<String>,
@@ -238,12 +239,24 @@ pub(crate) async fn resolve_writes_with_versions(
                         format!("source_row.{column}")
                     }
                 };
+                let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                    &mut **tx, link.target_table_id, &[],
+                ).await.map_err(crate::error::internal)?;
+                let currency_sources = crate::column_types::row_currency::CurrencySources::load(
+                    &mut **tx, link.target_table_id, &mappings,
+                ).await?;
+                let source_alias = if inherited.is_some() && history { "archived_row." } else { "source_row." };
                 let selections = link
                     .projections
                     .iter()
                     .enumerate()
-                    .flat_map(|(index, projection)| {
-                        let source_expression = source_value(&projection.source_physical_name);
+                    .map(|(index, projection)| -> Result<Vec<String>, Status> {
+                        let currency = crate::column_types::row_currency::currency_sql(
+                            &projection.row_currency, source_alias, &currency_sources,
+                        )?;
+                        let source_expression = if projection.field_type == FieldType::Currency && projection.row_currency.is_row_money() {
+                            currency.clone().ok_or_else(|| crate::error::internal("Linked money has no currency"))?
+                        } else { source_value(&projection.source_physical_name) };
                         let expression = format!(
                             "({source_expression}){}",
                             crate::catalog::shared::cell::read_cast(&projection.field_type)
@@ -252,6 +265,9 @@ pub(crate) async fn resolve_writes_with_versions(
                             "{expression} AS {}",
                             quote(&format!("projection_{index}"))
                         )];
+                        if projection.field_type.is_money() && let Some(currency) = currency {
+                            selections.push(format!("{currency} AS {}", quote(&format!("projection_currency_{index}"))));
+                        }
                         if let Some(version) = &projection.source_version_column {
                             selections.push(format!(
                                 "{} AS {}",
@@ -259,9 +275,10 @@ pub(crate) async fn resolve_writes_with_versions(
                                 quote(&format!("projection_version_{index}"))
                             ));
                         }
-                        selections
+                        Ok(selections)
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter().flatten().collect::<Vec<_>>();
                 let projection_clause = (!selections.is_empty())
                     .then(|| format!(", {}", selections.join(", ")))
                     .unwrap_or_default();
@@ -323,11 +340,14 @@ pub(crate) async fn resolve_writes_with_versions(
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let alias = format!("projection_{index}");
+                    let currency = if projection.field_type.is_money() && projection.row_currency.is_row_money() {
+                        row.try_get::<Option<String>, _>(format!("projection_currency_{index}").as_str()).map_err(row_error)?
+                    } else { projection.currency.clone() };
                     let cell = Cell::read(
                         &row,
                         &alias,
                         &projection.field_type,
-                        projection.currency.as_deref(),
+                        currency.as_deref(),
                     )?;
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
@@ -500,6 +520,8 @@ async fn load_links(
                   output.field_type AS output_field_type, output.currency AS output_currency,
                   source_column.physical_name AS source_physical,
                   source_column.display_name AS source_display,
+                  source_column.currency_column, source_column.currency_fill,
+                  source_column.currency_source_link, source_column.currency_source_column,
                   source_link.version_column_name AS source_version_column,
                   source_link.linked_table_id AS source_linked_table_id,
                   output_link.version_column_name AS output_version_column
@@ -554,6 +576,7 @@ async fn load_links(
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     currency: row.try_get("output_currency").map_err(row_error)?,
+                    row_currency: crate::column_types::row_currency::RowCurrency::read(&row).map_err(row_error)?,
                     field_type,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
                     source_version_column: row

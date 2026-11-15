@@ -537,6 +537,18 @@ pub(crate) async fn validate_script_column_references(
             resolved.link.as_ref().map(|link| link.display_name.as_str()).unwrap_or(&resolved.target_table),
             referenced_column.as_ref().map(|(_, name)| name.as_str()).unwrap_or(column),
         );
+        // A ledger read through a link changes without the saved version; the
+        // script's own table reads its own ledgers live, as before.
+        if let Some((column_id, _)) = &referenced_column {
+            let linked_value = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1)",
+            ).bind(column_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+            if resolved.link.is_some() || linked_value {
+                crate::table_definition::operations::link_column_projection::validate_ledger_input(
+                    connection, *column_id, true,
+                ).await?;
+            }
+        }
         if let Some(link) = resolved.link {
             crate::table_definition::operations::link_column_projection::require_copied_input(
                 connection, link.column_id, true, &input,

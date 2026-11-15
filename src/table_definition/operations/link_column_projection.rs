@@ -19,6 +19,7 @@ struct ResolvedProjection {
     source_table_id: i64,
     source_column_id: i64,
     source_physical_name: String,
+    source_row_currency: crate::column_types::row_currency::RowCurrency,
     column: ColumnDeclaration,
 }
 
@@ -438,17 +439,8 @@ async fn resolve_source_column(
     let rounding =
         crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
-    // A snapshot of the amount alone would lose which currency it is in.
-    if crate::column_types::row_currency::RowCurrency::read(&row)
-        .map_err(row_error)?
-        .is_row_money()
-    {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-row-currency-projection",
-            &[("v0", projection.source_column.clone())],
-        ));
-    }
+    let row_currency = crate::column_types::row_currency::RowCurrency::read(&row)
+        .map_err(row_error)?;
     if !matches!(field_type, FieldType::Link(_))
         && projection.link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup
     {
@@ -459,6 +451,7 @@ async fn resolve_source_column(
         source_table_id: target_table_id,
         source_column_id: row.try_get("id").map_err(row_error)?,
         source_physical_name: row.try_get("physical_name").map_err(row_error)?,
+        source_row_currency: row_currency.clone(),
         column: ColumnDeclaration {
             name: projection.name.clone(),
             link_mode: projection.link_mode,
@@ -476,7 +469,12 @@ async fn resolve_source_column(
                 link_column: projection.link_column,
                 source_column: projection.source_column,
             }),
-            row_currency: None,
+            row_currency: row_currency.is_row_money().then(|| {
+                common::proto::komp_ac::table_definition::RowCurrencyDefinition {
+                    column: format!("{}_currency", projection.name),
+                    ..Default::default()
+                }
+            }),
             conversion: None,
             ledger_postings: Vec::new(),
         },
@@ -538,7 +536,8 @@ async fn register_projection(
              ON source.table_definition_id = $3
             AND source.generated_from_physical_column = $4
             AND source.generated_role = output.generated_role
-           WHERE parent.table_definition_id = $1 AND parent.display_name = $2"#,
+           WHERE parent.table_definition_id = $1 AND parent.display_name = $2
+             AND output.generated_role <> 'currency'"#,
     )
     .bind(source_table_id)
     .bind(&projection.definition.name)
@@ -559,6 +558,27 @@ async fn register_projection(
         member.column.name = member.definition.name.clone();
         member.column.field_type = crate::table_definition::models::read_field_type(&companion, "field_type").map_err(row_error)?;
         member.column.required = false;
+        members.push(member);
+    }
+    if let Some(currency) = &projection.column.row_currency {
+        let mut member = projection.clone();
+        // The resolver reads the source amount's currency as a scalar companion.
+        member.definition.name = sqlx::query_scalar(
+            "SELECT currency.display_name FROM table_definition_columns amount
+             JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id
+               AND currency.physical_name = amount.currency_column
+             WHERE amount.table_definition_id = $1 AND amount.display_name = $2",
+        ).bind(source_table_id).bind(&projection.definition.name)
+            .fetch_one(&mut **tx).await.map_err(row_error)?;
+        if let crate::column_types::row_currency::RowCurrency::Amount { currency_column } = &projection.source_row_currency {
+            member.source_column_id = sqlx::query_scalar(
+                "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+            ).bind(projection.source_table_id).bind(currency_column)
+                .fetch_one(&mut **tx).await.map_err(row_error)?;
+        }
+        member.column.name = currency.column.clone();
+        member.column.field_type = FieldType::Currency;
+        member.column.row_currency = None;
         members.push(member);
     }
     for member in &members {
@@ -603,6 +623,54 @@ async fn register_single_projection(
 
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
+}
+
+pub(crate) async fn validate_ledger_input(
+    connection: &mut sqlx::PgConnection,
+    column_id: i64,
+    require_stable: bool,
+) -> Result<(), Status> {
+    let dependencies = sqlx::query(
+        "WITH RECURSIVE dependencies(id) AS (
+             SELECT $1::BIGINT
+             UNION
+             SELECT dependency.id FROM dependencies parent
+             JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
+             CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
+         )
+         SELECT column_definition.display_name, owner.columns, link.mode
+         FROM dependencies
+         JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id
+         JOIN table_definitions owner ON owner.id = column_definition.table_definition_id
+         LEFT JOIN table_definition_links link ON link.column_id = column_definition.id",
+    ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    let mut ledger = None;
+    let mut copied = require_stable;
+    for dependency in dependencies {
+        let display_name: String = dependency.try_get("display_name").map_err(row_error)?;
+        let columns = crate::table_script::validation::read_columns(
+            dependency.try_get("columns").map_err(row_error)?,
+        ).map_err(crate::error::internal)?;
+        let column = columns.iter().find(|column| column.name == display_name)
+            .ok_or_else(|| crate::error::internal("Missing linked value declaration"))?;
+        if crate::table_definition::models::is_ledger_backed(column) {
+            ledger = Some(display_name);
+        }
+        if dependency.try_get::<Option<i16>, _>("mode").map_err(row_error)?.is_some()
+            && crate::table_definition::models::read_link_mode(&dependency)?
+                == common::proto::komp_ac::table_definition::LinkMode::Copied
+        {
+            copied = true;
+        }
+    }
+    if let Some(column) = ledger.filter(|_| copied) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-copied-ledger-column",
+            &[("v0", column)],
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn require_copied_input(
@@ -767,6 +835,8 @@ mod tests {
             "bigint",
             "numeric",
             "money",
+            "currency",
+            "enum_ledger(expected, received)",
             "date",
             "time",
             "instant",
