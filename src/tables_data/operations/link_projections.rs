@@ -233,9 +233,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     };
                     let column = quote(column);
                     if inherited.is_some() && history {
-                        format!(
-                            "CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column}{cast} END"
-                        )
+                        format!("archived_row.{column}{cast}")
                     } else {
                         format!("source_row.{column}")
                     }
@@ -275,16 +273,13 @@ pub(crate) async fn resolve_writes_with_versions(
                     "FOR SHARE"
                 };
                 let qualified = source.read_sql();
-                let snapshot = source.snapshot_sql("archive_row.snapshot");
                 let sql = if inherited.is_some() && history {
+                    let at_version = crate::catalog::shared::link_paths::join_at_version(
+                        &source, link.target_table_id, "source_row", "$2::BIGINT", "archived_row",
+                    );
                     format!(
-                        "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row \
-                        LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = {} \
-                        AND archive_row.source_row_id = source_row.id AND archive_row.version_number = $2 \
-                        LEFT JOIN LATERAL {snapshot} archived_row \
-                        ON archive_row.id IS NOT NULL WHERE source_row.id = $1 \
-                        AND (source_row.version = $2 OR archive_row.id IS NOT NULL) {lock} OF source_row",
-                        link.target_table_id
+                        "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row {at_version} \
+                        WHERE source_row.id = $1 AND archived_row.id IS NOT NULL {lock} OF source_row"
                     )
                 } else {
                     format!(

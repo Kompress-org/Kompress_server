@@ -1381,17 +1381,18 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
             ("label".into(), text("Receipt")),
             ("total".into(), crate::common::money_cell("10.5", "EUR")),
             ("day".into(), crate::common::temporal_cell("2024-02-29")),
-            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456Z")),
+            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456")),
         ]),
     }, &indexer).await.unwrap();
-    let label = "Receipt 10.50 2024-02-29 2026-03-29T01:30:00.123456Z";
     let record = get_table_data(&context.pool, GetTableDataRequest {
         profile_name: context.profile_name.clone(), table_name: PARENT_TABLE.into(), id: parent.inserted_id,
     }).await.unwrap();
-    assert_eq!(record.row_display_values.join(" "), label);
+    assert_eq!(record.row_display_values[..3], ["Receipt", "10.50", "2024-02-29"]);
+    // Matching takes the canonical instant, not the zoned display form a read shows.
+    let label = "Receipt 10.50 2024-02-29 2026-03-29T01:30:00.123456Z";
     assert_eq!(insert_child_link(&context, "canonical", text(label)).await.unwrap(), parent.inserted_id.to_string());
-    for invalid in ["Receipt 10.5 2024-02-29 2026-03-29T01:30:00.123456Z", "Receipt 10.50 29/02/2024"] {
-        assert!(insert_child_link(&context, "invalid", text(invalid)).await.is_err());
+    for invalid in [label.replacen("10.50", "10.5", 1), "Receipt 10.50 29/02/2024".into()] {
+        assert!(insert_child_link(&context, "invalid", text(&invalid)).await.is_err());
     }
     let _ = server::auth::rbac::init_rbac(&context.pool).await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&context.pool).await.unwrap();
@@ -1418,7 +1419,7 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
             ("label".into(), text("Receipt")),
             ("total".into(), crate::common::money_cell("10.5", "EUR")),
             ("day".into(), crate::common::temporal_cell("2024-02-29")),
-            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456Z")),
+            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456")),
         ]),
     }, &indexer).await.unwrap();
     assert!(insert_child_link(&context, "ambiguous", text(label)).await.unwrap_err().message().contains("more than one row"));

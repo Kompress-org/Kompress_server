@@ -180,19 +180,12 @@ fn compile_table(
                 );
             }
             format!(
-                "(SELECT frozen_row.{column}::{sql_type} \
-             FROM {target} current_row \
-             LEFT JOIN table_row_archives archive ON archive.table_definition_id = {target_id} \
-               AND archive.source_row_id = current_row.id AND archive.version_number = {owner_alias}.{version} \
-             LEFT JOIN LATERAL {snapshot} frozen_row ON {owner_alias}.{version} = current_row.version OR archive.id IS NOT NULL \
+                "(SELECT frozen_row.{column}::{sql_type} FROM {target} current_row {at_version} \
              WHERE current_row.id = {owner_alias}.{link}{target_scope})",
-                version = quote(&version),
                 column = quote(column),
                 target = target.physical_relation(),
-                snapshot = target.snapshot_sql(&format!(
-                    "CASE WHEN {owner_alias}.{} = current_row.version THEN to_jsonb(current_row) ELSE archive.snapshot END",
-                    quote(&version),
-                )),
+                at_version = join_at_version(&target, target_id, "current_row",
+                    &format!("{owner_alias}.{}", quote(&version)), "frozen_row"),
                 link = quote(&link),
             )
         };
@@ -249,6 +242,20 @@ pub(crate) async fn virtual_columns(
         .into_iter()
         .flat_map(|(output, version)| std::iter::once(output).chain(version))
         .collect())
+}
+
+/// Joins `{alias}`, the row `{current}` at `version`: the current row when the
+/// versions match, else its archived snapshot. `{alias}.id` is NULL when
+/// neither exists; `{alias}_archive` is the archive row that was used.
+pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str, version: &str, alias: &str) -> String {
+    let snapshot = source.snapshot_sql(&format!(
+        "CASE WHEN {version} = {current}.version THEN to_jsonb({current}) ELSE {alias}_archive.snapshot END"
+    ));
+    format!(
+        "LEFT JOIN table_row_archives {alias}_archive ON {alias}_archive.table_definition_id = {table_id} \
+           AND {alias}_archive.source_row_id = {current}.id AND {alias}_archive.version_number = {version} \
+         LEFT JOIN LATERAL {snapshot} {alias} ON {version} = {current}.version OR {alias}_archive.id IS NOT NULL"
+    )
 }
 
 pub(super) fn frozen_link(mode: common::proto::komp_ac::table_definition::LinkMode, frozen: bool) -> bool {

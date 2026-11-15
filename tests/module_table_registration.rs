@@ -536,6 +536,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
                 td::ColumnDefinition {
                     name: "reference".into(),
                     field_type: "link(registered_notes)".into(),
+                    link_mode: td::LinkMode::Copied as i32,
                     ..Default::default()
                 },
                 td::ColumnDefinition {
@@ -1454,6 +1455,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
             columns: vec![td::ColumnDefinition {
                 name: "Report".into(),
                 field_type: "link(reports)".into(),
+                link_mode: td::LinkMode::Copied as i32,
                 ..Default::default()
             }],
             ..Default::default()

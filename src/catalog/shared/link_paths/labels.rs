@@ -81,7 +81,7 @@ impl LinkLabels<'_> {
             row.get("id").and_then(|id| id.parse::<i64>().ok()).map(|id| (id, 0))
         }).collect::<Vec<_>>();
         let requested = keys.iter().flatten().copied().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-        let owners = load_link_rows_batch(self.db_pool, self.profile_name, plan, &requested, self.instants, false, false).await?;
+        let owners = load_link_rows_batch(self.db_pool, self.profile_name, plan, &requested, self.instants, false).await?;
         let versions = keys.iter().map(|key| key.and_then(|key| owners.get(&key))
             .map(|row| row.saved_link_versions.clone()).unwrap_or_default()).collect::<Vec<_>>();
         self.links(plan, rows, &versions, labelled, MAX_DEPTH, false).await
@@ -269,17 +269,15 @@ pub(crate) fn label_rows<'a>(
         let sql = if source.history() == HistoryPolicy::ManagedVersions {
             // Do not UNION whole records: module storages can have ownership
             // fields in physical snapshots that their public read source omits.
-            let frozen = source.snapshot_sql("CASE WHEN requested.saved_version = current_source.version THEN to_jsonb(current_source) ELSE archive.snapshot END");
+            let at_version = super::join_at_version(&source, table_id, "current_source", "requested.saved_version", "candidate");
             format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
                      SELECT {} FROM requested JOIN {current} candidate ON candidate.id = requested.id
                      WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
                      UNION ALL
                      SELECT {} FROM requested JOIN {current} current_source ON current_source.id = requested.id
-                     LEFT JOIN table_row_archives archive ON archive.table_definition_id = {table_id}
-                       AND archive.source_row_id = current_source.id AND archive.version_number = requested.saved_version
-                     CROSS JOIN LATERAL {frozen} candidate
-                     WHERE requested.saved_version <> 0
-                       AND ((requested.saved_version = current_source.version AND current_source.deleted = FALSE) OR archive.id IS NOT NULL)",
+                     {at_version}
+                     WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
+                       AND (current_source.deleted = FALSE OR candidate_archive.id IS NOT NULL)",
                 selections.join(", "), selections.join(", "))
         } else {
             format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
