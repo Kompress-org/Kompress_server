@@ -65,15 +65,18 @@ pub async fn archive_table_data(
     .await?;
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
-    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+    let mut columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut *tx,
         target.table_definition_id,
         &[],
     )
     .await
     .map_err(row_error)?;
-    let extra =
+    let mut extra =
         crate::tables_data::source_extra_columns(&mut *tx, target.table_definition_id).await?;
+    let virtual_columns = crate::table_definition::operations::link_lookup::virtual_columns(&mut tx, target.table_definition_id).await?;
+    columns.retain(|column| !virtual_columns.contains(&column.physical_name));
+    extra.retain(|column| !virtual_columns.contains(column));
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut *tx, target.table_definition_id, &columns).await?;
     let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?;
     let mut json_fields = vec![
@@ -321,7 +324,8 @@ async fn load_incoming_links(
 ) -> Result<Vec<IncomingLink>, Status> {
     let rows = sqlx::query(
         r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
-                  source.is_global, source_column.physical_name, link.version_column_name,
+                  source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name,
+                  EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = source.id AND p.kind = 1) AS lookup,
                   EXISTS (SELECT 1 FROM table_definition_link_projections projection
                           WHERE projection.link_column_id = link.column_id) AS has_linked_values
            FROM table_definition_links link
@@ -337,15 +341,17 @@ async fn load_incoming_links(
     .map_err(internal("load incoming links"))?;
     rows.into_iter()
         .map(|row| {
+            let mut source = crate::catalog::shared::table_source::from_metadata(
+                row.try_get("schema_id").map_err(row_error)?,
+                row.try_get("schema_name").map_err(row_error)?,
+                row.try_get("table_name").map_err(row_error)?,
+                row.try_get("storage").map_err(row_error)?,
+            )?;
+            source.lookup = row.try_get::<bool, _>("lookup").map_err(row_error)?
+                .then(|| crate::table_definition::operations::link_lookup::view_name(row.get("source_id")));
             Ok(IncomingLink {
                 schema: row.try_get("schema_name").map_err(row_error)?,
-                read_source: crate::catalog::shared::table_source::from_metadata(
-                    row.try_get("schema_id").map_err(row_error)?,
-                    row.try_get("schema_name").map_err(row_error)?,
-                    row.try_get("table_name").map_err(row_error)?,
-                    row.try_get("storage").map_err(row_error)?,
-                )?
-                .read_sql(),
+                read_source: source.read_sql(),
                 source_is_global: row.try_get("is_global").map_err(row_error)?,
                 link_column: row.try_get("physical_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,

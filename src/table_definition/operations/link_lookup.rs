@@ -7,6 +7,28 @@ pub(crate) fn view_name(table_id: i64) -> String {
     format!("__linked_values_{table_id}")
 }
 
+pub(crate) async fn virtual_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<std::collections::HashSet<String>, Status> {
+    let rows = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT output.physical_name, link.version_column_name
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         LEFT JOIN table_definition_links link ON link.column_id = output.id
+         WHERE output.table_definition_id = $1 AND p.kind = $2",
+    )
+    .bind(table_id)
+    .bind(i32::from(LinkedValueKind::Lookup))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows
+        .into_iter()
+        .flat_map(|(output, version)| std::iter::once(output).chain(version))
+        .collect())
+}
+
 pub(crate) async fn drop_view(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
@@ -34,8 +56,20 @@ pub(crate) async fn finish(
     table_id: i64,
 ) -> Result<(), Status> {
     drop_view(tx, table_id).await?;
+    let invalid_source = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_link_projections source ON source.output_column_id = p.source_column_id
+         WHERE output.table_definition_id = $1 AND source.kind = $2)",
+    ).bind(table_id).bind(i32::from(LinkedValueKind::Lookup))
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if invalid_source {
+        return Err(Status::invalid_argument(
+            "A linked value source must be a stored field",
+        ));
+    }
     let rows = sqlx::query(
-        "SELECT output.physical_name AS output, link_column.physical_name AS link,
+        "SELECT output.physical_name AS output, output.field_type, link_column.physical_name AS link,
                 link.version_column_name, source_column.physical_name AS source,
                 source_column.table_definition_id AS target_id,
                 source_link.version_column_name AS source_version,
@@ -89,15 +123,20 @@ pub(crate) async fn finish(
             .ok_or_else(|| Status::invalid_argument("Linked value dependency cycle"))?;
         let (output, output_version, row) = pending.remove(ready);
         let target_id: i64 = row.try_get("target_id").map_err(crate::error::internal)?;
-        let target = crate::catalog::shared::table_source::load(&mut **tx, target_id).await?;
+        let mut target = crate::catalog::shared::table_source::load(&mut **tx, target_id).await?;
+        target.lookup = None;
         let link: String = row.try_get("link").map_err(crate::error::internal)?;
         let version: String = row
             .try_get("version_column_name")
             .map_err(crate::error::internal)?;
         let source: String = row.try_get("source").map_err(crate::error::internal)?;
-        let lookup = |column: &str| {
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+            .map_err(crate::error::internal)?;
+        let sql_type = crate::table_definition::models::field_type_sql(&field_type)
+            .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
+        let lookup = |column: &str, sql_type: &str| {
             format!(
-                "(SELECT CASE WHEN owner.{version} = current_row.version THEN current_row.{column} ELSE archived_row.{column} END \
+                "(SELECT CASE WHEN owner.{version} = current_row.version THEN current_row.{column}::{sql_type} ELSE archived_row.{column}::{sql_type} END \
              FROM {target} current_row \
              LEFT JOIN table_row_archives archive ON archive.table_definition_id = {target_id} \
                AND archive.source_row_id = current_row.id AND archive.version_number = owner.{version} \
@@ -110,14 +149,14 @@ pub(crate) async fn finish(
                 link = quote(&link),
             )
         };
-        let mut columns = format!("{} AS {}", lookup(&source), quote(&output));
+        let mut columns = format!("{} AS {}", lookup(&source, &sql_type), quote(&output));
         if let Some(output_version) = output_version {
             let source_version: String = row
                 .try_get("source_version")
                 .map_err(crate::error::internal)?;
             columns.push_str(&format!(
                 ", {} AS {}",
-                lookup(&source_version),
+                lookup(&source_version, "BIGINT"),
                 quote(&output_version)
             ));
         }

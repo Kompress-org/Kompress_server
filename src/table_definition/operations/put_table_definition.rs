@@ -295,6 +295,19 @@ async fn execute_put(
     }
 
     super::link_lookup::finish(tx, table.id).await?;
+    if rename_requested {
+        let owners = sqlx::query_scalar::<_, i64>(
+            "SELECT DISTINCT output.table_definition_id FROM table_definition_link_projections p
+             JOIN table_definition_columns output ON output.id = p.output_column_id
+             JOIN table_definition_columns source ON source.id = p.source_column_id
+             WHERE source.table_definition_id = $1 AND p.kind = 1",
+        ).bind(table.id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for owner in owners {
+            super::link_lookup::finish(tx, owner).await?;
+        }
+    }
+    crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, new_table_name).await
+        .map_err(crate::error::internal)?;
     let row_version =
         sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
             .bind(table.id)
@@ -654,26 +667,30 @@ async fn remove_columns(
         .iter()
         .map(|physical| format!(r#"DROP COLUMN "{physical}""#))
         .collect::<Vec<_>>();
-    let alter_sql = if clauses.is_empty() { String::new() } else { format!(
-        r#"ALTER TABLE "{schema_name}"."{table_name}" {}"#,
-        clauses.join(", ")
-    ) };
+    let alter_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"ALTER TABLE "{schema_name}"."{table_name}" {}"#,
+            clauses.join(", ")
+        )
+    };
     if !alter_sql.is_empty() {
-    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .and_then(|error| error.code())
-                .as_deref()
-                == Some("2BP01")
-            {
-                crate::i18n::status(tonic::Code::FailedPrecondition, "server-43c62ca59d24")
-            } else {
-                crate::error::internal(format!("Column removal failed: {error}"))
-            }
-        })?;
+        sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref()
+                    == Some("2BP01")
+                {
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-43c62ca59d24")
+                } else {
+                    crate::error::internal(format!("Column removal failed: {error}"))
+                }
+            })?;
     }
 
     crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &catalog_columns)

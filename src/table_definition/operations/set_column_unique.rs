@@ -134,6 +134,9 @@ pub async fn set_column_unique(
             )
         })?;
 
+    if request.unique && super::link_lookup::virtual_columns(&mut tx, table.id).await?.contains(&column.physical_name) {
+        return Err(Status::invalid_argument("A linked value lookup cannot be unique"));
+    }
     if declaration.unique == request.unique {
         schema_change.commit(tx).await.map_err(|error| {
             crate::error::internal(format!("Failed to commit transaction: {error}"))

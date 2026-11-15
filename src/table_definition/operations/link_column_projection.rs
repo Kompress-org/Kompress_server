@@ -24,7 +24,7 @@ struct ResolvedProjection {
     column: ColumnDeclaration,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct ProjectionDefinition {
     name: String,
     link_column: String,
@@ -127,6 +127,9 @@ pub(crate) async fn post_table_definition(
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
+        if projection.kind == LinkedValueKind::Lookup && definition.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
+            return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+        }
         if definition
             .columns
             .iter()
@@ -214,6 +217,9 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
+        if projection.kind == LinkedValueKind::Lookup && request.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
+            return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+        }
         let item =
             if request.columns.iter().any(|column| {
                 canonical_alias(&column.name) == canonical_alias(&projection.link_column)
@@ -233,22 +239,18 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     let prepared = prepare_typed_add_columns(request)?;
     let response = execute_add_columns(tx, prepared).await?;
+    let mut members = Vec::new();
     for projection in &resolved {
-        for member in register_projection(tx, source.table_definition_id, projection).await? {
-            if member.definition.kind == LinkedValueKind::Lookup {
-                continue;
-            }
-            backfill_projection(
-                tx,
-                &source.schema_name,
-                &source.table_name,
-                source.table_definition_id,
-                &member,
-            )
-            .await?;
-        }
+        members.extend(register_projection(tx, source.table_definition_id, projection).await?);
     }
     super::link_lookup::finish(tx, source.table_definition_id).await?;
+    for member in &members {
+        if member.definition.kind == LinkedValueKind::Copied {
+            backfill_projection(
+                tx, &source.schema_name, &source.table_name, source.table_definition_id, member,
+            ).await?;
+        }
+    }
     Ok(response)
 }
 
@@ -639,7 +641,8 @@ async fn backfill_projection(
     let output: String = metadata.try_get("output_physical").map_err(row_error)?;
     let link: String = metadata.try_get("link_physical").map_err(row_error)?;
     let version: String = metadata.try_get("version_column_name").map_err(row_error)?;
-    let source_qualified = qualified(source_schema, source_table);
+    let source_physical = qualified(source_schema, source_table);
+    let source_qualified = crate::catalog::shared::table_source::load(&mut **tx, source_table_id).await?.read_sql();
     let target_source =
         crate::catalog::shared::table_source::load(&mut **tx, projection.source_table_id).await?;
     let target_qualified = target_source.read_sql();
@@ -711,17 +714,18 @@ async fn backfill_projection(
         }
     };
     let sql = format!(
-        "UPDATE {source_qualified} owner SET {outputs} = (\
+        "UPDATE {source_physical} stored SET {outputs} = (\
            SELECT {source_selection} \
-           FROM {target_qualified} current_row \
+           FROM {source_qualified} owner \
+           JOIN {target_qualified} current_row ON current_row.id = owner.{link} \
            LEFT JOIN table_row_archives archive_row \
              ON archive_row.table_definition_id = {target_table_id} \
             AND archive_row.source_row_id = current_row.id \
             AND archive_row.version_number = owner.{version} \
            LEFT JOIN LATERAL jsonb_populate_record(NULL::{target_physical}, archive_row.snapshot) archived_row \
              ON archive_row.id IS NOT NULL \
-           WHERE current_row.id = owner.{link}\
-         ) WHERE owner.{link} IS NOT NULL",
+           WHERE owner.id = stored.id\
+         ) WHERE EXISTS (SELECT 1 FROM {source_qualified} owner WHERE owner.id = stored.id AND owner.{link} IS NOT NULL)",
         version = quote(&version),
         target_table_id = projection.source_table_id,
         link = quote(&link),
@@ -772,6 +776,22 @@ mod tests {
     use super::{is_projection_source_type, order_projections, projection_from_column};
     use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkedValueDefinition};
     use common::field_type::FieldType;
+
+    #[test]
+    fn linked_value_kind_is_checked_at_the_request_boundary() {
+        let column = |kind| ColumnDefinition {
+            name: "Address".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "Customer".into(), source_column: "Address".into(), kind,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(projection_from_column(column(1)).unwrap().kind,
+            common::proto::komp_ac::table_definition::LinkedValueKind::Lookup);
+        assert_eq!(projection_from_column(column(0)).unwrap().kind,
+            common::proto::komp_ac::table_definition::LinkedValueKind::Copied);
+        assert_eq!(projection_from_column(column(2)).err().unwrap().code(), tonic::Code::InvalidArgument);
+    }
 
     #[test]
     fn linked_value_keeps_dotted_column_names_separate() {

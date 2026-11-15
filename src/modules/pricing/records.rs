@@ -60,10 +60,10 @@ pub(super) async fn read(
     } else {
         let query = format!(
             "SELECT {} FROM table_row_archives archive
-             CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive.snapshot) restored
+             CROSS JOIN LATERAL {} restored
              WHERE archive.table_definition_id = $1 AND archive.source_row_id = $2 AND archive.version_number = $3",
             crate::tables_data::source_string_select(&columns, &extra, "restored", &sources)?,
-            source.physical_relation(),
+            source.snapshot_sql("archive.snapshot"),
         );
         let archived = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(table_id)

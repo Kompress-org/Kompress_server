@@ -135,6 +135,7 @@ pub async fn set_table_indexes(
         .iter()
         .map(|column| (column.display_name.as_str(), column))
         .collect::<HashMap<_, _>>();
+    let virtual_columns = super::link_lookup::virtual_columns(&mut tx, table.id).await?;
     for index in &requested_indexes {
         let column = columns_by_name.get(index.as_str()).ok_or_else(|| {
             crate::i18n::status_args(
@@ -143,6 +144,9 @@ pub async fn set_table_indexes(
                 &[("v0", format!("{}", index))],
             )
         })?;
+        if virtual_columns.contains(&column.physical_name) {
+            return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+        }
         let manual_index = restrictions
             .get(&column.id)
             .map(|restriction| restriction.manual_index)

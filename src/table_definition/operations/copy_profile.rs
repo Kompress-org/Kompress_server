@@ -379,6 +379,10 @@ async fn execute_copy_profile(
         )
         .await?;
 
+    for target_table_id in table_id_map.values() {
+        super::link_lookup::finish(tx, *target_table_id).await?;
+    }
+
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,
         scripts_copied,
@@ -905,7 +909,7 @@ async fn copy_link_projections(
         let rows = sqlx::query(
             r#"SELECT output.physical_name AS output_physical,
                       link_column.physical_name AS link_physical,
-                      source_column.display_name AS source_name
+                      source_column.display_name AS source_name, projection.kind
                FROM table_definition_link_projections projection
                JOIN table_definition_columns output ON output.id = projection.output_column_id
                JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -928,8 +932,8 @@ async fn copy_link_projections(
             })?;
             let result = sqlx::query(
                 r#"INSERT INTO table_definition_link_projections
-                       (output_column_id, link_column_id, source_column_id)
-                   SELECT output.id, copied_link.column_id, copied_source.id
+                       (output_column_id, link_column_id, source_column_id, kind)
+                   SELECT output.id, copied_link.column_id, copied_source.id, $5
                    FROM table_definition_columns output
                    JOIN table_definition_columns copied_link_column
                      ON copied_link_column.table_definition_id = output.table_definition_id
@@ -944,6 +948,9 @@ async fn copy_link_projections(
             .bind(output_physical)
             .bind(link_physical)
             .bind(source_name)
+            .bind(i32::from(common::proto::komp_ac::table_definition::LinkedValueKind::try_from(
+                row.try_get::<i32, _>("kind").map_err(crate::error::internal)?,
+            ).map_err(crate::error::internal)?))
             .execute(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Failed to copy link projection: {error}")))?;

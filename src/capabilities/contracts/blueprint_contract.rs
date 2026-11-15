@@ -64,6 +64,8 @@ pub(crate) struct LinkContract {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectionContract {
+    #[serde(default)]
+    pub kind: common::proto::komp_ac::table_definition::LinkedValueKind,
     pub output_physical_column: String,
     pub link_physical_column: String,
     pub source_physical_column: String,
@@ -137,4 +139,26 @@ where
         }
     }
     deserializer.deserialize_map(SettingsVisitor)
+}
+
+
+#[cfg(test)]
+mod linked_value_kind_tests {
+    use super::ProjectionContract;
+    use common::proto::komp_ac::table_definition::LinkedValueKind;
+
+    #[test]
+    fn legacy_projections_are_copies_and_lookups_round_trip() {
+        let mut value = serde_json::json!({
+            "output_physical_column": "3", "link_physical_column": "2", "source_physical_column": "1",
+        });
+        let copied: ProjectionContract = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(copied.kind, LinkedValueKind::Copied);
+        value["kind"] = serde_json::json!("Lookup");
+        let lookup: ProjectionContract = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(lookup.kind, LinkedValueKind::Lookup);
+        assert_eq!(serde_json::to_value(lookup).unwrap(), value);
+        value["kind"] = serde_json::json!("Unknown");
+        assert!(serde_json::from_value::<ProjectionContract>(value).is_err());
+    }
 }

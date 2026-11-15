@@ -648,8 +648,10 @@ mod tests {
     use super::*;
     use crate::column_types::temporal::{InstantText, read_temporal_text};
 
-    fn projection(output: &str, cell: Cell) -> ProjectionWrite {        ProjectionWrite {
-            kind: LinkedValueKind::Copied,            target_row_id: None,
+    fn projection(output: &str, cell: Cell) -> ProjectionWrite {
+        ProjectionWrite {
+            kind: LinkedValueKind::Copied,
+            target_row_id: None,
             output_physical_name: output.into(),
             storage: Storage::Text,
             cell,
@@ -749,7 +751,8 @@ mod tests {
                 None => Cell::Empty,
             };
             ProjectionWrite {
-            kind: LinkedValueKind::Copied,                target_row_id: None,
+                kind: LinkedValueKind::Copied,
+                target_row_id: None,
                 output_physical_name: name.into(),
                 storage: Storage::of(&kind).unwrap(),
                 cell,

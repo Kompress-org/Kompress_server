@@ -49,13 +49,19 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
         linked_value: Some(LinkedValueDefinition {
             link_column: link.into(),
             source_column: source.into(),
-                    kind: 0,
-}),
+            kind: 0,
+        }),
         row_currency: None,
         conversion: None,
         ledger_postings: Vec::new(),
         ..Default::default()
     }
+}
+
+fn lookup_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
+    let mut column = linked_value(name, link, source);
+    column.linked_value.as_mut().unwrap().kind = common::proto::komp_ac::table_definition::LinkedValueKind::Lookup.into();
+    column
 }
 
 fn row_id(id: i64) -> Value {
@@ -115,6 +121,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
                 column("customer", "link(customers)"),
                 linked_value("customer_name", "customer", "name"),
                 linked_value("customer_credit_limit", "customer", "credit_limit"),
+                lookup_value("credit_limit_lookup", "customer", "credit_limit"),
             ],
             indexes: Vec::new(),
             profile_name: profile.clone(),
@@ -156,6 +163,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
         loaded.data.get("customer_credit_limit").map(String::as_str),
         Some("123.45")
     );
+    assert_eq!(loaded.data["credit_limit_lookup"], "123.45");
     let money_metadata = sqlx::query_as::<_, (String, String, Option<String>)>(
         r#"SELECT output.field_type, output.rounding, output.currency
            FROM table_definition_link_projections projection
@@ -237,6 +245,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
                 column("secondary.link", "link(warehouses)"),
                 linked_value("primary_address", "primary.link", "address.v2"),
                 linked_value("primary_name", "primary.link", "name"),
+                lookup_value("lookup_address", "primary.link", "address.v2"),
             ],
             ..Default::default()
         },
@@ -323,6 +332,12 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     };
     let saved = get_table_data(&pool, load.clone()).await.unwrap();
     assert_eq!(saved.data["primary_address"], "Old address");
+    assert_eq!(saved.data["lookup_address"], "Old address");
+    let lookup_physical = resolve_db_column_name(&pool, &profile, "orders", "lookup_address").await;
+    let lookup_is_physical: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'orders' AND column_name = $2)",
+    ).bind(&profile).bind(&lookup_physical).fetch_one(&*pool).await.unwrap();
+    assert!(!lookup_is_physical);
     let primary = &saved.resolved_links["primary.link"];
     assert_eq!(primary.status, ResolvedTableLinkStatus::Superseded as i32);
     assert_eq!(
@@ -341,6 +356,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "orders".into(),
             columns: vec![
                 linked_value("secondary_address", "secondary.link", "address.v2"),
+                lookup_value("late_lookup_address", "primary.link", "address.v2"),
                 column("third.link", "link(warehouses)"),
                 linked_value("third_address", "third.link", "address.v2"),
             ],
@@ -351,6 +367,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .unwrap();
     let backfilled = get_table_data(&pool, load.clone()).await.unwrap();
     assert_eq!(backfilled.data["secondary_address"], "Old address");
+    assert_eq!(backfilled.data["late_lookup_address"], "Old address");
     assert_eq!(backfilled.data["third_address"], "");
     let details = get_profile_details(
         &pool,
@@ -523,6 +540,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .unwrap();
     let refreshed = get_table_data(&pool, load.clone()).await.unwrap();
     assert_eq!(refreshed.data["primary_address"], "Newest address");
+    assert_eq!(refreshed.data["lookup_address"], "Newest address");
     assert_eq!(refreshed.data["primary_name"], "Renamed warehouse");
     assert_eq!(refreshed.data["secondary_address"], "Old address");
     assert_eq!(
@@ -572,6 +590,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .unwrap();
     let cleared = get_table_data(&pool, load.clone()).await.unwrap();
     assert_eq!(cleared.data["primary_address"], "");
+    assert_eq!(cleared.data["lookup_address"], "");
     assert_eq!(cleared.data["primary_name"], "");
     assert_eq!(cleared.data["secondary_address"], "Old address");
 
@@ -602,8 +621,9 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     )
     .await
     .unwrap();
-    let switched = get_table_data(&pool, load).await.unwrap();
+    let switched = get_table_data(&pool, load.clone()).await.unwrap();
     assert_eq!(switched.data["primary_address"], "Other address");
+    assert_eq!(switched.data["lookup_address"], "Other address");
     assert_eq!(switched.data["primary_name"], "Other warehouse");
     assert_eq!(switched.data["secondary_address"], "Old address");
 
@@ -750,6 +770,42 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .unwrap();
     assert!(remaining.resolved_links.contains_key("warehouse"));
     assert!(!remaining.data.contains_key("address"));
+
+    let current = get_table_data(&pool, load.clone()).await.unwrap();
+    archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
+            expected_revision: current.data["row_revision"].parse().unwrap(),
+        },
+        uuid::Uuid::nil(),
+    ).await.unwrap();
+    let archived_owner = server::tables_data::get_table_data_version_for_timezone(
+        &pool,
+        common::proto::komp_ac::tables_data::GetTableDataVersionRequest {
+            profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id, version: 1,
+        },
+        "UTC",
+    ).await.unwrap();
+    assert_eq!(archived_owner.data["lookup_address"], "Other address");
+    let archived_lookup: bool = sqlx::query_scalar(
+        "SELECT snapshot ? $2 FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = $3 AND version_number = 1",
+    ).bind(orders.id).bind(&lookup_physical).bind(owner.inserted_id).fetch_one(&*pool).await.unwrap();
+    assert!(!archived_lookup);
+    server::table_definition::put_table_definition(
+        &pool,
+        common::proto::komp_ac::table_definition::PutTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: "orders".into(), new_table_name: "orders".into(),
+            expected_row_version: orders.row_version,
+            remove_column_ids: vec![orders.column_behaviors["lookup_address"].column_id],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let after_removal = get_table_data(&pool, load.clone()).await.unwrap();
+    assert!(!after_removal.data.contains_key("lookup_address"));
+    assert_eq!(after_removal.data["late_lookup_address"], "Other address");
+    assert_eq!(after_removal.data["Warehouse address"], "Other address");
+    assert!(after_removal.resolved_links.contains_key("Warehouse FK.v2"));
 }
 
 fn text(value: &str) -> Value {
@@ -869,6 +925,9 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
                 linked_value("flag", "source", "flag"),
                 linked_value("partner", "source", "partner"),
                 linked_value("partner_name", "partner", "name"),
+                lookup_value("partner_lookup", "source", "partner"),
+                lookup_value("partner_lookup_name", "partner_lookup", "name"),
+                linked_value("copied_lookup_name", "partner_lookup", "name"),
                 linked_value("extension", "source", "phone_ext"),
                 column("calculated", "numeric"),
             ],
@@ -942,6 +1001,9 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     assert_eq!(read_copy.data["extension"], "123");
     assert_eq!(read_copy.data["iban_country"], "DE");
     assert_eq!(read_copy.data["partner_name"], "Original partner");
+    assert_eq!(read_copy.data["partner_lookup_name"], "Original partner");
+    assert_eq!(read_copy.data["copied_lookup_name"], "Original partner");
+    assert_eq!(read_copy.resolved_links["partner_lookup"].saved.as_ref().unwrap().version, 1);
     assert_eq!(read_copy.data["stock"].parse::<f64>().unwrap(), 12.0);
     assert!(matches!(read_copy.data["flag"].as_str(), "true" | "t"));
     assert_eq!(read_copy.data["calculated"].parse::<f64>().unwrap(), 13.0);
@@ -1125,6 +1187,9 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
                 linked_value("iban", "source", "iban"),
                 linked_value("partner", "source", "partner"),
                 linked_value("partner_name", "partner", "name"),
+                lookup_value("partner_lookup", "source", "partner"),
+                lookup_value("partner_lookup_name", "partner_lookup", "name"),
+                linked_value("copied_lookup_name", "partner_lookup", "name"),
             ],
             ..Default::default()
         },
@@ -1145,6 +1210,8 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     assert_eq!(saved.data["phone_ext"], "123");
     assert_eq!(saved.data["iban_country"], "DE");
     assert_eq!(saved.data["partner_name"], "Original partner");
+    assert_eq!(saved.data["partner_lookup_name"], "Original partner");
+    assert_eq!(saved.data["copied_lookup_name"], "Original partner");
     assert_eq!(
         saved.resolved_links["partner"]
             .saved
@@ -1189,6 +1256,9 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         "iban_country",
         "partner",
         "partner_name",
+        "partner_lookup",
+        "partner_lookup_name",
+        "copied_lookup_name",
     ] {
         assert_eq!(cleared.data[name], "");
     }

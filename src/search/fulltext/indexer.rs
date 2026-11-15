@@ -1257,6 +1257,7 @@ async fn prepare_index_batch(
         load_archived_rows(
             &mut *connection,
             resolved.table_definition_id,
+            &source,
             &archive_row_ids,
             &columns,
             &projections,
@@ -1405,10 +1406,28 @@ fn add_document_to_writer(
 async fn load_archived_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
+    source: &crate::catalog::shared::table_source::TableSource,
     row_ids: &[i64],
     columns: &[IndexedColumn],
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
+    if source.lookup.is_some() {
+        let query = format!(
+            "SELECT archive.source_row_id AS archive_row_id, archive.version_number AS archive_version, {}
+             FROM table_row_archives archive CROSS JOIN LATERAL {} t
+             WHERE archive.table_definition_id = $1 AND archive.source_row_id = ANY($2)
+             ORDER BY archive.source_row_id, archive.version_number",
+            indexed_row_select(columns), source.snapshot_sql("archive.snapshot"),
+        );
+        return sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_definition_id).bind(row_ids)
+            .fetch_all(&mut *connection).await?.into_iter().map(|row| {
+                let id = row.try_get("archive_row_id")?;
+                let version = row.try_get("archive_version")?;
+                let (_, mut indexed) = decode_current_row(&row, columns)?;
+                projections.apply(id, &mut indexed.values)?;
+                Ok((id, version, indexed))
+            }).collect();
+    }
     let archives = sqlx::query(
         "SELECT source_row_id, version_number, source_row_revision, snapshot
          FROM table_row_archives
