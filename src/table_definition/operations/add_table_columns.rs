@@ -899,6 +899,9 @@ fn generate_alter_table_sql(
         })
         .collect::<Vec<_>>();
 
+    if clauses.is_empty() {
+        return String::new();
+    }
     format!(
         r#"ALTER TABLE "{}"."{}" {}"#,
         profile_name,

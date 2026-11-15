@@ -1035,6 +1035,19 @@ async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
     assert_eq!(read_copy.data["partner_lookup_name"], "Original partner");
     assert_eq!(read_copy.data["copied_lookup_name"], "Original partner");
     assert_eq!(read_copy.resolved_links["partner_lookup"].saved.as_ref().unwrap().version, 1);
+    let virtual_storage: Vec<(String, Option<String>, bool, Option<bool>)> = sqlx::query_as(
+        "SELECT output.physical_name, link.version_column_name,
+                EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = $1 AND c.table_name = 'copies' AND c.column_name = output.physical_name),
+                CASE WHEN link.version_column_name IS NOT NULL THEN EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = $1 AND c.table_name = 'copies' AND c.column_name = link.version_column_name) END
+         FROM table_definition_link_projections projection
+         JOIN table_definition_columns output ON output.id = projection.output_column_id
+         JOIN table_definitions definition ON definition.id = output.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         LEFT JOIN table_definition_links link ON link.column_id = output.id
+         WHERE profile.name = $1 AND definition.table_name = 'copies'",
+    ).bind(&profile).fetch_all(&*pool).await.unwrap();
+    assert!(!virtual_storage.is_empty());
+    assert!(virtual_storage.iter().all(|(_, _, stored, version_stored)| !*stored && *version_stored != Some(true)));
     assert_eq!(read_copy.data["stock"].parse::<f64>().unwrap(), 12.0);
     assert!(matches!(read_copy.data["flag"].as_str(), "true" | "t"));
     assert_eq!(read_copy.data["calculated"].parse::<f64>().unwrap(), 13.0);
@@ -1337,7 +1350,6 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
     let table1 = get_table_data(&pool, load("table1", order.inserted_id)).await.unwrap();
     assert_eq!(table1.data["customer_name"], "Acme");
     let table2 = get_table_data(&pool, load("table2", invoice.inserted_id)).await.unwrap();
-    println!("table2 row: {:#?}", table2.data);
     assert_eq!(table2.data["customer_name"], "Acme");
 
     let through_lookup = add_table_columns(
@@ -1351,5 +1363,6 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
     )
     .await
     .unwrap_err();
-    println!("table2 -> table1.customer_name: {}", through_lookup.message());
+    assert_eq!(through_lookup.code(), tonic::Code::InvalidArgument);
+    assert_eq!(through_lookup.message(), "A linked value source must be a stored field");
 }

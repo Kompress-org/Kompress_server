@@ -1836,7 +1836,7 @@ async fn managed_shared_catalog(db: &DatabaseContext) -> (i64, i64) {
          CREATE TABLE public.catalog_entries (
              id BIGSERIAL PRIMARY KEY, profile_id BIGINT NOT NULL, input TEXT NOT NULL,
              computed TEXT NOT NULL, target_id BIGINT NOT NULL, target_version BIGINT NOT NULL,
-             projected TEXT NOT NULL, details JSONB, token UUID
+             details JSONB, token UUID
          )",
     ).execute(db.pool()).await.unwrap();
     let target = ExposedTable::shared("catalog_targets")
@@ -1851,10 +1851,6 @@ async fn managed_shared_catalog(db: &DatabaseContext) -> (i64, i64) {
     let first = attach_exposed(db, "first", &entries).await;
     let second = attach_exposed(db, "second", &entries).await;
     assert_eq!(attach_exposed(db, "first", &entries).await, first);
-    let stored: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'catalog_entries' AND column_name = 'projected')",
-    ).fetch_one(db.pool()).await.unwrap();
-    assert!(!stored);
     (first, second)
 }
 
@@ -3110,7 +3106,7 @@ fn managed_entries_exposure(input_alias: &str) -> ExposedTable {
         .alias("details", "Payload")
         .alias("token", "Token")
         .link("target_id", "targets", "target_version")
-        .projection("projected", "target_id", "label")
+        .projection("projected", "target_id", "label", ColumnType::Text)
         .display_by("input")
 }
 
@@ -3832,7 +3828,9 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     }
     let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT profile.name, entry.input, entry.computed, entry.target_id, entry.projected, entry.details, entry.token
-         FROM first.__linked_values_{first_table} entry JOIN schemas profile ON profile.id = entry.profile_id ORDER BY profile.name",
+         FROM (SELECT * FROM first.__linked_values_{first_table} WHERE profile_id = (SELECT id FROM schemas WHERE name = 'first')
+               UNION ALL SELECT * FROM second.__linked_values_{second_table} WHERE profile_id = (SELECT id FROM schemas WHERE name = 'second')) entry
+         JOIN schemas profile ON profile.id = entry.profile_id ORDER BY profile.name",
     ))).fetch_all(&pool).await.unwrap();
     assert_eq!(stored.len(), 2);
     for (index, profile) in ["first", "second"].iter().enumerate() {

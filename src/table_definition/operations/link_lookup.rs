@@ -97,15 +97,6 @@ pub(crate) async fn finish(
         let output_version: Option<String> = row
             .try_get("output_version")
             .map_err(crate::error::internal)?;
-        for column in std::iter::once(&output).chain(output_version.iter()) {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {physical} DROP COLUMN IF EXISTS {}",
-                quote(column),
-            )))
-            .execute(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
-        }
         pending.push((output, output_version, row));
     }
     let mut select = format!("SELECT * FROM {physical}");
@@ -122,6 +113,12 @@ pub(crate) async fn finish(
         let target_id: i64 = row.try_get("target_id").map_err(crate::error::internal)?;
         let mut target = crate::catalog::shared::table_source::load(&mut **tx, target_id).await?;
         target.lookup = None;
+        if let Some(storage) = &mut target.storage {
+            let outputs = storage.projections.iter().map(|projection| projection.output_column.clone())
+                .collect::<std::collections::HashSet<_>>();
+            storage.columns.retain(|column| !outputs.contains(&column.physical_name));
+            storage.links.retain(|link| !outputs.contains(&link.column));
+        }
         let link: String = row.try_get("link").map_err(crate::error::internal)?;
         let version: String = row
             .try_get("version_column_name")

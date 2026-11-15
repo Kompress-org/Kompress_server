@@ -765,6 +765,9 @@ pub(super) async fn register(
                 .bind(output).bind(link).bind(source).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
     }
+    if !desired_projections.is_empty() || !stored_projections.is_empty() {
+        crate::table_definition::operations::link_lookup::finish(tx, table_id).await?;
+    }
     if spec.storage.catalog_managed() {
         for column in &configuration.columns {
             let validation = crate::table_validation::config::default_field_validation(
@@ -787,9 +790,6 @@ pub(super) async fn register(
                 .await?;
             }
         }
-    }
-    if !desired_projections.is_empty() || !stored_projections.is_empty() {
-        crate::table_definition::operations::link_lookup::finish(tx, table_id).await?;
     }
     Ok(())
 }

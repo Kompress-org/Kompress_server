@@ -737,9 +737,10 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
         .unwrap()
         .into_inner();
     assert_eq!(committed.inserted_rows, 1);
-    let references: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT target_id, computed, projected FROM catalog_entries WHERE profile_id = (SELECT id FROM schemas WHERE name = 'first') ORDER BY id",
-    ).fetch_all(&pool).await.unwrap();
+    let references: Vec<(i64, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT target_id, computed, projected FROM first.__linked_values_{} WHERE profile_id = (SELECT id FROM schemas WHERE name = 'first') ORDER BY id",
+        fixture.table_ids[0],
+    ))).fetch_all(&pool).await.unwrap();
     assert_eq!(
         references,
         vec![(first.inserted_id, "Same label".into(), "Same label".into()); 2]

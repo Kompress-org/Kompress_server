@@ -51,7 +51,7 @@ pub struct ExposedTable {
     in_global_scope: bool,
     row_writes: super::table_spec::RowWritePolicy,
     links: Vec<super::table_spec::LinkSpec>,
-    projections: Vec<super::table_spec::ProjectionSpec>,
+    projections: Vec<(super::table_spec::ProjectionSpec, ColumnType)>,
     deletion: Option<DeletionPolicy>,
     history: HistoryPolicy,
     navigation: NavigationPolicy,
@@ -242,18 +242,23 @@ impl ExposedTable {
         self
     }
 
-    /// Exposes a virtual value from the linked row's saved version.
+    /// Exposes a virtual value read through a link. It has no physical
+    /// column, so the module declares its type here.
     pub fn projection(
         mut self,
         output_column: impl Into<String>,
         link_column: impl Into<String>,
         source_column: impl Into<String>,
+        column_type: ColumnType,
     ) -> Self {
-        self.projections.push(super::table_spec::ProjectionSpec {
-            output_column: output_column.into(),
-            link_column: link_column.into(),
-            source_column: source_column.into(),
-        });
+        self.projections.push((
+            super::table_spec::ProjectionSpec {
+                output_column: output_column.into(),
+                link_column: link_column.into(),
+                source_column: source_column.into(),
+            },
+            column_type,
+        ));
         self
     }
 
@@ -293,32 +298,8 @@ impl ExposedTable {
             StorageSchema::Control => control_schema,
             StorageSchema::Named(schema) => schema,
         };
-        let mut stored =
+        let stored =
             super::storage_contract::load_columns(connection, schema, &self.relation).await?;
-        if self.projections.iter().any(|projection| !stored.iter().any(|column| column.name == projection.output_column)) {
-            let metadata = sqlx::query_scalar::<_, serde_json::Value>(
-                "SELECT binding.storage FROM table_storage_bindings binding
-                 JOIN table_definitions definition ON definition.id = binding.table_definition_id
-                 WHERE binding.storage->>'schema' = $1 AND binding.storage->>'relation' = $2
-                   AND definition.deleted = FALSE
-                 ORDER BY definition.id LIMIT 1",
-            ).bind(schema).bind(&self.relation).fetch_optional(&mut *connection).await
-                .map_err(crate::error::internal)?;
-            if let Some(metadata) = metadata {
-                let metadata: StorageSpec = serde_json::from_value(metadata).map_err(crate::error::internal)?;
-                for column in metadata.columns {
-                    if self.projections.iter().any(|projection| projection.output_column == column.physical_name)
-                        && !stored.iter().any(|stored| stored.name == column.physical_name)
-                    {
-                        stored.push(super::storage_contract::StorageColumn {
-                            name: column.physical_name,
-                            kind: column.column_type.postgres_type().into(),
-                            required: column.not_null,
-                        });
-                    }
-                }
-            }
-        }
         self.resolve_columns(schema, &stored)
     }
 
@@ -327,6 +308,17 @@ impl ExposedTable {
         schema: &str,
         stored: &[super::storage_contract::StorageColumn],
     ) -> Result<TableSpec, Status> {
+        let mut stored = stored.to_vec();
+        for (projection, column_type) in &self.projections {
+            if stored.iter().any(|column| column.name == projection.output_column) {
+                return Err(Status::invalid_argument("A linked value cannot be a stored column"));
+            }
+            stored.push(super::storage_contract::StorageColumn {
+                name: projection.output_column.clone(),
+                kind: column_type.postgres_type().into(),
+                required: false,
+            });
+        }
         let names = match &self.columns {
             Some(names) => names.iter().map(String::as_str).collect::<Vec<_>>(),
             None => stored.iter().filter(|column| {
@@ -469,7 +461,7 @@ impl ExposedTable {
                 row_scope: self.row_scope.clone(),
                 row_writes: self.row_writes,
                 links: self.links.clone(),
-                projections: self.projections.clone(),
+                projections: self.projections.iter().map(|(projection, _)| projection.clone()).collect(),
                 deletion,
                 history: self.history,
                 navigation: self.navigation,
@@ -1074,7 +1066,7 @@ mod tests {
         );
         assert!(
             table
-                .projection("label", "metadata_id", "label")
+                .projection("metadata_label", "metadata_id", "label", ColumnType::Text)
                 .resolve_columns("public", &columns)
                 .is_err()
         );
@@ -1088,12 +1080,11 @@ mod tests {
             ("title", "text", true),
             ("reference_id", "int8", false),
             ("reference_version", "int8", false),
-            ("copied", "text", false),
         ]);
         let table = ExposedTable::shared("reports")
             .catalog_managed()
             .link("reference_id", "targets", "reference_version")
-            .projection("copied", "reference_id", "title");
+            .projection("copied", "reference_id", "title", ColumnType::Text);
         let spec = table.resolve_columns("public", &columns).unwrap();
         assert!(spec.storage.catalog_managed());
         assert_eq!(spec.storage.history, HistoryPolicy::ManagedVersions);
@@ -1118,8 +1109,8 @@ mod tests {
             table
                 .clone()
                 .link("reference_id", "targets", "reference_version"),
-            table.clone().projection("missing", "reference_id", "title"),
-            table.clone().projection("title", "missing", "title"),
+            table.clone().projection("title", "reference_id", "title", ColumnType::Text),
+            table.clone().projection("other", "missing", "title", ColumnType::Text),
         ] {
             assert!(invalid.resolve_columns("public", &columns).is_err());
         }

@@ -55,7 +55,21 @@ pub(crate) async fn store_field_validation(
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.id = $1 FOR UPDATE OF definition",
     ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let mut source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    // Module registration also reaches retired tables, so the source comes from
+    // the locked row rather than from a load that skips deleted tables.
+    let mut source = crate::catalog::shared::table_source::from_metadata(
+        table.try_get("schema_id").map_err(crate::error::internal)?,
+        table.try_get("profile").map_err(crate::error::internal)?,
+        table
+            .try_get("table_name")
+            .map_err(crate::error::internal)?,
+        table.try_get("storage").map_err(crate::error::internal)?,
+    )?;
+    let linked_values: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = $1)",
+    ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    source.lookup = linked_values
+        .then(|| crate::table_definition::operations::link_lookup::view_name(table_id));
     if let Some(storage) = declared_storage {
         source.storage = Some(storage.clone());
     }

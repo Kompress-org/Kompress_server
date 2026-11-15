@@ -165,6 +165,12 @@ impl TableSource {
     /// predicate stay inside the relation when a caller adds joins or OR terms.
     pub fn read_sql(&self) -> String {
         if let Some(lookup) = &self.lookup {
+            if let Some(storage) = &self.storage {
+                let mut storage = storage.clone();
+                storage.schema = self.schema.clone();
+                storage.relation = lookup.clone();
+                return storage.read_sql(self.schema_id);
+            }
             return qualified_table_name(&self.schema, lookup);
         }
         match &self.storage {

@@ -351,10 +351,16 @@ async fn load_indexed_columns(
 ) -> anyhow::Result<Vec<IndexedColumn>> {
     let internal_columns =
         load_internal_column_names(&mut *connection, table_definition_id).await?;
+    let virtual_columns = sqlx::query_scalar::<_, String>(
+        "SELECT output.physical_name FROM table_definition_link_projections projection
+         JOIN table_definition_columns output ON output.id = projection.output_column_id
+         WHERE output.table_definition_id = $1",
+    ).bind(table_definition_id).fetch_all(&mut *connection).await?;
     load_table_column_mappings(&mut *connection, table_definition_id, &[])
         .await?
         .into_iter()
-        .filter(|column| !internal_columns.contains(&column.physical_name))
+        .filter(|column| !internal_columns.contains(&column.physical_name)
+            && !virtual_columns.contains(&column.physical_name))
         .map(|column| -> anyhow::Result<IndexedColumn> {
             let kind = if let Ok(temporal_type) = TemporalType::try_from(&column.field_type) {
                 IndexedColumnKind::Temporal(temporal_type)

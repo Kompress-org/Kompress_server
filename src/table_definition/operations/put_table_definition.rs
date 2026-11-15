@@ -277,12 +277,6 @@ async fn execute_put(
             }
         };
         sql_statements.push(response.sql);
-    } else {
-        crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, &stored_table_name)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
-            })?;
     }
 
     if let Some(plan) = replacement_plan {

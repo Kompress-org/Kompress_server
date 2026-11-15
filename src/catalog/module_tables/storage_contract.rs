@@ -3,6 +3,7 @@ use tonic::Status;
 
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 
+#[derive(Clone)]
 pub(crate) struct StorageColumn {
     pub name: String,
     pub kind: String,
