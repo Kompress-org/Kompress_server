@@ -55,6 +55,10 @@ impl IndexProjection for AccountIndexProjection {
         row.insert(self.column.clone(), path.clone());
         Ok(())
     }
+
+    fn owned_column(&self) -> Option<&str> {
+        Some(&self.column)
+    }
 }
 
 #[cfg(test)]

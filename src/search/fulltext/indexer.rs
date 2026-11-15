@@ -1225,7 +1225,7 @@ async fn prepare_index_batch(
         .fetch_all(&mut *connection)
         .await?;
 
-    let mut prepared_rows = decode_labelled_rows(connection, &rows, &columns, false).await?;
+    let mut prepared_rows = decode_labelled_rows(connection, &rows, &columns, false, &projections).await?;
     for (row_id, indexed) in &mut prepared_rows {
         projections.apply(*row_id, &mut indexed.values)?;
     }
@@ -1422,7 +1422,7 @@ async fn load_archived_rows(
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_definition_id).bind(row_ids)
         .fetch_all(&mut *connection).await?;
-    let decoded = decode_labelled_rows(connection, &rows, columns, true).await?;
+    let decoded = decode_labelled_rows(connection, &rows, columns, true, projections).await?;
     rows.iter().zip(decoded).map(|(row, (id, mut indexed))| {
         projections.apply(id, &mut indexed.values)?;
         Ok((id, row.try_get("archive_version")?, indexed))
@@ -1435,12 +1435,13 @@ async fn decode_labelled_rows(
     rows: &[PgRow],
     columns: &[IndexedColumn],
     frozen: bool,
+    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, IndexedRow)>> {
     use crate::catalog::shared::link_paths::{self, frozen_link};
     let mut decoded = rows.iter().map(|row| decode_current_row(row, columns))
         .collect::<anyhow::Result<Vec<_>>>()?;
     for (index, column) in columns.iter().enumerate() {
-        let Some(link) = &column.link else { continue; };
+        let Some(link) = column.link.as_ref().filter(|_| !projections.owns(&column.physical_name)) else { continue; };
         let keys = rows.iter().zip(&decoded).map(|(row, (_, indexed))| -> anyhow::Result<_> {
             let id = indexed.values.get(&column.physical_name).and_then(|id| id.parse::<i64>().ok());
             let version = if frozen_link(link.mode, frozen) {

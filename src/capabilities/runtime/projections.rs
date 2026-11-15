@@ -42,6 +42,13 @@ pub(crate) enum ModuleIndexProjection {
 }
 
 impl IndexProjection for ModuleIndexProjection {
+    fn owned_column(&self) -> Option<&str> {
+        match self {
+            Self::Accounting(module) => module.owned_column(),
+            _ => None,
+        }
+    }
+
     fn apply(
         &self,
         row_id: i64,

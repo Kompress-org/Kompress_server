@@ -8,6 +8,11 @@ use crate::catalog::shared::row_data::PhysicalRow;
 /// archived snapshots.
 pub(crate) trait IndexProjection {
     fn apply(&self, row_id: i64, row: &mut PhysicalRow<String>) -> Result<(), Status>;
+    /// The column this projection writes from its stored value; the indexer
+    /// leaves it to the projection instead of resolving it as a link label.
+    fn owned_column(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl IndexProjection for () {
@@ -30,6 +35,10 @@ impl<T: IndexProjection> IndexProjections<T> {
             projection.apply(row_id, row)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn owns(&self, column: &str) -> bool {
+        self.values.iter().any(|projection| projection.owned_column() == Some(column))
     }
 }
 
