@@ -228,12 +228,21 @@ async fn execute_put(
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
+    let lookup_removals = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM table_definition_link_projections p
+         JOIN table_definition_columns c ON c.id = p.output_column_id
+         WHERE c.table_definition_id = $1 AND c.id = ANY($2) AND p.kind = 1",
+    ).bind(table.id).bind(&remove_column_ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let only_lookup_removals = !remove_column_ids.is_empty()
+        && lookup_removals == remove_column_ids.len() as i64
+        && prepared_additions.is_none() && replacement.is_none() && !rename_requested;
     reject_if_table_has_rows(
-        table_has_rows_in_tx(tx, &resolved.schema_name, &stored_table_name).await?,
+        !only_lookup_removals && table_has_rows_in_tx(tx, &resolved.schema_name, &stored_table_name).await?,
         "Updating table definitions",
         &resolved.schema_name,
         &stored_table_name,
     )?;
+    super::link_lookup::drop_view(tx, table.id).await?;
 
     let replacement_plan = match replacement {
         Some(definition) => {
@@ -285,6 +294,7 @@ async fn execute_put(
             .push(rename_table(tx, &resolved, &table, &stored_table_name, new_table_name).await?);
     }
 
+    super::link_lookup::finish(tx, table.id).await?;
     let row_version =
         sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
             .bind(table.id)
@@ -631,14 +641,24 @@ async fn remove_columns(
     physical_columns.extend(link_version_columns);
     physical_columns.sort();
     physical_columns.dedup();
+    let catalog_columns = physical_columns.clone();
+    let lookup_columns = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT output.physical_name, link.version_column_name
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         LEFT JOIN table_definition_links link ON link.column_id = output.id
+         WHERE output.id = ANY($1) AND p.kind = 1",
+    ).bind(remove_column_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    physical_columns.retain(|column| !lookup_columns.iter().any(|(output, version)| output == column || version.as_ref() == Some(column)));
     let clauses = physical_columns
         .iter()
         .map(|physical| format!(r#"DROP COLUMN "{physical}""#))
         .collect::<Vec<_>>();
-    let alter_sql = format!(
+    let alter_sql = if clauses.is_empty() { String::new() } else { format!(
         r#"ALTER TABLE "{schema_name}"."{table_name}" {}"#,
         clauses.join(", ")
-    );
+    ) };
+    if !alter_sql.is_empty() {
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
@@ -654,8 +674,9 @@ async fn remove_columns(
                 crate::error::internal(format!("Column removal failed: {error}"))
             }
         })?;
+    }
 
-    crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &physical_columns)
+    crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &catalog_columns)
         .await?;
     sqlx::query(
         r#"UPDATE table_definitions

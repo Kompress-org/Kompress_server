@@ -6,6 +6,7 @@ CREATE TABLE table_definition_link_projections (
         REFERENCES table_definition_links(column_id) ON DELETE CASCADE,
     source_column_id BIGINT NOT NULL
         REFERENCES table_definition_columns(id) ON DELETE RESTRICT,
+    kind INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

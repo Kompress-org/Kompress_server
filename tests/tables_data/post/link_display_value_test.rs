@@ -1180,7 +1180,8 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
                 linked_value: Some(common::proto::komp_ac::table_definition::LinkedValueDefinition {
                     link_column: "order".to_string(),
                     source_column: "customer".to_string(),
-                }),
+                                    kind: 0,
+}),
                 ..column("customer", "")
             },
         ], "label"),

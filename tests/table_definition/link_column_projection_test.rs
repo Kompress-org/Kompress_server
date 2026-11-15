@@ -49,7 +49,8 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
         linked_value: Some(LinkedValueDefinition {
             link_column: link.into(),
             source_column: source.into(),
-        }),
+                    kind: 0,
+}),
         row_currency: None,
         conversion: None,
         ledger_postings: Vec::new(),

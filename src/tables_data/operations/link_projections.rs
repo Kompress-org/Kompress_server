@@ -1,3 +1,4 @@
+use common::proto::komp_ac::table_definition::LinkedValueKind;
 use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -13,6 +14,7 @@ use crate::column_types::storage::Storage;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
+    pub(crate) kind: LinkedValueKind,
     target_row_id: Option<i64>,
     pub(crate) output_physical_name: String,
     pub(crate) storage: Storage,
@@ -79,6 +81,7 @@ fn merge_link_writes(
 }
 
 struct ProjectionMetadata {
+    kind: LinkedValueKind,
     output_display: String,
     linked_table_id: Option<i64>,
     output_physical_name: String,
@@ -94,6 +97,7 @@ struct ProjectionMetadata {
 
 
 struct LinkMetadata {
+    kind: LinkedValueKind,
     display_name: String,
     physical_name: String,
     version_column: String,
@@ -344,7 +348,9 @@ pub(crate) async fn resolve_writes_with_versions(
                         let version = row
                             .try_get(format!("projection_version_{index}").as_str())
                             .map_err(row_error)?;
-                        versions.insert(output_version, version);
+                        if projection.kind == LinkedValueKind::Copied {
+                            versions.insert(output_version, version);
+                        }
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let alias = format!("projection_{index}");
@@ -361,6 +367,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     )?;
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
+                        kind: projection.kind,
                         target_row_id: Some(row_id),
                         output_physical_name: projection.output_physical_name,
                         storage: projection.storage,
@@ -374,11 +381,14 @@ pub(crate) async fn resolve_writes_with_versions(
             None => {
                 projection_writes.extend(link.projections.into_iter().map(|projection| {
                     if let Some(output_version) = projection.output_version_column {
-                        versions.insert(output_version, None);
+                        if projection.kind == LinkedValueKind::Copied {
+                            versions.insert(output_version, None);
+                        }
                         inherited_versions.insert(projection.output_physical_name.clone(), None);
                     }
                     effective_data.insert(projection.output_physical_name.clone(), Cell::Empty);
                     ProjectionWrite {
+                        kind: projection.kind,
                         target_row_id: None,
                         output_physical_name: projection.output_physical_name,
                         storage: projection.storage,
@@ -390,7 +400,9 @@ pub(crate) async fn resolve_writes_with_versions(
                 None
             }
         };
-        versions.insert(link.version_column, target_version);
+        if link.kind == LinkedValueKind::Copied {
+            versions.insert(link.version_column, target_version);
+        }
     }
 
     Ok(LinkWrites {
@@ -526,7 +538,8 @@ async fn load_links(
     table_definition_id: i64,
 ) -> Result<Vec<LinkMetadata>, Status> {
     let rows = sqlx::query(
-        r#"SELECT link.column_id, link.version_column_name,
+        r#"SELECT link.column_id, link.version_column_name, projection.kind,
+                  COALESCE(link_projection.kind, 0) AS link_kind,
                   link_column.physical_name AS link_name, link_column.display_name AS link_display_name,
                   target.table_name AS target_table, target.id AS target_table_id,
                   output.display_name AS output_display,
@@ -540,6 +553,7 @@ async fn load_links(
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
+           LEFT JOIN table_definition_link_projections link_projection ON link_projection.output_column_id = link.column_id
            LEFT JOIN table_definition_link_projections projection
              ON projection.link_column_id = link.column_id
            LEFT JOIN table_definition_columns output
@@ -564,6 +578,8 @@ async fn load_links(
         let link_id: i64 = row.try_get("column_id").map_err(row_error)?;
         if current_link_id != Some(link_id) {
             links.push(LinkMetadata {
+                kind: LinkedValueKind::try_from(row.try_get::<i32, _>("link_kind").map_err(row_error)?)
+                    .map_err(crate::error::internal)?,
                 physical_name: row.try_get("link_name").map_err(row_error)?,
                 display_name: row.try_get("link_display_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
@@ -581,6 +597,8 @@ async fn load_links(
                 .expect("link was just inserted")
                 .projections
                 .push(ProjectionMetadata {
+                    kind: LinkedValueKind::try_from(row.try_get::<i32, _>("kind").map_err(row_error)?)
+                        .map_err(crate::error::internal)?,
                     output_display: row.try_get("output_display").map_err(row_error)?,
                     linked_table_id: row.try_get("source_linked_table_id").map_err(row_error)?,
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
@@ -630,9 +648,8 @@ mod tests {
     use super::*;
     use crate::column_types::temporal::{InstantText, read_temporal_text};
 
-    fn projection(output: &str, cell: Cell) -> ProjectionWrite {
-        ProjectionWrite {
-            target_row_id: None,
+    fn projection(output: &str, cell: Cell) -> ProjectionWrite {        ProjectionWrite {
+            kind: LinkedValueKind::Copied,            target_row_id: None,
             output_physical_name: output.into(),
             storage: Storage::Text,
             cell,
@@ -732,7 +749,7 @@ mod tests {
                 None => Cell::Empty,
             };
             ProjectionWrite {
-                target_row_id: None,
+            kind: LinkedValueKind::Copied,                target_row_id: None,
                 output_physical_name: name.into(),
                 storage: Storage::of(&kind).unwrap(),
                 cell,

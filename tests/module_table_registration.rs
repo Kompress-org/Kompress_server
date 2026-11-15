@@ -4431,7 +4431,8 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
                 linked_value: Some(td::LinkedValueDefinition {
                     link_column: "Reference".into(),
                     source_column: "Target label".into(),
-                }),
+                                    kind: 0,
+}),
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),

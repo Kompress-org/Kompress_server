@@ -55,14 +55,7 @@ pub(crate) async fn store_field_validation(
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.id = $1 FOR UPDATE OF definition",
     ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let mut source = crate::catalog::shared::table_source::from_metadata(
-        table.try_get("schema_id").map_err(crate::error::internal)?,
-        table.try_get("profile").map_err(crate::error::internal)?,
-        table
-            .try_get("table_name")
-            .map_err(crate::error::internal)?,
-        table.try_get("storage").map_err(crate::error::internal)?,
-    )?;
+    let mut source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     if let Some(storage) = declared_storage {
         source.storage = Some(storage.clone());
     }

@@ -458,7 +458,8 @@ pub async fn get_profile_details(
                     column.linked_value = Some(LinkedValueDefinition {
                         link_column: link.clone(),
                         source_column: source.clone(),
-                    });
+                                            kind: 0,
+});
                 }
                 if let Some(semantics) = column_semantics_by_name.get_mut(&output) {
                     semantics.generated = false;

@@ -975,7 +975,7 @@ async fn post_table_data_attempt(
         param_idx += 1;
     }
 
-    for projection in projection_writes {
+    for projection in projection_writes.into_iter().filter(|projection| projection.kind == common::proto::komp_ac::table_definition::LinkedValueKind::Copied) {
         projection.add_to(&mut params)?;
         columns_list.push(super::link_projections::quote(
             &projection.output_physical_name,

@@ -994,7 +994,7 @@ async fn put_table_data_attempt_with_transaction(
         param_idx += 1;
     }
 
-    for projection in projection_writes {
+    for projection in projection_writes.into_iter().filter(|projection| projection.kind == common::proto::komp_ac::table_definition::LinkedValueKind::Copied) {
         projection.add_to(&mut params)?;
         set_clauses.push(format!(
             "{} = {}",

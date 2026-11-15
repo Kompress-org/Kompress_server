@@ -3,7 +3,7 @@ use crate::column_types::storage::Storage;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, MoneyRounding,
+    AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, LinkedValueKind, MoneyRounding,
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use sqlx::{Postgres, Row, Transaction};
@@ -30,6 +30,7 @@ struct ProjectionDefinition {
     link_column: String,
     source_column: String,
     required: bool,
+    kind: LinkedValueKind,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -61,6 +62,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
     let LinkedValueDefinition {
         link_column,
         source_column,
+        kind,
     } = column.linked_value.take().ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -68,6 +70,8 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
             &[("v0", format!("{}", column.name))],
         )
     })?;
+    let kind = LinkedValueKind::try_from(kind)
+        .map_err(|_| Status::invalid_argument("Invalid linked value kind"))?;
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
@@ -99,6 +103,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         link_column,
         source_column,
         required: column.required,
+        kind,
     })
 }
 
@@ -160,6 +165,7 @@ pub(crate) async fn post_table_definition(
     for projection in &resolved {
         register_projection(&mut tx, source_table.table_definition_id, projection).await?;
     }
+    super::link_lookup::finish(&mut tx, source_table.table_definition_id).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
@@ -229,6 +235,9 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
         for member in register_projection(tx, source.table_definition_id, projection).await? {
+            if member.definition.kind == LinkedValueKind::Lookup {
+                continue;
+            }
             backfill_projection(
                 tx,
                 &source.schema_name,
@@ -239,6 +248,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
             .await?;
         }
     }
+    super::link_lookup::finish(tx, source.table_definition_id).await?;
     Ok(response)
 }
 
@@ -401,7 +411,8 @@ async fn resolve_source_column(
     let row = sqlx::query(
         r#"SELECT source.id, source.physical_name, source.field_type,
                   source.rounding, source.currency, source.currency_column, source.currency_fill,
-                  source.currency_source_link, source.currency_source_column
+                  source.currency_source_link, source.currency_source_column,
+                  EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = source.id AND p.kind = 1) AS lookup
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
     )
@@ -420,6 +431,9 @@ async fn resolve_source_column(
             ],
         )
     })?;
+    if row.try_get::<bool, _>("lookup").map_err(row_error)? {
+        return Err(Status::invalid_argument("A linked value source must be a stored field"));
+    }
     let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
         .map_err(row_error)?;
     if !is_projection_source_type(&field_type) {
@@ -468,6 +482,7 @@ async fn resolve_source_column(
             linked_value: Some(LinkedValueDefinition {
                 link_column: projection.link_column,
                 source_column: projection.source_column,
+                kind: projection.kind.into(),
             }),
             row_currency: None,
             conversion: None,
@@ -567,8 +582,8 @@ async fn register_single_projection(
 ) -> Result<(), Status> {
     let result = sqlx::query(
         r#"INSERT INTO table_definition_link_projections
-               (output_column_id, link_column_id, source_column_id)
-           SELECT output.id, link.column_id, $4
+               (output_column_id, link_column_id, source_column_id, kind)
+           SELECT output.id, link.column_id, $4, $6
            FROM table_definition_columns output
            JOIN table_definition_columns link_column
              ON link_column.table_definition_id = output.table_definition_id
@@ -581,6 +596,7 @@ async fn register_single_projection(
     .bind(&projection.definition.link_column)
     .bind(projection.source_column_id)
     .bind(projection.source_table_id)
+    .bind(i32::from(projection.definition.kind))
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -764,6 +780,7 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: "C.Skladu".to_string(),
                 source_column: "Nazov skladu.v2".to_string(),
+                kind: 0,
             }),
             row_currency: None,
             conversion: None,
@@ -783,6 +800,7 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: link.into(),
                 source_column: "value".into(),
+                kind: 0,
             }),
             row_currency: None,
             conversion: None,
@@ -811,6 +829,7 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: "customer".into(),
                 source_column: "address".into(),
+                kind: 0,
             }),
             row_currency: None,
             conversion: None,
@@ -857,6 +876,7 @@ mod tests {
                 linked_value: Some(LinkedValueDefinition {
                     link_column: link.into(),
                     source_column: source.into(),
+                    kind: 0,
                 }),
                 row_currency: None,
                 conversion: None,

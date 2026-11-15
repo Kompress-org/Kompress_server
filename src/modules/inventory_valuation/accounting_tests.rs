@@ -378,7 +378,8 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             linked_value: Some(td::LinkedValueDefinition {
                 link_column: "Valuation result".into(),
                 source_column: source.into(),
-            }),
+                            kind: 0,
+}),
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),

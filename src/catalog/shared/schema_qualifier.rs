@@ -54,7 +54,8 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     let row = sqlx::query(
-        "SELECT definition.schema_id, owner.name AS schema_name, definition.table_name, binding.storage
+        "SELECT definition.schema_id, owner.name AS schema_name, definition.table_name, binding.storage, definition.id,
+                EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = definition.id AND p.kind = 1) AS lookup
          FROM table_definitions definition
          JOIN schemas owner ON owner.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
@@ -64,13 +65,15 @@ where
     ).bind(profile_name).bind(common::alias::canonical_table_name(table_name))
         .fetch_optional(executor).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    Ok(super::table_source::from_metadata(
+    let mut source = super::table_source::from_metadata(
         row.try_get("schema_id").map_err(crate::error::internal)?,
         row.try_get("schema_name").map_err(crate::error::internal)?,
         row.try_get("table_name").map_err(crate::error::internal)?,
         row.try_get("storage").map_err(crate::error::internal)?,
-    )?
-    .read_sql())
+    )?;
+    source.lookup = row.try_get::<bool, _>("lookup").map_err(crate::error::internal)?
+        .then(|| crate::table_definition::operations::link_lookup::view_name(row.get("id")));
+    Ok(source.read_sql())
 }
 
 pub(crate) fn qualified_table_name(schema_name: &str, table_name: &str) -> String {

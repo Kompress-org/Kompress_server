@@ -280,7 +280,7 @@ struct LinkColumnPlan {
 pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
-    physical_table: String,
+    snapshot_source: String,
     conversion_proof: bool,
     history: HistoryPolicy,
     text_storage_columns: HashSet<String>,
@@ -388,7 +388,7 @@ async fn load_table_read_plan(
     Ok(TableReadPlan {
         resolved,
         qualified_table,
-        physical_table: source.physical_relation(),
+        snapshot_source: source.snapshot_sql("archive_row.snapshot"),
         conversion_proof: source.storage.as_ref().is_some_and(|storage| storage.relation == "conversions"),
         history: source.history(),
         text_storage_columns: source
@@ -560,13 +560,13 @@ async fn load_link_rows_batch(
            ON archive_row.table_definition_id = {} \
           AND archive_row.source_row_id = requested.id \
           AND archive_row.version_number = requested.saved_version \
-         LEFT JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) archived_row \
+         LEFT JOIN LATERAL {} archived_row \
            ON archive_row.id IS NOT NULL \
          WHERE requested.saved_version = current_row.version OR archive_row.id IS NOT NULL",
             selected_columns.join(", "),
             plan.qualified_table,
             plan.resolved.table_definition_id,
-            plan.physical_table,
+            plan.snapshot_source,
         )
     };
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -859,10 +859,10 @@ async fn load_table_data_payload_with_plan(
     let sql = if archived {
         format!(
             "SELECT {} FROM table_row_archives archive_row \
-             CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) restored \
+             CROSS JOIN LATERAL {} restored \
              WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
                AND archive_row.version_number = $3",
-            columns_clause, plan.physical_table,
+            columns_clause, plan.snapshot_source,
         )
     } else {
         format!(
