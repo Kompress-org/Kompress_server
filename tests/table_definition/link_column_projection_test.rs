@@ -1418,7 +1418,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     };
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
 
-    // Rebuild both a stored source and a source with its own dependent view.
+    // Change both a stored source and a source with its own virtual values.
     for name in ["directory", "adresar"] {
         add_table_columns(&pool, AddTableColumnsRequest {
             profile_name: profile.clone(), table_name: name.into(),
@@ -1847,8 +1847,9 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL DateStyle TO 'SQL, DMY'").execute(&mut *tx).await.unwrap();
     sqlx::query("SET LOCAL TIME ZONE 'Pacific/Honolulu'").execute(&mut *tx).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&mut *tx, owner_table_id).await.unwrap().read_sql();
     let (day, moment): (jiff_sqlx::Date, jiff_sqlx::Timestamp) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT \"{day_column}\", \"{moment_column}\" FROM \"{profile}\".__linked_values_{owner_table_id} WHERE id = $1"
+        "SELECT \"{day_column}\", \"{moment_column}\" FROM {source} owner WHERE id = $1"
     ))).bind(owner.inserted_id).fetch_one(&mut *tx).await.unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(day.to_jiff(), "2024-02-29".parse::<jiff::civil::Date>().unwrap());
@@ -1866,4 +1867,54 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
     }).await.unwrap();
     assert_eq!(read.data["target_day"], "2024-02-29");
     assert_eq!(read.data["target_moment"], read_target.data["moment"]);
+}
+
+#[rstest]
+#[tokio::test]
+async fn linked_values_create_no_database_views_or_functions(#[future] pool: DatabaseContext) {
+    use common::proto::komp_ac::table_definition::{DeleteTableRequest, GetTableDeletionPlanRequest, PutTableDefinitionRequest};
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    for (table, columns) in [
+        ("targets", vec![column("name", "text")]),
+        ("owners", vec![column("target", "link(targets)"), linked_value("name", "target", "name")]),
+    ] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: table.into(), columns,
+            ..Default::default()
+        }).await.unwrap();
+        assert_no_link_objects(&pool, &profile).await;
+    }
+    for (table, renamed) in [("targets", "renamed_targets"), ("owners", "renamed_owners")] {
+        let revision = sqlx::query_scalar::<_, i64>(
+            "SELECT definition.row_revision FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
+             WHERE owner.name = $1 AND definition.table_name = $2",
+        ).bind(&profile).bind(table).fetch_one(&pool).await.unwrap();
+        server::table_definition::put_table_definition(&pool, PutTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: table.into(), new_table_name: renamed.into(),
+            expected_row_version: revision, ..Default::default()
+        }).await.unwrap();
+        let source = server::catalog::shared::schema_qualifier::qualify_table_name_for_data(&pool, &profile, renamed).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("SELECT * FROM {source} owner LIMIT 0"))).fetch_all(&pool).await.unwrap();
+        assert_no_link_objects(&pool, &profile).await;
+    }
+    for table in ["renamed_owners", "renamed_targets"] {
+        let plan = server::table_definition::get_table_deletion_plan(&pool, GetTableDeletionPlanRequest {
+            profile_name: profile.clone(), table_name: table.into(),
+        }).await.unwrap();
+        server::table_definition::delete_table(&pool, DeleteTableRequest {
+            profile_name: profile.clone(), table_name: table.into(), expected_table_revision: plan.table_revision,
+        }, false).await.unwrap();
+        assert_no_link_objects(&pool, &profile).await;
+    }
+}
+
+async fn assert_no_link_objects(pool: &DatabaseContext, profile: &str) {
+    let absent: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM pg_class relation JOIN pg_namespace schema ON schema.oid = relation.relnamespace
+                            WHERE schema.nspname = $1 AND starts_with(relation.relname, '__linked_values_'))
+            AND NOT EXISTS (SELECT 1 FROM pg_proc routine JOIN pg_namespace schema ON schema.oid = routine.pronamespace
+                            WHERE schema.nspname = $1 AND starts_with(routine.proname, '__linked_values_'))",
+    ).bind(profile).fetch_one(pool).await.unwrap();
+    assert!(absent, "linked values must only exist in query-time sources");
 }

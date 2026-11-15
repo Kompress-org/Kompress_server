@@ -1,0 +1,256 @@
+//! Query-time link paths: virtual values, frozen snapshots and batched row labels.
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
+use crate::catalog::shared::table_source::TableSource;
+use sqlx::{PgExecutor, Postgres, Row, Transaction};
+use std::collections::{BTreeSet, HashMap};
+use tonic::Status;
+
+mod labels;
+mod matching;
+pub(crate) use labels::*;
+pub(crate) use matching::*;
+
+#[derive(Clone, Debug)]
+pub(crate) struct CompiledSource {
+    pub(crate) live: String,
+    snapshot: String,
+}
+
+impl CompiledSource {
+    pub(crate) fn snapshot_sql(&self, snapshot: &str) -> String {
+        // Bind the input before entering compiled subqueries so their aliases
+        // cannot capture references in the caller's snapshot expression.
+        format!("(SELECT frozen.* FROM (SELECT {snapshot} AS value) link_snapshot CROSS JOIN LATERAL ({}) frozen)",
+            self.snapshot)
+    }
+}
+
+struct CatalogTable {
+    source: TableSource,
+    projections: Vec<sqlx::postgres::PgRow>,
+}
+
+pub(crate) async fn load(
+    executor: impl PgExecutor<'_>,
+    table_id: i64,
+    include_deleted: bool,
+    replacement: Option<TableSource>,
+) -> Result<TableSource, Status> {
+    load_selected(executor, Some(table_id), None, None, include_deleted, replacement).await
+}
+
+pub(crate) async fn load_named(
+    executor: impl PgExecutor<'_>,
+    profile: &str,
+    table: &str,
+) -> Result<TableSource, Status> {
+    load_selected(executor, None, Some(profile), Some(common::alias::canonical_table_name(table)), false, None).await
+}
+
+async fn load_selected(
+    executor: impl PgExecutor<'_>,
+    table_id: Option<i64>,
+    profile: Option<&str>,
+    table: Option<String>,
+    include_deleted: bool,
+    replacement: Option<TableSource>,
+) -> Result<TableSource, Status> {
+    let rows = sqlx::query(
+        "WITH RECURSIVE root AS (SELECT definition.id FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
+              WHERE ($2 OR definition.deleted = FALSE)
+                AND (definition.id = $1 OR ($1 IS NULL AND definition.canonical_table_name = $4
+                     AND (owner.name = $3 OR definition.is_global = TRUE)))
+              ORDER BY definition.is_global ASC LIMIT 1), reachable(id) AS (
+             SELECT id FROM root
+             UNION
+             SELECT source.table_definition_id FROM reachable owner
+             JOIN table_definition_columns output ON output.table_definition_id = owner.id
+             JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
+             JOIN table_definition_columns source ON source.id = projection.source_column_id
+         )
+         SELECT definition.id, (SELECT id FROM root) AS root_id, definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage,
+                output.physical_name AS output, output.field_type, link_column.physical_name AS link,
+                link.version_column_name, link.mode, source_column.physical_name AS source,
+                source_column.table_definition_id AS target_id,
+                source_link.version_column_name AS source_version,
+                output_link.version_column_name AS output_version
+         FROM reachable
+         JOIN table_definitions definition ON definition.id = reachable.id
+         JOIN schemas schema ON schema.id = definition.schema_id
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         LEFT JOIN table_definition_columns output ON output.table_definition_id = definition.id
+           AND EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = output.id)
+         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
+         LEFT JOIN table_definition_links link ON link.column_id = projection.link_column_id
+         LEFT JOIN table_definition_columns link_column ON link_column.id = link.column_id
+         LEFT JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
+         LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
+         LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
+         ORDER BY definition.id, output.ordinal",
+    ).bind(table_id).bind(include_deleted).bind(profile).bind(table).fetch_all(executor).await.map_err(crate::error::internal)?;
+    let table_id: i64 = rows.first().ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?
+        .try_get("root_id").map_err(crate::error::internal)?;
+    let mut catalog = HashMap::new();
+    for row in rows {
+        let id = row.try_get("id").map_err(crate::error::internal)?;
+        if !catalog.contains_key(&id) {
+            let source = crate::catalog::shared::table_source::from_metadata(
+                row.try_get("schema_id").map_err(crate::error::internal)?,
+                row.try_get("schema_name").map_err(crate::error::internal)?,
+                row.try_get("table_name").map_err(crate::error::internal)?,
+                row.try_get("storage").map_err(crate::error::internal)?,
+            )?;
+            catalog.insert(id, CatalogTable { source, projections: Vec::new() });
+        }
+        if row.try_get::<Option<String>, _>("output").map_err(crate::error::internal)?.is_some() {
+            catalog.get_mut(&id).unwrap().projections.push(row);
+        }
+    }
+    if let Some(source) = replacement {
+        if let Some(table) = catalog.get_mut(&table_id) { table.source = source; }
+    }
+    compile_table(table_id, &catalog, &mut HashMap::new(), &mut BTreeSet::new())
+}
+
+fn compile_table(
+    table_id: i64,
+    catalog: &HashMap<i64, CatalogTable>,
+    compiled: &mut HashMap<i64, TableSource>,
+    visiting: &mut BTreeSet<i64>,
+) -> Result<TableSource, Status> {
+    if let Some(source) = compiled.get(&table_id) { return Ok(source.clone()); }
+    if !visiting.insert(table_id) { return Err(Status::invalid_argument("Linked value dependency cycle")); }
+    let table = catalog.get(&table_id)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    let mut owner = table.source.clone();
+    if table.projections.is_empty() {
+        visiting.remove(&table_id);
+        compiled.insert(table_id, owner.clone());
+        return Ok(owner);
+    }
+    let physical = owner.physical_relation();
+    let rows = &table.projections;
+    let mut pending = Vec::new();
+    for row in rows {
+        let output: String = row.try_get("output").map_err(crate::error::internal)?;
+        let output_version: Option<String> = row
+            .try_get("output_version")
+            .map_err(crate::error::internal)?;
+        pending.push((output, output_version, row));
+    }
+    let mut select = format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate());
+    let mut snapshot_select = format!("SELECT * FROM jsonb_populate_record(NULL::{physical}, link_snapshot.value)");
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .position(|(_, _, row)| {
+                let link: String = row.get("link");
+                !pending.iter().any(|(output, _, _)| output == &link)
+            })
+            .ok_or_else(|| Status::invalid_argument("Linked value dependency cycle"))?;
+        let (output, output_version, row) = pending.remove(ready);
+        let target_id: i64 = row.try_get("target_id").map_err(crate::error::internal)?;
+        let target = compile_table(target_id, catalog, compiled, visiting)?;
+        let link: String = row.try_get("link").map_err(crate::error::internal)?;
+        let version: String = row
+            .try_get("version_column_name")
+            .map_err(crate::error::internal)?;
+        let source: String = row.try_get("source").map_err(crate::error::internal)?;
+        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+            .map_err(crate::error::internal)?;
+        let sql_type = crate::table_definition::models::field_type_sql(&field_type)
+            .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
+        let mode = crate::table_definition::models::read_link_mode(&row)?;
+        let owner_alias = format!("link_owner_{table_id}_{}", pending.len());
+        let target_scope = target.owner_column().map(|column| {
+            format!(" AND current_row.{} = {}", quote(column), target.schema_id)
+        }).unwrap_or_default();
+        let lookup = |column: &str, sql_type: &str, frozen: bool| {
+            if !frozen_link(mode, frozen) {
+                return format!(
+                    "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
+                    column = quote(column), target = target.read_sql(), link = quote(&link),
+                );
+            }
+            if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
+                return format!(
+                    "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} AND {owner_alias}.{version} = 1)",
+                    column = quote(column), target = target.read_sql(),
+                    link = quote(&link), version = quote(&version),
+                );
+            }
+            format!(
+                "(SELECT frozen_row.{column}::{sql_type} \
+             FROM {target} current_row \
+             LEFT JOIN table_row_archives archive ON archive.table_definition_id = {target_id} \
+               AND archive.source_row_id = current_row.id AND archive.version_number = {owner_alias}.{version} \
+             LEFT JOIN LATERAL {snapshot} frozen_row ON {owner_alias}.{version} = current_row.version OR archive.id IS NOT NULL \
+             WHERE current_row.id = {owner_alias}.{link}{target_scope})",
+                version = quote(&version),
+                column = quote(column),
+                target = target.physical_relation(),
+                snapshot = target.snapshot_sql(&format!(
+                    "CASE WHEN {owner_alias}.{} = current_row.version THEN to_jsonb(current_row) ELSE archive.snapshot END",
+                    quote(&version),
+                )),
+                link = quote(&link),
+            )
+        };
+        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false), quote(&output));
+        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true), quote(&output));
+        if let Some(output_version) = output_version {
+            let source_version: String = row
+                .try_get("source_version")
+                .map_err(crate::error::internal)?;
+            live_columns.push_str(&format!(
+                ", {} AS {}", lookup(&source_version, "BIGINT", false), quote(&output_version)
+            ));
+            frozen_columns.push_str(&format!(
+                ", {} AS {}", lookup(&source_version, "BIGINT", true), quote(&output_version)
+            ));
+        }
+        select = format!("SELECT {owner_alias}.*, {live_columns} FROM ({select}) {owner_alias}");
+        snapshot_select = format!("SELECT {owner_alias}.*, {frozen_columns} FROM ({snapshot_select}) {owner_alias}");
+    }
+    let live = match &owner.storage {
+        Some(storage) => storage.read_sql_from(owner.schema_id, &format!("({select}) link_paths_owner")),
+        None => format!("({select})"),
+    };
+    owner.link_paths = Some(CompiledSource { live, snapshot: snapshot_select });
+    visiting.remove(&table_id);
+    compiled.insert(table_id, owner.clone());
+    Ok(owner)
+}
+
+pub(crate) async fn validate_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<(), Status> {
+    load(&mut **tx, table_id, true, None).await?;
+    Ok(())
+}
+
+pub(crate) async fn virtual_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<std::collections::HashSet<String>, Status> {
+    let rows = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT output.physical_name, link.version_column_name
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         LEFT JOIN table_definition_links link ON link.column_id = output.id
+         WHERE output.table_definition_id = $1",
+    )
+    .bind(table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows
+        .into_iter()
+        .flat_map(|(output, version)| std::iter::once(output).chain(version))
+        .collect())
+}
+
+pub(super) fn frozen_link(mode: common::proto::komp_ac::table_definition::LinkMode, frozen: bool) -> bool {
+    frozen || mode == common::proto::komp_ac::table_definition::LinkMode::Copied
+}

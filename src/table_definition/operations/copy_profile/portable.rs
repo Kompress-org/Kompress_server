@@ -2276,7 +2276,7 @@ async fn apply_blueprint(
 
     for table in &actually_created {
         let id = table_id(&ids, table.global, &table.name)?;
-        super::super::link_lookup::finish(tx, id).await?;
+        crate::catalog::shared::link_paths::validate_definition(tx, id).await?;
     }
 
     let completed = crate::capabilities::registry()

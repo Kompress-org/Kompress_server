@@ -1269,3 +1269,157 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         }
     }
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching() {
+    use common::proto::komp_ac::table_definition::LinkMode;
+    use common::proto::komp_ac::tables_data::{ArchiveTableDataRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
+    let pool = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&pool).await.unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(100);
+    for (table, columns, display) in [
+        ("leaves", vec![column("name", "text")], vec!["name".into()]),
+        ("middle", vec![column("leaf", "link(leaves)")], vec!["leaf".into()]),
+        ("chains", vec![
+            column("live", "link(middle)"),
+            ColumnDefinition { link_mode: LinkMode::Copied as i32, ..column("saved", "link(middle)") },
+        ], vec!["live".into(), "saved".into()]),
+        ("chain_refs", vec![column("chain", "link(chains)")], vec!["chain".into()]),
+    ] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: table.into(), columns, row_display_columns: display,
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let leaf = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "leaves".into(),
+        data: HashMap::from([("name".into(), text("Old"))]),
+    }, &indexer_tx).await.unwrap();
+    let middle = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "middle".into(),
+        data: HashMap::from([("leaf".into(), crate::common::link_cell(leaf.inserted_id))]),
+    }, &indexer_tx).await.unwrap();
+    let chain = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "chains".into(),
+        data: HashMap::from([
+            ("live".into(), crate::common::link_cell(middle.inserted_id)),
+            ("saved".into(), crate::common::link_cell(middle.inserted_id)),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    let archived = server::tables_data::archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
+        expected_revision: leaf.row_revision,
+    }, actor).await.unwrap();
+    server::tables_data::put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
+        expected_revision: archived.row_revision, data: HashMap::from([("name".into(), text("New"))]),
+    }, &indexer_tx).await.unwrap();
+    let current_middle = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
+    }).await.unwrap();
+    assert_eq!(current_middle.row_display_values, ["New", "Old"]);
+    let archived = server::tables_data::archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
+        expected_revision: middle.row_revision,
+    }, actor).await.unwrap();
+    server::tables_data::put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue {
+            id: leaf.inserted_id, version: Some(2),
+        })) })]),
+    }, &indexer_tx).await.unwrap();
+    let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let record = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
+    }).await.unwrap();
+    assert_eq!(record.row_display_values, ["New", "Old"]);
+    let positioned = service.get_table_data_by_position(import_request(actor, GetTableDataByPositionRequest {
+        profile_name: profile.clone(), table_name: "chains".into(), position: 1,
+        navigation_mode: RowNavigationMode::Position as i32, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(positioned.row_display_values, record.row_display_values);
+    let label = record.row_display_values.join(" ");
+    let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner().import_id;
+    service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
+        import_id: import_id.clone(), table_name: "chain_refs".into(),
+        expected_table_revision: import_contract_revision(&pool, &profile, "chain_refs").await,
+        rows: vec![TableDataImportRow {
+            data: HashMap::from([("chain".into(), text(&label))]),
+            link_matches: vec![ImportLinkMatch { link_column: "chain".into(), by: Some(By::DisplayValue(Default::default())) }],
+            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        }],
+    })).await.unwrap();
+    let result = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest { import_id })).await.unwrap().into_inner();
+    assert_eq!(result.inserted_rows, 1);
+    let imported = service.get_table_data_by_position(import_request(actor, GetTableDataByPositionRequest {
+        profile_name: profile, table_name: "chain_refs".into(), position: 1,
+        navigation_mode: RowNavigationMode::Position as i32, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(imported.data["chain"], chain.inserted_id.to_string());
+    assert_eq!(imported.row_display_values, [label]);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
+    let mut total = column("total", "money");
+    total.currency = "EUR".into();
+    let context = linked_tables(
+        vec![column("label", "text"), total, column("day", "date"), column("moment", "instant(6)")],
+        vec!["label".into(), "total".into(), "day".into(), "moment".into()],
+    ).await;
+    let (indexer, _receiver) = mpsc::channel(32);
+    let parent = post_table_data(&context.pool, PostTableDataRequest {
+        profile_name: context.profile_name.clone(), table_name: PARENT_TABLE.into(),
+        data: HashMap::from([
+            ("label".into(), text("Receipt")),
+            ("total".into(), crate::common::money_cell("10.5", "EUR")),
+            ("day".into(), crate::common::temporal_cell("2024-02-29")),
+            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456Z")),
+        ]),
+    }, &indexer).await.unwrap();
+    let label = "Receipt 10.50 2024-02-29 2026-03-29T01:30:00.123456Z";
+    let record = get_table_data(&context.pool, GetTableDataRequest {
+        profile_name: context.profile_name.clone(), table_name: PARENT_TABLE.into(), id: parent.inserted_id,
+    }).await.unwrap();
+    assert_eq!(record.row_display_values.join(" "), label);
+    assert_eq!(insert_child_link(&context, "canonical", text(label)).await.unwrap(), parent.inserted_id.to_string());
+    for invalid in ["Receipt 10.5 2024-02-29 2026-03-29T01:30:00.123456Z", "Receipt 10.50 29/02/2024"] {
+        assert!(insert_child_link(&context, "invalid", text(invalid)).await.is_err());
+    }
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&context.pool).await.unwrap();
+    let service = TablesDataService { db_pool: context.pool.clone(), indexer_tx: indexer.clone() };
+    for (column, value, accepted) in [("label", "Receipt", true), ("total", "10.50", true), ("total", "10.5", false), ("day", "2024-02-29", true), ("day", "29/02/2024", false)] {
+        let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
+            profile_name: context.profile_name.clone(),
+        })).await.unwrap().into_inner().import_id;
+        service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
+            import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
+            expected_table_revision: import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await,
+            rows: vec![TableDataImportRow {
+                data: HashMap::from([("label".into(), text("one column")), (LINK_ALIAS.into(), text(value))]),
+                link_matches: vec![ImportLinkMatch { link_column: LINK_ALIAS.into(), by: Some(By::TargetColumn(column.into())) }],
+                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+            }],
+        })).await.unwrap();
+        let result = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest { import_id })).await;
+        assert_eq!(result.is_ok(), accepted, "{column}: {value}");
+    }
+    post_table_data(&context.pool, PostTableDataRequest {
+        profile_name: context.profile_name.clone(), table_name: PARENT_TABLE.into(),
+        data: HashMap::from([
+            ("label".into(), text("Receipt")),
+            ("total".into(), crate::common::money_cell("10.5", "EUR")),
+            ("day".into(), crate::common::temporal_cell("2024-02-29")),
+            ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456Z")),
+        ]),
+    }, &indexer).await.unwrap();
+    assert!(insert_child_link(&context, "ambiguous", text(label)).await.unwrap_err().message().contains("more than one row"));
+}

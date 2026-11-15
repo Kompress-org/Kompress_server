@@ -2,7 +2,9 @@
 
 The server retains up to 256 table read plans for its database pool. A plan holds
 column mappings, temporal types, display columns, linked-table identities,
-accounting bindings and option aliases. Row values, linked-row versions,
+accounting bindings, option aliases and compiled live/frozen SQL sources from
+`catalog::shared::link_paths`. Linked values need no stored views or functions.
+Row values, linked-row versions,
 permissions and timezone-formatted output are still read or computed per request.
 
 `run_server` constructs one `DatabaseContext` owning the SQL pool and read-plan

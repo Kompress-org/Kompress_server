@@ -20,8 +20,7 @@ use tonic::Status;
 
 use crate::capabilities::ValueBindings;
 
-mod link_labels;
-pub(crate) use link_labels::{Labelled, LinkLabels, display_value};
+pub(crate) use crate::catalog::shared::link_paths::{Labelled, LinkLabels, display_value};
 
 pub async fn get_table_data(
     db_pool: &DatabaseContext,
@@ -145,8 +144,8 @@ pub(crate) async fn load_table_data_version_with_resolved(
         instants: InstantText::UserZone(user_timezone),
     };
     let versions = loaded.links.iter().map(|link| (link.display_name.clone(), link.saved_version)).collect();
-    let names = labels.links(&source_plan, &[&loaded.response.data], &[versions], Labelled::Display, 4, requested_version != 0).await?;
-    loaded.response.row_display_values = link_labels::display_values(&loaded.response, &names[0]);
+    let names = labels.links(&source_plan, &[&loaded.response.data], &[versions], Labelled::Display, crate::catalog::shared::link_paths::MAX_DEPTH, requested_version != 0).await?;
+    loaded.response.row_display_values = crate::catalog::shared::link_paths::display_values(&loaded.response, &names[0]);
     source_plan
         .value_bindings
         .decorate_read_response(
@@ -271,11 +270,11 @@ struct StoredLink {
 }
 
 #[derive(Clone)]
-struct LinkColumnPlan {
-    display_name: String,
-    target: ResolvedTable,
+pub(crate) struct LinkColumnPlan {
+    pub(crate) display_name: String,
+    pub(crate) target: ResolvedTable,
     version_column: String,
-    mode: LinkMode,
+    pub(crate) mode: LinkMode,
     alias: String,
 }
 
@@ -291,8 +290,8 @@ pub(crate) struct TableReadPlan {
     text_storage_columns: HashSet<String>,
     column_mappings: Vec<TableColumnMapping>,
     all_column_names: Vec<String>,
-    row_display_columns: Vec<String>,
-    link_columns: Vec<LinkColumnPlan>,
+    pub(crate) row_display_columns: Vec<String>,
+    pub(crate) link_columns: Vec<LinkColumnPlan>,
     value_bindings: ValueBindings,
     column_visibility: crate::capabilities::ColumnVisibility,
     option_aliases: crate::catalog::shared::option_aliases::OutputAliases,
@@ -304,7 +303,7 @@ struct LoadedRowPayload {
     links: Vec<StoredLink>,
 }
 
-async fn load_table_read_plan(
+pub(crate) async fn load_table_read_plan(
     db_pool: &DatabaseContext,
     resolved: ResolvedTable,
 ) -> Result<TableReadPlan, Status> {
@@ -446,13 +445,13 @@ pub(crate) async fn read_row_versions(
         .collect())
 }
 
-struct BatchedLinkRow {
-    saved: GetTableDataResponse,
-    current: Option<GetTableDataResponse>,
+pub(crate) struct BatchedLinkRow {
+    pub(crate) saved: GetTableDataResponse,
+    pub(crate) current: Option<GetTableDataResponse>,
     current_version: i64,
     current_deleted: bool,
-    saved_link_versions: HashMap<String, i64>,
-    current_link_versions: HashMap<String, i64>,
+    pub(crate) saved_link_versions: HashMap<String, i64>,
+    pub(crate) current_link_versions: HashMap<String, i64>,
 }
 
 fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<String> {
@@ -463,7 +462,7 @@ fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<S
     }
 }
 
-async fn load_link_rows_batch(
+pub(crate) async fn load_link_rows_batch(
     db_pool: &DatabaseContext,
     profile_name: &str,
     plan: &TableReadPlan,

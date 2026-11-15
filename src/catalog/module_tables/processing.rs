@@ -773,7 +773,7 @@ pub(super) async fn register(
         }
     }
     if !desired_projections.is_empty() || !stored_projections.is_empty() {
-        crate::table_definition::operations::link_lookup::finish(tx, table_id).await?;
+        crate::catalog::shared::link_paths::validate_definition(tx, table_id).await?;
     }
     if spec.storage.catalog_managed() {
         for column in &configuration.columns {

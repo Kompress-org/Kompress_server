@@ -632,7 +632,7 @@ mod tests {
             kind: api::SourceKind::Ledger,
             table_id: 1,
             table: TableSource {
-                lookup: None,
+                link_paths: None,
                 schema_id: 2,
                 schema: "company".into(),
                 relation: "ledger".into(),

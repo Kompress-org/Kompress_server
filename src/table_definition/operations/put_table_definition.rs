@@ -242,7 +242,6 @@ async fn execute_put(
         &resolved.schema_name,
         &stored_table_name,
     )?;
-    super::link_lookup::drop_view(tx, table.id).await?;
 
     let replacement_plan = match replacement {
         Some(definition) => {
@@ -288,7 +287,7 @@ async fn execute_put(
             .push(rename_table(tx, &resolved, &table, &stored_table_name, new_table_name).await?);
     }
 
-    super::link_lookup::finish(tx, table.id).await?;
+    crate::catalog::shared::link_paths::validate_definition(tx, table.id).await?;
     crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, new_table_name).await
         .map_err(crate::error::internal)?;
     let row_version =

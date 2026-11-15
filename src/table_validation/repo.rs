@@ -65,14 +65,10 @@ pub(crate) async fn store_field_validation(
             .map_err(crate::error::internal)?,
         table.try_get("storage").map_err(crate::error::internal)?,
     )?;
-    let linked_values: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = $1)",
-    ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    source.lookup = linked_values
-        .then(|| crate::table_definition::operations::link_lookup::view_name(table_id));
     if let Some(storage) = declared_storage {
         source.storage = Some(storage.clone());
     }
+    let source = crate::catalog::shared::link_paths::load(&mut **tx, table_id, true, Some(source)).await?;
     if origin != RequiredSettingSource::Module
         && table
             .try_get::<bool, _>("deleted")

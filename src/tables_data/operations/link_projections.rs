@@ -431,13 +431,13 @@ pub(crate) async fn verify_import_assertions(
         // user sees it, so an import may name the row by it, as a link column can.
         let names_linked_row = match (expected_cell, projection.linked_table_id, &supplied) {
             (Cell::Link { id, .. }, Some(table_id), Some(text)) => {
-                *text == super::link_display::row_label(tx, table_id, *id).await?
+                *text == crate::catalog::shared::link_paths::row_label(tx, table_id, *id).await?
             }
             _ => false,
         };
         if supplied != expected && !names_linked_row {
             let expected_display = match (expected_cell, projection.linked_table_id) {
-                (Cell::Link { id, .. }, Some(table_id)) => super::link_display::row_label(tx, table_id, *id).await?,
+                (Cell::Link { id, .. }, Some(table_id)) => crate::catalog::shared::link_paths::row_label(tx, table_id, *id).await?,
                 (Cell::Money(money), _) => format!("{} {}", common::iso_money::money_text(money), money.currency().iso_alpha_code),
                 _ => expected.clone().unwrap_or_default(),
             };
@@ -458,7 +458,7 @@ pub(crate) async fn verify_import_assertions(
                 ],
             );
             let database_row = match *target_row_id {
-                Some(id) => Some(super::link_display::row_reference(tx, target_id, id, &projection.source_display_name).await?),
+                Some(id) => Some(crate::catalog::shared::link_paths::row_reference(tx, target_id, id, &projection.source_display_name).await?),
                 None => None,
             };
             // Where the value is copied from, named the way `:id` opens a row.

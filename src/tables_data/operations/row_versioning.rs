@@ -73,7 +73,7 @@ pub async fn archive_table_data(
     .map_err(row_error)?;
     let mut extra =
         crate::tables_data::source_extra_columns(&mut *tx, target.table_definition_id).await?;
-    let virtual_columns = crate::table_definition::operations::link_lookup::virtual_columns(&mut tx, target.table_definition_id).await?;
+    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(&mut tx, target.table_definition_id).await?;
     columns.retain(|column| !virtual_columns.contains(&column.physical_name));
     extra.retain(|column| !virtual_columns.contains(column));
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut *tx, target.table_definition_id, &columns).await?;
@@ -349,7 +349,6 @@ async fn load_incoming_links(
     let rows = sqlx::query(
         r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
                   source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name, link.mode,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = source.id) AS lookup,
                   EXISTS (SELECT 1 FROM table_definition_link_projections projection
                           WHERE projection.link_column_id = link.column_id) AS has_linked_values
            FROM table_definition_links link
@@ -363,27 +362,20 @@ async fn load_incoming_links(
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("load incoming links"))?;
-    rows.into_iter()
-        .map(|row| {
-            let mut source = crate::catalog::shared::table_source::from_metadata(
-                row.try_get("schema_id").map_err(row_error)?,
-                row.try_get("schema_name").map_err(row_error)?,
-                row.try_get("table_name").map_err(row_error)?,
-                row.try_get("storage").map_err(row_error)?,
-            )?;
-            source.lookup = row.try_get::<bool, _>("lookup").map_err(row_error)?
-                .then(|| crate::table_definition::operations::link_lookup::view_name(row.get("source_id")));
-            Ok(IncomingLink {
-                schema: row.try_get("schema_name").map_err(row_error)?,
-                read_source: source.read_sql(),
-                source_is_global: row.try_get("is_global").map_err(row_error)?,
-                link_column: row.try_get("physical_name").map_err(row_error)?,
-                version_column: row.try_get("version_column_name").map_err(row_error)?,
-                has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
-                mode: crate::table_definition::models::read_link_mode(&row)?,
-            })
-        })
-        .collect()
+    let mut links = Vec::with_capacity(rows.len());
+    for row in rows {
+        let source = crate::catalog::shared::table_source::load(&mut **tx, row.get("source_id")).await?;
+        links.push(IncomingLink {
+            schema: row.try_get("schema_name").map_err(row_error)?,
+            read_source: source.read_sql(),
+            source_is_global: row.try_get("is_global").map_err(row_error)?,
+            link_column: row.try_get("physical_name").map_err(row_error)?,
+            version_column: row.try_get("version_column_name").map_err(row_error)?,
+            has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
+            mode: crate::table_definition::models::read_link_mode(&row)?,
+        });
+    }
+    Ok(links)
 }
 
 async fn profiles_using_incoming_links(

@@ -1,5 +1,5 @@
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use sqlx::{PgExecutor, Row};
+use sqlx::PgExecutor;
 use tonic::Status;
 
 use super::schema_qualifier::qualified_table_name;
@@ -13,32 +13,11 @@ pub struct TableSource {
     pub schema: String,
     pub relation: String,
     pub storage: Option<StorageSpec>,
-    pub lookup: Option<String>,
+    pub(crate) link_paths: Option<super::link_paths::CompiledSource>,
 }
 
 pub async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result<TableSource, Status> {
-    let row = sqlx::query(
-        "SELECT definition.schema_id, owner.name AS schema_name, definition.table_name, binding.storage,
-                EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = definition.id) AS lookup
-         FROM table_definitions definition
-         JOIN schemas owner ON owner.id = definition.schema_id
-         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.id = $1 AND definition.deleted = FALSE",
-    )
-    .bind(table_id)
-    .fetch_optional(executor)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    let mut source = from_metadata(
-        row.try_get("schema_id").map_err(crate::error::internal)?,
-        row.try_get("schema_name").map_err(crate::error::internal)?,
-        row.try_get("table_name").map_err(crate::error::internal)?,
-        row.try_get("storage").map_err(crate::error::internal)?,
-    )?;
-    source.lookup = row.try_get::<bool, _>("lookup").map_err(crate::error::internal)?
-        .then(|| crate::table_definition::operations::link_lookup::view_name(table_id));
-    Ok(source)
+    super::link_paths::load(executor, table_id, false, None).await
 }
 
 pub(crate) fn from_metadata(
@@ -56,14 +35,14 @@ pub(crate) fn from_metadata(
         schema,
         relation,
         storage,
-        lookup: None,
+        link_paths: None,
     })
 }
 
 impl TableSource {
     pub(crate) fn snapshot_sql(&self, snapshot: &str) -> String {
-        match &self.lookup {
-            Some(lookup) => format!("{}({snapshot})", qualified_table_name(&self.schema, lookup)),
+        match &self.link_paths {
+            Some(paths) => paths.snapshot_sql(snapshot),
             None => format!("jsonb_populate_record(NULL::{}, {snapshot})", self.physical_relation()),
         }
     }
@@ -164,15 +143,7 @@ impl TableSource {
     /// A SELECT source, never a mutation target. The projection and ownership
     /// predicate stay inside the relation when a caller adds joins or OR terms.
     pub fn read_sql(&self) -> String {
-        if let Some(lookup) = &self.lookup {
-            if let Some(storage) = &self.storage {
-                let mut storage = storage.clone();
-                storage.schema = self.schema.clone();
-                storage.relation = lookup.clone();
-                return storage.read_sql(self.schema_id);
-            }
-            return qualified_table_name(&self.schema, lookup);
-        }
+        if let Some(paths) = &self.link_paths { return paths.live.clone(); }
         match &self.storage {
             Some(storage) => storage.read_sql(self.schema_id),
             None => self.physical_relation(),

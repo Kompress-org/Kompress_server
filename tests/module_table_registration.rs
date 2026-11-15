@@ -3826,11 +3826,13 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             .unwrap(),
         );
     }
+    let first_source = server::catalog::shared::table_source::load(&pool, first_table).await.unwrap().read_sql();
+    let second_source = server::catalog::shared::table_source::load(&pool, second_table).await.unwrap().read_sql();
     let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT profile.name, entry.input, entry.computed, entry.target_id, entry.projected, entry.details, entry.token
-         FROM (SELECT * FROM first.__linked_values_{first_table} WHERE profile_id = (SELECT id FROM schemas WHERE name = 'first')
-               UNION ALL SELECT * FROM second.__linked_values_{second_table} WHERE profile_id = (SELECT id FROM schemas WHERE name = 'second')) entry
-         JOIN schemas profile ON profile.id = entry.profile_id ORDER BY profile.name",
+        "SELECT entry.profile_name, entry.input, entry.computed, entry.target_id, entry.projected, entry.details::JSONB, entry.token::UUID
+         FROM (SELECT 'first'::TEXT AS profile_name, scoped.* FROM {first_source} scoped
+               UNION ALL SELECT 'second'::TEXT AS profile_name, scoped.* FROM {second_source} scoped) entry
+         ORDER BY entry.profile_name",
     ))).fetch_all(&pool).await.unwrap();
     assert_eq!(stored.len(), 2);
     for (index, profile) in ["first", "second"].iter().enumerate() {
@@ -4320,9 +4322,10 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     ))
     .await
     .unwrap();
+    let first_source = server::catalog::shared::table_source::load(&pool, first_table).await.unwrap().read_sql();
     let stored: (i64, String, String, String, String, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT entry.id, profile.name, entry.input, entry.computed, entry.projected, entry.target_version
-         FROM first.__linked_values_{first_table} entry JOIN schemas profile ON profile.id = entry.profile_id",
+         FROM {first_source} entry JOIN schemas profile ON profile.name = 'first'",
     ))).fetch_one(&pool).await.unwrap();
     assert_eq!(stored.1, "first");
     assert_eq!(stored.2, "Imported");

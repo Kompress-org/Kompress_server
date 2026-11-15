@@ -862,7 +862,7 @@ pub(crate) async fn execute_add_columns(
             None,
         )
         .await?;
-    super::link_lookup::finish(tx, table_def.id).await?;
+    crate::catalog::shared::link_paths::validate_definition(tx, table_def.id).await?;
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),

@@ -19,11 +19,8 @@
 //! is nearly right is refused rather than guessed at, and a name held by two
 //! rows is refused rather than resolved to the first of them.
 
-use common::field_type::FieldType;
-use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
 use crate::table_definition::models::ColumnDeclaration;
-use futures::TryStreamExt;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
@@ -31,7 +28,7 @@ use tonic::Status;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 
-use super::link_projections::quote;
+use super::joined as joined_label;
 
 /// One link column of the table being written, and how its target names rows.
 #[derive(Clone, Debug)]
@@ -40,7 +37,6 @@ pub(crate) struct LinkTarget {
     pub(crate) link_name: String,
     pub(crate) display_name: String,
     pub(crate) target_id: i64,
-    target_schema: String,
     pub(crate) target_table: String,
     read_source: String,
     /// Physical columns behind the target's `row_display_columns`, in their
@@ -52,16 +48,10 @@ pub(crate) struct LinkTarget {
     pub(crate) columns: Vec<(String, DisplayColumn)>,
 }
 
-/// A physical column of a link's target, with what `column_text` needs to
-/// spell it the way the target's rows are shown.
+/// A physical column of a link's target.
 #[derive(Clone, Debug)]
 pub(crate) struct DisplayColumn {
     pub(crate) name: String,
-    field_type: FieldType,
-    currency: Option<String>,
-    /// The column of the row holding this amount's currency, when it has one.
-    row_currency: crate::column_types::row_currency::RowCurrency,
-    currency_sql: Option<String>,
 }
 
 /// Link metadata and label lookups already paid for, reused across the rows of
@@ -75,12 +65,20 @@ pub(crate) struct DisplayColumn {
 #[derive(Default)]
 pub(crate) struct LinkDisplayCache {
     links_by_table: HashMap<i64, Vec<LinkTarget>>,
-    ids_by_label: HashMap<LabelKey, i64>,
+    ids_by_label: LabelMatches,
 }
 
-/// The target schema and table, the physical column the label is looked up in
-/// (`None` for the row display value), and the label.
-pub(crate) type LabelKey = (String, String, Option<String>, String);
+/// The target table ID, the physical column the label is looked up in
+/// (`None` for the row display value).
+type LabelKey = (i64, Option<String>);
+
+#[derive(Clone, Copy)]
+pub(crate) enum LabelMatch {
+    Unique(i64),
+    Ambiguous,
+}
+
+pub(crate) type LabelMatches = HashMap<LabelKey, HashMap<String, LabelMatch>>;
 
 impl LinkDisplayCache {
     pub(crate) fn new() -> Self {
@@ -188,121 +186,31 @@ fn display_label(value: &Cell) -> Option<String> {
 /// `matched_column` is the public name of the single column an import chose
 /// to match by, and `None` when `columns` are the row display columns.
 ///
-/// Known speed-up gap: each distinct label scans the whole target, unindexed.
-/// Reading the columns once per import into a label-to-id map would fix it.
+/// Bulk callers retain the complete label index, including ambiguous labels.
 pub(crate) async fn resolve_label(
     db_pool: &PgPool,
     link: &LinkTarget,
     columns: &[DisplayColumn],
     matched_column: Option<&str>,
     label: &str,
-    ids_by_label: Option<&mut HashMap<LabelKey, i64>>,
+    ids_by_label: Option<&mut LabelMatches>,
 ) -> Result<i64, Status> {
-    let key = (
-        link.target_schema.clone(),
-        link.target_table.clone(),
-        matched_column.map(|_| columns[0].name.clone()),
-        label.to_string(),
-    );
-    if let Some(ids_by_label) = &ids_by_label
-        && let Some(id) = ids_by_label.get(&key)
-    {
-        return Ok(*id);
-    }
-
-    let rows = if columns
-        .iter()
-        .any(|column| reads_natively(&column.field_type))
-    {
-        let selections = columns
-            .iter()
-            .map(|column| {
-                let name = quote(&column.name);
-                if reads_natively(&column.field_type) {
-                    name
-                } else {
-                    format!("{name}::TEXT AS {name}")
-                }
-            })
-            .chain(columns.iter().filter_map(|column| {
-                let currency_column = column.row_currency.currency_key()?;
-                Some(format!(
-                    "{} AS {}",
-                    column.currency_sql.as_deref()?,
-                    quote(&crate::column_types::row_currency::currency_alias(currency_column)),
-                ))
-            }))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT id, {selections} FROM {} candidate WHERE deleted = FALSE",
-            link.read_source
-        );
-        let mut candidates = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(db_pool);
-        let mut matches = Vec::new();
-        while let Some(row) = candidates
-            .try_next()
-            .await
-            .map_err(crate::error::internal)?
-        {
-            let parts = columns
-                .iter()
-                .map(|column| {
-                    let currency = match column.row_currency.currency_key() {
-                        Some(currency_column) => row
-                            .try_get::<Option<String>, _>(
-                                crate::column_types::row_currency::currency_alias(currency_column)
-                                    .as_str(),
-                            )
-                            .map_err(crate::error::internal)?,
-                        None => column.currency.clone(),
-                    };
-                    column_text(
-                        &row,
-                        &column.name,
-                        &column.name,
-                        Some(&column.field_type),
-                        currency.as_deref(),
-                        InstantText::Canonical,
-                    )
-                })
-                .collect::<Result<Vec<_>, Status>>()?;
-            if joined_label(&parts) == label
-            {
-                matches.push(row);
-                if matches.len() == 2 {
-                    break;
-                }
-            }
+    let key = (link.target_id, matched_column.map(|_| columns[0].name.clone()));
+    let owned;
+    let labels: &HashMap<String, LabelMatch> = match ids_by_label {
+        Some(cache) => match cache.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(label_index(db_pool, link, columns).await?),
+        },
+        None => {
+            owned = label_index(db_pool, link, columns).await?;
+            &owned
         }
-        matches
-    } else {
-        let parts = columns
-            .iter()
-            .map(|column| format!("NULLIF({}::TEXT, '')", quote(&column.name)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Two rows are as much as this needs to see: one answers the lookup, the
-        // second is the whole of what makes the answer unusable.
-        let sql = format!(
-            "SELECT id FROM {} candidate WHERE concat_ws(' ', {}) = $1 AND deleted = FALSE LIMIT 2",
-            link.read_source, parts,
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(label)
-            .fetch_all(db_pool)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to look up linked row by name: {error}"))
-            })?
     };
-
-    let target_row_id = match rows.as_slice() {
-        [row] => row
-            .try_get::<i64, _>("id")
-            .map_err(|error| crate::error::internal(format!("Invalid linked row id: {error}")))?,
+    let target_row_id = match labels.get(label) {
+        Some(LabelMatch::Unique(id)) => *id,
         found => {
-            let none = found.is_empty();
+            let none = found.is_none();
             let status = match matched_column {
                 Some(column) => crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
@@ -354,10 +262,29 @@ pub(crate) async fn resolve_label(
         }
     };
 
-    if let Some(ids_by_label) = ids_by_label {
-        ids_by_label.insert(key, target_row_id);
-    }
     Ok(target_row_id)
+}
+
+async fn label_index(
+    db_pool: &PgPool,
+    link: &LinkTarget,
+    columns: &[DisplayColumn],
+) -> Result<HashMap<String, LabelMatch>, Status> {
+    let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+    let sql = format!("SELECT id FROM {} candidate WHERE deleted = FALSE", link.read_source);
+    let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+        .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let requested = ids.into_iter().map(|id| (id, 0)).collect::<Vec<_>>();
+    let names = columns.iter().map(|column| link.columns.iter()
+        .find(|(_, target)| target.name == column.name).map(|(name, _)| name.clone())
+        .ok_or_else(|| crate::error::internal("Missing label column"))).collect::<Result<Vec<_>, _>>()?;
+    let labels = super::label_rows(&mut connection, link.target_id, &requested, Some(&names), super::MAX_DEPTH, InstantText::Canonical).await?;
+    let mut index = HashMap::new();
+    for ((id, _), parts) in labels {
+        index.entry(joined_label(&parts)).and_modify(|value| *value = LabelMatch::Ambiguous)
+            .or_insert(LabelMatch::Unique(id));
+    }
+    Ok(index)
 }
 
 pub(crate) async fn load_link_targets(
@@ -368,12 +295,10 @@ pub(crate) async fn load_link_targets(
         r#"SELECT link_column.physical_name AS link_name, link_column.display_name,
                   target.id AS target_id,
                   target.table_name AS target_table,
-                  target.row_display_columns AS row_display_columns,
-                  target_schema.name AS target_schema
+                  target.row_display_columns AS row_display_columns
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
-           JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1"#,
     )
     .bind(table_definition_id)
@@ -391,7 +316,6 @@ pub(crate) async fn load_link_targets(
             link_name: row.try_get("link_name").map_err(row_error)?,
             display_name: row.try_get("display_name").map_err(row_error)?,
             target_id,
-            target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
             read_source: crate::catalog::shared::table_source::load(db_pool, target_id)
                 .await?
@@ -401,10 +325,6 @@ pub(crate) async fn load_link_targets(
         });
     }
     Ok(links)
-}
-
-fn joined_label(parts: &[String]) -> String {
-    parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) async fn row_reference(
@@ -431,47 +351,7 @@ pub(crate) async fn row_reference(
     })
 }
 
-pub(crate) async fn row_label(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    table_id: i64,
-    row_id: i64,
-) -> Result<String, Status> {
-    let names = sqlx::query_scalar::<_, Vec<String>>("SELECT row_display_columns FROM table_definitions WHERE id = $1")
-        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    if names.is_empty() {
-        return Ok(format!("#{row_id}"));
-    }
-    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_id, &[])
-        .await.map_err(crate::error::internal)?;
-    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table_id, &mappings).await?;
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-    let mut selections = Vec::new();
-    let mut columns = Vec::new();
-    for name in names {
-        let column = mappings.iter().find(|column| column.display_name == name)
-            .ok_or_else(|| crate::error::internal("Missing row display column"))?;
-        let quoted = quote(&column.physical_name);
-        selections.push(if reads_natively(&column.field_type) { quoted } else { format!("{quoted}::TEXT AS {quoted}") });
-        if let Some(key) = column.row_currency.currency_key() {
-            let expression = crate::column_types::row_currency::currency_sql(&column.row_currency, "candidate.", &sources)?
-                .ok_or_else(|| crate::error::internal("Missing row display currency"))?;
-            selections.push(format!("{expression} AS {}", quote(&crate::column_types::row_currency::currency_alias(key))));
-        }
-        columns.push(column);
-    }
-    let sql = format!("SELECT {} FROM {} candidate WHERE id = $1", selections.join(", "), source.read_sql());
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let mut parts = Vec::new();
-    for column in columns {
-        let currency = match column.row_currency.currency_key() {
-            Some(key) => row.try_get::<Option<String>, _>(crate::column_types::row_currency::currency_alias(key).as_str()).map_err(crate::error::internal)?,
-            None => column.currency.clone(),
-        };
-        let part = column_text(&row, &column.physical_name, &column.physical_name, Some(&column.field_type), currency.as_deref(), InstantText::Canonical)?;
-        if !part.is_empty() { parts.push(part); }
-    }
-    Ok(joined_label(&parts))
-}
+use super::row_label;
 
 /// Every column of a link's target, under its public name.
 async fn target_columns(
@@ -479,40 +359,17 @@ async fn target_columns(
     table_definition_id: i64,
 ) -> Result<Vec<(String, DisplayColumn)>, Status> {
     let rows = sqlx::query(
-        r#"SELECT display_name, physical_name, field_type, currency, currency_column,
-                  currency_fill, currency_source_link, currency_source_column
-           FROM table_definition_columns
-           WHERE table_definition_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load display column mapping: {error}"))
-    })?;
-
-    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(db_pool, table_definition_id, &[]).await.map_err(crate::error::internal)?;
-    let sources = {
-        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
-        crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &mappings).await?
-    };
+        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+    ).bind(table_definition_id).fetch_all(db_pool).await.map_err(crate::error::internal)?;
     let mut columns = Vec::with_capacity(rows.len());
     for row in rows {
         let row_error = |error| crate::error::internal(format!("Invalid column mapping: {error}"));
         let display: String = row.try_get("display_name").map_err(row_error)?;
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(row_error)?;
-        let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
-        let row_currency = crate::column_types::row_currency::RowCurrency::read(&row).map_err(row_error)?;
-        let currency_sql = crate::column_types::row_currency::currency_sql(&row_currency, "candidate.", &sources)?;
         columns.push((
             display,
             DisplayColumn {
                 name: physical,
-                field_type,
-                currency,
-                row_currency,
-                currency_sql,
             },
         ));
     }
@@ -592,134 +449,4 @@ mod tests {
         assert_eq!(display_label(&string("aaa ")).as_deref(), Some("aaa "));
     }
 
-    fn column(name: &str, field_type: FieldType, currency: Option<&str>) -> DisplayColumn {
-        DisplayColumn {
-            name: name.into(),
-            field_type,
-            currency: currency.map(Into::into),
-            row_currency: crate::column_types::row_currency::RowCurrency::None,
-            currency_sql: None,
-        }
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn money_labels_use_the_padded_amount(pool: PgPool) {
-        // A temporary table lives on one connection.
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with((*pool.connect_options()).clone())
-            .await
-            .unwrap();
-        sqlx::query("CREATE TEMP TABLE money_labels (id BIGINT, label TEXT, total NUMERIC, deleted BOOLEAN DEFAULT FALSE)")
-            .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO money_labels (id, label, total) VALUES (1, 'Invoice', 10.5)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let link = LinkTarget {
-            link_name: "1".into(),
-            display_name: "Invoice".into(),
-            target_id: 0,
-            target_schema: "pg_temp".into(),
-            target_table: "money_labels".into(),
-            read_source: "money_labels".into(),
-            display_columns: vec![
-                column("label", FieldType::Text, None),
-                column("total", FieldType::Money, Some("EUR")),
-            ],
-            columns: Vec::new(),
-        };
-        let display = link.display_columns.as_slice();
-        assert_eq!(
-            resolve_label(&pool, &link, display, None, "Invoice 10.50", None)
-                .await
-                .unwrap(),
-            1
-        );
-        assert!(
-            resolve_label(&pool, &link, display, None, "Invoice 10.5", None)
-                .await
-                .is_err()
-        );
-        // One chosen column is matched alone, in the same spelling.
-        assert_eq!(
-            resolve_label(&pool, &link, &display[..1], Some("label"), "Invoice", None)
-                .await
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            resolve_label(&pool, &link, &display[1..], Some("total"), "10.50", None)
-                .await
-                .unwrap(),
-            1
-        );
-        assert!(
-            resolve_label(&pool, &link, &display[..1], Some("label"), "Invoice 10.50", None)
-                .await
-                .is_err()
-        );
-        pool.close().await;
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn temporal_labels_use_canonical_values(pool: PgPool) {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with((*pool.connect_options()).clone())
-            .await
-            .unwrap();
-        sqlx::query("SET DateStyle TO 'SQL, DMY'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("SET TIME ZONE 'Pacific/Honolulu'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("CREATE TEMP TABLE temporal_labels (id BIGINT, label TEXT, day DATE, moment TIMESTAMPTZ, deleted BOOLEAN DEFAULT FALSE)")
-            .execute(&pool).await.unwrap();
-        let day: jiff::civil::Date = "2024-02-29".parse().unwrap();
-        let moment: jiff::Timestamp = "2026-03-29T03:30:00.123456+02:00".parse().unwrap();
-        sqlx::query(
-            "INSERT INTO temporal_labels (id, label, day, moment) VALUES (1, 'Receipt', $1, $2)",
-        )
-        .bind(jiff_sqlx::Date::from(day))
-        .bind(jiff_sqlx::Timestamp::from(moment))
-        .execute(&pool)
-        .await
-        .unwrap();
-        let link = LinkTarget {
-            link_name: "1".into(),
-            display_name: "Document".into(),
-            target_id: 0,
-            target_schema: "pg_temp".into(),
-            target_table: "temporal_labels".into(),
-            read_source: "temporal_labels".into(),
-            display_columns: vec![
-                column("label", FieldType::Text, None),
-                column("day", FieldType::Date, None),
-                column("moment", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap()), None),
-            ],
-            columns: Vec::new(),
-        };
-        let display = link.display_columns.as_slice();
-        let label = "Receipt 2024-02-29 2026-03-29T01:30:00.123456Z";
-        assert_eq!(resolve_label(&pool, &link, display, None, label, None).await.unwrap(), 1);
-        assert!(
-            resolve_label(&pool, &link, display, None, "Receipt 29/02/2024", None)
-                .await
-                .is_err()
-        );
-        sqlx::query("INSERT INTO temporal_labels SELECT 2, label, day, moment, FALSE FROM temporal_labels WHERE id = 1")
-            .execute(&pool).await.unwrap();
-        assert!(
-            resolve_label(&pool, &link, display, None, label, None)
-                .await
-                .unwrap_err()
-                .message()
-                .contains("more than one row")
-        );
-        pool.close().await;
-    }
 }

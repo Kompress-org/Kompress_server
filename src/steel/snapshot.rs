@@ -290,7 +290,7 @@ async fn explain_script_reads(
                             .map_err(internal_row_error)?.ok_or_else(|| crate::error::internal("Missing script input link"))?;
                         // An empty link reads as empty values from no row.
                         match row_data.get(&link).and_then(Cell::link_id) {
-                            Some(id) => Some(crate::tables_data::operations::link_display::row_reference(
+                            Some(id) => Some(crate::catalog::shared::link_paths::row_reference(
                                 tx, dependency.try_get("table_id").map_err(internal_row_error)?, id, &column,
                             ).await?),
                             None => None,

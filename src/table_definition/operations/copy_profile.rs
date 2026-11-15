@@ -259,7 +259,7 @@ async fn execute_copy_profile(
         let columns = load_column_mappings(tx, table.id).await?;
         copy_column_mappings(tx, target_table_id, &columns).await?;
         copy_column_option_aliases(tx, table.id, target_table_id).await?;
-        let virtual_columns = super::link_lookup::virtual_columns(tx, table.id).await?;
+        let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table.id).await?;
         create_physical_table(
             tx,
             target_profile_name,
@@ -316,7 +316,7 @@ async fn execute_copy_profile(
         )
         .await?;
 
-        if super::link_lookup::virtual_columns(tx, link.source_table_id).await?.contains(&link.physical_name) {
+        if crate::catalog::shared::link_paths::virtual_columns(tx, link.source_table_id).await?.contains(&link.physical_name) {
             continue;
         }
         crate::table_definition::managed_table::attach_table_relationship(
@@ -344,7 +344,7 @@ async fn execute_copy_profile(
         let stored_columns = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns.clone())
             .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?;
         let indexes = parse_indexes(&table.indexes, &table.table_name)?;
-        let virtual_columns = super::link_lookup::virtual_columns(tx, table.id).await?;
+        let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table.id).await?;
         create_indexes(
             tx,
             target_profile_name,
@@ -389,7 +389,7 @@ async fn execute_copy_profile(
         .await?;
 
     for target_table_id in table_id_map.values() {
-        super::link_lookup::finish(tx, *target_table_id).await?;
+        crate::catalog::shared::link_paths::validate_definition(tx, *target_table_id).await?;
     }
 
     Ok(CopyStats {

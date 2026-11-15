@@ -8,7 +8,7 @@ use crate::capabilities::RowOptions;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 
 use super::delete_table_data::delete_row_in_transaction;
-use super::link_display::LinkDisplayCache;
+use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with_options};
 use super::put_table_data::update_row_in_transaction;
 

@@ -165,7 +165,7 @@ pub(crate) async fn post_table_definition(
     for projection in &resolved {
         register_projection(&mut tx, source_table.table_definition_id, projection).await?;
     }
-    super::link_lookup::finish(&mut tx, source_table.table_definition_id).await?;
+    crate::catalog::shared::link_paths::validate_definition(&mut tx, source_table.table_definition_id).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
@@ -239,7 +239,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     for projection in &resolved {
         register_projection(tx, source.table_definition_id, projection).await?;
     }
-    super::link_lookup::finish(tx, source.table_definition_id).await?;
+    crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;
     Ok(response)
 }
 

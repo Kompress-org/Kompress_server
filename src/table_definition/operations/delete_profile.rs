@@ -191,9 +191,6 @@ pub async fn delete_profile(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile grant cleanup failed: {error}")))?;
-    for table in &profile_tables {
-        super::link_lookup::drop_view(&mut transaction, table.id).await?;
-    }
     sqlx::query(
         r#"DELETE FROM table_definition_links link
            USING table_definitions source

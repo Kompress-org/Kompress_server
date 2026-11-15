@@ -737,9 +737,9 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
         .unwrap()
         .into_inner();
     assert_eq!(committed.inserted_rows, 1);
+    let source = server::catalog::shared::table_source::load(&pool, fixture.table_ids[0]).await.unwrap().read_sql();
     let references: Vec<(i64, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT target_id, computed, projected FROM first.__linked_values_{} WHERE profile_id = (SELECT id FROM schemas WHERE name = 'first') ORDER BY id",
-        fixture.table_ids[0],
+        "SELECT target_id, computed, projected FROM {source} entry ORDER BY id",
     ))).fetch_all(&pool).await.unwrap();
     assert_eq!(
         references,

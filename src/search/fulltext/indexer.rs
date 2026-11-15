@@ -1417,7 +1417,7 @@ async fn load_archived_rows(
     columns: &[IndexedColumn],
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
-    if source.lookup.is_some() {
+    if source.link_paths.is_some() {
         let query = format!(
             "SELECT archive.source_row_id AS archive_row_id, archive.version_number AS archive_version, {}
              FROM table_row_archives archive CROSS JOIN LATERAL {} t

@@ -952,7 +952,7 @@ mod tests {
             table_name: "archive".into(),
             physical_schema: "first".into(),
             source: Some(TableSource {
-                lookup: None,
+                link_paths: None,
                 schema_id: 10,
                 schema: "first".into(),
                 relation: "archive".into(),

@@ -37,7 +37,7 @@ use tracing::warn;
 
 use super::cell_binding::{BoundColumn, bind_cell};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
-use super::link_display::LinkDisplayCache;
+use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
@@ -588,7 +588,7 @@ async fn post_table_data_attempt(
     // own kind of name for the one link that has one, and before everything
     // else -- so the validations, the scripts, the version pin and the insert
     // all work in ids alone, unaware a name was ever given.
-    super::link_display::resolve_link_display_values(
+    crate::catalog::shared::link_paths::resolve_link_display_values(
         db_pool,
         table_def.id,
         &stored_columns,

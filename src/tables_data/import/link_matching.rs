@@ -2,8 +2,8 @@
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
-use crate::tables_data::operations::link_display::{
-    LabelKey, LinkTarget, load_link_targets, resolve_label,
+use crate::catalog::shared::link_paths::{
+    LabelMatches, LinkTarget, load_link_targets, resolve_label,
 };
 use common::proto::komp_ac::tables_data::TableDataImportRow;
 use sqlx::PgPool;
@@ -180,7 +180,7 @@ impl StagedLinkMatches {
 pub(crate) struct ImportLinkResolver {
     readable_link_targets: HashSet<i64>,
     links_by_table: HashMap<i64, Vec<LinkTarget>>,
-    ids_by_label: HashMap<LabelKey, i64>,
+    ids_by_label: LabelMatches,
 }
 
 /// One row's validated rules, borrowing its import's resolver until insertion finishes.

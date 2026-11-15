@@ -20,7 +20,7 @@ use crate::db::DatabaseContext;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::get_table_data::decode_column_value;
-use crate::tables_data::operations::link_display::LinkDisplayCache;
+use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, insert_row_in_transaction,
 };
