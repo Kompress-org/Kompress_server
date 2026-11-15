@@ -174,6 +174,7 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
                 .iter()
                 .enumerate()
                 .map(|(index, (name, field_type))| ManagedColumnDefinition {
+                    virtual_value: false,
                     ordinal: (index + 1) as i32,
                     display_name: (*name).into(),
                     physical_name: (*name).into(),

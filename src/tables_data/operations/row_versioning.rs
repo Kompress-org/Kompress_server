@@ -325,7 +325,7 @@ async fn load_incoming_links(
     let rows = sqlx::query(
         r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
                   source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = source.id AND p.kind = 1) AS lookup,
+                  EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = source.id) AS lookup,
                   EXISTS (SELECT 1 FROM table_definition_link_projections projection
                           WHERE projection.link_column_id = link.column_id) AS has_linked_values
            FROM table_definition_links link

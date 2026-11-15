@@ -311,6 +311,7 @@ async fn register_storage(
                 .iter()
                 .enumerate()
                 .map(|(index, column)| Ok(ManagedColumnDefinition {
+                    virtual_value: false,
                     ordinal: (index + 1) as i32,
                     display_name: column.display_name.clone(),
                     physical_name: column.storage.physical_name.clone(),

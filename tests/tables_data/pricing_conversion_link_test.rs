@@ -667,7 +667,7 @@ async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles()
     let target = unique_profile_name();
     let plan = plan_profile_blueprint_import(
         &f.db,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target.clone(),
             blueprint_json: exported.clone(),
         },
@@ -677,7 +677,7 @@ async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles()
     assert!(plan.can_import, "{:?}", plan.actions);
     import_profile_blueprint(
         &f.db,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target.clone(),
             blueprint_json: exported,
             expected_plan_sha256: plan.plan_sha256,

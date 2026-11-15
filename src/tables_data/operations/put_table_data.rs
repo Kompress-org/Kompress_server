@@ -994,16 +994,6 @@ async fn put_table_data_attempt_with_transaction(
         param_idx += 1;
     }
 
-    for projection in projection_writes.into_iter().filter(|projection| projection.kind == common::proto::komp_ac::table_definition::LinkedValueKind::Copied) {
-        projection.add_to(&mut params)?;
-        set_clauses.push(format!(
-            "{} = {}",
-            super::link_projections::quote(&projection.output_physical_name),
-            source.write_parameter(&projection.output_physical_name, param_idx),
-        ));
-        param_idx += 1;
-    }
-
     for (version_column, version) in link_version_writes {
         params.add(version).map_err(|e| {
             crate::error::internal(format!("Failed to add link version parameter: {}", e))

@@ -33,6 +33,7 @@ struct ExistingTableDefinition {
 }
 
 struct PreparedColumn {
+    virtual_value: bool,
     display_name: String,
     field_type: FieldType,
     sql_type: String,
@@ -50,6 +51,7 @@ struct PreparedColumn {
 }
 
 struct SqlColumnAddition {
+    virtual_value: bool,
     ordinal: i32,
     physical_name: String,
     display_name: String,
@@ -231,6 +233,8 @@ pub(crate) fn prepare_typed_add_columns(
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let conversions = crate::column_types::conversion::declared(&columns, false)?;
     let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
+    let virtual_names = columns.iter().filter(|column| column.linked_value.is_some())
+        .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let requested_columns = expand_generated_columns(columns, &aliases)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
@@ -277,6 +281,8 @@ pub(crate) fn prepare_typed_add_columns(
             None
         };
         columns.push(PreparedColumn {
+            virtual_value: virtual_names.contains(&display_name)
+                || generated_from.as_ref().is_some_and(|parent| virtual_names.contains(parent)),
             display_name,
             field_type,
             sql_type: field_type_sql(&column.field_type)
@@ -492,6 +498,7 @@ pub(crate) async fn execute_add_columns(
             let ordinal = max_ordinal + idx as i32 + 1;
             let physical_number = max_physical_number + idx as i64 + 1;
             SqlColumnAddition {
+                virtual_value: column.virtual_value,
                 ordinal,
                 physical_name: physical_number.to_string(),
                 display_name: column.display_name,
@@ -635,10 +642,12 @@ pub(crate) async fn execute_add_columns(
         &additions,
         &link_relations,
     );
-    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Column addition failed: {}", e)))?;
+    if additions.iter().any(|column| !column.virtual_value) {
+        sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| crate::error::internal(format!("Column addition failed: {}", e)))?;
+    }
 
     sqlx::query(
         r#"
@@ -772,6 +781,9 @@ pub(crate) async fn execute_add_columns(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;
 
+        if additions.iter().any(|column| column.physical_name == *physical_name && column.virtual_value) {
+            continue;
+        }
         link_index_sql.push(format!(
             r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
             foreign_key_index_name(&stored_table_name, physical_name),
@@ -858,6 +870,7 @@ fn generate_alter_table_sql(
 ) -> String {
     let clauses = additions
         .iter()
+        .filter(|column| !column.virtual_value)
         .map(|column| {
             // A link brings its foreign key with it, exactly as it would had
             // the column been declared when the table was created.
@@ -914,6 +927,9 @@ fn generate_index_sql(
                     )
                 })?;
 
+            if column.virtual_value {
+                return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+            }
             Ok(format!(
                 r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
                 column_index_name(table_name, &column.physical_name),

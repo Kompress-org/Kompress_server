@@ -1,5 +1,4 @@
 use crate::catalog::shared::schema_qualifier::{qualified_table_name, quote_identifier as quote};
-use common::proto::komp_ac::table_definition::LinkedValueKind;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -16,10 +15,9 @@ pub(crate) async fn virtual_columns(
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.table_definition_id = $1 AND p.kind = $2",
+         WHERE output.table_definition_id = $1",
     )
     .bind(table_id)
-    .bind(i32::from(LinkedValueKind::Lookup))
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -60,8 +58,8 @@ pub(crate) async fn finish(
         "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          JOIN table_definition_link_projections source ON source.output_column_id = p.source_column_id
-         WHERE output.table_definition_id = $1 AND source.kind = $2)",
-    ).bind(table_id).bind(i32::from(LinkedValueKind::Lookup))
+         WHERE output.table_definition_id = $1)",
+    ).bind(table_id)
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if invalid_source {
         return Err(Status::invalid_argument(
@@ -81,11 +79,10 @@ pub(crate) async fn finish(
          JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
          LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
          LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
-         WHERE output.table_definition_id = $1 AND projection.kind = $2
+         WHERE output.table_definition_id = $1
          ORDER BY output.ordinal",
     )
     .bind(table_id)
-    .bind(i32::from(LinkedValueKind::Lookup))
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -135,6 +132,13 @@ pub(crate) async fn finish(
         let sql_type = crate::table_definition::models::field_type_sql(&field_type)
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
         let lookup = |column: &str, sql_type: &str| {
+            if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
+                return format!(
+                    "(SELECT current_row.{column}::{sql_type} FROM {target} current_row WHERE current_row.id = owner.{link} AND owner.{version} = 1)",
+                    column = quote(column), target = target.read_sql(),
+                    link = quote(&link), version = quote(&version),
+                );
+            }
             format!(
                 "(SELECT CASE WHEN owner.{version} = current_row.version THEN current_row.{column}::{sql_type} ELSE archived_row.{column}::{sql_type} END \
              FROM {target} current_row \

@@ -23,7 +23,9 @@ use tokio::sync::mpsc;
 
 #[fixture]
 async fn pool() -> DatabaseContext {
-    setup_isolated_db().await
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    pool
 }
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -49,19 +51,12 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
         linked_value: Some(LinkedValueDefinition {
             link_column: link.into(),
             source_column: source.into(),
-            kind: 0,
         }),
         row_currency: None,
         conversion: None,
         ledger_postings: Vec::new(),
         ..Default::default()
     }
-}
-
-fn lookup_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
-    let mut column = linked_value(name, link, source);
-    column.linked_value.as_mut().unwrap().kind = common::proto::komp_ac::table_definition::LinkedValueKind::Lookup.into();
-    column
 }
 
 fn row_id(id: i64) -> Value {
@@ -72,7 +67,7 @@ fn row_id(id: i64) -> Value {
 
 #[rstest]
 #[tokio::test]
-async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: DatabaseContext) {
+async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let mut credit_limit = column("credit_limit", "money");
@@ -121,7 +116,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
                 column("customer", "link(customers)"),
                 linked_value("customer_name", "customer", "name"),
                 linked_value("customer_credit_limit", "customer", "credit_limit"),
-                lookup_value("credit_limit_lookup", "customer", "credit_limit"),
+                linked_value("credit_limit_lookup", "customer", "credit_limit"),
             ],
             indexes: Vec::new(),
             profile_name: profile.clone(),
@@ -181,6 +176,41 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
     assert_eq!(money_metadata.1, "half_up");
     assert_eq!(money_metadata.2.as_deref(), Some("USD"));
 
+    for name in ["customer_name", "customer_credit_limit", "credit_limit_lookup"] {
+        let physical = resolve_db_column_name(&pool, &profile, "orders", name).await;
+        let stored: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'orders' AND column_name = $2)",
+        ).bind(&profile).bind(&physical).fetch_one(&*pool).await.unwrap();
+        assert!(!stored, "{name} must be virtual");
+    }
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
+    let unique_error = server::table_definition::set_column_unique(
+        &pool,
+        common::proto::komp_ac::table_definition::SetColumnUniqueRequest {
+            profile_name: profile.clone(),
+            table_name: "orders".into(),
+            column_id: orders.column_behaviors["customer_name"].column_id,
+            unique: true,
+            expected_row_version: orders.row_version,
+        },
+    ).await.unwrap_err();
+    assert_eq!(unique_error.code(), tonic::Code::InvalidArgument);
+    assert!(unique_error.message().contains("cannot be unique"));
+    let index_error = server::table_definition::set_table_indexes(
+        &pool,
+        common::proto::komp_ac::table_definition::SetTableIndexesRequest {
+            profile_name: profile.clone(),
+            table_name: "orders".into(),
+            indexes: vec!["customer_name".into()],
+            expected_row_version: orders.row_version,
+        },
+    ).await.unwrap_err();
+    assert_eq!(index_error.code(), tonic::Code::InvalidArgument);
+    assert!(index_error.message().contains("cannot have a physical index"));
+
     let missing_target = post_table_data(
         &pool,
         PostTableDataRequest {
@@ -221,6 +251,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
 #[tokio::test]
 async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() {
     let pool = crate::common::setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile = test_profile_name(&pool).await;
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(32);
     post_table_definition(
@@ -245,7 +276,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
                 column("secondary.link", "link(warehouses)"),
                 linked_value("primary_address", "primary.link", "address.v2"),
                 linked_value("primary_name", "primary.link", "name"),
-                lookup_value("lookup_address", "primary.link", "address.v2"),
+                linked_value("lookup_address", "primary.link", "address.v2"),
             ],
             ..Default::default()
         },
@@ -356,7 +387,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "orders".into(),
             columns: vec![
                 linked_value("secondary_address", "secondary.link", "address.v2"),
-                lookup_value("late_lookup_address", "primary.link", "address.v2"),
+                linked_value("late_lookup_address", "primary.link", "address.v2"),
                 column("third.link", "link(warehouses)"),
                 linked_value("third_address", "third.link", "address.v2"),
             ],
@@ -816,7 +847,7 @@ fn text(value: &str) -> Value {
 
 #[rstest]
 #[tokio::test]
-async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_versions(
+async fn linked_sources_support_scripts_companions_ledgers_and_fk_versions(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -925,8 +956,8 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
                 linked_value("flag", "source", "flag"),
                 linked_value("partner", "source", "partner"),
                 linked_value("partner_name", "partner", "name"),
-                lookup_value("partner_lookup", "source", "partner"),
-                lookup_value("partner_lookup_name", "partner_lookup", "name"),
+                linked_value("partner_lookup", "source", "partner"),
+                linked_value("partner_lookup_name", "partner_lookup", "name"),
                 linked_value("copied_lookup_name", "partner_lookup", "name"),
                 linked_value("extension", "source", "phone_ext"),
                 column("calculated", "numeric"),
@@ -1069,7 +1100,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     )
     .await
     .unwrap();
-    post_table_definition(
+    let virtual_source = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             profile_name: profile.clone(),
@@ -1084,38 +1115,9 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         },
     )
     .await
-    .unwrap();
-    let chained = post_table_data(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: "chained".into(),
-            data: HashMap::from([("copy".into(), row_id(copy.inserted_id))]),
-        },
-        &indexer,
-    )
-    .await
-    .unwrap();
-    let chained = get_table_data(
-        &pool,
-        GetTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: "chained".into(),
-            id: chained.inserted_id,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(chained.data["phone_ext"], "123");
-    assert_eq!(chained.data["stock"], read_copy.data["stock"]);
-    assert_eq!(
-        chained.resolved_links["partner"]
-            .saved
-            .as_ref()
-            .unwrap()
-            .version,
-        1
-    );
+    .unwrap_err();
+    assert_eq!(virtual_source.code(), tonic::Code::InvalidArgument);
+    assert_eq!(virtual_source.message(), "A linked value source must be a stored field");
 
     post_table_definition(
         &pool,
@@ -1187,8 +1189,8 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
                 linked_value("iban", "source", "iban"),
                 linked_value("partner", "source", "partner"),
                 linked_value("partner_name", "partner", "name"),
-                lookup_value("partner_lookup", "source", "partner"),
-                lookup_value("partner_lookup_name", "partner_lookup", "name"),
+                linked_value("partner_lookup", "source", "partner"),
+                linked_value("partner_lookup_name", "partner_lookup", "name"),
                 linked_value("copied_lookup_name", "partner_lookup", "name"),
             ],
             ..Default::default()
@@ -1271,4 +1273,83 @@ fn selection(id: i64, version: i64) -> Value {
             version: Some(version),
         })),
     }
+}
+
+#[rstest]
+#[tokio::test]
+async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
+        table_name: name.into(),
+        columns,
+        profile_name: profile.clone(),
+        ..Default::default()
+    };
+    post_table_definition(&pool, table("adresar", vec![column("name", "text")])).await.unwrap();
+    post_table_definition(
+        &pool,
+        table(
+            "table1",
+            vec![
+                column("customer", "link(adresar)"),
+                linked_value("customer_name", "customer", "name"),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        table(
+            "table2",
+            vec![
+                column("order", "link(table1)"),
+                linked_value("order_customer", "order", "customer"),
+                linked_value("customer_name", "order_customer", "name"),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(8);
+    let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: name.into(),
+        data,
+    };
+    let acme = post_table_data(&pool, insert("adresar", HashMap::from([("name".into(), text("Acme"))])), &indexer)
+        .await
+        .unwrap();
+    let order = post_table_data(&pool, insert("table1", HashMap::from([("customer".into(), row_id(acme.inserted_id))])), &indexer)
+        .await
+        .unwrap();
+    let invoice = post_table_data(&pool, insert("table2", HashMap::from([("order".into(), row_id(order.inserted_id))])), &indexer)
+        .await
+        .unwrap();
+
+    let load = |name: &str, id: i64| GetTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: name.into(),
+        id,
+    };
+    let table1 = get_table_data(&pool, load("table1", order.inserted_id)).await.unwrap();
+    assert_eq!(table1.data["customer_name"], "Acme");
+    let table2 = get_table_data(&pool, load("table2", invoice.inserted_id)).await.unwrap();
+    println!("table2 row: {:#?}", table2.data);
+    assert_eq!(table2.data["customer_name"], "Acme");
+
+    let through_lookup = add_table_columns(
+        &pool,
+        AddTableColumnsRequest {
+            profile_name: profile.clone(),
+            table_name: "table2".into(),
+            columns: vec![linked_value("direct_name", "order", "customer_name")],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    println!("table2 -> table1.customer_name: {}", through_lookup.message());
 }

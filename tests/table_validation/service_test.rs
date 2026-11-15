@@ -111,7 +111,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "code".into(),
-            validation: Some(FieldValidation {
+            validation: Some(FieldValidation { required_by: Vec::new(),
                 data_key: "ignored_by_server".into(),
                 limits: Some(CharacterLimits {
                     min: 2,
@@ -211,7 +211,7 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
     let svc = TableValidationSvc {
         db: ctx.pool.clone(),
     };
-    let validation = FieldValidation {
+    let validation = FieldValidation { required_by: Vec::new(),
         data_key: String::new(),
         limits: None,
         pattern: None,
@@ -251,7 +251,7 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
     .await
     .expect("initial full validation update should succeed");
 
-    let mut required_patch = FieldValidation {
+    let mut required_patch = FieldValidation { required_by: Vec::new(),
         data_key: String::new(),
         limits: None,
         pattern: None,
@@ -347,7 +347,7 @@ async fn replace_table_validation_removes_omitted_fields() {
                 profile_name: ctx.profile_name.clone(),
                 table_name: ctx.table_name.clone(),
                 data_key: data_key.into(),
-                validation: Some(FieldValidation {
+                validation: Some(FieldValidation { required_by: Vec::new(),
                     data_key: data_key.into(),
                     limits: Some(CharacterLimits {
                         min: 1,
@@ -387,7 +387,7 @@ async fn replace_table_validation_removes_omitted_fields() {
         superadmin_request(ReplaceTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
-            fields: vec![FieldValidation {
+            fields: vec![FieldValidation { required_by: Vec::new(),
                 data_key: "status".into(),
                 limits: None,
                 pattern: Some(PatternRules {
@@ -453,7 +453,7 @@ async fn update_field_validation_rejects_unknown_column() {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "missing_column".into(),
-            validation: Some(FieldValidation {
+            validation: Some(FieldValidation { required_by: Vec::new(),
                 data_key: "missing_column".into(),
                 limits: Some(CharacterLimits {
                     min: 1,
@@ -507,7 +507,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
                 id: None,
                 name: "phone-length".into(),
                 description: None,
-                validation: Some(FieldValidation {
+                validation: Some(FieldValidation { required_by: Vec::new(),
                     data_key: "ignored".into(),
                     limits: Some(CharacterLimits {
                         min: 10,
@@ -536,7 +536,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
                 id: None,
                 name: "digits-only".into(),
                 description: None,
-                validation: Some(FieldValidation {
+                validation: Some(FieldValidation { required_by: Vec::new(),
                     data_key: "ignored".into(),
                     limits: None,
                     pattern: Some(PatternRules {
@@ -864,7 +864,7 @@ async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates
 }
 
 fn limits_validation(min: u32, max: u32) -> FieldValidation {
-    FieldValidation {
+    FieldValidation { required_by: Vec::new(),
         data_key: "ignored".into(),
         limits: Some(CharacterLimits {
             min,
@@ -895,7 +895,7 @@ async fn upsert_required_rule(
                 id: None,
                 name: rule_name.to_string(),
                 description: None,
-                validation: Some(FieldValidation {
+                validation: Some(FieldValidation { required_by: Vec::new(),
                     data_key: "ignored".into(),
                     limits: None,
                     pattern: None,

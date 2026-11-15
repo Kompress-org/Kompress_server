@@ -593,7 +593,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             data_key: physical_name.clone(),
-            validation: Some(FieldValidation {
+            validation: Some(FieldValidation { required_by: Vec::new(),
                 data_key: String::new(),
                 limits: None,
                 pattern: None,
@@ -627,7 +627,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             data_key: "amount".to_string(),
-            validation: Some(FieldValidation {
+            validation: Some(FieldValidation { required_by: Vec::new(),
                 data_key: "ignored".to_string(),
                 limits: None,
                 pattern: None,
@@ -717,7 +717,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             profile_name,
             table_name: "orders".to_string(),
             data_key: "amount".to_string(),
-            validation: Some(FieldValidation {
+            validation: Some(FieldValidation { required_by: Vec::new(),
                 data_key: String::new(),
                 limits: None,
                 pattern: None,

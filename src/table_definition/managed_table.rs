@@ -72,6 +72,7 @@ impl<'r> sqlx::Decode<'r, Postgres> for ManagedTableKind {
 
 #[derive(Debug)]
 pub(crate) struct ManagedColumnDefinition {
+    pub(crate) virtual_value: bool,
     pub(crate) ordinal: i32,
     pub(crate) display_name: String,
     pub(crate) physical_name: String,
@@ -242,6 +243,9 @@ pub(crate) async fn create_managed_table(
             .iter()
             .find(|column| &column.display_name == alias)
             .ok_or_else(|| crate::error::internal("Link column is missing"))?;
+        if column.virtual_value {
+            continue;
+        }
         create_sql.push_str(";\n");
         create_sql.push_str(
             &attach_table_relationship(
@@ -271,7 +275,7 @@ pub(crate) async fn create_table_storage(
 ) -> Result<String, Status> {
     let system = managed_system_ddl(profile, table);
     let mut definitions = system.leading_columns;
-    for column in columns {
+    for column in columns.iter().filter(|column| !column.virtual_value) {
         let ledger = crate::table_definition::models::ledger_default_clause(
             &column.field_type,
             column.quantity_ledger,
@@ -374,14 +378,20 @@ async fn generate_index_sql(
                 .columns
                 .iter()
                 .find(|column| &column.display_name == display_name)
-                .map(|column| column.physical_name.as_str())
+                .map(|column| {
+                    if column.virtual_value {
+                        Err(Status::invalid_argument("A linked value lookup cannot have a physical index"))
+                    } else {
+                        Ok(column.physical_name.as_str())
+                    }
+                })
                 .ok_or_else(|| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
                         "server-template-25d8b0f138ea",
                         &[("v0", format!("{}", display_name))],
                     )
-                })
+                })?
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -394,6 +404,9 @@ async fn generate_index_sql(
             .ok_or_else(|| {
                 crate::error::internal(format!("Link '{link_name}' has no column of its own"))
             })?;
+        if column.virtual_value {
+            continue;
+        }
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
             quote_identifier(&foreign_key_index_name(
@@ -439,6 +452,9 @@ async fn generate_index_sql(
             .ok_or_else(|| {
                 crate::error::internal(format!("Unique column '{}' has no column", stored.name))
             })?;
+        if column.virtual_value {
+            return Err(Status::invalid_argument("A linked value lookup cannot be unique"));
+        }
         all_indexes.push(active_unique_index_sql(
             &column_unique_index_name(&definition.table_name, &column.physical_name),
             &definition.profile_name,

@@ -1,9 +1,7 @@
-use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use crate::column_types::storage::Storage;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, LinkedValueKind, MoneyRounding,
+    AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, MoneyRounding,
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use sqlx::{Postgres, Row, Transaction};
@@ -30,7 +28,6 @@ struct ProjectionDefinition {
     link_column: String,
     source_column: String,
     required: bool,
-    kind: LinkedValueKind,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -62,7 +59,6 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
     let LinkedValueDefinition {
         link_column,
         source_column,
-        kind,
     } = column.linked_value.take().ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -70,8 +66,6 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
             &[("v0", format!("{}", column.name))],
         )
     })?;
-    let kind = LinkedValueKind::try_from(kind)
-        .map_err(|_| Status::invalid_argument("Invalid linked value kind"))?;
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
@@ -103,7 +97,6 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         link_column,
         source_column,
         required: column.required,
-        kind,
     })
 }
 
@@ -127,7 +120,7 @@ pub(crate) async fn post_table_definition(
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
-        if projection.kind == LinkedValueKind::Lookup && definition.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
+        if definition.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
             return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
         }
         if definition
@@ -217,7 +210,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
-        if projection.kind == LinkedValueKind::Lookup && request.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
+        if request.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
             return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
         }
         let item =
@@ -239,18 +232,10 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     let prepared = prepare_typed_add_columns(request)?;
     let response = execute_add_columns(tx, prepared).await?;
-    let mut members = Vec::new();
     for projection in &resolved {
-        members.extend(register_projection(tx, source.table_definition_id, projection).await?);
+        register_projection(tx, source.table_definition_id, projection).await?;
     }
     super::link_lookup::finish(tx, source.table_definition_id).await?;
-    for member in &members {
-        if member.definition.kind == LinkedValueKind::Copied {
-            backfill_projection(
-                tx, &source.schema_name, &source.table_name, source.table_definition_id, member,
-            ).await?;
-        }
-    }
     Ok(response)
 }
 
@@ -414,7 +399,7 @@ async fn resolve_source_column(
         r#"SELECT source.id, source.physical_name, source.field_type,
                   source.rounding, source.currency, source.currency_column, source.currency_fill,
                   source.currency_source_link, source.currency_source_column,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = source.id AND p.kind = 1) AS lookup
+                  EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = source.id) AS lookup
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
     )
@@ -484,7 +469,6 @@ async fn resolve_source_column(
             linked_value: Some(LinkedValueDefinition {
                 link_column: projection.link_column,
                 source_column: projection.source_column,
-                kind: projection.kind.into(),
             }),
             row_currency: None,
             conversion: None,
@@ -535,7 +519,7 @@ async fn register_projection(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
     projection: &ResolvedProjection,
-) -> Result<Vec<ResolvedProjection>, Status> {
+) -> Result<(), Status> {
     let mut members = vec![projection.clone()];
     let companions = sqlx::query(
         r#"SELECT output.display_name, source.id, source.display_name AS source_display,
@@ -574,7 +558,7 @@ async fn register_projection(
     for member in &members {
         register_single_projection(tx, source_table_id, member).await?;
     }
-    Ok(members)
+    Ok(())
 }
 
 async fn register_single_projection(
@@ -584,8 +568,8 @@ async fn register_single_projection(
 ) -> Result<(), Status> {
     let result = sqlx::query(
         r#"INSERT INTO table_definition_link_projections
-               (output_column_id, link_column_id, source_column_id, kind)
-           SELECT output.id, link.column_id, $4, $6
+               (output_column_id, link_column_id, source_column_id)
+           SELECT output.id, link.column_id, $4
            FROM table_definition_columns output
            JOIN table_definition_columns link_column
              ON link_column.table_definition_id = output.table_definition_id
@@ -598,7 +582,6 @@ async fn register_single_projection(
     .bind(&projection.definition.link_column)
     .bind(projection.source_column_id)
     .bind(projection.source_table_id)
-    .bind(i32::from(projection.definition.kind))
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -612,161 +595,6 @@ async fn register_single_projection(
     Ok(())
 }
 
-async fn backfill_projection(
-    tx: &mut Transaction<'_, Postgres>,
-    source_schema: &str,
-    source_table: &str,
-    source_table_id: i64,
-    projection: &ResolvedProjection,
-) -> Result<(), Status> {
-    let metadata = sqlx::query(
-        r#"SELECT output.physical_name AS output_physical,
-                  link_column.physical_name AS link_physical,
-                  link.version_column_name,
-                  output_link.version_column_name AS output_link_version,
-                  source_link.version_column_name AS source_link_version
-           FROM table_definition_link_projections p
-           JOIN table_definition_columns output ON output.id = p.output_column_id
-           JOIN table_definition_links link ON link.column_id = p.link_column_id
-           JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           LEFT JOIN table_definition_links output_link ON output_link.column_id = p.output_column_id
-           LEFT JOIN table_definition_links source_link ON source_link.column_id = p.source_column_id
-           WHERE output.table_definition_id = $1 AND output.display_name = $2"#,
-    )
-    .bind(source_table_id)
-    .bind(&projection.definition.name)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load projection metadata: {error}")))?;
-    let output: String = metadata.try_get("output_physical").map_err(row_error)?;
-    let link: String = metadata.try_get("link_physical").map_err(row_error)?;
-    let version: String = metadata.try_get("version_column_name").map_err(row_error)?;
-    let source_physical = qualified(source_schema, source_table);
-    let source_qualified = crate::catalog::shared::table_source::load(&mut **tx, source_table_id).await?.read_sql();
-    let target_source =
-        crate::catalog::shared::table_source::load(&mut **tx, projection.source_table_id).await?;
-    let target_qualified = target_source.read_sql();
-    let target_physical = target_source.physical_relation();
-    let unresolved_sql = format!(
-        "SELECT COUNT(*) FROM {source_qualified} owner \
-         WHERE owner.{link} IS NOT NULL AND NOT EXISTS (\
-           SELECT 1 FROM {target_qualified} current_row \
-           LEFT JOIN table_row_archives archive_row \
-             ON archive_row.table_definition_id = {target_table_id} \
-            AND archive_row.source_row_id = current_row.id \
-            AND archive_row.version_number = owner.{version} \
-           WHERE current_row.id = owner.{link} \
-             AND (owner.{version} = current_row.version OR archive_row.id IS NOT NULL)\
-         )",
-        link = quote(&link),
-        version = quote(&version),
-        target_table_id = projection.source_table_id,
-    );
-    let unresolved = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(unresolved_sql))
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to validate projection backfill: {error}"))
-        })?;
-    if unresolved != 0 {
-        return Err(crate::i18n::status_args(
-            tonic::Code::FailedPrecondition,
-            "server-template-6d2eb50fead3",
-            &[
-                ("v0", format!("{}", projection.definition.name)),
-                ("v1", format!("{}", unresolved)),
-            ],
-        ));
-    }
-    let output_link_version: Option<String> =
-        metadata.try_get("output_link_version").map_err(row_error)?;
-    let source_link_version: Option<String> =
-        metadata.try_get("source_link_version").map_err(row_error)?;
-    let source_column = quote(&projection.source_physical_name);
-    let archived_column = if target_source.storage.as_ref().is_some_and(|storage| {
-        storage.columns.iter().any(|column| {
-            column.physical_name == projection.source_physical_name
-                && column.column_type.text_representation()
-        })
-    }) {
-        format!("archived_row.{source_column}::TEXT")
-    } else {
-        format!("archived_row.{source_column}")
-    };
-    let selected_value = format!(
-        "CASE WHEN owner.{version} = current_row.version THEN current_row.{source_column} ELSE {archived_column} END",
-        version = quote(&version),
-    );
-    let (outputs, source_selection) = match (output_link_version, source_link_version) {
-        (Some(output_version), Some(source_version)) => (
-            format!("({}, {})", quote(&output), quote(&output_version)),
-            format!(
-                "{selected_value}, CASE WHEN owner.{version} = current_row.version THEN current_row.{source_version} ELSE archived_row.{source_version} END",
-                version = quote(&version),
-                source_version = quote(&source_version)
-            ),
-        ),
-        (None, None) => (quote(&output), selected_value),
-        _ => {
-            return Err(crate::error::internal(
-                "Linked projection has inconsistent FK metadata",
-            ));
-        }
-    };
-    let sql = format!(
-        "UPDATE {source_physical} stored SET {outputs} = (\
-           SELECT {source_selection} \
-           FROM {source_qualified} owner \
-           JOIN {target_qualified} current_row ON current_row.id = owner.{link} \
-           LEFT JOIN table_row_archives archive_row \
-             ON archive_row.table_definition_id = {target_table_id} \
-            AND archive_row.source_row_id = current_row.id \
-            AND archive_row.version_number = owner.{version} \
-           LEFT JOIN LATERAL jsonb_populate_record(NULL::{target_physical}, archive_row.snapshot) archived_row \
-             ON archive_row.id IS NOT NULL \
-           WHERE owner.id = stored.id\
-         ) WHERE EXISTS (SELECT 1 FROM {source_qualified} owner WHERE owner.id = stored.id AND owner.{link} IS NOT NULL)",
-        version = quote(&version),
-        target_table_id = projection.source_table_id,
-        link = quote(&link),
-    );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to backfill link projection: {error}"))
-        })?;
-    if projection.column.required {
-        let empty_text = if Storage::of(&projection.column.field_type) == Some(Storage::Text) {
-            format!(" OR {} = ''", quote(&output))
-        } else {
-            String::new()
-        };
-        let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {source_qualified} WHERE deleted = FALSE AND ({} IS NULL{empty_text}))",
-            quote(&output),
-        );
-        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to validate linked values: {error}"))
-            })?
-        {
-            return Err(crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-0a99174da663",
-                &[("v0", format!("{}", projection.definition.name))],
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn qualified(schema: &str, table: &str) -> String {
-    format!("{}.{}", quote(schema), quote(table))
-}
-
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
 }
@@ -778,29 +606,12 @@ mod tests {
     use common::field_type::FieldType;
 
     #[test]
-    fn linked_value_kind_is_checked_at_the_request_boundary() {
-        let column = |kind| ColumnDefinition {
-            name: "Address".into(),
-            linked_value: Some(LinkedValueDefinition {
-                link_column: "Customer".into(), source_column: "Address".into(), kind,
-            }),
-            ..Default::default()
-        };
-        assert_eq!(projection_from_column(column(1)).unwrap().kind,
-            common::proto::komp_ac::table_definition::LinkedValueKind::Lookup);
-        assert_eq!(projection_from_column(column(0)).unwrap().kind,
-            common::proto::komp_ac::table_definition::LinkedValueKind::Copied);
-        assert_eq!(projection_from_column(column(2)).err().unwrap().code(), tonic::Code::InvalidArgument);
-    }
-
-    #[test]
     fn linked_value_keeps_dotted_column_names_separate() {
         let projection = projection_from_column(ColumnDefinition {
             name: "Sklad".to_string(),
             linked_value: Some(LinkedValueDefinition {
                 link_column: "C.Skladu".to_string(),
                 source_column: "Nazov skladu.v2".to_string(),
-                kind: 0,
             }),
             row_currency: None,
             conversion: None,
@@ -820,7 +631,6 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: link.into(),
                 source_column: "value".into(),
-                kind: 0,
             }),
             row_currency: None,
             conversion: None,
@@ -849,7 +659,6 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: "customer".into(),
                 source_column: "address".into(),
-                kind: 0,
             }),
             row_currency: None,
             conversion: None,
@@ -896,7 +705,6 @@ mod tests {
                 linked_value: Some(LinkedValueDefinition {
                     link_column: link.into(),
                     source_column: source.into(),
-                    kind: 0,
                 }),
                 row_currency: None,
                 conversion: None,

@@ -1180,7 +1180,6 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
                 linked_value: Some(common::proto::komp_ac::table_definition::LinkedValueDefinition {
                     link_column: "order".to_string(),
                     source_column: "customer".to_string(),
-                    kind: 0,
                 }),
                 ..column("customer", "")
             },
@@ -1205,7 +1204,9 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         table_name: "orders".to_string(),
         data: HashMap::from([
             ("number".to_string(), text("1003")),
-            ("customer".to_string(), text(&company_id.to_string())),
+            ("customer".to_string(), Value {
+                kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: company_id, version: None })),
+            }),
         ]),
     }, &indexer_tx).await.expect("order must be insertable").inserted_id;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")

@@ -55,7 +55,7 @@ where
 {
     let row = sqlx::query(
         "SELECT definition.schema_id, owner.name AS schema_name, definition.table_name, binding.storage, definition.id,
-                EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = definition.id AND p.kind = 1) AS lookup
+                EXISTS (SELECT 1 FROM table_definition_link_projections p JOIN table_definition_columns c ON c.id = p.output_column_id WHERE c.table_definition_id = definition.id) AS lookup
          FROM table_definitions definition
          JOIN schemas owner ON owner.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id

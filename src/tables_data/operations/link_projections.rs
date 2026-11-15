@@ -1,37 +1,17 @@
-use common::proto::komp_ac::table_definition::LinkedValueKind;
 use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use crate::column_types::temporal::{
-    SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx,
-};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::column_types::storage::Storage;
-
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
-    pub(crate) kind: LinkedValueKind,
     target_row_id: Option<i64>,
     pub(crate) output_physical_name: String,
-    pub(crate) storage: Storage,
     /// The source's value. Validation, scripts and import checks read this.
     pub(crate) cell: Cell,
-    temporal_type: Option<TemporalType>,
-    temporal_value: Option<SqlxTemporalValue>,
-}
-
-impl ProjectionWrite {
-    pub(crate) fn add_to(&self, arguments: &mut sqlx::postgres::PgArguments) -> Result<(), Status> {
-        match (self.temporal_type, &self.temporal_value) {
-            (Some(_), Some(value)) => value.clone().add_to(arguments).map_err(crate::error::internal),
-            (Some(kind), None) => add_null_for_sqlx(arguments, kind).map_err(crate::error::internal),
-            (None, _) => super::cell_binding::add_stored(arguments, &self.cell, self.storage),
-        }
-    }
 }
 
 pub(crate) struct LinkWrites {
@@ -81,23 +61,20 @@ fn merge_link_writes(
 }
 
 struct ProjectionMetadata {
-    kind: LinkedValueKind,
     output_display: String,
     linked_table_id: Option<i64>,
     output_physical_name: String,
     source_physical_name: String,
-    storage: Storage,
     field_type: FieldType,
     currency: Option<String>,
     source_display_name: String,
-    temporal_type: Option<TemporalType>,
     source_version_column: Option<String>,
     output_version_column: Option<String>,
 }
 
 
 struct LinkMetadata {
-    kind: LinkedValueKind,
+    virtual_value: bool,
     display_name: String,
     physical_name: String,
     version_column: String,
@@ -344,21 +321,13 @@ pub(crate) async fn resolve_writes_with_versions(
                     ));
                 }
                 for (index, mut projection) in link.projections.into_iter().enumerate() {
-                    if let Some(output_version) = projection.output_version_column.take() {
+                    if projection.output_version_column.take().is_some() {
                         let version = row
                             .try_get(format!("projection_version_{index}").as_str())
                             .map_err(row_error)?;
-                        if projection.kind == LinkedValueKind::Copied {
-                            versions.insert(output_version, version);
-                        }
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let alias = format!("projection_{index}");
-                    let temporal_value = projection
-                        .temporal_type
-                        .map(|kind| read_for_sqlx(&row, &alias, kind))
-                        .transpose()?
-                        .flatten();
                     let cell = Cell::read(
                         &row,
                         &alias,
@@ -367,40 +336,29 @@ pub(crate) async fn resolve_writes_with_versions(
                     )?;
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
-                        kind: projection.kind,
                         target_row_id: Some(row_id),
                         output_physical_name: projection.output_physical_name,
-                        storage: projection.storage,
                         cell,
-                        temporal_type: projection.temporal_type,
-                        temporal_value,
                     });
                 }
                 Some(version)
             }
             None => {
                 projection_writes.extend(link.projections.into_iter().map(|projection| {
-                    if let Some(output_version) = projection.output_version_column {
-                        if projection.kind == LinkedValueKind::Copied {
-                            versions.insert(output_version, None);
-                        }
+                    if projection.output_version_column.is_some() {
                         inherited_versions.insert(projection.output_physical_name.clone(), None);
                     }
                     effective_data.insert(projection.output_physical_name.clone(), Cell::Empty);
                     ProjectionWrite {
-                        kind: projection.kind,
                         target_row_id: None,
                         output_physical_name: projection.output_physical_name,
-                        storage: projection.storage,
                         cell: Cell::Empty,
-                        temporal_type: projection.temporal_type,
-                        temporal_value: None,
                     }
                 }));
                 None
             }
         };
-        if link.kind == LinkedValueKind::Copied {
+        if !link.virtual_value {
             versions.insert(link.version_column, target_version);
         }
     }
@@ -538,8 +496,8 @@ async fn load_links(
     table_definition_id: i64,
 ) -> Result<Vec<LinkMetadata>, Status> {
     let rows = sqlx::query(
-        r#"SELECT link.column_id, link.version_column_name, projection.kind,
-                  COALESCE(link_projection.kind, 0) AS link_kind,
+        r#"SELECT link.column_id, link.version_column_name,
+                  (link_projection.output_column_id IS NOT NULL) AS virtual_value,
                   link_column.physical_name AS link_name, link_column.display_name AS link_display_name,
                   target.table_name AS target_table, target.id AS target_table_id,
                   output.display_name AS output_display,
@@ -578,8 +536,7 @@ async fn load_links(
         let link_id: i64 = row.try_get("column_id").map_err(row_error)?;
         if current_link_id != Some(link_id) {
             links.push(LinkMetadata {
-                kind: LinkedValueKind::try_from(row.try_get::<i32, _>("link_kind").map_err(row_error)?)
-                    .map_err(crate::error::internal)?,
+                virtual_value: row.try_get("virtual_value").map_err(row_error)?,
                 physical_name: row.try_get("link_name").map_err(row_error)?,
                 display_name: row.try_get("link_display_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
@@ -597,14 +554,10 @@ async fn load_links(
                 .expect("link was just inserted")
                 .projections
                 .push(ProjectionMetadata {
-                    kind: LinkedValueKind::try_from(row.try_get::<i32, _>("kind").map_err(row_error)?)
-                        .map_err(crate::error::internal)?,
                     output_display: row.try_get("output_display").map_err(row_error)?,
                     linked_table_id: row.try_get("source_linked_table_id").map_err(row_error)?,
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
-                    storage: Storage::of(&field_type).ok_or_else(|| crate::error::internal("Projection has a compound field type"))?,
-                    temporal_type: TemporalType::try_from(&field_type).ok(),
                     currency: row.try_get("output_currency").map_err(row_error)?,
                     field_type,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
@@ -646,17 +599,12 @@ fn row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::column_types::temporal::{InstantText, read_temporal_text};
 
     fn projection(output: &str, cell: Cell) -> ProjectionWrite {
         ProjectionWrite {
-            kind: LinkedValueKind::Copied,
             target_row_id: None,
             output_physical_name: output.into(),
-            storage: Storage::Text,
             cell,
-            temporal_type: None,
-            temporal_value: None,
         }
     }
 
@@ -715,72 +663,4 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = false)]
-    async fn temporal_projections_ignore_database_display_settings(pool: sqlx::PgPool) {
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL DateStyle TO 'SQL, DMY'")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        sqlx::query("SET LOCAL TIME ZONE 'Pacific/Honolulu'")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        let original: jiff::Timestamp = "2026-03-29T03:30:00.123456+02:00".parse().unwrap();
-        let calendar_date: jiff::civil::Date = "2024-02-29".parse().unwrap();
-        let row = sqlx::query(
-            "SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, NULL::TIMESTAMPTZ AS missing",
-        )
-        .bind(jiff_sqlx::Date::from(calendar_date))
-        .bind(jiff_sqlx::Timestamp::from(original))
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        let mut arguments = sqlx::postgres::PgArguments::default();
-        for (name, kind) in [
-            ("day", FieldType::Date),
-            ("moment", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap())),
-            ("missing", FieldType::Instant(common::field_type::FieldPrecision::new(6).unwrap())),
-        ] {
-            let temporal_type = TemporalType::try_from(&kind).unwrap();
-            let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
-            let cell = match &temporal_value {
-                Some(_) => Cell::Temporal(
-                    read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap(),
-                ),
-                None => Cell::Empty,
-            };
-            ProjectionWrite {
-                kind: LinkedValueKind::Copied,
-                target_row_id: None,
-                output_physical_name: name.into(),
-                storage: Storage::of(&kind).unwrap(),
-                cell,
-                temporal_type: Some(temporal_type),
-                temporal_value,
-            }
-            .add_to(&mut arguments)
-            .unwrap();
-        }
-        let copied = sqlx::query_with(
-            "SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, $3::TIMESTAMPTZ AS missing",
-            arguments,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-        assert_eq!(
-            copied.get::<jiff_sqlx::Date, _>("day").to_jiff(),
-            calendar_date
-        );
-        assert_eq!(
-            copied.get::<jiff_sqlx::Timestamp, _>("moment").to_jiff(),
-            original
-        );
-        assert!(
-            copied
-                .get::<Option<jiff_sqlx::Timestamp>, _>("missing")
-                .is_none()
-        );
-    }
 }

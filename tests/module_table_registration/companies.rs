@@ -21,14 +21,14 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
     ).await.unwrap();
     set_modules(&db, actor, "directories", &["companies"])
         .await.unwrap();
-    let disabled_service = CompaniesService::new(pool.clone()).unwrap();
+    let disabled_service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
     assert_eq!(disabled_service.list_company_sources(request(actor, ListCompanySourcesRequest {
         profile_name: "directories".into(),
     })).await.unwrap_err().code(), Code::FailedPrecondition);
     set_modules(&db, actor, "directories", &["company_directory"])
         .await
         .unwrap();
-    let service = CompaniesService::new(pool.clone()).unwrap();
+    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
     let list = || ListCompanySourcesRequest { profile_name: "directories".into() };
     assert_eq!(
         service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
@@ -193,7 +193,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
     .await
     .unwrap()
     .inserted_id;
-    let service = CompaniesService::new(pool.clone()).unwrap();
+    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
     let search = |profile: &str| SearchCompaniesRequest {
         profile_name: profile.into(),
         query: "Manual".into(),
@@ -310,7 +310,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "name".into(),
-                        kind: 0,
                     }),
                     row_currency: None,
                     conversion: None,
@@ -322,7 +321,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "registration_number".into(),
-                        kind: 0,
                     }),
                     row_currency: None,
                     conversion: None,
@@ -334,7 +332,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "country_code".into(),
-                        kind: 0,
                     }),
                     row_currency: None,
                     conversion: None,
@@ -346,7 +343,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "address".into(),
-                        kind: 0,
                     }),
                     row_currency: None,
                     conversion: None,
@@ -455,7 +451,6 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "name".into(),
-                        kind: 0,
                     }),
                     ..Default::default()
                 },
@@ -480,7 +475,7 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
     )
     .await
     .unwrap();
-    let service = CompaniesService::new(pool.clone()).unwrap();
+    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
     let found = service
         .search_companies(request(actor, SearchCompaniesRequest {
             profile_name: "global".into(),
@@ -601,6 +596,7 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
     let plan = server::table_definition::plan_profile_blueprint_import(
         &db,
         td::PlanProfileBlueprintImportRequest {
+            keep_existing_tables: Vec::new(),
             target_profile_name: "books_copy".into(),
             blueprint_json: blueprint_json.clone(),
         },
@@ -611,6 +607,7 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
     server::table_definition::import_profile_blueprint(
         &db,
         td::ImportProfileBlueprintRequest {
+            keep_existing_tables: Vec::new(),
             target_profile_name: "books_copy".into(),
             blueprint_json,
             expected_plan_sha256: plan.plan_sha256,

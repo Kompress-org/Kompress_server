@@ -1355,7 +1355,7 @@ mod single_entry_scenarios {
     ) -> td::PlanProfileBlueprintImportResponse {
         server::table_definition::plan_profile_blueprint_import(
             db,
-            td::PlanProfileBlueprintImportRequest {
+            td::PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: target.into(),
                 blueprint_json: blueprint,
             },
@@ -1397,7 +1397,7 @@ mod single_entry_scenarios {
             let imported = unique_profile_name();
             let plan = plan_import(&fixture.db, &imported, blueprint.clone()).await;
             assert!(plan.can_import, "{:?}", plan.actions);
-            server::table_definition::import_profile_blueprint(&fixture.db, td::ImportProfileBlueprintRequest {
+            server::table_definition::import_profile_blueprint(&fixture.db, td::ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: imported.clone(), blueprint_json: blueprint.clone(), expected_plan_sha256: plan.plan_sha256,
             }, fixture.actor).await.unwrap();
             assert_eq!(exported_setup(&fixture.db, &imported).await.1, setup);
@@ -2086,7 +2086,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         let imported = unique_profile_name();
         let plan = plan_profile_blueprint_import(
             &pool,
-            PlanProfileBlueprintImportRequest {
+            PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: imported.clone(),
                 blueprint_json: exported.blueprint_json.clone(),
             },
@@ -2096,7 +2096,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         assert!(plan.can_import, "{:?}", plan.actions);
         let result = import_profile_blueprint(
             &pool,
-            ImportProfileBlueprintRequest {
+            ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: imported.clone(),
                 blueprint_json: exported.blueprint_json,
                 expected_plan_sha256: plan.plan_sha256,
@@ -2883,7 +2883,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     .unwrap();
     let plan = server::table_definition::plan_profile_blueprint_import(
         &pool,
-        common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+        common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: unique_profile_name(),
             blueprint_json: exported.blueprint_json,
         },

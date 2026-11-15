@@ -231,7 +231,7 @@ async fn execute_put(
     let lookup_removals = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM table_definition_link_projections p
          JOIN table_definition_columns c ON c.id = p.output_column_id
-         WHERE c.table_definition_id = $1 AND c.id = ANY($2) AND p.kind = 1",
+         WHERE c.table_definition_id = $1 AND c.id = ANY($2)",
     ).bind(table.id).bind(&remove_column_ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let only_lookup_removals = !remove_column_ids.is_empty()
         && lookup_removals == remove_column_ids.len() as i64
@@ -300,7 +300,7 @@ async fn execute_put(
             "SELECT DISTINCT output.table_definition_id FROM table_definition_link_projections p
              JOIN table_definition_columns output ON output.id = p.output_column_id
              JOIN table_definition_columns source ON source.id = p.source_column_id
-             WHERE source.table_definition_id = $1 AND p.kind = 1",
+             WHERE source.table_definition_id = $1",
         ).bind(table.id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for owner in owners {
             super::link_lookup::finish(tx, owner).await?;
@@ -660,7 +660,7 @@ async fn remove_columns(
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.id = ANY($1) AND p.kind = 1",
+         WHERE output.id = ANY($1)",
     ).bind(remove_column_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     physical_columns.retain(|column| !lookup_columns.iter().any(|(output, version)| output == column || version.as_ref() == Some(column)));
     let clauses = physical_columns

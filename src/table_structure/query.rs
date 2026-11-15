@@ -204,6 +204,7 @@ pub async fn get_table_structure(
             crate::error::internal(format!("Failed to load generated column provenance: {e}"))
         })?;
 
+    let mut virtual_columns = Vec::new();
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut row_currency_by_table = HashMap::<String, HashMap<String, ColumnRowCurrency>>::new();
     let mut roles_by_table = HashMap::new();
@@ -307,8 +308,8 @@ pub async fn get_table_structure(
             })
             .collect::<HashMap<_, _>>();
         let projection_rows = sqlx::query(
-            r#"SELECT output.display_name, link_column.display_name AS link_name,
-                      source_column.display_name AS source_name
+            r#"SELECT output.display_name, output.physical_name, output.field_type,
+                      link_column.display_name AS link_name, source_column.display_name AS source_name
                FROM table_definition_link_projections projection
                JOIN table_definition_columns output ON output.id = projection.output_column_id
                JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -320,6 +321,18 @@ pub async fn get_table_structure(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
         for projection in projection_rows {
+            if !declared_storage.contains_key(&table_name) {
+                let field_type = crate::table_definition::models::read_field_type(&projection, "field_type")
+                    .map_err(crate::error::internal)?;
+                virtual_columns.push(DbColumnInfo {
+                    table_name: table_name.clone(),
+                    column_name: projection.try_get("physical_name").map_err(crate::error::internal)?,
+                    formatted_data_type: crate::table_definition::models::field_type_sql(&field_type)
+                        .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?,
+                    is_nullable: true,
+                    is_primary_key: false,
+                });
+            }
             let output: String = projection.try_get("display_name").map_err(|error| {
                 crate::error::internal(format!("Invalid projection output: {error}"))
             })?;
@@ -476,6 +489,7 @@ pub async fn get_table_structure(
         })?;
 
     db_columns.retain(|column| !declared_storage.contains_key(&column.table_name));
+    db_columns.extend(virtual_columns);
     for (table_name, storage) in &declared_storage {
         for (name, kind, nullable) in [
             ("id", "INT8", false),

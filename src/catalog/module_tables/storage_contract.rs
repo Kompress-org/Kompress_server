@@ -153,6 +153,9 @@ pub(crate) async fn validate(
         }
     }
     for column in &spec.storage.columns {
+        if spec.storage.projections.iter().any(|projection| projection.output_column == column.physical_name) {
+            continue;
+        }
         require(
             &column.physical_name,
             column.column_type.postgres_type(),
@@ -170,6 +173,9 @@ pub(crate) async fn validate(
         }
     }
     for link in &spec.storage.links {
+        if spec.storage.projections.iter().any(|projection| projection.output_column == link.column) {
+            continue;
+        }
         require(&link.version_column, "int8", false)?;
         let optional_link = columns
             .iter()

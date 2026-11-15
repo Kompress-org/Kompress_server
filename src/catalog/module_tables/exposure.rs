@@ -242,7 +242,7 @@ impl ExposedTable {
         self
     }
 
-    /// Stores a linked value in an existing physical output column.
+    /// Exposes a virtual value from the linked row's saved version.
     pub fn projection(
         mut self,
         output_column: impl Into<String>,
@@ -293,8 +293,32 @@ impl ExposedTable {
             StorageSchema::Control => control_schema,
             StorageSchema::Named(schema) => schema,
         };
-        let stored =
+        let mut stored =
             super::storage_contract::load_columns(connection, schema, &self.relation).await?;
+        if self.projections.iter().any(|projection| !stored.iter().any(|column| column.name == projection.output_column)) {
+            let metadata = sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT binding.storage FROM table_storage_bindings binding
+                 JOIN table_definitions definition ON definition.id = binding.table_definition_id
+                 WHERE binding.storage->>'schema' = $1 AND binding.storage->>'relation' = $2
+                   AND definition.deleted = FALSE
+                 ORDER BY definition.id LIMIT 1",
+            ).bind(schema).bind(&self.relation).fetch_optional(&mut *connection).await
+                .map_err(crate::error::internal)?;
+            if let Some(metadata) = metadata {
+                let metadata: StorageSpec = serde_json::from_value(metadata).map_err(crate::error::internal)?;
+                for column in metadata.columns {
+                    if self.projections.iter().any(|projection| projection.output_column == column.physical_name)
+                        && !stored.iter().any(|stored| stored.name == column.physical_name)
+                    {
+                        stored.push(super::storage_contract::StorageColumn {
+                            name: column.physical_name,
+                            kind: column.column_type.postgres_type().into(),
+                            required: column.not_null,
+                        });
+                    }
+                }
+            }
+        }
         self.resolve_columns(schema, &stored)
     }
 

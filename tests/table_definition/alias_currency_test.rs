@@ -1023,7 +1023,7 @@ async fn portable_money_blueprints_preserve_renamed_contracts_and_future_currenc
     enable_profile_modules(&target_db, &target_profile, &["accounting"]).await;
     let plan = plan_profile_blueprint_import(
         &target_db,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: exported.blueprint_json.clone(),
         },
@@ -1037,7 +1037,7 @@ async fn portable_money_blueprints_preserve_renamed_contracts_and_future_currenc
     );
     let imported = import_profile_blueprint(
         &target_db,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: exported.blueprint_json,
             expected_plan_sha256: plan.plan_sha256,

@@ -1851,6 +1851,10 @@ async fn managed_shared_catalog(db: &DatabaseContext) -> (i64, i64) {
     let first = attach_exposed(db, "first", &entries).await;
     let second = attach_exposed(db, "second", &entries).await;
     assert_eq!(attach_exposed(db, "first", &entries).await, first);
+    let stored: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'catalog_entries' AND column_name = 'projected')",
+    ).fetch_one(db.pool()).await.unwrap();
+    assert!(!stored);
     (first, second)
 }
 
@@ -3826,10 +3830,10 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             .unwrap(),
         );
     }
-    let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(
+    let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT profile.name, entry.input, entry.computed, entry.target_id, entry.projected, entry.details, entry.token
-         FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id ORDER BY profile.name",
-    ).fetch_all(&pool).await.unwrap();
+         FROM first.__linked_values_{first_table} entry JOIN schemas profile ON profile.id = entry.profile_id ORDER BY profile.name",
+    ))).fetch_all(&pool).await.unwrap();
     assert_eq!(stored.len(), 2);
     for (index, profile) in ["first", "second"].iter().enumerate() {
         assert_eq!(stored[index].0, *profile);
@@ -4318,10 +4322,10 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     ))
     .await
     .unwrap();
-    let stored: (i64, String, String, String, String, i64) = sqlx::query_as(
+    let stored: (i64, String, String, String, String, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT entry.id, profile.name, entry.input, entry.computed, entry.projected, entry.target_version
-         FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id",
-    ).fetch_one(&pool).await.unwrap();
+         FROM first.__linked_values_{first_table} entry JOIN schemas profile ON profile.id = entry.profile_id",
+    ))).fetch_one(&pool).await.unwrap();
     assert_eq!(stored.1, "first");
     assert_eq!(stored.2, "Imported");
     assert_eq!(stored.3, "first");
@@ -4431,7 +4435,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
                 linked_value: Some(td::LinkedValueDefinition {
                     link_column: "Reference".into(),
                     source_column: "Target label".into(),
-                    kind: 0,
                 }),
                 row_currency: None,
                 conversion: None,

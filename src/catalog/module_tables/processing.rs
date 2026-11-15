@@ -788,6 +788,9 @@ pub(super) async fn register(
             }
         }
     }
+    if !desired_projections.is_empty() || !stored_projections.is_empty() {
+        crate::table_definition::operations::link_lookup::finish(tx, table_id).await?;
+    }
     Ok(())
 }
 

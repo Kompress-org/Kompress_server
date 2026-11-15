@@ -580,7 +580,7 @@ async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "valid_table".into(), // FIXED: Use valid table name
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { unique: false,
             linked_value: None,
             row_currency: None,
             conversion: None,

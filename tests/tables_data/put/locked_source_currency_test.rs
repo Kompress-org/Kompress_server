@@ -809,12 +809,12 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
             let target = unique_profile_name();
             crate::common::enable_profile_modules(pool, &target, &[]).await;
             let blueprint_json = blueprint.to_string();
-            let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest {
+            let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: target.clone(),
                 blueprint_json: blueprint_json.clone(),
             })
             .await?;
-            import_profile_blueprint(pool, ImportProfileBlueprintRequest {
+            import_profile_blueprint(pool, ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: target,
                 blueprint_json,
                 expected_plan_sha256: plan.plan_sha256,

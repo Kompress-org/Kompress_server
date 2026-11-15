@@ -258,12 +258,14 @@ async fn execute_copy_profile(
         let columns = load_column_mappings(tx, table.id).await?;
         copy_column_mappings(tx, target_table_id, &columns).await?;
         copy_column_option_aliases(tx, table.id, target_table_id).await?;
+        let virtual_columns = super::link_lookup::virtual_columns(tx, table.id).await?;
         create_physical_table(
             tx,
             target_profile_name,
             &table.table_name,
             &columns,
             target_table_id,
+            &virtual_columns,
         )
         .await?;
     }
@@ -312,6 +314,9 @@ async fn execute_copy_profile(
         )
         .await?;
 
+        if super::link_lookup::virtual_columns(tx, link.source_table_id).await?.contains(&link.physical_name) {
+            continue;
+        }
         crate::table_definition::managed_table::attach_table_relationship(
             tx,
             target_profile_name,
@@ -337,6 +342,7 @@ async fn execute_copy_profile(
         let stored_columns = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns.clone())
             .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?;
         let indexes = parse_indexes(&table.indexes, &table.table_name)?;
+        let virtual_columns = super::link_lookup::virtual_columns(tx, table.id).await?;
         create_indexes(
             tx,
             target_profile_name,
@@ -344,7 +350,8 @@ async fn execute_copy_profile(
             &columns,
             &stored_columns,
             &indexes,
-            links.iter().filter(|link| link.source_table_id == table.id),
+            links.iter().filter(|link| link.source_table_id == table.id && !virtual_columns.contains(&link.physical_name)),
+            &virtual_columns,
         )
         .await?;
     }
@@ -847,6 +854,7 @@ fn managed_columns(
         .iter()
         .map(
             |column| crate::table_definition::managed_table::ManagedColumnDefinition {
+                virtual_value: false,
                 ordinal: column.ordinal,
                 physical_name: column.physical_name.clone(),
                 display_name: column.display_name.clone(),
@@ -873,12 +881,17 @@ async fn create_physical_table(
     table_name: &str,
     columns: &[ColumnMapping],
     table_definition_id: i64,
+    virtual_columns: &HashSet<String>,
 ) -> Result<(), Status> {
+    let mut definitions = managed_columns(columns);
+    for column in &mut definitions {
+        column.virtual_value = virtual_columns.contains(&column.physical_name);
+    }
     crate::table_definition::managed_table::create_table_storage(
         tx,
         profile_name,
         table_name,
-        &managed_columns(columns),
+        &definitions,
         table_definition_id,
     )
     .await?;
@@ -909,7 +922,7 @@ async fn copy_link_projections(
         let rows = sqlx::query(
             r#"SELECT output.physical_name AS output_physical,
                       link_column.physical_name AS link_physical,
-                      source_column.display_name AS source_name, projection.kind
+                      source_column.display_name AS source_name
                FROM table_definition_link_projections projection
                JOIN table_definition_columns output ON output.id = projection.output_column_id
                JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -932,8 +945,8 @@ async fn copy_link_projections(
             })?;
             let result = sqlx::query(
                 r#"INSERT INTO table_definition_link_projections
-                       (output_column_id, link_column_id, source_column_id, kind)
-                   SELECT output.id, copied_link.column_id, copied_source.id, $5
+                       (output_column_id, link_column_id, source_column_id)
+                   SELECT output.id, copied_link.column_id, copied_source.id
                    FROM table_definition_columns output
                    JOIN table_definition_columns copied_link_column
                      ON copied_link_column.table_definition_id = output.table_definition_id
@@ -948,9 +961,6 @@ async fn copy_link_projections(
             .bind(output_physical)
             .bind(link_physical)
             .bind(source_name)
-            .bind(i32::from(common::proto::komp_ac::table_definition::LinkedValueKind::try_from(
-                row.try_get::<i32, _>("kind").map_err(crate::error::internal)?,
-            ).map_err(crate::error::internal)?))
             .execute(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Failed to copy link projection: {error}")))?;
@@ -972,6 +982,7 @@ async fn create_indexes<'a>(
     stored_columns: &[ColumnDeclaration],
     indexes: &[String],
     links: impl Iterator<Item = &'a Link>,
+    virtual_columns: &HashSet<String>,
 ) -> Result<(), Status> {
     let links = links
         .map(|link| {
@@ -984,6 +995,10 @@ async fn create_indexes<'a>(
             Ok((link.linked_table_id, alias))
         })
         .collect::<Result<Vec<_>, Status>>()?;
+    let mut definitions = managed_columns(columns);
+    for column in &mut definitions {
+        column.virtual_value = virtual_columns.contains(&column.physical_name);
+    }
     let definition = crate::table_definition::managed_table::ManagedTableDefinition {
         schema_id: 0,
         profile_name: profile_name.into(),
@@ -991,7 +1006,7 @@ async fn create_indexes<'a>(
         global: profile_name == GLOBAL_SCHEMA_NAME,
         default_currency: None,
         stored_columns: stored_columns.to_vec(),
-        columns: managed_columns(columns),
+        columns: definitions,
         indexes: indexes.to_vec(),
         links,
         row_display_columns: Vec::new(),

@@ -235,7 +235,7 @@ async fn portable_conversion_round_trip_and_copy() {
     let copied = crate::common::unique_profile_name();
     let plan = plan_profile_blueprint_import(
         &fixture.pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: imported.clone(),
             blueprint_json: exported.clone(),
         },
@@ -245,7 +245,7 @@ async fn portable_conversion_round_trip_and_copy() {
     assert!(plan.can_import, "{:?}", plan.actions);
     import_profile_blueprint(
         &fixture.pool,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: imported.clone(),
             blueprint_json: exported.clone(),
             expected_plan_sha256: plan.plan_sha256,
@@ -353,7 +353,7 @@ async fn portable_conversion_round_trip_and_copy() {
         let invalid_json = invalid.to_string();
         let rejected = plan_profile_blueprint_import(
             &fixture.pool,
-            PlanProfileBlueprintImportRequest {
+            PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: crate::common::unique_profile_name(),
                 blueprint_json: invalid_json.clone(),
             },
@@ -366,7 +366,7 @@ async fn portable_conversion_round_trip_and_copy() {
         assert!(
             import_profile_blueprint(
                 &fixture.pool,
-                ImportProfileBlueprintRequest {
+                ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
                     target_profile_name: crate::common::unique_profile_name(),
                     blueprint_json: invalid_json,
                     expected_plan_sha256: String::new(),

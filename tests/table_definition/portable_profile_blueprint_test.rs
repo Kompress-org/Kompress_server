@@ -104,7 +104,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     let before = destination_snapshot(&target_pool, &target_profile).await;
     let plan = plan_profile_blueprint_import(
         &target_pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: edited.clone(),
         },
@@ -117,7 +117,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
         && action.detail.contains(LOCAL_TABLE)));
     let error = import_profile_blueprint(
         &target_pool,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: edited.clone(),
             expected_plan_sha256: plan.plan_sha256,
@@ -162,7 +162,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     .expect("destination account catalogue");
     let plan = plan_profile_blueprint_import(
         &target_pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile,
             blueprint_json: edited,
         },
@@ -270,7 +270,7 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     let blueprint_json = export(&source_pool, &source_profile).await;
     let plan = plan_profile_blueprint_import(
         &target_pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: blueprint_json.clone(),
         },
@@ -281,7 +281,7 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
 
     import_profile_blueprint(
         &target_pool,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json,
             expected_plan_sha256: plan.plan_sha256,
@@ -367,7 +367,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     for expected_created in [1, 0] {
         let plan = plan_profile_blueprint_import(
             &target_pool,
-            PlanProfileBlueprintImportRequest {
+            PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: target_profile.clone(),
                 blueprint_json: blueprint_json.clone(),
             },
@@ -377,7 +377,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
         assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
         let result = import_profile_blueprint(
             &target_pool,
-            ImportProfileBlueprintRequest {
+            ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
                 target_profile_name: target_profile.clone(),
                 blueprint_json: blueprint_json.clone(),
                 expected_plan_sha256: plan.plan_sha256,
@@ -435,7 +435,7 @@ async fn differing_global_contract_blocks_the_entire_import() {
     let blueprint_json = export(&source_pool, &source_profile).await;
     let plan = plan_profile_blueprint_import(
         &target_pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: blueprint_json.clone(),
         },
@@ -451,7 +451,7 @@ async fn differing_global_contract_blocks_the_entire_import() {
 
     let error = import_profile_blueprint(
         &target_pool,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json,
             expected_plan_sha256: plan.plan_sha256,
@@ -485,7 +485,7 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
     let blueprint_json = export(&source_pool, &source_profile).await;
     let plan = plan_profile_blueprint_import(
         &target_pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: blueprint_json.clone(),
         },
@@ -496,7 +496,7 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
 
     let import = import_profile_blueprint(
         &target_pool,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile,
             blueprint_json,
             expected_plan_sha256: plan.plan_sha256,
@@ -552,7 +552,7 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
     let blueprint_json = export(&source_pool, &source_profile).await;
     let plan = plan_profile_blueprint_import(
         &target_pool,
-        PlanProfileBlueprintImportRequest {
+        PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json: blueprint_json.clone(),
         },
@@ -563,7 +563,7 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
 
     import_profile_blueprint(
         &target_pool,
-        ImportProfileBlueprintRequest {
+        ImportProfileBlueprintRequest { keep_existing_tables: Vec::new(),
             target_profile_name: target_profile.clone(),
             blueprint_json,
             expected_plan_sha256: plan.plan_sha256,
