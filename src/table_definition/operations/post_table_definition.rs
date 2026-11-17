@@ -43,6 +43,8 @@ pub(crate) struct PreparedTableDefinition {
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     table_kind: ManagedTableKind,
+    pub(super) recipe_columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition>,
+    recipe_aliases: Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>,
 }
 
 impl PreparedTableDefinition {
@@ -374,6 +376,8 @@ fn prepare_table_definition_with_scope(
     global: bool,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
+    let recipe_columns = request.columns.iter().map(ColumnDeclaration::to_request).collect();
+    let recipe_aliases = request.generated_aliases.clone();
     let default_currency = if request.accounting_currency.is_empty() {
         None
     } else {
@@ -638,6 +642,8 @@ fn prepare_table_definition_with_scope(
         conversions,
         ledger_postings,
         table_kind: ManagedTableKind::Dynamic,
+        recipe_columns,
+        recipe_aliases,
     })
 }
 
@@ -726,6 +732,8 @@ pub(crate) async fn execute_table_definition(
         conversions,
         ledger_postings,
         table_kind,
+        recipe_columns,
+        recipe_aliases,
     } = prepared;
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
@@ -894,6 +902,15 @@ pub(crate) async fn execute_table_definition(
         table_kind,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
+    if table_kind == ManagedTableKind::Dynamic {
+        crate::table_definition::recipe::record_created(
+            tx,
+            created_table.table_definition_id,
+            &recipe_columns,
+            &recipe_aliases,
+        )
+        .await?;
+    }
     crate::column_types::conversion::record_declared(
         tx,
         created_table.table_definition_id,

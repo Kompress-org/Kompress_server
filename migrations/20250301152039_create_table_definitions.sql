@@ -20,6 +20,7 @@ BEGIN
            NEW.deleted,
            NEW.table_name,
            NEW.columns,
+           NEW.recipe,
            NEW.indexes,
            NEW.table_kind,
            NEW.is_global,
@@ -32,6 +33,7 @@ BEGIN
            OLD.deleted,
            OLD.table_name,
            OLD.columns,
+           OLD.recipe,
            OLD.indexes,
            OLD.table_kind,
            OLD.is_global,
@@ -59,6 +61,9 @@ CREATE TABLE table_definitions (
     table_name TEXT NOT NULL,
     canonical_table_name TEXT GENERATED ALWAYS AS (lower(table_name)) STORED,
     columns JSONB NOT NULL,
+    -- What the superadmin declared, kept as they change the table; NULL for
+    -- tables no superadmin declared (module and system tables).
+    recipe JSONB,
     indexes JSONB NOT NULL,
     table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system_editable', 'system_locked')),
     is_global BOOLEAN NOT NULL DEFAULT FALSE,

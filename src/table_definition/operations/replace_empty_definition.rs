@@ -195,5 +195,6 @@ pub(super) async fn apply_order(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+    crate::table_definition::recipe::record_reordered(tx, table_id).await?;
     Ok(())
 }

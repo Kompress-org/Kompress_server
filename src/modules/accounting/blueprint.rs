@@ -5,27 +5,23 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::schema::{
-    ACCOUNTING_CONVERSION_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
-    ACCOUNTING_NAME_COLUMN, ACCOUNTING_RATE_COLUMN, ACCOUNTING_RATE_DATE_COLUMN,
-    ACCOUNTING_RATE_MODE_COLUMN, ACCOUNTING_TAX_POINT_DATE_COLUMN,
+    ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
+    ACCOUNTING_TAX_POINT_DATE_COLUMN,
 };
 use super::{
     provision_accounts_system_table, provision_journal_system_table, require_account_catalog,
 };
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintApplyResult, BlueprintImportContext, BlueprintImportPhase,
-    BlueprintOperation, BlueprintPlanContext, BlueprintStep, BlueprintTableIds, ColumnFold,
+    BlueprintOperation, BlueprintPlanContext, BlueprintStep, BlueprintTableIds,
     ProfileBlueprint, TableContract,
 };
-use common::blueprint::{BlueprintSettings, ColumnDeclaration, TableDeclaration};
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 use crate::table_script::DependencyAnalyzer;
 use common::system_column::ACCOUNT_API_COLUMN;
 
-/// The companion an ACCOUNT column gains when exchange rates are selected.
-const ACCOUNT_CURRENCY_COLUMN: &str = "Account currency";
 const ACCOUNTING: FieldType = FieldType::Accounting(AccountingField::Accounting);
 const ACCOUNT: FieldType = FieldType::Accounting(AccountingField::Account);
-const ACCOUNT_CURRENCY: FieldType = FieldType::Accounting(AccountingField::AccountCurrency);
 
 pub(crate) struct AccountingBlueprint;
 
@@ -171,10 +167,6 @@ impl ProfileBlueprint for AccountingBlueprint {
         Ok(Some(table.generated_name(generated).to_owned()))
     }
 
-    fn fold_columns(&self, table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
-        fold_columns(table)
-    }
-
     fn creates_before(&self, earlier: &TableDeclaration, later: &TableDeclaration) -> bool {
         // An account catalogue registers when its table is created, and the
         // tables posting to it require it then.
@@ -274,98 +266,6 @@ async fn export_table(
         credit: row.get("credit_physical_column"),
     });
     encode(TableSettings { accounting })
-}
-
-/// Folds what the ACCOUNTING and ACCOUNT columns of a stored table generated
-/// back into the declarations that produced them.
-fn fold_columns(table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
-    let mut folds = Vec::new();
-    if let Some(accounting) = decode_table(&table.settings)?.accounting {
-        let roles = [
-            (ACCOUNTING_NAME_COLUMN, &accounting.name),
-            (ACCOUNTING_TAX_POINT_DATE_COLUMN, &accounting.tax_point_date),
-            (ACCOUNTING_DEBIT_COLUMN, &accounting.debit),
-            (ACCOUNTING_CREDIT_COLUMN, &accounting.credit),
-            (ACCOUNT_API_COLUMN, &accounting.account),
-        ];
-        let anchor = table
-            .columns
-            .iter()
-            .find(|column| roles.iter().any(|(_, physical)| **physical == column.physical_name))
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-1d920bd01f8e",
-                    &[
-                        ("v0", table.name.clone()),
-                        ("v1", accounting.name.clone()),
-                    ],
-                )
-            })?;
-        let debit = table
-            .columns
-            .iter()
-            .find(|column| column.physical_name == accounting.debit);
-        // With exchange rates the debit also generates the columns that
-        // convert it, recorded as its companions.
-        use crate::table_definition::models::companion_role;
-        let rate_companions = table
-            .columns
-            .iter()
-            .filter(|column| {
-                column.generated_from_physical_column.as_deref() == Some(accounting.debit.as_str())
-            })
-            .map(|column| {
-                let generated = match column.generated_role.as_deref() {
-                    Some(companion_role::CONVERSION) => ACCOUNTING_CONVERSION_COLUMN,
-                    Some(companion_role::RATE_MODE) => ACCOUNTING_RATE_MODE_COLUMN,
-                    Some(companion_role::RATE_DATE) => ACCOUNTING_RATE_DATE_COLUMN,
-                    Some(companion_role::RATE) => ACCOUNTING_RATE_COLUMN,
-                    _ => {
-                        return Err(crate::error::internal(format!(
-                            "Accounting debit of '{}' has an unknown companion '{}'",
-                            table.name, column.display_name
-                        )));
-                    }
-                };
-                Ok((generated.to_owned(), column.physical_name.clone()))
-            })
-            .collect::<Result<Vec<_>, Status>>()?;
-        folds.push(ColumnFold {
-            declaration: Some(ColumnDeclaration {
-                rounding: debit.map_or(common::money::MoneyRounding::None, |column| column.rounding),
-                currency: debit.and_then(|column| column.currency.clone()),
-                ..ColumnDeclaration::new(ACCOUNTING.to_string(), ACCOUNTING)
-            }),
-            anchor: anchor.physical_name.clone(),
-            generated: roles
-                .iter()
-                .map(|(generated, physical)| ((*generated).to_owned(), (*physical).clone()))
-                .chain(rate_companions)
-                .collect(),
-        });
-    }
-    // An ACCOUNT column excludes a declared account currency, so a currency
-    // column beside one is the companion it generated.
-    let account = table
-        .columns
-        .iter()
-        .find(|column| column.field_type == ACCOUNT);
-    let currency = table
-        .columns
-        .iter()
-        .find(|column| column.field_type == ACCOUNT_CURRENCY);
-    if let (Some(account), Some(currency)) = (account, currency) {
-        folds.push(ColumnFold {
-            declaration: None,
-            anchor: account.physical_name.clone(),
-            generated: vec![(
-                ACCOUNT_CURRENCY_COLUMN.to_owned(),
-                currency.physical_name.clone(),
-            )],
-        });
-    }
-    Ok(folds)
 }
 
 async fn plan(
@@ -667,7 +567,6 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capabilities::contracts::ColumnContract;
     use common::blueprint::ScriptDeclaration;
 
     #[test]
@@ -727,107 +626,6 @@ mod tests {
                 None
             );
         }
-    }
-
-    fn column(ordinal: i32, physical: &str, display: &str, field_type: &str) -> ColumnContract {
-        ColumnContract {
-            ordinal,
-            physical_name: physical.into(),
-            display_name: display.into(),
-            field_type: FieldType::parse(field_type).unwrap(),
-            rounding: common::money::MoneyRounding::None,
-            currency: None,
-            row_currency: Default::default(),
-            generated_from_physical_column: None,
-            generated_role: None,
-            hidden_from_forms: false,
-            invoice_template_managed: false,
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            option_aliases: Vec::new(),
-        }
-    }
-
-    fn table(name: &str, create: bool) -> TableContract {
-        TableContract {
-            name: name.to_string(),
-            global: false,
-            create,
-            root_table: None,
-            columns_json: serde_json::json!([]),
-            indexes_json: serde_json::json!([]),
-            row_display_columns: Vec::new(),
-            default_currency: None,
-            columns: Vec::new(),
-            links: Vec::new(),
-            projections: Vec::new(),
-            conversions: Vec::new(),
-            ledger_postings: Vec::new(),
-            validations: Vec::new(),
-            scripts: Vec::new(),
-            settings: BlueprintSettings::from([("accounting".into(), serde_json::Value::Null)]),
-        }
-    }
-
-    #[test]
-    fn accounting_roles_fold_into_one_accounting_declaration() {
-        let mut entries = table("entries", true);
-        let mut debit = column(3, "3", "MD", "money");
-        debit.rounding = common::money::MoneyRounding::HalfUp;
-        debit.currency = Some("EUR".into());
-        entries.columns = vec![
-            column(0, "1", "C.Dokladu", "text"),
-            column(1, "2", "Datum", "date"),
-            debit,
-            column(4, "4", "D", "money"),
-            column(5, "account_id", "C.Uctu", "link(ledger_accounts)"),
-            column(6, "6", "Popis", "text"),
-        ];
-        entries.settings = encode(TableSettings {
-            accounting: Some(AccountingContract {
-                name: "1".into(),
-                account: "account_id".into(),
-                tax_point_date: "2".into(),
-                debit: "3".into(),
-                credit: "4".into(),
-            }),
-        })
-        .unwrap();
-        let folds = fold_columns(&entries).unwrap();
-        assert_eq!(folds.len(), 1);
-        let declaration = folds[0].declaration.as_ref().unwrap();
-        assert_eq!(declaration.field_type, Some(ACCOUNTING));
-        assert_eq!(declaration.rounding, common::money::MoneyRounding::HalfUp);
-        assert_eq!(declaration.currency.as_deref(), Some("EUR"));
-        assert_eq!(folds[0].anchor, "1");
-        assert_eq!(
-            folds[0].generated,
-            [
-                ("name", "1"),
-                ("tax_point_date", "2"),
-                ("debit", "3"),
-                ("credit", "4"),
-                ("account", "account_id"),
-            ]
-            .map(|(generated, physical)| (generated.to_owned(), physical.to_owned()))
-        );
-    }
-
-    #[test]
-    fn an_account_currency_beside_an_account_folds_as_its_companion() {
-        let mut accounts = table("accounts", true);
-        accounts.columns = vec![
-            column(0, "1", "C.Uctu", "account"),
-            column(1, "2", "Mena", "account_currency"),
-        ];
-        let folds = fold_columns(&accounts).unwrap();
-        assert_eq!(folds.len(), 1);
-        assert!(folds[0].declaration.is_none());
-        assert_eq!(folds[0].anchor, "1");
-        assert_eq!(
-            folds[0].generated,
-            vec![("Account currency".to_owned(), "2".to_owned())]
-        );
     }
 
     #[test]

@@ -451,6 +451,7 @@ async fn rename_table(
         .map_err(|error| {
             crate::error::internal(format!("Table metadata rename failed: {error}"))
         })?;
+    crate::table_definition::recipe::record_table_renamed(tx, table.id, old_name, new_name).await?;
 
     Ok(std::iter::once(alter_table)
         .chain(rename_index_sql)
@@ -694,6 +695,12 @@ async fn remove_columns(
     .await
     .map_err(|error| crate::error::internal(format!("Definition update failed: {error}")))?;
 
+    crate::table_definition::recipe::record_removed(
+        tx,
+        table.id,
+        &removed.iter().map(|column| column.display_name.clone()).collect::<Vec<_>>(),
+    )
+    .await?;
     Ok(alter_sql)
 }
 

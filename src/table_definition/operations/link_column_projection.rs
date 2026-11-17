@@ -132,6 +132,7 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     tx: &mut Transaction<'_, Postgres>,
     mut definition: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    let recipe_columns = definition.columns.clone();
     let projection_columns = definition
         .columns
         .extract_if(.., |column| has_linked_value(column))
@@ -172,7 +173,8 @@ pub(crate) async fn execute_post_table_definition_with_projections(
         &profile_name,
     )
     .await?;
-    let prepared = prepare_table_definition(definition, &modules)?;
+    let mut prepared = prepare_table_definition(definition, &modules)?;
+    prepared.recipe_columns = recipe_columns;
     let response = execute_table_definition(tx, prepared).await?;
     let source_table = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
@@ -183,6 +185,7 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     for projection in &resolved {
         register_projection(tx, source_table.table_definition_id, projection).await?;
     }
+    crate::table_definition::recipe::record_reordered(tx, source_table.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source_table.table_definition_id).await?;
     Ok(response)
 }
@@ -207,6 +210,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     tx: &mut Transaction<'_, Postgres>,
     mut request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    let recipe_columns = request.columns.clone();
     let projection_columns = request
         .columns
         .extract_if(.., |column| has_linked_value(column))
@@ -249,11 +253,13 @@ pub(crate) async fn execute_add_table_columns_with_projections(
         request.columns.push(item.column.clone());
         resolved.push(item);
     }
-    let prepared = prepare_typed_add_columns(request)?;
+    let mut prepared = prepare_typed_add_columns(request)?;
+    prepared.recipe_columns = recipe_columns;
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
         register_projection(tx, source.table_definition_id, projection).await?;
     }
+    crate::table_definition::recipe::record_reordered(tx, source.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;
     Ok(response)
 }

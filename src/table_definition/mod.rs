@@ -5,6 +5,7 @@ pub(crate) mod managed_table;
 pub mod models;
 pub(crate) mod operations;
 mod repo;
+pub(crate) mod recipe;
 
 pub use operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,

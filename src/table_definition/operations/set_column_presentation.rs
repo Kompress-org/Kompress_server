@@ -249,6 +249,38 @@ pub(crate) async fn execute_set_column_presentation(
         })?;
     }
 
+    let recipe = crate::table_definition::recipe::load(tx, table.id).await?;
+    let mut renames = normalized
+        .iter()
+        .filter_map(|column| {
+            let old = &stored_by_id[&column.column_id].display_name;
+            (old != &column.alias).then(|| (column.column_id, old.clone(), column.alias.clone()))
+        })
+        .collect::<Vec<_>>();
+    renames.sort_by_key(|(_, old, _)| {
+        !recipe.as_ref().is_some_and(|recipe| {
+            recipe.columns.iter().any(|column| canonical_alias(&column.name) == canonical_alias(old))
+        })
+    });
+    // Stage recipe names too, so swaps cannot rename a declaration or reference twice.
+    let namespace = Uuid::new_v4();
+    let modules = crate::capabilities::for_profile_on(&mut **tx, &resolved.schema_name).await?;
+    for (id, old, _) in &renames {
+        let temporary = format!("Recipe {namespace} {id}");
+        crate::table_definition::recipe::record_renamed(
+            tx, table.id, *id, old, &temporary, &modules,
+        )
+        .await?;
+    }
+    for (id, _, new) in &renames {
+        let temporary = format!("Recipe {namespace} {id}");
+        crate::table_definition::recipe::record_renamed(
+            tx, table.id, *id, &temporary, new, &modules,
+        )
+        .await?;
+    }
+    crate::table_definition::recipe::record_reordered(tx, table.id).await?;
+
     crate::column_types::row_currency::validate_table(&mut **tx, table.id).await?;
 
     let rename_list = |names: Vec<String>| {

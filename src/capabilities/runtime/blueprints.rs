@@ -263,20 +263,6 @@ impl ModuleBlueprint {
         }
     }
 
-    pub(crate) fn fold_columns(&self, table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
-        match self {
-            Self::Accounting(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::ExchangeRates(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::Pricing(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::Xml(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::Einvoicing(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::Sales(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::DocumentsTypst(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::DocumentsText(module) => ProfileBlueprint::fold_columns(module, table),
-            Self::SingleEntryAccounting(module) => ProfileBlueprint::fold_columns(module, table),
-        }
-    }
-
     pub(crate) fn creates_before(
         &self,
         earlier: &TableDeclaration,
@@ -673,19 +659,6 @@ impl CapabilityRegistry {
                 Status::invalid_argument("Module does not support blueprint column roles")
             })?;
         provider.binding_column(table, role)
-    }
-
-    /// The module-generated columns of a stored table, folded back into the
-    /// declarations that produced them.
-    pub(crate) fn fold_blueprint_columns(
-        &self,
-        table: &TableContract,
-    ) -> Result<Vec<ColumnFold>, Status> {
-        let mut folds = Vec::new();
-        for provider in self.blueprints() {
-            folds.extend(provider.fold_columns(table)?);
-        }
-        Ok(folds)
     }
 
     pub(crate) fn blueprint_creates_before(

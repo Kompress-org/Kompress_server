@@ -71,6 +71,8 @@ struct SqlColumnAddition {
 }
 
 pub(crate) struct PreparedAddColumns {
+    pub(super) recipe_columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition>,
+    recipe_aliases: Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>,
     profile_name: String,
     table_name: String,
     columns: Vec<PreparedColumn>,
@@ -212,6 +214,8 @@ pub(crate) fn prepare_typed_add_columns(
             "server-7d58b611f867",
         ));
     }
+    let recipe_columns = request.columns.iter().map(ColumnDeclaration::to_request).collect();
+    let recipe_aliases = request.generated_aliases.clone();
     let columns = request.columns;
     crate::capabilities::registry().validate_column_additions(&columns)?;
     let required_modules = crate::capabilities::registry().definition_modules(
@@ -332,6 +336,8 @@ pub(crate) fn prepare_typed_add_columns(
     }
 
     Ok(PreparedAddColumns {
+        recipe_columns,
+        recipe_aliases,
         profile_name,
         table_name,
         columns,
@@ -356,6 +362,8 @@ pub(crate) async fn add_generated_column(
         columns: vec![column.definition],
         ..Default::default()
     })?;
+    prepared.recipe_columns.clear();
+    prepared.recipe_aliases.clear();
     prepared.columns[0].generated_from = generated_from;
     prepared.columns[0].generated_role = generated_role;
     execute_add_columns(tx, prepared).await
@@ -863,6 +871,15 @@ pub(crate) async fn execute_add_columns(
         )
         .await?;
     crate::catalog::shared::link_paths::validate_definition(tx, table_def.id).await?;
+    if !prepared.recipe_columns.is_empty() {
+        crate::table_definition::recipe::record_added(
+            tx,
+            table_def.id,
+            &prepared.recipe_columns,
+            &prepared.recipe_aliases,
+        )
+        .await?;
+    }
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),

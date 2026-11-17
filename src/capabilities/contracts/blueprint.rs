@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use common::blueprint::{BlueprintSettings, ColumnDeclaration, TableDeclaration};
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 
 use super::TableContract;
 use serde::Serialize;
@@ -84,20 +84,6 @@ impl BlueprintImportContext<'_> {
                 crate::error::internal(format!("Missing imported table '{}'", table.name))
             })
     }
-}
-
-/// Columns a module generated without recording, on the columns themselves,
-/// what generated them, folded back into the declaration that produced them.
-pub(crate) struct ColumnFold {
-    /// The declared row, when it is not itself a stored column (ACCOUNTING
-    /// expands into its columns); `None` when the anchor is that row (ACCOUNT
-    /// keeps its own column and adds a companion).
-    pub declaration: Option<ColumnDeclaration>,
-    /// Physical column whose position the declaration takes.
-    pub anchor: String,
-    /// Each generated column: the name the server gives it, and its physical
-    /// name.
-    pub generated: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -247,12 +233,6 @@ pub(crate) trait ProfileBlueprint {
         _role: super::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         Ok(None)
-    }
-
-    /// Columns of a stored table this module generated without provenance on
-    /// the column rows, so export can declare what generated them.
-    fn fold_columns(&self, _table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
-        Ok(Vec::new())
     }
 
     /// Whether creating `later` needs `earlier` created first for a reason

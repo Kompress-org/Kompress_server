@@ -2,9 +2,8 @@ use super::*;
 use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
 use crate::capabilities::runtime::ModuleImportPlan;
 use crate::capabilities::{
-    CapabilityRegistry, ColumnContract, ColumnFold, ConversionContract, CreatedColumn,
-    CreatedTables, LinkContract, ProjectionContract, ScriptContract, TableContract,
-    ValidationContract,
+    CapabilityRegistry, ColumnContract, ConversionContract, CreatedColumn, CreatedTables,
+    LinkContract, ProjectionContract, ScriptContract, TableContract, ValidationContract,
 };
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::digest::sha256_hex;
@@ -13,12 +12,12 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::models;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
+use crate::table_definition::recipe::{self, LinkedSource, TableRecipe};
 use common::alias::{canonical_alias, canonical_table_name};
 use common::blueprint::{
-    Blueprint, BooleanLedger, ColumnDeclaration, ConversionDeclaration, CurrencyFillDeclaration,
-    LedgerPostingDeclaration, LinkedValueDeclaration, ModuleTableCustomization,
-    OptionAliasContract, ParseError, ProfileContract, RowCurrencyDeclaration, ScriptDeclaration,
-    TableDeclaration, ValidationDeclaration, FORMAT, VERSION,
+    Blueprint, ColumnDeclaration, CurrencyFillDeclaration, ModuleTableCustomization,
+    OptionAliasContract, ParseError, ProfileContract, ScriptDeclaration, TableDeclaration,
+    ValidationDeclaration, FORMAT, VERSION,
 };
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, BlueprintColumnDifference, BlueprintTableDifferences,
@@ -28,7 +27,7 @@ use common::proto::komp_ac::table_definition::{
     PlanProfileBlueprintImportResponse, ProfileBlueprintImportAction,
     RowCurrencyDefinition, SetColumnFormVisibilityRequest,
 };
-use common::row_currency::{CurrencySource, FillRule, RowCurrency};
+use common::row_currency::RowCurrency;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -309,15 +308,6 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     Ok(blueprint)
 }
 
-/// What a linked value becomes when created: the type, currency and
-/// per-row currency of the column it reads.
-#[derive(Clone, Debug)]
-struct LinkedSource {
-    field_type: FieldType,
-    currency: Option<String>,
-    row_money: bool,
-}
-
 /// The order creation adds linked values in: each after any linked value
 /// it reads through. A ring keeps its order, and creation reports it.
 fn order_linked<'a>(columns: &'a [ColumnDeclaration]) -> Vec<&'a ColumnDeclaration> {
@@ -356,30 +346,7 @@ fn creation_columns(
         let source = linked(column).ok_or_else(|| {
             crate::error::internal(format!("Linked value '{}' has no source", column.name))
         })?;
-        let value = column.linked_value.as_ref().unwrap();
-        made.push(models::ColumnDeclaration {
-            name: column.name.clone(),
-            field_type: source.field_type,
-            link_mode: column.link_mode,
-            rounding: common::money::MoneyRounding::None.into(),
-            quantity_ledger: false,
-            currency: source.currency.unwrap_or_default(),
-            required: column.required,
-            unique: false,
-            boolean_ledger: 0,
-            linked_value: Some(LinkedValueDefinition {
-                link_column: value.link_column.clone(),
-                source_column: value.source_column.clone(),
-                mode: value.mode as i32,
-            }),
-            row_currency: source.row_money.then(|| RowCurrencyDefinition {
-                column: format!("{}_currency", column.name),
-                fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
-                ..Default::default()
-            }),
-            conversion: None,
-            ledger_postings: Vec::new(),
-        });
+        made.push(recipe::typed_linked_value(column, source));
     }
     Ok(made)
 }
@@ -1107,70 +1074,10 @@ async fn declare_table(
     } else {
         crate::capabilities::for_schema_on(&mut **tx, schema_id).await?
     };
-    let linked_values = sqlx::query(
-        r#"SELECT output.physical_name, link_column.display_name AS link_display,
-                  source_column.display_name AS source_display, projection.mode
-           FROM table_definition_link_projections projection
-           JOIN table_definition_columns output ON output.id = projection.output_column_id
-           JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
-           JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
-           WHERE output.table_definition_id = $1"#,
-    )
-    .bind(id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(internal("Failed to load blueprint linked values"))?
-    .into_iter()
-    .map(|row| {
-        Ok((
-            row.get::<String, _>("physical_name"),
-            LinkedValueDeclaration {
-                link_column: row.get("link_display"),
-                source_column: row.get("source_display"),
-                mode: models::read_link_mode(&row)?,
-            },
-        ))
-    })
-    .collect::<Result<HashMap<_, _>, Status>>()?;
-    // Currency sources are stored by physical names, the source column's in
-    // the table its link reaches; a declaration names both by display name.
-    let mut currency_sources = HashMap::new();
-    for source in contract
-        .columns
-        .iter()
-        .filter_map(|column| column.row_currency.source())
-    {
-        let named = sqlx::query_as::<_, (String, String)>(
-            "SELECT link_column.display_name, source_column.display_name
-             FROM table_definition_columns link_column
-             JOIN table_definition_links link ON link.column_id = link_column.id
-             JOIN table_definition_columns source_column
-               ON source_column.table_definition_id = link.linked_table_id AND source_column.physical_name = $3
-             WHERE link_column.table_definition_id = $1 AND link_column.physical_name = $2",
-        )
-        .bind(id)
-        .bind(&source.link_column)
-        .bind(&source.source_column)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(internal("Failed to load blueprint currency sources"))?
-        .ok_or_else(|| export_error(&contract.name, "a currency source is missing"))?;
-        currency_sources.insert(
-            source.clone(),
-            CurrencySource {
-                link_column: named.0,
-                source_column: named.1,
-            },
-        );
-    }
-    let mut table = fold_table(
-        &contract,
-        &modules.fold_blueprint_columns(&contract)?,
-        linked_values,
-        &currency_sources,
-        &modules,
-    )?;
-    check_fold(&contract, &table, &modules)?;
+    let recipe = recipe::load(tx, id)
+        .await?
+        .ok_or_else(|| export_error(&contract.name, "it has no saved recipe"))?;
+    let mut table = declare_from_recipe(&contract, recipe, &modules)?;
     if !contract.scripts.is_empty() {
         let naming = ScriptNaming::load(tx, schema_id, id).await?;
         for script in &contract.scripts {
@@ -1181,6 +1088,7 @@ async fn declare_table(
             });
         }
     }
+    check_recipe(&contract, &table, &modules)?;
     Ok(table)
 }
 
@@ -1229,212 +1137,26 @@ fn catalog_columns(contract: &TableContract) -> Result<Vec<CreatedColumn>, Statu
         .collect())
 }
 
-/// Folds a catalog table back into what the superadmin declared: the columns
-/// they asked for, the names they gave generated columns, and what they
-/// changed afterwards. Physical names, companions and default validation are
-/// left for the importing server to derive again. Scripts are added by the
-/// caller, which can read the profile's names.
-fn fold_table(
+/// Declares the saved creation inputs with the catalog's current settings.
+/// Scripts are added by the caller, which can read the profile's names.
+fn declare_from_recipe(
     contract: &TableContract,
-    folds: &[ColumnFold],
-    mut linked_values: HashMap<String, LinkedValueDeclaration>,
-    currency_sources: &HashMap<CurrencySource, CurrencySource>,
+    recipe: TableRecipe,
     modules: &CapabilityRegistry,
 ) -> Result<TableDeclaration, Status> {
-    let stored: Vec<models::ColumnDeclaration> =
-        serde_json::from_value(contract.columns_json.clone())
-            .map_err(|error| export_error(&contract.name, error))?;
-    let stored_column = |name: &str| stored.iter().find(|column| column.name == name);
-    let created_required = |name: &str| stored_column(name).is_some_and(|column| column.required);
     let by_physical = contract
         .columns
         .iter()
         .map(|column| (column.physical_name.as_str(), column))
         .collect::<HashMap<_, _>>();
-    let display = |physical: &str| {
-        by_physical
-            .get(physical)
-            .map(|column| column.display_name.clone())
-            .ok_or_else(|| export_error(&contract.name, format!("unknown column {physical}")))
-    };
-    let link_mode = |physical: &str| {
-        contract
-            .links
-            .iter()
-            .find(|link| link.physical_column == physical)
-            .map_or(LinkMode::Lookup, |link| link.mode)
-    };
-    let source = |source: &CurrencySource| {
-        currency_sources
-            .get(source)
-            .cloned()
-            .ok_or_else(|| export_error(&contract.name, "a currency source is missing"))
-    };
-    // A per-row amount generates the column its currency is kept in.
-    let currency_columns = contract
-        .columns
-        .iter()
-        .filter_map(|column| match &column.row_currency {
-            RowCurrency::Amount { currency_column } => Some(currency_column.as_str()),
-            _ => None,
-        })
-        .collect::<HashSet<_>>();
-
-    let mut generated_aliases = BTreeMap::new();
-    let mut folded = HashSet::new();
-    let mut anchored: HashMap<&str, Vec<ColumnDeclaration>> = HashMap::new();
-    for fold in folds {
-        for (generated, physical) in &fold.generated {
-            let name = display(physical)?;
-            if name != *generated {
-                generated_aliases.insert(generated.clone(), name);
-            }
-            folded.insert(physical.as_str());
-        }
-        if let Some(declaration) = &fold.declaration {
-            anchored
-                .entry(fold.anchor.as_str())
-                .or_default()
-                .push(declaration.clone());
-        }
-    }
-
-    let mut columns = Vec::new();
-    let mut linked = Vec::new();
-    let mut companions = Vec::new();
-    for column in &contract.columns {
-        if let Some(declarations) = anchored.remove(column.physical_name.as_str()) {
-            columns.extend(declarations);
-        }
-        if folded.contains(column.physical_name.as_str()) {
-            continue;
-        }
-        if let Some(parent) = &column.generated_from_physical_column {
-            let role = column.generated_role.as_deref().ok_or_else(|| {
-                export_error(&contract.name, format!("{} has no companion role", column.display_name))
-            })?;
-            companions.push((column, display(parent)?, role));
-            continue;
-        }
-        if currency_columns.contains(column.physical_name.as_str()) {
-            continue;
-        }
-        if let Some(linked_value) = linked_values.remove(&column.physical_name) {
-            linked.push(ColumnDeclaration {
-                name: column.display_name.clone(),
-                field_type: None,
-                link_mode: link_mode(&column.physical_name),
-                linked_value: Some(linked_value),
-                required: created_required(&column.display_name),
-                unique: false,
-                rounding: common::money::MoneyRounding::None,
-                currency: None,
-                row_currency: None,
-                conversion: None,
-                quantity_ledger: false,
-                boolean_ledger: None,
-                ledger_postings: Vec::new(),
-            });
-            continue;
-        }
-        let row_currency = match &column.row_currency {
-            RowCurrency::None => None,
-            RowCurrency::Amount { currency_column } => {
-                let currency = by_physical.get(currency_column.as_str()).ok_or_else(|| {
-                    export_error(&contract.name, format!("unknown column {currency_column}"))
-                })?;
-                Some(RowCurrencyDeclaration {
-                    column: chosen_currency_column(&currency.display_name),
-                    fill: match &currency.row_currency {
-                        RowCurrency::Currency {
-                            fill: FillRule::DefaultFromSource { source: from },
-                        } => CurrencyFillDeclaration::DefaultFromSource {
-                            source: source(from)?,
-                        },
-                        _ => CurrencyFillDeclaration::Manual,
-                    },
-                })
-            }
-            RowCurrency::SourceAmount { field, source: from } => Some(RowCurrencyDeclaration {
-                column: chosen_currency_column(field),
-                fill: CurrencyFillDeclaration::LockedToSource {
-                    source: source(from)?,
-                },
-            }),
-            // A currency column the superadmin declared fills itself as
-            // they chose; one filled by hand is the default.
-            RowCurrency::Currency {
-                fill: FillRule::DefaultFromSource { source: from },
-            } => Some(RowCurrencyDeclaration {
-                column: String::new(),
-                fill: CurrencyFillDeclaration::DefaultFromSource {
-                    source: source(from)?,
-                },
-            }),
-            RowCurrency::Currency { .. } => None,
-        };
-        let conversion = contract
-            .conversions
-            .iter()
-            .find(|conversion| conversion.amount_physical_column == column.physical_name)
-            .map(|conversion| {
-                let converted = by_physical
-                    .get(conversion.converted_physical_column.as_str())
-                    .ok_or_else(|| export_error(&contract.name, "a converted column is missing"))?;
-                Ok::<_, Status>(ConversionDeclaration {
-                    column: String::new(),
-                    target_currency: converted.currency.clone().unwrap_or_default(),
-                    date_column: display(&conversion.date_physical_column)?,
-                })
-            })
-            .transpose()?;
-        columns.push(ColumnDeclaration {
-            name: column.display_name.clone(),
-            field_type: Some(column.field_type.clone()),
-            link_mode: link_mode(&column.physical_name),
-            linked_value: None,
-            required: created_required(&column.display_name),
-            unique: stored_column(&column.display_name).is_some_and(|stored| stored.unique),
-            rounding: column.rounding,
-            currency: if row_currency.is_some() {
-                None
-            } else {
-                column.currency.clone()
-            },
-            row_currency,
-            conversion,
-            quantity_ledger: column.quantity_ledger,
-            boolean_ledger: BooleanLedger::from_proto(column.boolean_ledger),
-            ledger_postings: contract
-                .ledger_postings
-                .iter()
-                .filter(|posting| posting.source_column == column.display_name)
-                .map(|posting| LedgerPostingDeclaration {
-                    link_column: posting.link_column.clone(),
-                    target_column: posting.target_column.clone(),
-                    date_column: posting.date_column.clone(),
-                })
-                .collect(),
-        });
-    }
-    if !anchored.is_empty() {
-        return Err(crate::error::internal(format!(
-            "A module folded '{}' around a column it does not have",
-            contract.name
-        )));
-    }
-    // Creation adds linked values after the table's own columns, so that is
-    // where every server puts them.
-    columns.extend(linked);
-
     let mut table = TableDeclaration {
         name: contract.name.clone(),
         global: contract.global,
         create: contract.create,
         root_table: contract.root_table.clone(),
         default_currency: contract.default_currency.clone(),
-        columns,
-        generated_aliases: BTreeMap::new(),
+        columns: recipe.columns,
+        generated_aliases: recipe.generated_aliases,
         indexes: serde_json::from_value(contract.indexes_json.clone())
             .map_err(|error| export_error(&contract.name, error))?,
         row_display_columns: contract.row_display_columns.clone(),
@@ -1454,34 +1176,16 @@ fn fold_table(
         scripts: Vec::new(),
     };
 
-    // A companion is named after its parent unless the superadmin renamed
-    // it; creating the folded columns without aliases gives each default
-    // name, found by the parent and the role the companion plays for it.
-    let defaults = expand_creation(&table, &table.columns, modules, &|column| {
+    let expanded = expand_creation(&table, &table.columns, modules, &|column| {
         catalog_linked_source(contract, &column.name)
     })
     .map_err(|error| export_error(&contract.name, error.message()))?;
-    for (column, parent, role) in companions {
-        let generated = defaults
-            .iter()
-            .find(|expanded| {
-                expanded.generated_role == Some(role)
-                    && expanded
-                        .generated_from
-                        .as_deref()
-                        .is_some_and(|from| canonical_alias(from) == canonical_alias(&parent))
-            })
-            .ok_or_else(|| {
-                export_error(
-                    &contract.name,
-                    format!("no builder column generates {}", column.display_name),
-                )
-            })?;
-        if generated.definition.name != column.display_name {
-            generated_aliases.insert(generated.definition.name.clone(), column.display_name.clone());
-        }
-    }
-    table.generated_aliases = generated_aliases;
+    let created_required = |name: &str| {
+        expanded.iter().any(|column| {
+            canonical_alias(&column.definition.name) == canonical_alias(name)
+                && column.definition.required
+        })
+    };
 
     for validation in &contract.validations {
         let column = by_physical
@@ -1514,15 +1218,6 @@ fn fold_table(
     Ok(table)
 }
 
-/// The currency column a per-row amount names: empty for the server's.
-fn chosen_currency_column(name: &str) -> String {
-    if canonical_alias(name) == canonical_alias(models::DEFAULT_CURRENCY_COLUMN) {
-        String::new()
-    } else {
-        name.to_owned()
-    }
-}
-
 /// A column type as two tables agree on it: a link by the table it reaches.
 fn comparable_type(field_type: &FieldType) -> String {
     match field_type.link_target() {
@@ -1531,9 +1226,8 @@ fn comparable_type(field_type: &FieldType) -> String {
     }
 }
 
-/// Expanding a folded table must give back the columns the catalog has, or it
-/// is not something the builder could have made and no server could rebuild it.
-fn check_fold(
+/// Expanding the saved recipe must give back the columns the catalog has.
+fn check_recipe(
     contract: &TableContract,
     table: &TableDeclaration,
     modules: &CapabilityRegistry,
@@ -1573,7 +1267,7 @@ fn check_fold(
     Err(export_error(
         &contract.name,
         format!(
-            "rebuilding it would create [{}] and leave out [{}]",
+            "the saved recipe would create [{}] and leave out [{}]",
             render(expected.difference(&actual).collect()),
             render(actual.difference(&expected).collect()),
         ),
@@ -2521,6 +2215,18 @@ async fn apply_blueprint(
         }
     }
     create_tables(tx, target, target_schema_id, &created, &mut ids).await?;
+    for table in &created {
+        let id = table_id(&ids, table.global, &table.name)?;
+        recipe::save(
+            tx,
+            id,
+            &TableRecipe {
+                columns: table.columns.clone(),
+                generated_aliases: table.generated_aliases.clone(),
+            },
+        )
+        .await?;
+    }
     // What the tables really have now is what the declarations and the
     // modules' settings are checked against.
     let mut columns = CreatedTables::default();
@@ -3237,10 +2943,6 @@ mod tests {
         }
     }
 
-    fn fold(contract: &TableContract, linked: HashMap<String, LinkedValueDeclaration>) -> TableDeclaration {
-        fold_table(contract, &[], linked, &HashMap::new(), &core_modules()).unwrap()
-    }
-
     #[test]
     fn core_module_tables_do_not_require_optional_module_selection() {
         let mut original = blueprint(Vec::new());
@@ -3551,7 +3253,7 @@ mod tests {
     }
 
     #[test]
-    fn folding_keeps_declared_input_and_drops_what_creation_derives() {
+    fn saved_recipe_preserves_declared_inputs_and_reads_catalog_settings() {
         let mut columns = vec![
             catalog_column(1, "Customer", field_type("link(customers)")),
             catalog_column(2, "Phone", FieldType::Phone),
@@ -3600,19 +3302,47 @@ mod tests {
                 locked: false,
             },
         ];
-        let linked = HashMap::from([(
-            "7".to_string(),
-            LinkedValueDeclaration {
-                link_column: "Customer".into(),
-                source_column: "Name".into(),
-                mode: LinkMode::Lookup,
-            },
-        )]);
-        let table = fold(&contract, linked);
+        contract.global = true;
+        contract.create = false;
+        contract.root_table = Some("customers".into());
+        contract.default_currency = Some("EUR".into());
+        contract.indexes_json = serde_json::json!(["Note"]);
+        contract.row_display_columns = vec!["Note".into()];
+        contract.columns[3].option_aliases = vec![OptionAliasContract {
+            canonical_value: "mobile".into(),
+            display_alias: "Mobile phone".into(),
+        }];
+        // Saved inputs retain creation order and the declared requirement,
+        // even when the catalog's original column declarations disagree.
+        contract.columns_json = serde_json::json!([]);
+        let declared = declaration(serde_json::json!({
+            "name": "orders",
+            "columns": [
+                { "name": "Customer", "field_type": "link(customers)" },
+                { "name": "Phone", "field_type": "phone" },
+                { "name": "Note", "field_type": "text", "required": true },
+                { "name": "Customer name", "linked_value": { "link_column": "Customer", "source_column": "Name" } },
+            ],
+            "generated_aliases": { "Phone_ext": "Extension" },
+        }));
+        let recipe = TableRecipe {
+            columns: declared.columns.clone(),
+            generated_aliases: declared.generated_aliases.clone(),
+        };
+        let table = declare_from_recipe(&contract, recipe, &core_modules()).unwrap();
+        assert_eq!(table.columns, declared.columns);
+        assert_eq!(table.generated_aliases, declared.generated_aliases);
         assert_eq!(
             serde_json::to_value(&table).unwrap(),
             serde_json::json!({
                 "name": "orders",
+                "global": true,
+                "create": false,
+                "root_table": "customers",
+                "default_currency": "EUR",
+                "indexes": ["Note"],
+                "row_display_columns": ["Note"],
+                "option_aliases": { "Phone_type": [{ "canonical_value": "mobile", "display_alias": "Mobile phone" }] },
                 "columns": [
                     { "name": "Customer", "field_type": "link(customers)" },
                     { "name": "Phone", "field_type": "phone" },
@@ -3624,11 +3354,11 @@ mod tests {
                 "validations": [{ "column": "Note", "changes": { "external_validation_enabled": true } }],
             })
         );
-        assert!(check_fold(&contract, &table, &core_modules()).is_ok());
+        assert!(check_recipe(&contract, &table, &core_modules()).is_ok());
     }
 
     #[test]
-    fn folding_records_a_later_requirement_change_alone() {
+    fn saved_recipe_records_a_later_requirement_change_alone() {
         let mut contract = catalog_table("orders", vec![catalog_column(1, "Note", FieldType::Text)], &[]);
         contract.validations.push(ValidationContract {
             data_key: "1".into(),
@@ -3642,45 +3372,50 @@ mod tests {
             .unwrap(),
             locked: true,
         });
-        let table = fold(&contract, HashMap::new());
+        let declared = table("orders", true);
+        let table = declare_from_recipe(
+            &contract,
+            TableRecipe {
+                columns: declared.columns,
+                generated_aliases: declared.generated_aliases,
+            },
+            &core_modules(),
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&table.validations).unwrap(),
             serde_json::json!([{ "column": "Note", "changes": { "required": true }, "locked": true }])
         );
+        assert!(check_recipe(&contract, &table, &core_modules()).is_ok());
     }
 
     #[test]
-    fn folding_keeps_a_per_row_currency_column_inside_its_amount() {
-        let mut columns = vec![
-            catalog_column(1, "Amount", FieldType::Money),
-            catalog_column(2, "currency", FieldType::Currency),
-        ];
-        columns[0].row_currency = RowCurrency::Amount {
-            currency_column: "2".into(),
-        };
-        columns[1].row_currency = RowCurrency::Currency {
-            fill: FillRule::Manual,
-        };
-        let contract = catalog_table("payments", columns, &[]);
-        let table = fold(&contract, HashMap::new());
-        assert_eq!(
-            serde_json::to_value(&table.columns).unwrap(),
-            serde_json::json!([{ "name": "Amount", "field_type": "money", "row_currency": { "fill": { "kind": "manual" } } }])
-        );
-        assert!(check_fold(&contract, &table, &core_modules()).is_ok());
-    }
-
-    #[test]
-    fn a_table_the_builder_could_not_make_is_not_exported() {
+    fn saved_recipe_with_an_extra_catalog_column_is_not_exported() {
         let contract = catalog_table(
             "orders",
-            vec![catalog_column(1, "Phone", FieldType::Phone), catalog_column(2, "Note", FieldType::Text)],
+            vec![
+                catalog_column(1, "Note", FieldType::Text),
+                catalog_column(2, "Extra", FieldType::Text),
+            ],
             &[],
         );
-        let table = fold(&contract, HashMap::new());
-        let error = check_fold(&contract, &table, &core_modules()).unwrap_err();
+        let declared = table("orders", true);
+        let table = declare_from_recipe(
+            &contract,
+            TableRecipe {
+                columns: declared.columns,
+                generated_aliases: declared.generated_aliases,
+            },
+            &core_modules(),
+        )
+        .unwrap();
+        let error = check_recipe(&contract, &table, &core_modules()).unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("phone_ext"));
+        assert!(
+            error.message().contains(
+                "the saved recipe would create [] and leave out [extra (text)]"
+            )
+        );
     }
 
     #[test]

@@ -209,6 +209,14 @@ pub async fn set_column_unique(
             })?;
     }
 
+    crate::table_definition::recipe::record_unique(
+        &mut tx,
+        table.id,
+        &column.display_name,
+        request.unique,
+    )
+    .await?;
+
     let columns_json = serde_json::to_value(&stored_columns).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table columns: {error}"))
     })?;
