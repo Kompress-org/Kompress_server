@@ -121,24 +121,35 @@ impl ModuleBlueprint {
         &self,
         settings: &BlueprintSettings,
         tables: &[TableDeclaration],
+        created: &crate::capabilities::CreatedTables,
     ) -> Result<(), Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::ExchangeRates(module) => {
-                ProfileBlueprint::validate_tables(module, settings, tables)
+            Self::Accounting(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
             }
-            Self::Pricing(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::Xml(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::Einvoicing(module) => ProfileBlueprint::validate_tables(module, settings, tables),
-            Self::Sales(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
+            }
+            Self::Pricing(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
+            }
+            Self::Xml(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
+            }
+            Self::Einvoicing(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
+            }
+            Self::Sales(module) => {
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
+            }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::validate_tables(module, settings, tables)
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::validate_tables(module, settings, tables)
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
             }
             Self::SingleEntryAccounting(module) => {
-                ProfileBlueprint::validate_tables(module, settings, tables)
+                ProfileBlueprint::validate_tables(module, settings, tables, created)
             }
         }
     }
@@ -575,11 +586,12 @@ impl CapabilityRegistry {
         &self,
         settings: &BlueprintSettings,
         tables: &[TableDeclaration],
+        created: &crate::capabilities::CreatedTables,
     ) -> Result<(), Status> {
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
             if !owned.is_empty() {
-                provider.validate_tables(&owned, tables)?;
+                provider.validate_tables(&owned, tables, created)?;
             }
         }
         Ok(())

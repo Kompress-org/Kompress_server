@@ -67,8 +67,9 @@ impl ProfileBlueprint for DocumentBlueprint {
         &self,
         settings: &BlueprintSettings,
         tables: &[TableDeclaration],
+        created: &crate::capabilities::CreatedTables,
     ) -> Result<(), Status> {
-        validate_contract(&self.decode(settings)?, tables, self.0)
+        validate_contract(&self.decode(settings)?, tables, created, self.0)
     }
 
     async fn export(
@@ -390,6 +391,7 @@ pub(crate) struct InvoiceBindingContract {
 fn validate_contract(
     blueprint: &DocumentContract,
     tables: &[TableDeclaration],
+    created: &crate::capabilities::CreatedTables,
     format: DocumentFormat,
 ) -> Result<(), Status> {
     let mut template_versions = HashSet::new();
@@ -503,7 +505,7 @@ fn validate_contract(
                     ],
                 )
             })?;
-        if table.column(&binding.column).is_none() {
+        if created.column(table, &binding.column).is_none() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-89c93a7a99df",
@@ -540,7 +542,7 @@ fn validate_contract(
                         ],
                     )
                 })?;
-            if source.column(source_column).is_none() {
+            if created.column(source, source_column).is_none() {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-783c5df3e1d0",
@@ -559,9 +561,9 @@ fn validate_contract(
                             == common::alias::canonical_table_name(target)
                 })
             };
-            if !table
-                .column(&binding.column)
-                .and_then(|column| column.field_type.as_ref()?.link_target())
+            if !created
+                .column(table, &binding.column)
+                .and_then(|column| column.field_type.link_target())
                 .is_some_and(|target| {
                     common::alias::canonical_table_name(target)
                         == common::alias::canonical_table_name(source_table)
@@ -1366,7 +1368,12 @@ mod operation_tests {
                 renderer_version: crate::modules::documents_text::template::VERSION.into(),
                 pdf_layout: None,
             }],
-            enabled_templates: Vec::new(),
+            enabled_templates: vec![EnabledTemplateContract {
+                template_name: "Invoice".into(),
+                template_source_sha256: sha256_hex(source.as_bytes()),
+                root_table: "Invoices".into(),
+                input_table_name: "Invoices".into(),
+            }],
             invoice_bindings: serde_json::from_value(serde_json::json!([{
                 "template_name": "Invoice", "template_source_sha256": sha256_hex(source.as_bytes()),
                 "field_path": "customer", "ordinal": 0, "table": "Invoices",
@@ -1382,22 +1389,26 @@ mod operation_tests {
                 {"name": "Customer name", "field_type": "TEXT"}
             ]}
         ])).unwrap();
-        for table in &mut tables {
-            table.expanded = table.columns.iter().map(|column| common::blueprint::ExpandedColumn {
-                name: column.name.clone(),
-                field_type: column.field_type.clone(),
-                required: column.required,
-                generated: false,
-                currency: None,
-                row_money: false,
-            }).collect();
-        }
-        assert!(validate_contract(&contract, &tables, DocumentFormat::PlainText).is_ok());
+        let created_from = |tables: &[TableDeclaration]| {
+            let mut created = crate::capabilities::CreatedTables::default();
+            for table in tables {
+                let columns = table.columns.iter().map(|column| crate::capabilities::CreatedColumn {
+                    name: column.name.clone(),
+                    field_type: column.field_type.clone().unwrap(),
+                    required: column.required,
+                    currency: None,
+                }).collect();
+                created.insert(table, columns);
+            }
+            created
+        };
+        let created = created_from(&tables);
+        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_ok());
         contract.invoice_bindings[0].column = "17".into();
-        assert!(validate_contract(&contract, &tables, DocumentFormat::PlainText).is_err());
+        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
         contract.invoice_bindings[0].column = "Client reference".into();
         contract.invoice_bindings[0].source_column = Some("Unknown".into());
-        assert!(validate_contract(&contract, &tables, DocumentFormat::PlainText).is_err());
+        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
         contract.invoice_bindings[0].source_column = Some("Customer name".into());
         let mut expected = contract.clone();
         expected.invoice_bindings[0].column = "CLIENT REFERENCE".into();
@@ -1405,7 +1416,8 @@ mod operation_tests {
         normalize_contract(&mut contract);
         normalize_contract(&mut expected);
         assert_eq!(contract, expected);
-        tables[0].expanded[0].field_type = Some(common::field_type::FieldType::Link("Other".into()));
-        assert!(validate_contract(&contract, &tables, DocumentFormat::PlainText).is_err());
+        tables[0].columns[0].field_type = Some(common::field_type::FieldType::Link("Other".into()));
+        let created = created_from(&tables);
+        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
     }
 }

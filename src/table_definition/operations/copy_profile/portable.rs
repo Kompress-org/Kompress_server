@@ -2,8 +2,9 @@ use super::*;
 use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
 use crate::capabilities::runtime::ModuleImportPlan;
 use crate::capabilities::{
-    CapabilityRegistry, ColumnContract, ColumnFold, ConversionContract, LinkContract,
-    ProjectionContract, ScriptContract, TableContract, ValidationContract,
+    CapabilityRegistry, ColumnContract, ColumnFold, ConversionContract, CreatedColumn,
+    CreatedTables, LinkContract, ProjectionContract, ScriptContract, TableContract,
+    ValidationContract,
 };
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::digest::sha256_hex;
@@ -15,7 +16,7 @@ use crate::table_definition::operations::post_table_definition::validate_column_
 use common::alias::{canonical_alias, canonical_table_name};
 use common::blueprint::{
     Blueprint, BooleanLedger, ColumnDeclaration, ConversionDeclaration, CurrencyFillDeclaration,
-    ExpandedColumn, LedgerPostingDeclaration, LinkedValueDeclaration, ModuleTableCustomization,
+    LedgerPostingDeclaration, LinkedValueDeclaration, ModuleTableCustomization,
     OptionAliasContract, ParseError, ProfileContract, RowCurrencyDeclaration, ScriptDeclaration,
     TableDeclaration, ValidationDeclaration, FORMAT, VERSION,
 };
@@ -417,55 +418,6 @@ fn creation_aliases(
     Ok(aliases)
 }
 
-/// The columns creating `table` makes on this server, in creation order.
-/// Linked values come after the table's own columns and require a source.
-fn expand_declaration(
-    table: &TableDeclaration,
-    modules: &CapabilityRegistry,
-    linked: &dyn Fn(&ColumnDeclaration) -> Option<LinkedSource>,
-) -> Result<Vec<ExpandedColumn>, Status> {
-    let declared_names = table
-        .columns
-        .iter()
-        .map(|column| canonical_alias(&column.name))
-        .collect::<HashSet<_>>();
-    let expanded = expand_creation(table, &table.columns, modules, linked)?;
-    let columns = expanded
-        .into_iter()
-        .map(|column| {
-            let declared = column.definition.linked_value.is_none()
-                && column.generated_from.is_none()
-                && declared_names.contains(&canonical_alias(&column.definition.name));
-            let is_linked = column.definition.linked_value.is_some() && column.generated_from.is_none();
-            expanded_column(table, column.definition, !declared && !is_linked)
-        })
-        .collect::<Vec<_>>();
-    Ok(columns)
-}
-
-fn expanded_column(
-    table: &TableDeclaration,
-    definition: models::ColumnDeclaration,
-    generated: bool,
-) -> ExpandedColumn {
-    let row_money = definition.has_row_currency();
-    let currency = (definition.field_type.is_money() && !row_money)
-        .then(|| {
-            Some(definition.currency.clone())
-                .filter(|currency| !currency.is_empty())
-                .or_else(|| table.default_currency.clone())
-        })
-        .flatten();
-    ExpandedColumn {
-        name: definition.name,
-        field_type: Some(definition.field_type),
-        required: definition.required,
-        generated,
-        currency,
-        row_money,
-    }
-}
-
 /// The blueprint table a link from a table in the given scope reaches. Links
 /// resolve to a profile table first and to a global one after it; a global
 /// table only ever links to global tables.
@@ -528,7 +480,10 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
 
 /// What a declaration names after creation must be among the columns it
 /// expands into.
-fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Status> {
+fn validate_declaration_references(
+    table: &TableDeclaration,
+    created: &CreatedTables,
+) -> Result<(), Status> {
     let unknown = |list: &str, name: &str| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -543,7 +498,7 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
     if table
         .indexes
         .iter()
-        .any(|index| table.column(index).is_none())
+        .any(|index| created.column(table, index).is_none())
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -553,13 +508,13 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
     }
     let mut hidden = HashSet::new();
     for name in &table.hidden_from_forms {
-        if table.column(name).is_none() || !hidden.insert(canonical_alias(name)) {
+        if created.column(table, name).is_none() || !hidden.insert(canonical_alias(name)) {
             return Err(unknown("hidden_from_forms", name));
         }
     }
     let mut row_display = HashSet::new();
     for name in &table.row_display_columns {
-        if table.column(name).is_none()
+        if created.column(table, name).is_none()
             || !row_display.insert(canonical_alias(name))
             || hidden.contains(&canonical_alias(name))
         {
@@ -575,7 +530,7 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
     }
     let mut aliased = HashSet::new();
     for (name, aliases) in &table.option_aliases {
-        if table.column(name).is_none() || !aliased.insert(canonical_alias(name)) {
+        if created.column(table, name).is_none() || !aliased.insert(canonical_alias(name)) {
             return Err(unknown("option_aliases", name));
         }
         let mut values = HashSet::new();
@@ -599,7 +554,7 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
     }
     let mut validated = HashSet::new();
     for validation in &table.validations {
-        if table.column(&validation.column).is_none() {
+        if created.column(table, &validation.column).is_none() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-extra-73f931da61c9",
@@ -627,7 +582,7 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
     }
     let mut targets = HashSet::new();
     for script in &table.scripts {
-        let target = table.column(&script.column);
+        let target = created.column(table, &script.column);
         if target.is_none() || !targets.insert(canonical_alias(&script.column)) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -638,8 +593,8 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
                 ],
             ));
         }
-        if let Some(field_type) = target.and_then(|target| target.field_type.as_ref()) {
-            crate::table_script::validation::refuse_prohibited_target(&script.column, field_type)
+        if let Some(target) = target {
+            crate::table_script::validation::refuse_prohibited_target(&script.column, &target.field_type)
                 .map_err(Status::invalid_argument)?;
         }
     }
@@ -1254,22 +1209,22 @@ fn catalog_linked_source(contract: &TableContract, name: &str) -> Option<LinkedS
     })
 }
 
-fn catalog_expanded(contract: &TableContract) -> Result<Vec<ExpandedColumn>, Status> {
+/// The columns a created table has, as the catalog holds them.
+fn catalog_columns(contract: &TableContract) -> Result<Vec<CreatedColumn>, Status> {
     let stored: Vec<models::ColumnDeclaration> =
         serde_json::from_value(contract.columns_json.clone())
             .map_err(|error| export_error(&contract.name, error))?;
     Ok(contract
         .columns
         .iter()
-        .map(|column| ExpandedColumn {
+        .map(|column| CreatedColumn {
             name: column.display_name.clone(),
-            field_type: Some(column.field_type.clone()),
-            required: stored
-                .iter()
-                .any(|stored| stored.name == column.display_name && stored.required),
-            generated: column.generated_from_physical_column.is_some(),
+            field_type: column.field_type.clone(),
+            required: stored.iter().any(|stored| {
+                canonical_alias(&stored.name) == canonical_alias(&column.display_name)
+                    && stored.required
+            }),
             currency: column.currency.clone(),
-            row_money: column.row_currency.is_row_money(),
         })
         .collect())
 }
@@ -1497,7 +1452,6 @@ fn fold_table(
             .collect(),
         validations: Vec::new(),
         scripts: Vec::new(),
-        expanded: Vec::new(),
     };
 
     // A companion is named after its parent unless the superadmin renamed
@@ -1584,15 +1538,15 @@ fn check_fold(
     table: &TableDeclaration,
     modules: &CapabilityRegistry,
 ) -> Result<(), Status> {
-    let expected = expand_declaration(table, modules, &|column| {
+    let expected = expand_creation(table, &table.columns, modules, &|column| {
         catalog_linked_source(contract, &column.name)
     })
     .map_err(|error| export_error(&contract.name, error.message()))?
     .into_iter()
     .map(|column| {
         (
-            canonical_alias(&column.name),
-            column.field_type.as_ref().map(comparable_type).unwrap_or_default(),
+            canonical_alias(&column.definition.name),
+            comparable_type(&column.definition.field_type),
         )
     })
     .collect::<BTreeSet<_>>();
@@ -2107,7 +2061,6 @@ fn reuse_completion(
 ) -> Option<(Vec<ValidationDeclaration>, Vec<ScriptDeclaration>)> {
     let mut completed = actual.clone();
     completed.create = expected.create;
-    completed.expanded = expected.expanded.clone();
     if expected.global || !expected.create {
         return (completed == *expected).then(Default::default);
     }
@@ -2568,27 +2521,25 @@ async fn apply_blueprint(
         }
     }
     create_tables(tx, target, target_schema_id, &created, &mut ids).await?;
-    let mut tables = blueprint.tables.clone();
-    for (table, operation) in tables.iter_mut().zip(&plan.tables) {
+    // What the tables really have now is what the declarations and the
+    // modules' settings are checked against.
+    let mut columns = CreatedTables::default();
+    for (table, operation) in blueprint.tables.iter().zip(&plan.tables) {
         if let Some(id) = ids.get(&table_key(table)) {
             let contract =
                 load_table_contract(tx, *id, matches!(operation, TableImportOperation::Create))
                     .await?;
-            table.expanded = catalog_expanded(&contract)?;
-        }
-        if matches!(operation, TableImportOperation::Create) {
-            validate_declaration_references(table)?;
+            columns.insert(table, catalog_columns(&contract)?);
         }
     }
-    crate::capabilities::registry()
-        .validate_blueprint_tables(&blueprint.profile.settings, &tables)?;
-    let created = tables
-        .iter()
-        .zip(&plan.tables)
-        .filter_map(|(table, operation)| {
-            matches!(operation, TableImportOperation::Create).then_some(table)
-        })
-        .collect::<Vec<_>>();
+    for table in &created {
+        validate_declaration_references(table, &columns)?;
+    }
+    crate::capabilities::registry().validate_blueprint_tables(
+        &blueprint.profile.settings,
+        &blueprint.tables,
+        &columns,
+    )?;
     crate::capabilities::registry()
         .execute_profile_blueprint(
             tx,
@@ -2597,7 +2548,7 @@ async fn apply_blueprint(
                 target_schema_id,
                 target_profile_name: target,
                 actor,
-                tables: &tables,
+                tables: &blueprint.tables,
                 table_ids: &ids,
             },
             &plan.modules,
@@ -2617,7 +2568,7 @@ async fn apply_blueprint(
                 target_schema_id,
                 target_profile_name: target,
                 actor,
-                tables: &tables,
+                tables: &blueprint.tables,
                 table_ids: &ids,
             },
             &plan.modules,
@@ -2666,7 +2617,7 @@ async fn apply_blueprint(
                 target_schema_id,
                 target_profile_name: target,
                 actor,
-                tables: &tables,
+                tables: &blueprint.tables,
                 table_ids: &ids,
             },
             &plan.modules,
@@ -2727,7 +2678,6 @@ async fn verify_applied_tables(
         let actual = declare_table(tx, actual_id, false).await?;
         let mut expected = with_resolved_currencies(expected, &actual);
         expected.create = false;
-        expected.expanded = Vec::new();
         if actual != expected {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -2962,13 +2912,13 @@ async fn restore_column_order(
         scope_name(table, target),
     )
     .await?;
-    let expanded = expand_declaration(table, &modules, &|column| {
+    let expanded = expand_creation(table, &table.columns, &modules, &|column| {
         catalog_linked_source(&contract, &column.name)
     })?;
     let position = |name: &str| {
         expanded
             .iter()
-            .position(|column| canonical_alias(&column.name) == canonical_alias(name))
+            .position(|column| canonical_alias(&column.definition.name) == canonical_alias(name))
             .unwrap_or(usize::MAX)
     };
     let stored = sqlx::query_as::<_, (i64, String)>(
@@ -3387,7 +3337,6 @@ mod tests {
             locked: false,
         });
         let mut actual = table("orders", false);
-        actual.expanded.clear();
         assert_eq!(
             reuse_completion(&expected, &actual),
             Some((expected.validations.clone(), expected.scripts.clone()))
@@ -3761,8 +3710,7 @@ mod tests {
         }));
         assert!(parse(&blueprint(vec![orders.clone()])).is_err());
         orders.columns[1].linked_value.as_mut().unwrap().link_column = "customer".into();
-        let parsed = parse(&blueprint(vec![orders])).unwrap();
-        assert!(parsed.tables[0].expanded.is_empty());
+        assert!(parse(&blueprint(vec![orders])).is_ok());
     }
 
     #[test]
@@ -3780,22 +3728,19 @@ mod tests {
     }
 
     #[test]
-    fn catalog_expanded_reads_generated_columns_and_stored_requirements() {
+    fn catalog_columns_read_types_and_stored_requirements() {
         let phone = catalog_column(0, "Phone", FieldType::Phone);
         let mut extension = catalog_column(1, "Extension", FieldType::PhoneExtension);
         extension.generated_from_physical_column = Some(phone.physical_name.clone());
         let contract = catalog_table("contacts", vec![phone, extension], &["Extension"]);
-        let expanded = catalog_expanded(&contract).unwrap();
-        assert_eq!(expanded.len(), 2);
-        assert_eq!(expanded[0].name, "Phone");
-        assert_eq!(expanded[0].field_type, Some(FieldType::Phone));
-        assert!(!expanded[0].required);
-        assert!(!expanded[0].generated);
-        assert_eq!(expanded[1].name, "Extension");
-        assert_eq!(expanded[1].field_type, Some(FieldType::PhoneExtension));
-        assert!(expanded[1].required);
-        assert!(expanded[1].generated);
-        assert_eq!(expanded[1].currency, None);
-        assert!(!expanded[1].row_money);
+        let columns = catalog_columns(&contract).unwrap();
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].name, "Phone");
+        assert_eq!(columns[0].field_type, FieldType::Phone);
+        assert!(!columns[0].required);
+        assert_eq!(columns[1].name, "Extension");
+        assert_eq!(columns[1].field_type, FieldType::PhoneExtension);
+        assert!(columns[1].required);
+        assert_eq!(columns[1].currency, None);
     }
 }

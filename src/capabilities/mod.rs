@@ -11,7 +11,7 @@ pub(crate) mod runtime;
 
 pub(crate) use contracts::{
     BlueprintAction, BlueprintApplyResult, BlueprintImportContext, BlueprintImportPhase,
-    BlueprintPlanContext, BlueprintTableIds, Capability, ColumnCapability, ColumnContract,
+    BlueprintPlanContext, BlueprintTableIds, Capability, CreatedColumn, CreatedTables, ColumnCapability, ColumnContract,
     ColumnFold, ConversionContract, LedgerPostingContract, LinkContract, ProjectionContract,
     ScriptContract, TableContract, ValidationContract,
     ColumnPolicy, ColumnPresentation, ColumnPresentationContext,

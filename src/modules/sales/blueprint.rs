@@ -228,6 +228,7 @@ impl ProfileBlueprint for SalesBlueprint {
         &self,
         settings: &BlueprintSettings,
         tables: &[TableDeclaration],
+        created: &CreatedTables,
     ) -> Result<(), Status> {
         for binding in decode(settings)? {
             let (customer, total) = binding.business_columns()?;
@@ -242,7 +243,7 @@ impl ProfileBlueprint for SalesBlueprint {
                     crate::i18n::status(tonic::Code::InvalidArgument, "server-e15dedebc1d2")
                 })?;
             let find_column = |alias: &str| {
-                table.column(alias).ok_or_else(|| {
+                created.column(table, alias).ok_or_else(|| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
                         "server-template-efca4d61b784",
@@ -255,7 +256,7 @@ impl ProfileBlueprint for SalesBlueprint {
             };
             let customer = find_column(customer)?;
             let total = find_column(total)?;
-            if customer.field_type.as_ref().and_then(FieldType::link_target).is_none() {
+            if customer.field_type.link_target().is_none() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-1a4391284f6e",
@@ -277,7 +278,7 @@ impl ProfileBlueprint for SalesBlueprint {
                     "server-0d14baa95caf",
                 ));
             }
-            if total.field_type != Some(FieldType::Money) {
+            if total.field_type != FieldType::Money {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-3410aabf302c",
@@ -305,24 +306,20 @@ impl ProfileBlueprint for SalesBlueprint {
                     .ok_or_else(|| {
                         crate::i18n::status(tonic::Code::InvalidArgument, "server-8534706b53a1")
                     })?;
-                let column = table.column(column).ok_or_else(|| {
+                let column = created.column(table, column).ok_or_else(|| {
                     crate::i18n::status(tonic::Code::InvalidArgument, "server-8996b3a1170d")
                 })?;
-                if header && column.field_type != Some(FieldType::Text) {
+                if header && column.field_type != FieldType::Text {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
                         "server-b16a85f75b65",
                     ));
                 }
                 if !header
-                    && !column
-                        .field_type
-                        .as_ref()
-                        .and_then(FieldType::link_target)
-                        .is_some_and(|target| {
-                            common::alias::canonical_table_name(target)
-                                == common::alias::canonical_table_name(&binding.table)
-                        })
+                    && !column.field_type.link_target().is_some_and(|target| {
+                        common::alias::canonical_table_name(target)
+                            == common::alias::canonical_table_name(&binding.table)
+                    })
                 {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
@@ -551,29 +548,33 @@ mod tests {
                 {"name": "Belongs to", "field_type": "link(Offers)"}
             ]}
         ])).unwrap();
-        for table in &mut tables {
-            table.expanded = table.columns.iter().map(|column| common::blueprint::ExpandedColumn {
-                name: column.name.clone(),
-                field_type: column.field_type.clone(),
-                required: column.required,
-                generated: false,
-                currency: column.currency.clone().or(table.default_currency.clone()),
-                row_money: false,
-            }).collect();
-        }
-        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());
+        let created_from = |tables: &[TableDeclaration]| {
+            let mut created = CreatedTables::default();
+            for table in tables {
+                let columns = table.columns.iter().map(|column| CreatedColumn {
+                    name: column.name.clone(),
+                    field_type: column.field_type.clone().unwrap(),
+                    required: column.required,
+                    currency: column.currency.clone().or(table.default_currency.clone()),
+                }).collect();
+                created.insert(table, columns);
+            }
+            created
+        };
+        let created = created_from(&tables);
+        assert!(SalesBlueprint.validate_tables(&settings, &tables, &created).is_ok());
         tables[0].validations = serde_json::from_value(json!([
             {"column": "CLIENT", "changes": {"required": false}}
         ])).unwrap();
-        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_err());
-        tables[0].expanded[1].required = false;
+        assert!(SalesBlueprint.validate_tables(&settings, &tables, &created).is_err());
+        tables[0].columns[1].required = false;
         tables[0].validations[0].changes.insert("required".into(), json!(true));
-        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());
-        tables[0].expanded[2].currency = Some("invalid".into());
-        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_err());
-        tables[0].expanded[2].currency = Some("USD".into());
-        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());
-        tables[1].expanded[0].field_type = Some(FieldType::Link("Other".into()));
-        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_err());
+        assert!(SalesBlueprint.validate_tables(&settings, &tables, &created_from(&tables)).is_ok());
+        tables[0].columns[2].currency = Some("invalid".into());
+        assert!(SalesBlueprint.validate_tables(&settings, &tables, &created_from(&tables)).is_err());
+        tables[0].columns[2].currency = Some("USD".into());
+        assert!(SalesBlueprint.validate_tables(&settings, &tables, &created_from(&tables)).is_ok());
+        tables[1].columns[0].field_type = Some(FieldType::Link("Other".into()));
+        assert!(SalesBlueprint.validate_tables(&settings, &tables, &created_from(&tables)).is_err());
     }
 }

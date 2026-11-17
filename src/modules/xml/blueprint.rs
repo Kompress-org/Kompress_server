@@ -237,6 +237,7 @@ impl ProfileBlueprint for XmlBlueprint {
         &self,
         settings: &BlueprintSettings,
         tables: &[TableDeclaration],
+        _created: &crate::capabilities::CreatedTables,
     ) -> Result<(), Status> {
         validate_tables(&decode(settings)?, tables)
     }

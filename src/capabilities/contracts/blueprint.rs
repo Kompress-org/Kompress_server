@@ -9,6 +9,37 @@ use tonic::Status;
 
 pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
 
+/// A column of a table the import created or reused, read from the catalog.
+#[derive(Clone, Debug)]
+pub(crate) struct CreatedColumn {
+    pub name: String,
+    pub field_type: common::field_type::FieldType,
+    pub required: bool,
+    pub currency: Option<String>,
+}
+
+/// The columns the blueprint's tables have once the import created them.
+#[derive(Default)]
+pub(crate) struct CreatedTables(HashMap<(bool, String), Vec<CreatedColumn>>);
+
+impl CreatedTables {
+    pub(crate) fn insert(&mut self, table: &TableDeclaration, columns: Vec<CreatedColumn>) {
+        self.0.insert(
+            (table.global, common::alias::canonical_table_name(&table.name)),
+            columns,
+        );
+    }
+
+    /// A column of `table` by display name.
+    pub(crate) fn column(&self, table: &TableDeclaration, name: &str) -> Option<&CreatedColumn> {
+        let name = common::alias::canonical_alias(name);
+        self.0
+            .get(&(table.global, common::alias::canonical_table_name(&table.name)))?
+            .iter()
+            .find(|column| common::alias::canonical_alias(&column.name) == name)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct BlueprintApplyResult {
     pub table_ids: BlueprintTableIds,
@@ -183,10 +214,12 @@ pub(crate) trait ProfileBlueprint {
         Ok(0)
     }
 
+    /// Checks the module's settings against the tables the import created.
     fn validate_tables(
         &self,
         _settings: &BlueprintSettings,
         _tables: &[TableDeclaration],
+        _created: &CreatedTables,
     ) -> Result<(), Status> {
         Ok(())
     }

@@ -31,6 +31,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
 fn validate_tables(
     configuration: &Configuration,
     tables: &[TableDeclaration],
+    created: &crate::capabilities::CreatedTables,
 ) -> Result<(), Status> {
     for reference in configuration.table_references() {
         if !tables.iter().any(|table| {
@@ -56,7 +57,7 @@ fn validate_tables(
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-d9ff0d0297d7")
             })?;
-        if table.column(&column.alias).is_none() {
+        if created.column(table, &column.alias).is_none() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-f211f7eca4c5",
@@ -85,8 +86,9 @@ impl ProfileBlueprint for PricingBlueprint {
         &self,
         settings: &BlueprintSettings,
         tables: &[TableDeclaration],
+        created: &crate::capabilities::CreatedTables,
     ) -> Result<(), Status> {
-        validate_tables(&decode(settings)?, tables)
+        validate_tables(&decode(settings)?, tables, created)
     }
 
     async fn export(
