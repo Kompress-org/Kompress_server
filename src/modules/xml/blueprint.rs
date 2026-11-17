@@ -16,7 +16,8 @@ use crate::capabilities::contracts::{
     BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
     BlueprintStep, ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase,
 };
-use common::blueprint::{BlueprintSettings, TableContract};
+use crate::capabilities::TableContract;
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 
 const FIELD: &str = "xml_mappings";
 
@@ -166,7 +167,10 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableMapping>, Status> 
     serde_json::from_value(value.clone()).map_err(|error| super::invalid_mapping(error.to_string()))
 }
 
-fn validate_tables(mappings: &[PortableMapping], tables: &[TableContract]) -> Result<(), Status> {
+fn validate_tables(
+    mappings: &[PortableMapping],
+    tables: &[TableDeclaration],
+) -> Result<(), Status> {
     let known = |name: &str| {
         tables.iter().any(|table| {
             common::alias::canonical_table_name(&table.name)
@@ -232,7 +236,7 @@ impl ProfileBlueprint for XmlBlueprint {
     fn validate_tables(
         &self,
         settings: &BlueprintSettings,
-        tables: &[TableContract],
+        tables: &[TableDeclaration],
     ) -> Result<(), Status> {
         validate_tables(&decode(settings)?, tables)
     }

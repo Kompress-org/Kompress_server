@@ -257,6 +257,7 @@ pub(crate) async fn restore_field_validation(
     physical: &str,
     config: Value,
     locked: bool,
+    required: RequiredSettingSource,
 ) -> Result<(), tonic::Status> {
     crate::catalog::shared::features::require(
         &mut **tx,
@@ -276,7 +277,7 @@ pub(crate) async fn restore_field_validation(
         table_id,
         physical,
         validation,
-        RequiredSettingSource::Unchanged,
+        required,
         None,
     )
     .await?;

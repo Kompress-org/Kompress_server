@@ -1042,7 +1042,12 @@ async fn copy_validation_rules(
         ).bind(source_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for (physical, config, locked) in rules {
             crate::table_validation::repo::restore_field_validation(
-                tx, *target_id, &physical, config, locked,
+                tx,
+                *target_id,
+                &physical,
+                config,
+                locked,
+                crate::table_validation::repo::RequiredSettingSource::Unchanged,
             )
             .await?;
         }

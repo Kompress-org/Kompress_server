@@ -113,6 +113,23 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
 
 pub(crate) async fn post_table_definition(
     db_pool: &DatabaseContext,
+    definition: PostTableDefinitionRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let response = execute_post_table_definition_with_projections(&mut tx, definition).await?;
+    schema_change.commit(tx).await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
+    Ok(response)
+}
+
+/// Creates a table, linked values included, inside the caller's transaction.
+pub(crate) async fn execute_post_table_definition_with_projections(
+    tx: &mut Transaction<'_, Postgres>,
     mut definition: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
     let projection_columns = definition
@@ -121,13 +138,7 @@ pub(crate) async fn post_table_definition(
         .collect::<Vec<_>>();
     let mut definition = TableDefinitionRequest::try_from(definition)?;
     crate::capabilities::registry().validate_public_definition(&definition)?;
-    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-
-    crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
+    crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
@@ -145,7 +156,7 @@ pub(crate) async fn post_table_definition(
                 &[("v0", format!("{}", projection.name))],
             ));
         }
-        let item = resolve_for_new_table(&mut tx, &definition, projection).await?;
+        let item = resolve_for_new_table(tx, &definition, projection).await?;
         definition.columns.push(item.column.clone());
         resolved.push(item);
     }
@@ -157,25 +168,22 @@ pub(crate) async fn post_table_definition(
     };
     let table_name = definition.table_name.clone();
     let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
-        &mut tx,
+        &mut **tx,
         &profile_name,
     )
     .await?;
     let prepared = prepare_table_definition(definition, &modules)?;
-    let response = execute_table_definition(&mut tx, prepared).await?;
+    let response = execute_table_definition(tx, prepared).await?;
     let source_table = crate::catalog::shared::table_resolution::resolve_visible_table(
-        &mut *tx,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
     .await?;
     for projection in &resolved {
-        register_projection(&mut tx, source_table.table_definition_id, projection).await?;
+        register_projection(tx, source_table.table_definition_id, projection).await?;
     }
-    crate::catalog::shared::link_paths::validate_definition(&mut tx, source_table.table_definition_id).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    crate::catalog::shared::link_paths::validate_definition(tx, source_table.table_definition_id).await?;
     Ok(response)
 }
 

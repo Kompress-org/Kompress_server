@@ -5,7 +5,8 @@ use tonic::Status;
 
 use super::*;
 use crate::capabilities::contracts::{BlueprintOperation, BlueprintStep};
-use common::blueprint::{BlueprintSettings, TableContract};
+use crate::capabilities::TableContract;
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 use serde::Serialize;
 
 use crate::modules::accounting::capability::AccountingCapability;
@@ -119,7 +120,7 @@ impl ModuleBlueprint {
     pub(crate) fn validate_tables(
         &self,
         settings: &BlueprintSettings,
-        tables: &[TableContract],
+        tables: &[TableDeclaration],
     ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
@@ -233,22 +234,56 @@ impl ModuleBlueprint {
 
     pub(crate) fn binding_column(
         &self,
-        settings: &BlueprintSettings,
+        table: &TableDeclaration,
         role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::ExchangeRates(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::Pricing(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::Xml(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::Einvoicing(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::Sales(module) => ProfileBlueprint::binding_column(module, settings, role),
-            Self::DocumentsTypst(module) => {
-                ProfileBlueprint::binding_column(module, settings, role)
-            }
-            Self::DocumentsText(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::Accounting(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::ExchangeRates(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::Pricing(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::Xml(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::Einvoicing(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::Sales(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::DocumentsTypst(module) => ProfileBlueprint::binding_column(module, table, role),
+            Self::DocumentsText(module) => ProfileBlueprint::binding_column(module, table, role),
             Self::SingleEntryAccounting(module) => {
-                ProfileBlueprint::binding_column(module, settings, role)
+                ProfileBlueprint::binding_column(module, table, role)
+            }
+        }
+    }
+
+    pub(crate) fn fold_columns(&self, table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::ExchangeRates(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::Pricing(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::Xml(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::Einvoicing(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::Sales(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::DocumentsTypst(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::DocumentsText(module) => ProfileBlueprint::fold_columns(module, table),
+            Self::SingleEntryAccounting(module) => ProfileBlueprint::fold_columns(module, table),
+        }
+    }
+
+    pub(crate) fn creates_before(
+        &self,
+        earlier: &TableDeclaration,
+        later: &TableDeclaration,
+    ) -> bool {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::ExchangeRates(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::Pricing(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::Xml(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::Einvoicing(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::Sales(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::creates_before(module, earlier, later)
+            }
+            Self::DocumentsText(module) => ProfileBlueprint::creates_before(module, earlier, later),
+            Self::SingleEntryAccounting(module) => {
+                ProfileBlueprint::creates_before(module, earlier, later)
             }
         }
     }
@@ -281,25 +316,6 @@ impl ModuleBlueprint {
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize(module, settings),
             Self::SingleEntryAccounting(module) => ProfileBlueprint::normalize(module, settings),
-        }
-    }
-
-    pub(crate) fn normalize_table(
-        &self,
-        settings: BlueprintSettings,
-    ) -> Result<BlueprintSettings, Status> {
-        match self {
-            Self::Accounting(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::Pricing(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::Xml(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::Einvoicing(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::Sales(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::DocumentsText(module) => ProfileBlueprint::normalize_table(module, settings),
-            Self::SingleEntryAccounting(module) => {
-                ProfileBlueprint::normalize_table(module, settings)
-            }
         }
     }
 
@@ -480,33 +496,6 @@ impl CapabilityRegistry {
         self.validate_profile_blueprint(settings)
     }
 
-    pub(crate) fn normalize_table_blueprint(
-        &self,
-        table: &mut TableContract,
-    ) -> Result<(), Status> {
-        self.validate_table_blueprint(table)?;
-        for provider in self.blueprints() {
-            let owned = owned_table_settings(&provider, &table.settings);
-            if owned.is_empty() {
-                continue;
-            }
-            let normalized = provider.normalize_table(owned)?;
-            if normalized
-                .keys()
-                .any(|key| !provider.table_fields().contains(&key.as_str()))
-            {
-                return Err(crate::error::internal(
-                    "Capability normalized an undeclared table blueprint field",
-                ));
-            }
-            table
-                .settings
-                .retain(|key, _| !provider.table_fields().contains(&key.as_str()));
-            table.settings.extend(normalized);
-        }
-        self.validate_table_blueprint(table)
-    }
-
     pub(in crate::capabilities) fn validate_profile_blueprint_owners(&self) -> Result<(), Status> {
         let mut fields = HashSet::from(["description", "is_active"]);
         let mut table_fields = HashSet::from([
@@ -585,7 +574,7 @@ impl CapabilityRegistry {
     pub(crate) fn validate_blueprint_tables(
         &self,
         settings: &BlueprintSettings,
-        tables: &[TableContract],
+        tables: &[TableDeclaration],
     ) -> Result<(), Status> {
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
@@ -659,10 +648,9 @@ impl CapabilityRegistry {
 
     pub(crate) fn blueprint_binding_column(
         &self,
-        table: &TableContract,
+        table: &TableDeclaration,
         role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
-        self.validate_table_blueprint(table)?;
         self.column_role(role)?;
         let provider = self
             .entries
@@ -672,7 +660,29 @@ impl CapabilityRegistry {
             .ok_or_else(|| {
                 Status::invalid_argument("Module does not support blueprint column roles")
             })?;
-        provider.binding_column(&owned_table_settings(&provider, &table.settings), role)
+        provider.binding_column(table, role)
+    }
+
+    /// The module-generated columns of a stored table, folded back into the
+    /// declarations that produced them.
+    pub(crate) fn fold_blueprint_columns(
+        &self,
+        table: &TableContract,
+    ) -> Result<Vec<ColumnFold>, Status> {
+        let mut folds = Vec::new();
+        for provider in self.blueprints() {
+            folds.extend(provider.fold_columns(table)?);
+        }
+        Ok(folds)
+    }
+
+    pub(crate) fn blueprint_creates_before(
+        &self,
+        earlier: &TableDeclaration,
+        later: &TableDeclaration,
+    ) -> bool {
+        self.blueprints()
+            .any(|provider| provider.creates_before(earlier, later))
     }
 }
 

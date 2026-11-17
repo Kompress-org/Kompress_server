@@ -1,7 +1,8 @@
 use common::field_type::FieldType;
 use super::{configuration, model, storage};
 use crate::capabilities::contracts::*;
-use common::blueprint::{BlueprintSettings, TableContract};
+use crate::capabilities::TableContract;
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 use common::proto::komp_ac::sales as api;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
@@ -226,7 +227,7 @@ impl ProfileBlueprint for SalesBlueprint {
     fn validate_tables(
         &self,
         settings: &BlueprintSettings,
-        tables: &[TableContract],
+        tables: &[TableDeclaration],
     ) -> Result<(), Status> {
         for binding in decode(settings)? {
             let (customer, total) = binding.business_columns()?;
@@ -241,31 +242,20 @@ impl ProfileBlueprint for SalesBlueprint {
                     crate::i18n::status(tonic::Code::InvalidArgument, "server-e15dedebc1d2")
                 })?;
             let find_column = |alias: &str| {
-                table
-                    .columns
-                    .iter()
-                    .find(|column| {
-                        common::alias::canonical_alias(&column.display_name)
-                            == common::alias::canonical_alias(alias)
-                    })
-                    .ok_or_else(|| {
-                        crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-efca4d61b784",
-                            &[
-                                ("v0", format!("{}", binding.table)),
-                                ("v1", format!("{}", alias)),
-                            ],
-                        )
-                    })
+                table.column(alias).ok_or_else(|| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-efca4d61b784",
+                        &[
+                            ("v0", format!("{}", binding.table)),
+                            ("v1", format!("{}", alias)),
+                        ],
+                    )
+                })
             };
             let customer = find_column(customer)?;
             let total = find_column(total)?;
-            if !table
-                .links
-                .iter()
-                .any(|link| link.physical_column == customer.physical_name)
-            {
+            if customer.field_type.as_ref().and_then(FieldType::link_target).is_none() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-1a4391284f6e",
@@ -274,29 +264,20 @@ impl ProfileBlueprint for SalesBlueprint {
             let required = table
                 .validations
                 .iter()
-                .find(|validation| validation.data_key == customer.physical_name)
-                .map(|validation| {
-                    crate::table_validation::config::deserialize_field_validation(
-                        customer.display_name.clone(),
-                        validation.config.clone(),
-                    )
+                .find(|validation| {
+                    common::alias::canonical_alias(&validation.column)
+                        == common::alias::canonical_alias(&customer.name)
                 })
-                .transpose()
-                .map_err(|error| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-16bdc2e52f2b",
-                        &[("detail0", format!("{}", error))],
-                    )
-                })?
-                .is_some_and(|validation| validation.required);
+                .and_then(|validation| validation.changes.get("required"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(customer.required);
             if !required {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-0d14baa95caf",
                 ));
             }
-            if total.field_type != FieldType::Money {
+            if total.field_type != Some(FieldType::Money) {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-3410aabf302c",
@@ -324,29 +305,24 @@ impl ProfileBlueprint for SalesBlueprint {
                     .ok_or_else(|| {
                         crate::i18n::status(tonic::Code::InvalidArgument, "server-8534706b53a1")
                     })?;
-                let column = table
-                    .columns
-                    .iter()
-                    .find(|c| {
-                        common::alias::canonical_alias(&c.display_name)
-                            == common::alias::canonical_alias(column)
-                    })
-                    .ok_or_else(|| {
-                        crate::i18n::status(tonic::Code::InvalidArgument, "server-8996b3a1170d")
-                    })?;
-                if header && column.field_type != FieldType::Text {
+                let column = table.column(column).ok_or_else(|| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-8996b3a1170d")
+                })?;
+                if header && column.field_type != Some(FieldType::Text) {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
                         "server-b16a85f75b65",
                     ));
                 }
                 if !header
-                    && !table.links.iter().any(|link| {
-                        link.physical_column == column.physical_name
-                            && !link.target_global
-                            && common::alias::canonical_table_name(&link.target_table)
+                    && !column
+                        .field_type
+                        .as_ref()
+                        .and_then(FieldType::link_target)
+                        .is_some_and(|target| {
+                            common::alias::canonical_table_name(target)
                                 == common::alias::canonical_table_name(&binding.table)
-                    })
+                        })
                 {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
@@ -556,5 +532,48 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn declared_sales_columns_use_aliases_required_overrides_and_default_currency() {
+        let settings = BlueprintSettings::from([("sales_rules".into(), json!([{
+            "table": "Offers", "state_column": "approval status", "kind": "Quote",
+            "customer_column": "client", "total_column": "agreed amount", "lines": [
+                {"table": "Positions", "parent_column": "belongs to"}
+            ]
+        }]))]);
+        let mut tables: Vec<TableDeclaration> = serde_json::from_value(json!([
+            {"name": "Offers", "default_currency": "EUR", "columns": [
+                {"name": "Approval status", "field_type": "TEXT"},
+                {"name": "Client", "field_type": "link(Customers)", "required": true},
+                {"name": "Agreed amount", "field_type": "MONEY"}
+            ]},
+            {"name": "Positions", "columns": [
+                {"name": "Belongs to", "field_type": "link(Offers)"}
+            ]}
+        ])).unwrap();
+        for table in &mut tables {
+            table.expanded = table.columns.iter().map(|column| common::blueprint::ExpandedColumn {
+                name: column.name.clone(),
+                field_type: column.field_type.clone(),
+                required: column.required,
+                generated: false,
+                currency: column.currency.clone().or(table.default_currency.clone()),
+            }).collect();
+        }
+        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());
+        tables[0].validations = serde_json::from_value(json!([
+            {"column": "CLIENT", "changes": {"required": false}}
+        ])).unwrap();
+        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_err());
+        tables[0].expanded[1].required = false;
+        tables[0].validations[0].changes.insert("required".into(), json!(true));
+        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());
+        tables[0].expanded[2].currency = Some("invalid".into());
+        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_err());
+        tables[0].expanded[2].currency = Some("USD".into());
+        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());
+        tables[1].expanded[0].field_type = Some(FieldType::Link("Other".into()));
+        assert!(SalesBlueprint.validate_tables(&settings, &tables).is_err());
     }
 }

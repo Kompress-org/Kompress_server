@@ -4,17 +4,28 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use super::schema::{
+    ACCOUNTING_CONVERSION_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
+    ACCOUNTING_NAME_COLUMN, ACCOUNTING_RATE_COLUMN, ACCOUNTING_RATE_DATE_COLUMN,
+    ACCOUNTING_RATE_MODE_COLUMN, ACCOUNTING_TAX_POINT_DATE_COLUMN,
+};
 use super::{
-    provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
-    require_account_catalog,
+    provision_accounts_system_table, provision_journal_system_table, require_account_catalog,
 };
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintApplyResult, BlueprintImportContext, BlueprintImportPhase,
-    BlueprintOperation, BlueprintPlanContext, BlueprintStep, BlueprintTableIds,
-    ProfileBlueprint,
+    BlueprintOperation, BlueprintPlanContext, BlueprintStep, BlueprintTableIds, ColumnFold,
+    ProfileBlueprint, TableContract,
 };
-use common::blueprint::{BlueprintSettings, TableContract};
+use common::blueprint::{BlueprintSettings, ColumnDeclaration, TableDeclaration};
 use crate::table_script::DependencyAnalyzer;
+use common::system_column::ACCOUNT_API_COLUMN;
+
+/// The companion an ACCOUNT column gains when exchange rates are selected.
+const ACCOUNT_CURRENCY_COLUMN: &str = "Account currency";
+const ACCOUNTING: FieldType = FieldType::Accounting(AccountingField::Accounting);
+const ACCOUNT: FieldType = FieldType::Accounting(AccountingField::Account);
+const ACCOUNT_CURRENCY: FieldType = FieldType::Accounting(AccountingField::AccountCurrency);
 
 pub(crate) struct AccountingBlueprint;
 
@@ -106,10 +117,6 @@ impl ProfileBlueprint for AccountingBlueprint {
         encode(decode::<CurrencySettings>(&settings)?)
     }
 
-    fn normalize_table(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
-        encode(decode::<TableSettings>(&settings)?)
-    }
-
     fn validate_table(
         &self,
         table: &TableContract,
@@ -146,19 +153,35 @@ impl ProfileBlueprint for AccountingBlueprint {
 
     fn binding_column(
         &self,
-        settings: &BlueprintSettings,
+        table: &TableDeclaration,
         role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         use super::AccountingColumnRole;
         let crate::capabilities::contracts::ModuleColumnRole::Accounting(role) = role;
-        let settings: TableSettings = decode(settings)?;
-        Ok(settings.accounting.map(|accounting| match role {
-            AccountingColumnRole::Name => accounting.name,
-            AccountingColumnRole::TaxPointDate => accounting.tax_point_date,
-            AccountingColumnRole::Account => accounting.account,
-            AccountingColumnRole::Debit => accounting.debit,
-            AccountingColumnRole::Credit => accounting.credit,
-        }))
+        if !table.has_column_type(&ACCOUNTING) {
+            return Ok(None);
+        }
+        let generated = match role {
+            AccountingColumnRole::Name => ACCOUNTING_NAME_COLUMN,
+            AccountingColumnRole::TaxPointDate => ACCOUNTING_TAX_POINT_DATE_COLUMN,
+            AccountingColumnRole::Account => ACCOUNT_API_COLUMN,
+            AccountingColumnRole::Debit => ACCOUNTING_DEBIT_COLUMN,
+            AccountingColumnRole::Credit => ACCOUNTING_CREDIT_COLUMN,
+        };
+        Ok(Some(table.generated_name(generated).to_owned()))
+    }
+
+    fn fold_columns(&self, table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
+        fold_columns(table)
+    }
+
+    fn creates_before(&self, earlier: &TableDeclaration, later: &TableDeclaration) -> bool {
+        // An account catalogue registers when its table is created, and the
+        // tables posting to it require it then.
+        !earlier.global
+            && earlier.has_column_type(&ACCOUNT)
+            && !later.has_column_type(&ACCOUNT)
+            && declaration_requires_account_catalog(later).unwrap_or(true)
     }
 
     async fn export(
@@ -195,7 +218,7 @@ impl ProfileBlueprint for AccountingBlueprint {
         schema_id: i64,
         table: &TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
-        if !table_requires_account_catalog(table)? {
+        if !contract_requires_account_catalog(table)? {
             return Ok(Vec::new());
         }
         let catalog_id = sqlx::query_scalar::<_, i64>(
@@ -253,6 +276,98 @@ async fn export_table(
     encode(TableSettings { accounting })
 }
 
+/// Folds what the ACCOUNTING and ACCOUNT columns of a stored table generated
+/// back into the declarations that produced them.
+fn fold_columns(table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
+    let mut folds = Vec::new();
+    if let Some(accounting) = decode_table(&table.settings)?.accounting {
+        let roles = [
+            (ACCOUNTING_NAME_COLUMN, &accounting.name),
+            (ACCOUNTING_TAX_POINT_DATE_COLUMN, &accounting.tax_point_date),
+            (ACCOUNTING_DEBIT_COLUMN, &accounting.debit),
+            (ACCOUNTING_CREDIT_COLUMN, &accounting.credit),
+            (ACCOUNT_API_COLUMN, &accounting.account),
+        ];
+        let anchor = table
+            .columns
+            .iter()
+            .find(|column| roles.iter().any(|(_, physical)| **physical == column.physical_name))
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-1d920bd01f8e",
+                    &[
+                        ("v0", table.name.clone()),
+                        ("v1", accounting.name.clone()),
+                    ],
+                )
+            })?;
+        let debit = table
+            .columns
+            .iter()
+            .find(|column| column.physical_name == accounting.debit);
+        // With exchange rates the debit also generates the columns that
+        // convert it, recorded as its companions.
+        use crate::table_definition::models::companion_role;
+        let rate_companions = table
+            .columns
+            .iter()
+            .filter(|column| {
+                column.generated_from_physical_column.as_deref() == Some(accounting.debit.as_str())
+            })
+            .map(|column| {
+                let generated = match column.generated_role.as_deref() {
+                    Some(companion_role::CONVERSION) => ACCOUNTING_CONVERSION_COLUMN,
+                    Some(companion_role::RATE_MODE) => ACCOUNTING_RATE_MODE_COLUMN,
+                    Some(companion_role::RATE_DATE) => ACCOUNTING_RATE_DATE_COLUMN,
+                    Some(companion_role::RATE) => ACCOUNTING_RATE_COLUMN,
+                    _ => {
+                        return Err(crate::error::internal(format!(
+                            "Accounting debit of '{}' has an unknown companion '{}'",
+                            table.name, column.display_name
+                        )));
+                    }
+                };
+                Ok((generated.to_owned(), column.physical_name.clone()))
+            })
+            .collect::<Result<Vec<_>, Status>>()?;
+        folds.push(ColumnFold {
+            declaration: Some(ColumnDeclaration {
+                rounding: debit.map_or(common::money::MoneyRounding::None, |column| column.rounding),
+                currency: debit.and_then(|column| column.currency.clone()),
+                ..ColumnDeclaration::new(ACCOUNTING.to_string(), ACCOUNTING)
+            }),
+            anchor: anchor.physical_name.clone(),
+            generated: roles
+                .iter()
+                .map(|(generated, physical)| ((*generated).to_owned(), (*physical).clone()))
+                .chain(rate_companions)
+                .collect(),
+        });
+    }
+    // An ACCOUNT column excludes a declared account currency, so a currency
+    // column beside one is the companion it generated.
+    let account = table
+        .columns
+        .iter()
+        .find(|column| column.field_type == ACCOUNT);
+    let currency = table
+        .columns
+        .iter()
+        .find(|column| column.field_type == ACCOUNT_CURRENCY);
+    if let (Some(account), Some(currency)) = (account, currency) {
+        folds.push(ColumnFold {
+            declaration: None,
+            anchor: account.physical_name.clone(),
+            generated: vec![(
+                ACCOUNT_CURRENCY_COLUMN.to_owned(),
+                currency.physical_name.clone(),
+            )],
+        });
+    }
+    Ok(folds)
+}
+
 async fn plan(
     tx: &mut Transaction<'_, Postgres>,
     context: &BlueprintPlanContext<'_>,
@@ -261,13 +376,10 @@ async fn plan(
     let source: CurrencySettings = decode(settings)?;
     let mut operations = Vec::new();
     let dependents = account_catalog_dependents(context.tables)?;
-    let imports_catalog = context.tables.iter().any(|table| {
-        !table.global
-            && table
-                .columns
-                .iter()
-                .any(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
-    });
+    let imports_catalog = context
+        .tables
+        .iter()
+        .any(|table| !table.global && table.has_column_type(&ACCOUNT));
     let installed: bool =
         sqlx::query_scalar("SELECT to_regclass('profile_account_definitions') IS NOT NULL")
             .fetch_one(&mut **tx)
@@ -336,77 +448,35 @@ async fn plan(
             currency: source.accounting_currency.clone(),
         }));
     }
+    // Creating the tables registers their catalogue and accounting roles
+    // itself; the system tables are provisioned first so the journal takes
+    // the blueprint's currency and links to the ledger resolve.
     let copies_catalog = context.tables.iter().any(|table| {
-        !table.global
-            && table.create
-            && table
-                .columns
-                .iter()
-                .any(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
+        !table.global && table.create && table.has_column_type(&ACCOUNT)
     });
     if copies_catalog || blueprint_requires_accounts_system_table(context.tables) {
         operations.push(BlueprintStep::Execute(AccountingOperation::Provision {
             currency: source.accounting_currency,
         }));
     }
-    for table in context.created_tables.iter().filter(|table| !table.global) {
-        if let Some(column) = table
-            .columns
-            .iter()
-            .find(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
-        {
-            operations.push(BlueprintStep::Execute(
-                AccountingOperation::RegisterCatalog {
-                    table: (*table).clone(),
-                    column_alias: column.display_name.clone(),
-                },
-            ));
-        }
-    }
     if !dependents.is_empty() {
         operations.push(BlueprintStep::Execute(AccountingOperation::RequireCatalog));
-    }
-    for table in context.created_tables {
-        let settings = decode_table(&table.settings)?;
-        if settings.accounting.is_some() {
-            operations.push(BlueprintStep::Execute(
-                AccountingOperation::RestoreDefinitions {
-                    table: (*table).clone(),
-                    settings,
-                },
-            ));
-        }
     }
     Ok(operations)
 }
 
 #[derive(Serialize)]
 pub(crate) enum AccountingOperation {
-    SetCurrency {
-        currency: Option<String>,
-    },
-    Provision {
-        currency: Option<String>,
-    },
-    RegisterCatalog {
-        table: TableContract,
-        column_alias: String,
-    },
+    SetCurrency { currency: Option<String> },
+    Provision { currency: Option<String> },
     RequireCatalog,
-    RestoreDefinitions {
-        table: TableContract,
-        settings: TableSettings,
-    },
 }
 
 impl BlueprintOperation for AccountingOperation {
     fn phase(&self) -> BlueprintImportPhase {
         match self {
             Self::SetCurrency { .. } | Self::Provision { .. } => BlueprintImportPhase::BeforeTables,
-            Self::RegisterCatalog { .. } | Self::RequireCatalog => {
-                BlueprintImportPhase::TablesCreated
-            }
-            Self::RestoreDefinitions { .. } => BlueprintImportPhase::AfterTables,
+            Self::RequireCatalog => BlueprintImportPhase::TablesCreated,
         }
     }
 
@@ -425,20 +495,10 @@ impl BlueprintOperation for AccountingOperation {
                 "profile/accounting-system-tables",
                 "ensure accounting journal and ledger accounts",
             ),
-            Self::RegisterCatalog { table, .. } => action(
-                BlueprintActionKind::Add,
-                format!("table/{}/account-catalogue", table.name),
-                "register the imported ACCOUNT catalogue",
-            ),
             Self::RequireCatalog => action(
                 BlueprintActionKind::Reuse,
                 "profile/account-catalogue",
                 "require the account catalogue used by imported tables",
-            ),
-            Self::RestoreDefinitions { table, .. } => action(
-                BlueprintActionKind::Add,
-                format!("table/{}/accounting", table.name),
-                "restore accounting definitions",
             ),
         }
     }
@@ -489,26 +549,8 @@ impl BlueprintOperation for AccountingOperation {
                     id,
                 );
             }
-            Self::RegisterCatalog {
-                table,
-                column_alias,
-            } => {
-                register_account_catalog(
-                    tx,
-                    context.target_schema_id,
-                    context.target_profile_name,
-                    context.table_id(table)?,
-                    &table.name,
-                    column_alias,
-                )
-                .await?;
-            }
             Self::RequireCatalog => {
                 require_account_catalog(tx, context.target_schema_id).await?;
-            }
-            Self::RestoreDefinitions { table, settings } => {
-                insert_accounting_contracts(tx, context.table_id(table)?, &table.name, settings)
-                    .await?
             }
         }
         Ok(BlueprintApplyResult {
@@ -524,25 +566,38 @@ fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
             == common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME)
 }
 
-fn blueprint_requires_accounting(tables: &[TableContract]) -> Result<bool, Status> {
-    for table in tables.iter().filter(|table| !table.global && table.create) {
-        let settings = decode_table(&table.settings)?;
-        if settings.accounting.is_some()
-            || table.columns.iter().any(|column| {
-                column.field_type == FieldType::Accounting(AccountingField::Account)
-                    || column.field_type == FieldType::Money
-            })
-            || table.links.iter().any(|link| {
-                is_provisioned_profile_system_table(link.target_global, &link.target_table)
-            })
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn blueprint_requires_accounting(tables: &[TableDeclaration]) -> Result<bool, Status> {
+    Ok(tables
+        .iter()
+        .filter(|table| !table.global && table.create)
+        .any(|table| {
+            table.has_column_type(&ACCOUNTING)
+                || table.has_column_type(&ACCOUNT)
+                || table.has_column_type(&FieldType::Money)
+                || links_ledger(table)
+        }))
 }
 
-fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status> {
+/// Whether a declared local table links to the provisioned ledger. Links
+/// resolve local tables first, so a local table's link to it is that one.
+fn links_ledger(table: &TableDeclaration) -> bool {
+    !table.global
+        && table
+            .link_targets()
+            .any(|target| is_provisioned_profile_system_table(false, target))
+}
+
+fn declaration_requires_account_catalog(table: &TableDeclaration) -> Result<bool, Status> {
+    if table.global {
+        return Ok(false);
+    }
+    if table.has_column_type(&ACCOUNTING) || links_ledger(table) {
+        return Ok(true);
+    }
+    scripts_read_ledger(table.scripts.iter().map(|script| script.script.as_str()))
+}
+
+fn contract_requires_account_catalog(table: &TableContract) -> Result<bool, Status> {
     if table.global {
         return Ok(false);
     }
@@ -555,10 +610,14 @@ fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status>
     {
         return Ok(true);
     }
+    scripts_read_ledger(table.scripts.iter().map(|script| script.script.as_str()))
+}
+
+fn scripts_read_ledger<'a>(scripts: impl Iterator<Item = &'a str>) -> Result<bool, Status> {
     let analyzer = DependencyAnalyzer::new(0);
-    for script in &table.scripts {
+    for script in scripts {
         if analyzer
-            .analyze_script_dependencies(&script.script)
+            .analyze_script_dependencies(script)
             .map_err(Status::from)?
             .iter()
             .any(|dependency| {
@@ -571,46 +630,21 @@ fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status>
     Ok(false)
 }
 
-fn account_catalog_dependents(tables: &[TableContract]) -> Result<Vec<String>, Status> {
+fn account_catalog_dependents(tables: &[TableDeclaration]) -> Result<Vec<String>, Status> {
     let mut names = Vec::new();
     for table in tables {
-        if table_requires_account_catalog(table)? {
+        if declaration_requires_account_catalog(table)? {
             names.push(table.name.clone());
         }
     }
     Ok(names)
 }
 
-fn blueprint_requires_accounts_system_table(tables: &[TableContract]) -> bool {
+fn blueprint_requires_accounts_system_table(tables: &[TableDeclaration]) -> bool {
     tables
         .iter()
         .filter(|table| !table.global && table.create)
-        .any(|table| {
-            table.links.iter().any(|link| {
-                is_provisioned_profile_system_table(link.target_global, &link.target_table)
-            })
-        })
-}
-
-async fn insert_accounting_contracts(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    table_name: &str,
-    settings: &TableSettings,
-) -> Result<(), Status> {
-    if let Some(accounting) = &settings.accounting {
-        crate::modules::accounting::register_accounting_definition(
-            tx,
-            table_id,
-            &accounting.name,
-            &accounting.account,
-            &accounting.tax_point_date,
-            &accounting.debit,
-            &accounting.credit,
-        )
-        .await?;
-    }
-    Ok(())
+        .any(|table| links_ledger(table) || table.has_column_type(&ACCOUNTING))
 }
 
 fn action(
@@ -619,10 +653,10 @@ fn action(
     detail: impl Into<String>,
 ) -> BlueprintAction {
     BlueprintAction {
-        differences: None,
         action,
         resource: resource.into(),
         detail: detail.into(),
+        differences: None,
     }
 }
 
@@ -633,7 +667,8 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::blueprint::{LinkContract, ScriptContract};
+    use crate::capabilities::contracts::ColumnContract;
+    use common::blueprint::ScriptDeclaration;
 
     #[test]
     fn the_currency_setting_is_the_planned_accounting_currency() {
@@ -651,41 +686,65 @@ mod tests {
         );
     }
 
+    fn declaration(name: &str, columns: &[(&str, &str)]) -> TableDeclaration {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "columns": columns
+                .iter()
+                .map(|(name, field_type)| serde_json::json!({ "name": name, "field_type": field_type }))
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn typed_binding_roles_resolve_physical_columns() {
+    fn typed_binding_roles_resolve_generated_display_names() {
         use super::super::AccountingColumnRole;
         use crate::capabilities::contracts::ModuleColumnRole;
 
-        let settings = encode(TableSettings {
-            accounting: Some(AccountingContract {
-                name: "17".into(),
-                account: "3".into(),
-                tax_point_date: "24".into(),
-                debit: "8".into(),
-                credit: "5".into(),
-            }),
-        })
-        .unwrap();
-        let empty = encode(TableSettings { accounting: None }).unwrap();
+        let mut entries = declaration("entries", &[("accounting", "accounting")]);
+        entries
+            .generated_aliases
+            .insert("debit".into(), "Debit side".into());
+        let plain = declaration("entries", &[("Debit", "money")]);
         for (role, column) in [
-            (AccountingColumnRole::Name, "17"),
-            (AccountingColumnRole::TaxPointDate, "24"),
-            (AccountingColumnRole::Account, "3"),
-            (AccountingColumnRole::Debit, "8"),
-            (AccountingColumnRole::Credit, "5"),
+            (AccountingColumnRole::Name, "name"),
+            (AccountingColumnRole::TaxPointDate, "tax_point_date"),
+            (AccountingColumnRole::Account, "account"),
+            (AccountingColumnRole::Debit, "Debit side"),
+            (AccountingColumnRole::Credit, "credit"),
         ] {
             let role = ModuleColumnRole::Accounting(role);
             assert_eq!(
                 AccountingBlueprint
-                    .binding_column(&settings, role)
+                    .binding_column(&entries, role)
                     .unwrap()
                     .as_deref(),
                 Some(column)
             );
             assert_eq!(
-                AccountingBlueprint.binding_column(&empty, role).unwrap(),
+                AccountingBlueprint.binding_column(&plain, role).unwrap(),
                 None
             );
+        }
+    }
+
+    fn column(ordinal: i32, physical: &str, display: &str, field_type: &str) -> ColumnContract {
+        ColumnContract {
+            ordinal,
+            physical_name: physical.into(),
+            display_name: display.into(),
+            field_type: FieldType::parse(field_type).unwrap(),
+            rounding: common::money::MoneyRounding::None,
+            currency: None,
+            row_currency: Default::default(),
+            generated_from_physical_column: None,
+            generated_role: None,
+            hidden_from_forms: false,
+            invoice_template_managed: false,
+            quantity_ledger: false,
+            boolean_ledger: 0,
+            option_aliases: Vec::new(),
         }
     }
 
@@ -706,38 +765,94 @@ mod tests {
             ledger_postings: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
-            settings: serde_json::from_value(serde_json::json!({ "accounting": null })).unwrap(),
+            settings: BlueprintSettings::from([("accounting".into(), serde_json::Value::Null)]),
         }
     }
 
     #[test]
-    fn account_catalog_dependencies_include_accounting_and_ledger_links() {
-        let mut source = table("entries", true);
-        assert!(!table_requires_account_catalog(&source).unwrap());
-        source.settings = encode(TableSettings {
+    fn accounting_roles_fold_into_one_accounting_declaration() {
+        let mut entries = table("entries", true);
+        let mut debit = column(3, "3", "MD", "money");
+        debit.rounding = common::money::MoneyRounding::HalfUp;
+        debit.currency = Some("EUR".into());
+        entries.columns = vec![
+            column(0, "1", "C.Dokladu", "text"),
+            column(1, "2", "Datum", "date"),
+            debit,
+            column(4, "4", "D", "money"),
+            column(5, "account_id", "C.Uctu", "link(ledger_accounts)"),
+            column(6, "6", "Popis", "text"),
+        ];
+        entries.settings = encode(TableSettings {
             accounting: Some(AccountingContract {
                 name: "1".into(),
-                account: "2".into(),
-                tax_point_date: "3".into(),
-                debit: "4".into(),
-                credit: "5".into(),
+                account: "account_id".into(),
+                tax_point_date: "2".into(),
+                debit: "3".into(),
+                credit: "4".into(),
             }),
         })
         .unwrap();
-        assert!(table_requires_account_catalog(&source).unwrap());
-        source.settings = encode(TableSettings { accounting: None }).unwrap();
-        source.links.push(LinkContract {
-            mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
-            physical_column: "1".into(),
-            target_global: false,
-            target_table: "LEDGER_ACCOUNTS".into(),
-        });
-        assert!(table_requires_account_catalog(&source).unwrap());
+        let folds = fold_columns(&entries).unwrap();
+        assert_eq!(folds.len(), 1);
+        let declaration = folds[0].declaration.as_ref().unwrap();
+        assert_eq!(declaration.field_type, Some(ACCOUNTING));
+        assert_eq!(declaration.rounding, common::money::MoneyRounding::HalfUp);
+        assert_eq!(declaration.currency.as_deref(), Some("EUR"));
+        assert_eq!(folds[0].anchor, "1");
+        assert_eq!(
+            folds[0].generated,
+            [
+                ("name", "1"),
+                ("tax_point_date", "2"),
+                ("debit", "3"),
+                ("credit", "4"),
+                ("account", "account_id"),
+            ]
+            .map(|(generated, physical)| (generated.to_owned(), physical.to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_account_currency_beside_an_account_folds_as_its_companion() {
+        let mut accounts = table("accounts", true);
+        accounts.columns = vec![
+            column(0, "1", "C.Uctu", "account"),
+            column(1, "2", "Mena", "account_currency"),
+        ];
+        let folds = fold_columns(&accounts).unwrap();
+        assert_eq!(folds.len(), 1);
+        assert!(folds[0].declaration.is_none());
+        assert_eq!(folds[0].anchor, "1");
+        assert_eq!(
+            folds[0].generated,
+            vec![("Account currency".to_owned(), "2".to_owned())]
+        );
+    }
+
+    #[test]
+    fn account_catalogues_are_created_before_the_tables_that_post_to_them() {
+        let accounts = declaration("accounts", &[("Account", "account")]);
+        let entries = declaration("entries", &[("accounting", "accounting")]);
+        let notes = declaration("notes", &[("Text", "text")]);
+        assert!(AccountingBlueprint.creates_before(&accounts, &entries));
+        assert!(!AccountingBlueprint.creates_before(&entries, &accounts));
+        assert!(!AccountingBlueprint.creates_before(&accounts, &notes));
+    }
+
+    #[test]
+    fn account_catalog_dependencies_include_accounting_and_ledger_links() {
+        let mut source = declaration("entries", &[("Text", "text")]);
+        assert!(!declaration_requires_account_catalog(&source).unwrap());
+        source.columns = declaration("entries", &[("accounting", "accounting")]).columns;
+        assert!(declaration_requires_account_catalog(&source).unwrap());
+        source.columns = declaration("entries", &[("Account", "link(LEDGER_ACCOUNTS)")]).columns;
+        assert!(declaration_requires_account_catalog(&source).unwrap());
         assert!(blueprint_requires_accounts_system_table(
             std::slice::from_ref(&source)
         ));
-        source.links[0].target_global = true;
-        assert!(!table_requires_account_catalog(&source).unwrap());
+        source.global = true;
+        assert!(!declaration_requires_account_catalog(&source).unwrap());
         assert!(!blueprint_requires_accounts_system_table(
             std::slice::from_ref(&source)
         ));
@@ -745,15 +860,14 @@ mod tests {
 
     #[test]
     fn account_catalog_dependencies_include_executable_ledger_script_references() {
-        let mut source = table("report", true);
-        source.scripts.push(ScriptContract {
-            target_column: "1".into(),
-            target_column_type: FieldType::Text,
+        let mut source = declaration("report", &[("Text", "text")]);
+        source.scripts.push(ScriptDeclaration {
+            column: "Text".into(),
             script: "(steel_get_column \"ledger_accounts\" \"id\")".into(),
             description: None,
         });
-        assert!(table_requires_account_catalog(&source).unwrap());
+        assert!(declaration_requires_account_catalog(&source).unwrap());
         source.scripts[0].script = "; ledger_accounts\n1".into();
-        assert!(!table_requires_account_catalog(&source).unwrap());
+        assert!(!declaration_requires_account_catalog(&source).unwrap());
     }
 }

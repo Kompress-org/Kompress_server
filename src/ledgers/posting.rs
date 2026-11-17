@@ -19,7 +19,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
 use super::ContributionOrigin;
-use common::blueprint::LedgerPostingContract;
+use crate::capabilities::LedgerPostingContract;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::steel::builtins::functions::{
@@ -356,21 +356,22 @@ pub(crate) async fn details(
     Ok(postings)
 }
 
-/// The postings of a table as a blueprint carries them, by physical name.
+/// The postings of a table as a blueprint declares them: each column in its
+/// own table's display names, the target in the linked table's.
 pub(crate) async fn export(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPostingContract>, Status> {
     let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-        "SELECT source.physical_name, link.physical_name, target.physical_name,
-                date_column.physical_name
+        "SELECT source.display_name, link.display_name, target.display_name,
+                date_column.display_name
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
-         ORDER BY source.physical_name, link.physical_name, target.physical_name",
+         ORDER BY source.ordinal, link.ordinal, target.ordinal",
     )
     .bind(table_definition_id)
     .fetch_all(&mut **tx)
@@ -378,81 +379,13 @@ pub(crate) async fn export(
     .map_err(crate::error::internal)?;
     Ok(rows
         .into_iter()
-        .map(|(source, link, target, date)| LedgerPostingContract {
-            source_physical_column: source,
-            link_physical_column: link,
-            target_physical_column: target,
-            date_physical_column: date,
-        })
-        .collect())
-}
-
-/// Records a blueprint's postings on the table it created, checked as a
-/// request declaring them would be. `columns` are the table's columns.
-pub(crate) async fn import(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    postings: &[LedgerPostingContract],
-    columns: &[ColumnDeclaration],
-) -> Result<(), Status> {
-    let mut declared_columns = Vec::with_capacity(postings.len());
-    for posting in postings {
-        let display_name = |physical: String| {
-            sqlx::query_scalar::<_, String>(
-                "SELECT display_name FROM table_definition_columns
-                 WHERE table_definition_id = $1 AND physical_name = $2",
-            )
-            .bind(table_definition_id)
-            .bind(physical)
-        };
-        let missing = || Status::invalid_argument("Blueprint ledger posting names a missing column");
-        let source = display_name(posting.source_physical_column.clone())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?
-            .ok_or_else(missing)?;
-        let link_column = display_name(posting.link_physical_column.clone())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?
-            .ok_or_else(missing)?;
-        let date_column = match &posting.date_physical_column {
-            Some(date) => display_name(date.clone())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(crate::error::internal)?
-                .ok_or_else(missing)?,
-            None => String::new(),
-        };
-        let target_column = sqlx::query_scalar::<_, String>(
-            "SELECT target.display_name
-             FROM table_definition_links link
-             JOIN table_definition_columns link_column ON link_column.id = link.column_id
-             JOIN table_definition_columns target
-               ON target.table_definition_id = link.linked_table_id AND target.physical_name = $3
-             WHERE link.source_table_id = $1 AND link_column.physical_name = $2",
-        )
-        .bind(table_definition_id)
-        .bind(&posting.link_physical_column)
-        .bind(&posting.target_physical_column)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(missing)?;
-        let mut column = columns
-            .iter()
-            .find(|column| column.name == source)
-            .cloned()
-            .ok_or_else(missing)?;
-        column.ledger_postings = vec![LedgerPostingDefinition {
+        .map(|(source_column, link_column, target_column, date_column)| LedgerPostingContract {
+            source_column,
             link_column,
             target_column,
             date_column,
-        }];
-        declared_columns.push(column);
-    }
-    let declared = declared(&declared_columns, false)?;
-    record_declared(tx, table_definition_id, &declared, columns).await
+        })
+        .collect())
 }
 
 /// One posting of a table, with its columns named physically.

@@ -6,7 +6,8 @@ use crate::capabilities::contracts::{
     BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
     BlueprintStep, ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase,
 };
-use common::blueprint::{BlueprintSettings, TableContract};
+use crate::capabilities::TableContract;
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 
 use super::portable::{self, Configuration};
 
@@ -27,7 +28,10 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
     }
 }
 
-fn validate_tables(configuration: &Configuration, tables: &[TableContract]) -> Result<(), Status> {
+fn validate_tables(
+    configuration: &Configuration,
+    tables: &[TableDeclaration],
+) -> Result<(), Status> {
     for reference in configuration.table_references() {
         if !tables.iter().any(|table| {
             table.global == reference.global
@@ -52,10 +56,7 @@ fn validate_tables(configuration: &Configuration, tables: &[TableContract]) -> R
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-d9ff0d0297d7")
             })?;
-        if !table.columns.iter().any(|candidate| {
-            common::alias::canonical_alias(&candidate.display_name)
-                == common::alias::canonical_alias(&column.alias)
-        }) {
+        if table.column(&column.alias).is_none() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-f211f7eca4c5",
@@ -83,7 +84,7 @@ impl ProfileBlueprint for PricingBlueprint {
     fn validate_tables(
         &self,
         settings: &BlueprintSettings,
-        tables: &[TableContract],
+        tables: &[TableDeclaration],
     ) -> Result<(), Status> {
         validate_tables(&decode(settings)?, tables)
     }

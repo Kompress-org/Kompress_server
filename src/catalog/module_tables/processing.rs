@@ -1,4 +1,8 @@
-use common::blueprint::{ModuleColumnConfiguration, ModuleTableConfiguration};
+use std::collections::BTreeMap;
+
+use common::blueprint::{
+    ModuleColumnCustomization, ModuleTableCustomization, ScriptDeclaration, ValidationDeclaration,
+};
 use common::field_type::FieldType;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -130,41 +134,59 @@ mod configuration_tests {
     }
 
     #[test]
-    fn portable_configuration_uses_physical_identity_and_rejects_alias_collisions() {
-        let mut configuration = ModuleTableConfiguration {
+    fn portable_customization_uses_physical_identity_and_rejects_alias_collisions() {
+        let mut customization = ModuleTableCustomization {
             module: "example".into(),
             table: "notes".into(),
-            columns: vec![
-                ModuleColumnConfiguration {
-                    physical_name: "title".into(),
-                    field_type: FieldType::Text,
-                    alias: "number".into(),
-                    required_override: None,
-                    hidden_from_forms: false,
-                    option_aliases: vec![],
-                },
-                ModuleColumnConfiguration {
-                    physical_name: "number".into(),
-                    field_type: FieldType::Int,
-                    alias: "Renamed number".into(),
-                    required_override: Some(true),
-                    hidden_from_forms: false,
-                    option_aliases: vec![],
-                },
-            ],
-            row_display_override: Some(vec!["number".into()]),
+            columns: BTreeMap::from([
+                (
+                    "title".to_string(),
+                    ModuleColumnCustomization {
+                        alias: Some("number".into()),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "number".to_string(),
+                    ModuleColumnCustomization {
+                        alias: Some("Renamed number".into()),
+                        required: Some(true),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            row_display_columns: Some(vec!["number".into()]),
             validations: vec![],
             scripts: vec![],
         };
-        assert!(validate_configuration(&configuration).is_ok());
-        configuration.row_display_override = Some(vec!["Renamed number".into()]);
-        assert!(validate_configuration(&configuration).is_err());
-        configuration.row_display_override = None;
-        configuration.columns[1].alias = " NUMBER ".into();
-        assert!(validate_configuration(&configuration).is_err());
-        configuration.columns[1].alias = "Renamed number".into();
-        configuration.columns[1].physical_name = "title".into();
-        assert!(validate_configuration(&configuration).is_err());
+        assert!(validate_customization(&customization).is_ok());
+        customization.row_display_columns = Some(vec!["Renamed number".into()]);
+        assert!(validate_customization(&customization).is_err());
+        customization.row_display_columns = Some(vec!["number".into(), "number".into()]);
+        assert!(validate_customization(&customization).is_err());
+        customization.row_display_columns = None;
+        customization.columns.get_mut("number").unwrap().alias = Some(" NUMBER ".into());
+        assert!(validate_customization(&customization).is_err());
+        customization.columns.get_mut("number").unwrap().alias = Some("Title".into());
+        customization.columns.get_mut("title").unwrap().alias = Some("title".into());
+        assert!(validate_customization(&customization).is_err());
+    }
+
+    #[test]
+    fn untouched_module_tables_export_nothing() {
+        let customization = ModuleTableCustomization {
+            module: "example".into(),
+            table: "notes".into(),
+            columns: BTreeMap::new(),
+            row_display_columns: None,
+            validations: vec![],
+            scripts: vec![],
+        };
+        assert!(customization.is_empty());
+        assert_eq!(
+            serde_json::to_value(&customization).unwrap(),
+            serde_json::json!({ "module": "example", "table": "notes" })
+        );
     }
 
     #[test]
@@ -805,30 +827,34 @@ pub(super) async fn register(
     Ok(())
 }
 
-pub(crate) fn validate_configuration(configuration: &ModuleTableConfiguration) -> Result<(), Status> {
+/// Checks a customization on its own: its aliases, and that it names each
+/// physical column at most once per kind.
+pub(crate) fn validate_customization(customization: &ModuleTableCustomization) -> Result<(), Status> {
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
-    let mut physicals = std::collections::HashSet::new();
-    for column in &configuration.columns {
-        crate::catalog::shared::aliasing::validate_visible_alias(
-            &column.alias,
-            "Column alias",
-        )?;
-        if !physicals.insert(column.physical_name.as_str()) {
-            return Err(Status::invalid_argument(crate::i18n::text(
-                "server-extra-240936c3cfe9",
-            )));
-        }
-        names
-            .insert(&column.alias, &column.physical_name)
-            .map_err(|_| {
+    for (physical, column) in &customization.columns {
+        if let Some(alias) = &column.alias {
+            crate::catalog::shared::aliasing::validate_visible_alias(alias, "Column alias")?;
+            names.insert(alias, physical).map_err(|_| {
                 Status::invalid_argument(crate::i18n::text("server-extra-b18e2d5df08e"))
             })?;
+        }
     }
-    if configuration.row_display_override.as_ref().is_some_and(|columns| {
+    if let Some(physical) = customization
+        .physical_columns()
+        .find(|physical| !crate::catalog::shared::object_naming::is_physical_identifier(physical))
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-7d0b2b63e80c",
+            &[
+                ("v0", "Module table column".to_owned()),
+                ("v1", physical.to_owned()),
+            ],
+        ));
+    }
+    if customization.row_display_columns.as_ref().is_some_and(|columns| {
         let mut seen = std::collections::HashSet::new();
-        columns
-            .iter()
-            .any(|column| !physicals.contains(column.as_str()) || !seen.insert(column))
+        columns.iter().any(|column| !seen.insert(column))
     }) {
         return Err(Status::invalid_argument(crate::i18n::text(
             "server-extra-cde43bd3c513",
@@ -836,25 +862,24 @@ pub(crate) fn validate_configuration(configuration: &ModuleTableConfiguration) -
     }
     for (keys, label) in [
         (
-            configuration.validations
+            customization
+                .validations
                 .iter()
-                .map(|item| item.data_key.as_str())
+                .map(|item| item.column.as_str())
                 .collect::<Vec<_>>(),
             "validation",
         ),
         (
-            configuration.scripts
+            customization
+                .scripts
                 .iter()
-                .map(|item| item.target_column.as_str())
+                .map(|item| item.column.as_str())
                 .collect::<Vec<_>>(),
             "script",
         ),
     ] {
         let mut seen = std::collections::HashSet::new();
-        if keys
-            .iter()
-            .any(|key| !physicals.contains(key) || !seen.insert(key))
-        {
+        if keys.iter().any(|key| !seen.insert(key)) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-extra-050c4a824f5e",
@@ -865,44 +890,57 @@ pub(crate) fn validate_configuration(configuration: &ModuleTableConfiguration) -
     Ok(())
 }
 
-pub(crate) async fn export_configurations(
+/// The customizations of every module table in a profile, as differences
+/// from the defaults each module declares. Untouched tables are left out.
+pub(crate) async fn export_customizations(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-) -> Result<Vec<ModuleTableConfiguration>, Status> {
-    use sqlx::Row;
-    let tables = sqlx::query_as::<_, (i64, String, String, Option<Vec<String>>)>(
-        "SELECT definition.id, binding.owner_module, definition.table_name, definition.module_row_display_columns_override
+) -> Result<Vec<ModuleTableCustomization>, Status> {
+    let tables = sqlx::query_as::<_, (i64, String, String, Option<Vec<String>>, serde_json::Value)>(
+        "SELECT definition.id, binding.owner_module, definition.table_name, definition.module_row_display_columns_override, binding.defaults
          FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.schema_id = $1 AND definition.deleted = FALSE
          ORDER BY binding.owner_module, definition.table_name",
     ).bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    let mut configurations = Vec::new();
-    for (table_id, module, table, row_display_override) in tables {
-        let mut columns = Vec::new();
+    let mut customizations = Vec::new();
+    for (table_id, module, table, row_display_columns, defaults) in tables {
+        let defaults: super::table_spec::TableDefaults =
+            serde_json::from_value(defaults).map_err(crate::error::internal)?;
+        let mut columns = BTreeMap::new();
+        let mut field_types = std::collections::HashMap::new();
         let rows = sqlx::query(
             "SELECT id, physical_name, field_type, display_name, module_required_override, hidden_from_forms
              FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for row in rows {
+            let physical: String = row.try_get("physical_name").map_err(crate::error::internal)?;
+            let display_name: String =
+                row.try_get("display_name").map_err(crate::error::internal)?;
+            field_types.insert(
+                physical.clone(),
+                crate::table_definition::models::read_field_type(&row, "field_type")
+                    .map_err(crate::error::internal)?,
+            );
             let aliases = sqlx::query_as::<_, (String, String)>(
                 "SELECT canonical_value, display_alias FROM column_option_value_aliases WHERE column_id = $1 ORDER BY canonical_value",
             ).bind(row.try_get::<i64, _>("id").map_err(crate::error::internal)?)
                 .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-            columns.push(ModuleColumnConfiguration {
-                physical_name: row
-                    .try_get("physical_name")
-                    .map_err(crate::error::internal)?,
-                field_type: crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
-                alias: row
-                    .try_get("display_name")
-                    .map_err(crate::error::internal)?,
-                required_override: row
+            let default = defaults
+                .columns
+                .iter()
+                .find(|column| column.physical_name == physical);
+            let hidden: bool = row.try_get("hidden_from_forms").map_err(crate::error::internal)?;
+            let column = ModuleColumnCustomization {
+                alias: (default.map(|column| column.display_name.as_str())
+                    != Some(display_name.as_str()))
+                .then_some(display_name),
+                required: row
                     .try_get("module_required_override")
                     .map_err(crate::error::internal)?,
-                hidden_from_forms: row
-                    .try_get("hidden_from_forms")
-                    .map_err(crate::error::internal)?,
+                hidden_from_forms: (default.map(|column| column.hidden_from_forms)
+                    != Some(hidden))
+                .then_some(hidden),
                 option_aliases: aliases
                     .into_iter()
                     .map(|(canonical_value, display_alias)| {
@@ -912,7 +950,10 @@ pub(crate) async fn export_configurations(
                         }
                     })
                     .collect(),
-            });
+            };
+            if !column.is_empty() {
+                columns.insert(physical, column);
+            }
         }
         let features = crate::catalog::shared::features::load(&mut **tx, table_id).await?;
         let mut validations = Vec::new();
@@ -921,49 +962,71 @@ pub(crate) async fn export_configurations(
             let rows = sqlx::query_as::<_, (String, serde_json::Value, bool)>(
                 "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
             ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-            validations = rows
-                .into_iter()
-                .map(
-                    |(data_key, config, locked)| common::blueprint::ValidationContract {
-                        data_key,
-                        config,
-                        locked,
-                    },
+            for (data_key, config, locked) in rows {
+                let stored = crate::table_validation::config::deserialize_field_validation(
+                    data_key.clone(),
+                    config,
                 )
-                .collect();
-            let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-                "SELECT target_column, target_column_type, script, description FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+                .map_err(crate::error::internal)?;
+                let field_type = field_types.get(&data_key).ok_or_else(|| {
+                    crate::error::internal(format!("Validation names a missing column '{data_key}'"))
+                })?;
+                let base = crate::table_validation::config::default_field_validation(
+                    data_key.clone(),
+                    field_type,
+                    stored.required,
+                );
+                let changes =
+                    crate::table_validation::config::field_validation_changes(&base, &stored)?;
+                if !changes.is_empty() || locked {
+                    validations.push(ValidationDeclaration {
+                        column: data_key,
+                        changes,
+                        locked,
+                    });
+                }
+            }
+            let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+                "SELECT target_column, script, description FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
             ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-            scripts = rows
-                .into_iter()
-                .map(|(target_column, target_column_type, script, description)| {
-                    Ok(common::blueprint::ScriptContract {
-                        target_column,
-                        target_column_type: FieldType::parse(&target_column_type)
-                            .map_err(crate::error::internal)?,
-                        script,
+            if !rows.is_empty() {
+                // The columns of the profile's own tables get new physical
+                // names on import, so scripts travel in display names.
+                let naming =
+                    crate::script_support::naming::ScriptNaming::load(tx, schema_id, table_id)
+                        .await?;
+                for (column, script, description) in rows {
+                    scripts.push(ScriptDeclaration {
+                        column,
+                        script: naming.to_alias(&script)?,
                         description,
-                    })
-                })
-                .collect::<Result<Vec<_>, Status>>()?;
+                    });
+                }
+            }
         }
-        configurations.push(ModuleTableConfiguration {
+        let customization = ModuleTableCustomization {
             module,
             table,
             columns,
-            row_display_override,
+            row_display_columns,
             validations,
             scripts,
-        });
+        };
+        if !customization.is_empty() {
+            customizations.push(customization);
+        }
     }
-    Ok(configurations)
+    Ok(customizations)
 }
 
-pub(crate) async fn restore_configuration(
+/// Lays a customization over an installed module table. Only what it names
+/// changes; a column it names that the installed module no longer has is an
+/// error naming that column.
+pub(crate) async fn apply_customization(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
     schema_id: i64,
-    configuration: &ModuleTableConfiguration,
+    customization: &ModuleTableCustomization,
 ) -> Result<(), Status> {
     use crate::table_definition::operations::{
         set_column_form_visibility, set_column_option_aliases, set_column_presentation,
@@ -973,80 +1036,59 @@ pub(crate) async fn restore_configuration(
         ColumnPresentation, OptionValueAlias, SetColumnFormVisibilityRequest,
         SetColumnOptionAliasesRequest, SetColumnRequiredRequest,
     };
-    validate_configuration(configuration)?;
-    let table_id = sqlx::query_scalar::<_, i64>(
-        "SELECT definition.id FROM table_definitions definition
-         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 AND definition.deleted = FALSE FOR UPDATE OF definition",
-    ).bind(schema_id).bind(&configuration.table).bind(&configuration.module)
-        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-a3ca8e714704", &[("v0", format!("{}", configuration.table))]))?;
-    let columns = sqlx::query(
-        "SELECT physical_name, id, field_type FROM table_definition_columns WHERE table_definition_id = $1",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    let columns = columns.into_iter().map(|row| {
-        Ok((
-            row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?,
-            row.try_get::<i64, _>("id").map_err(crate::error::internal)?,
-            crate::table_definition::models::read_field_type(&row, "field_type")
-                .map_err(crate::error::internal)?,
-        ))
-    }).collect::<Result<Vec<_>, Status>>()?;
-    if columns.len() != configuration.columns.len()
-        || configuration.columns.iter().any(|column| {
-            !columns.iter().any(|(physical, _, field_type)| {
-                physical == &column.physical_name && field_type == &column.field_type
-            })
-        })
+    validate_customization(customization)?;
+    let table_id = customization_table(tx, schema_id, customization).await?;
+    let ids = sqlx::query_as::<_, (String, i64)>(
+        "SELECT physical_name, id FROM table_definition_columns WHERE table_definition_id = $1",
+    )
+    .bind(table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .collect::<std::collections::HashMap<_, _>>();
+    if let Some(missing) = customization
+        .physical_columns()
+        .find(|physical| !ids.contains_key(*physical))
     {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
-            "server-extra-e094c821c2ce",
-            &[("v0", format!("{}", configuration.table))],
+            "server-extra-b6e2d4f19c03",
+            &[("v0", format!("{}.{}", customization.table, missing))],
         ));
     }
-    let ids = columns
-        .into_iter()
-        .map(|(physical, id, _)| (physical, id))
-        .collect::<std::collections::HashMap<_, _>>();
-    let revision =
-        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
-            .bind(table_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
-    set_column_presentation::execute_set_column_presentation(
-        tx,
-        profile,
-        &configuration.table,
-        revision,
-        configuration
-            .columns
-            .iter()
-            .map(|column| ColumnPresentation {
-                column_id: ids[&column.physical_name],
-                alias: column.alias.clone(),
+    let presentation = customization
+        .columns
+        .iter()
+        .filter_map(|(physical, column)| {
+            column.alias.as_ref().map(|alias| ColumnPresentation {
+                column_id: ids[physical],
+                alias: alias.clone(),
             })
-            .collect(),
-        None,
-    )
-    .await?;
-    for column in &configuration.columns {
-        let revision = sqlx::query_scalar::<_, i64>(
-            "SELECT row_revision FROM table_definitions WHERE id = $1",
+        })
+        .collect::<Vec<_>>();
+    if !presentation.is_empty() {
+        let expected = table_revision(tx, table_id).await?;
+        set_column_presentation::execute_set_column_presentation(
+            tx,
+            profile,
+            &customization.table,
+            expected,
+            presentation,
+            None,
         )
-        .bind(table_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-        if let Some(required) = column.required_override {
+        .await?;
+    }
+    for (physical, column) in &customization.columns {
+        if let Some(required) = column.required {
+            let expected = table_revision(tx, table_id).await?;
             set_column_required::execute_set_column_required(
                 tx,
                 SetColumnRequiredRequest {
                     profile_name: profile.into(),
-                    table_name: configuration.table.clone(),
-                    column_id: ids[&column.physical_name],
-                    expected_row_version: revision,
+                    table_name: customization.table.clone(),
+                    column_id: ids[physical],
+                    expected_row_version: expected,
                     required,
                 },
                 crate::table_validation::repo::RequiredSettingSource::User,
@@ -1054,17 +1096,10 @@ pub(crate) async fn restore_configuration(
             .await?;
         }
     }
-    for validation in &configuration.validations {
-        crate::table_validation::repo::restore_field_validation(
-            tx,
-            table_id,
-            &validation.data_key,
-            validation.config.clone(),
-            validation.locked,
-        )
-        .await?;
+    for validation in &customization.validations {
+        restore_validation_changes(tx, table_id, &validation.column, validation).await?;
     }
-    if let Some(display) = &configuration.row_display_override {
+    if let Some(display) = &customization.row_display_columns {
         crate::catalog::shared::features::require(
             &mut **tx,
             table_id,
@@ -1074,42 +1109,30 @@ pub(crate) async fn restore_configuration(
         set_row_display_columns::store_row_display_columns(tx, table_id, display.clone(), false)
             .await?;
     }
-    for column in &configuration.columns {
-        if column.hidden_from_forms {
-            let revision = sqlx::query_scalar::<_, i64>(
-                "SELECT row_revision FROM table_definitions WHERE id = $1",
-            )
-            .bind(table_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
+    for (physical, column) in &customization.columns {
+        if let Some(hidden_from_forms) = column.hidden_from_forms {
+            let expected = table_revision(tx, table_id).await?;
             set_column_form_visibility::execute_set_column_form_visibility(
                 tx,
                 SetColumnFormVisibilityRequest {
                     profile_name: profile.into(),
-                    table_name: configuration.table.clone(),
-                    column_id: ids[&column.physical_name],
-                    expected_row_version: revision,
-                    hidden_from_forms: true,
+                    table_name: customization.table.clone(),
+                    column_id: ids[physical],
+                    expected_row_version: expected,
+                    hidden_from_forms,
                 },
             )
             .await?;
         }
         if !column.option_aliases.is_empty() {
-            let revision = sqlx::query_scalar::<_, i64>(
-                "SELECT row_revision FROM table_definitions WHERE id = $1",
-            )
-            .bind(table_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
+            let expected = table_revision(tx, table_id).await?;
             set_column_option_aliases::execute_set_column_option_aliases(
                 tx,
                 SetColumnOptionAliasesRequest {
                     profile_name: profile.into(),
-                    table_name: configuration.table.clone(),
-                    column_id: ids[&column.physical_name],
-                    expected_row_version: revision,
+                    table_name: customization.table.clone(),
+                    column_id: ids[physical],
+                    expected_row_version: expected,
                     aliases: column
                         .option_aliases
                         .iter()
@@ -1125,26 +1148,29 @@ pub(crate) async fn restore_configuration(
             .await?;
         }
     }
-    for script in &configuration.scripts {
-        let column = configuration
-            .columns
-            .iter()
-            .find(|column| column.physical_name == script.target_column)
-            .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text("server-extra-09008872a05b"))
-            })?;
-        if column.field_type != script.target_column_type
-        {
-            return Err(Status::invalid_argument(crate::i18n::text(
-                "server-extra-44fc6a2ee141",
-            )));
-        }
+    Ok(())
+}
+
+/// Stores a customization's scripts, written in display names, once every
+/// table they read exists and carries its names.
+pub(crate) async fn store_customization_scripts(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    customization: &ModuleTableCustomization,
+) -> Result<(), Status> {
+    if customization.scripts.is_empty() {
+        return Ok(());
+    }
+    let table_id = customization_table(tx, schema_id, customization).await?;
+    let naming =
+        crate::script_support::naming::ScriptNaming::load(tx, schema_id, table_id).await?;
+    for script in &customization.scripts {
         crate::table_script::operations::post::store_table_script(
             tx,
             crate::table_script::operations::post::ScriptDefinition {
                 table_definition_id: table_id,
-                target_column: script.target_column.clone(),
-                script: script.script.clone(),
+                target_column: script.column.clone(),
+                script: naming.to_stored(&script.script)?,
                 description: script.description.clone(),
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
@@ -1152,4 +1178,91 @@ pub(crate) async fn restore_configuration(
         .await?;
     }
     Ok(())
+}
+
+async fn customization_table(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    customization: &ModuleTableCustomization,
+) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT definition.id FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 AND definition.deleted = FALSE FOR UPDATE OF definition",
+    ).bind(schema_id).bind(&customization.table).bind(&customization.module)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-a3ca8e714704", &[("v0", format!("{}", customization.table))]))
+}
+
+async fn table_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)
+}
+
+/// Lays declared validation changes over the column's current validation.
+pub(crate) async fn restore_validation_changes(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    physical: &str,
+    validation: &ValidationDeclaration,
+) -> Result<(), Status> {
+    let row = sqlx::query(
+        "SELECT column_meta.field_type, rule.config
+         FROM table_definition_columns column_meta
+         LEFT JOIN table_validation_rules rule ON rule.table_def_id = column_meta.table_definition_id AND rule.data_key = column_meta.physical_name
+         WHERE column_meta.table_definition_id = $1 AND column_meta.physical_name = $2",
+    )
+    .bind(table_id)
+    .bind(physical)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+        .map_err(crate::error::internal)?;
+    let stored: Option<serde_json::Value> = row.try_get("config").map_err(crate::error::internal)?;
+    let mut base = match stored {
+        Some(config) => {
+            crate::table_validation::config::deserialize_field_validation(physical.to_owned(), config)
+                .map_err(crate::error::internal)?
+        }
+        None => crate::table_validation::config::default_field_validation(
+            physical.to_owned(),
+            &field_type,
+            false,
+        ),
+    };
+    // A changed requirement carries the intrinsic options' empty value with
+    // it, as setting it directly does; export leaves that pairing implied.
+    if let Some(required) = validation
+        .changes
+        .get("required")
+        .and_then(serde_json::Value::as_bool)
+        && !validation.changes.contains_key("allowed_values")
+        && crate::capabilities::registry()
+            .intrinsic_options(&field_type)
+            .is_some()
+        && let Some(allowed_values) = &mut base.allowed_values
+    {
+        allowed_values.allow_empty = !required;
+    }
+    let config =
+        crate::table_validation::config::apply_field_validation_changes(&base, &validation.changes)?;
+    crate::table_validation::repo::restore_field_validation(
+        tx,
+        table_id,
+        physical,
+        config,
+        validation.locked,
+        // A recorded requirement was set by the superadmin, and is replayed
+        // as their change; without one the current requirement stays.
+        if validation.changes.contains_key("required") {
+            crate::table_validation::repo::RequiredSettingSource::User
+        } else {
+            crate::table_validation::repo::RequiredSettingSource::Unchanged
+        },
+    )
+    .await
 }

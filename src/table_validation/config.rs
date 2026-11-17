@@ -266,6 +266,47 @@ pub fn serialize_field_validation(
     })
 }
 
+/// The top-level fields of `stored` that differ from `base`, leaving out the
+/// column key and the lock, which are kept apart from the document's content.
+pub fn field_validation_changes(
+    base: &FieldValidation,
+    stored: &FieldValidation,
+) -> Result<serde_json::Map<String, serde_json::Value>, Status> {
+    let serde_json::Value::Object(base) = serialize_field_validation(base)? else {
+        return Err(crate::error::internal("Validation config is not an object"));
+    };
+    let serde_json::Value::Object(stored) = serialize_field_validation(stored)? else {
+        return Err(crate::error::internal("Validation config is not an object"));
+    };
+    Ok(stored
+        .into_iter()
+        .filter(|(key, value)| {
+            key != "data_key" && key != "locked" && base.get(key) != Some(value)
+        })
+        .collect())
+}
+
+/// `base` with `changes` laid over its top-level fields.
+pub fn apply_field_validation_changes(
+    base: &FieldValidation,
+    changes: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, Status> {
+    let serde_json::Value::Object(mut config) = serialize_field_validation(base)? else {
+        return Err(crate::error::internal("Validation config is not an object"));
+    };
+    for (key, value) in changes {
+        if key == "data_key" || key == "locked" || !config.contains_key(key) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-7d0b2b63e80c",
+                &[("v0", "Validation field".to_owned()), ("v1", key.clone())],
+            ));
+        }
+        config.insert(key.clone(), value.clone());
+    }
+    Ok(serde_json::Value::Object(config))
+}
+
 fn field_validation_to_settings(
     validation: &FieldValidation,
 ) -> Result<ValidationSettings, Status> {

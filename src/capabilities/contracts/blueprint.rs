@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use common::blueprint::{BlueprintSettings, TableContract};
+use common::blueprint::{BlueprintSettings, ColumnDeclaration, TableDeclaration};
+
+use super::TableContract;
 use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -19,8 +21,8 @@ pub(crate) struct BlueprintPlanContext<'a> {
     /// The destination profile's currency, or else the one the blueprint's accounting engine sets.
     pub accounting_currency: Option<&'static rusty_money::iso::Currency>,
     pub target_profile_name: &'a str,
-    pub tables: &'a [TableContract],
-    pub created_tables: &'a [&'a TableContract],
+    pub tables: &'a [TableDeclaration],
+    pub created_tables: &'a [&'a TableDeclaration],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,12 +37,12 @@ pub(crate) struct BlueprintImportContext<'a> {
     pub target_schema_id: i64,
     pub target_profile_name: &'a str,
     pub actor: uuid::Uuid,
-    pub tables: &'a [TableContract],
+    pub tables: &'a [TableDeclaration],
     pub table_ids: &'a BlueprintTableIds,
 }
 
 impl BlueprintImportContext<'_> {
-    pub(crate) fn table_id(&self, table: &TableContract) -> Result<i64, Status> {
+    pub(crate) fn table_id(&self, table: &TableDeclaration) -> Result<i64, Status> {
         self.table_ids
             .get(&(
                 table.global,
@@ -51,6 +53,20 @@ impl BlueprintImportContext<'_> {
                 crate::error::internal(format!("Missing imported table '{}'", table.name))
             })
     }
+}
+
+/// Columns a module generated without recording, on the columns themselves,
+/// what generated them, folded back into the declaration that produced them.
+pub(crate) struct ColumnFold {
+    /// The declared row, when it is not itself a stored column (ACCOUNTING
+    /// expands into its columns); `None` when the anchor is that row (ACCOUNT
+    /// keeps its own column and adds a companion).
+    pub declaration: Option<ColumnDeclaration>,
+    /// Physical column whose position the declaration takes.
+    pub anchor: String,
+    /// Each generated column: the name the server gives it, and its physical
+    /// name.
+    pub generated: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -170,7 +186,7 @@ pub(crate) trait ProfileBlueprint {
     fn validate_tables(
         &self,
         _settings: &BlueprintSettings,
-        _tables: &[TableContract],
+        _tables: &[TableDeclaration],
     ) -> Result<(), Status> {
         Ok(())
     }
@@ -191,12 +207,25 @@ pub(crate) trait ProfileBlueprint {
         Ok(())
     }
 
+    /// The display name of the column playing `role` in a declared table.
     fn binding_column(
         &self,
-        _settings: &BlueprintSettings,
+        _table: &TableDeclaration,
         _role: super::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         Ok(None)
+    }
+
+    /// Columns of a stored table this module generated without provenance on
+    /// the column rows, so export can declare what generated them.
+    fn fold_columns(&self, _table: &TableContract) -> Result<Vec<ColumnFold>, Status> {
+        Ok(Vec::new())
+    }
+
+    /// Whether creating `later` needs `earlier` created first for a reason
+    /// other than a link, such as a catalogue this module registers.
+    fn creates_before(&self, _earlier: &TableDeclaration, _later: &TableDeclaration) -> bool {
+        false
     }
 
     /// The accounting currency the settings set; only an accounting engine reports one.
@@ -210,10 +239,6 @@ pub(crate) trait ProfileBlueprint {
     fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status>;
 
     fn normalize(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
-        Ok(settings)
-    }
-
-    fn normalize_table(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
         Ok(settings)
     }
 
