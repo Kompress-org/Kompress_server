@@ -15,9 +15,10 @@ use super::protocol::Protocol;
 use super::storage;
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
-    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
+    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
     BlueprintStep, ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase,
 };
+use common::blueprint::BlueprintSettings;
 
 const FIELD: &str = "einvoicing";
 

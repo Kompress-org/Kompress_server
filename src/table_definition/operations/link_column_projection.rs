@@ -19,7 +19,7 @@ struct ResolvedProjection {
     source_table_id: i64,
     source_column_id: i64,
     source_physical_name: String,
-    source_row_currency: crate::column_types::row_currency::RowCurrency,
+    source_row_currency: common::row_currency::RowCurrency,
     column: ColumnDeclaration,
 }
 
@@ -445,7 +445,7 @@ async fn resolve_source_column(
     let rounding =
         crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
-    let row_currency = crate::column_types::row_currency::RowCurrency::read(&row)
+    let row_currency = crate::column_types::row_currency::read(&row)
         .map_err(row_error)?;
     if !matches!(field_type, FieldType::Link(_))
         && projection.link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup
@@ -579,7 +579,7 @@ async fn register_projection(
              WHERE amount.table_definition_id = $1 AND amount.display_name = $2",
         ).bind(source_table_id).bind(&projection.definition.name)
             .fetch_one(&mut **tx).await.map_err(row_error)?;
-        if let crate::column_types::row_currency::RowCurrency::Amount { currency_column } = &projection.source_row_currency {
+        if let common::row_currency::RowCurrency::Amount { currency_column } = &projection.source_row_currency {
             member.source_column_id = sqlx::query_scalar(
                 "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
             ).bind(projection.source_table_id).bind(currency_column)

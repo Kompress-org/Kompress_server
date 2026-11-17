@@ -469,7 +469,7 @@ fn prepare_table_definition_with_scope(
                 &[("v0", format!("{}", col_name))],
             ));
         }
-        let row_currency = crate::column_types::row_currency::RowCurrency::from_declaration(
+        let row_currency = crate::column_types::row_currency::from_declaration(
             &field_type,
             col_def.row_currency.as_ref(),
         )?;
@@ -554,7 +554,7 @@ fn prepare_table_definition_with_scope(
         }
         column
             .row_currency
-            .resolve_columns(|name| Ok(column_names.physical(name)?.to_string()))?;
+            .resolve_columns::<Status>(|name| Ok(column_names.physical(name)?.to_string()))?;
     }
 
     // "id" is no longer spelled out: an empty list already says a row is

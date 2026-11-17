@@ -68,7 +68,7 @@ struct Column {
     display_name: String,
     field_type: FieldType,
     currency: Option<String>,
-    row_currency: crate::column_types::row_currency::RowCurrency,
+    row_currency: common::row_currency::RowCurrency,
 }
 
 struct Binding {
@@ -105,7 +105,7 @@ async fn column(
         field_type: crate::table_definition::models::read_field_type(&row, "field_type")
             .map_err(crate::error::internal)?,
         currency: row.try_get("currency").map_err(crate::error::internal)?,
-        row_currency: crate::column_types::row_currency::RowCurrency::read(&row)
+        row_currency: crate::column_types::row_currency::read(&row)
             .map_err(crate::error::internal)?,
     })
 }

@@ -306,7 +306,7 @@ pub(crate) async fn restore_option_aliases(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_id: i64,
     physical: &str,
-    aliases: &[crate::capabilities::OptionAliasContract],
+    aliases: &[common::blueprint::OptionAliasContract],
 ) -> Result<(), Status> {
     if aliases.is_empty() {
         return Ok(());

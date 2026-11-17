@@ -2412,7 +2412,6 @@ server-backup-wal-level = Cannot configure WAL level: { $detail }
 server-backup-invalid-folder = Invalid backup folder
 server-backup-setup-timeout = Setup command timed out after 120 seconds
 server-backup-setup-command = Cannot run setup command: { $detail }
-server-detail-6a3a984cb4f7 = Duplicate blueprint setting '{ $v0 }'
 server-detail-53a72b2012c4 = enable for table '{ $v0 }'
 server-detail-cd72f7c26a35 = verified through { $label0 }; { $v1 } publication day(s) behind
 server-detail-23345a96ecbe = pgBackRest is enabled.

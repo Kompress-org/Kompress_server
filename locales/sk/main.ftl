@@ -2412,7 +2412,6 @@ server-backup-wal-level = Nemožno nastaviť úroveň WAL: { $detail }
 server-backup-invalid-folder = Neplatný priečinok záloh
 server-backup-setup-timeout = Príkaz nastavenia prekročil limit 120 sekúnd
 server-backup-setup-command = Nemožno spustiť príkaz nastavenia: { $detail }
-server-detail-6a3a984cb4f7 = Duplicitné nastavenie predlohy „{ $v0 }“
 server-detail-53a72b2012c4 = Povoliť pre tabuľku „{ $v0 }“
 server-detail-cd72f7c26a35 = Overené do { $label0 }; oneskorenie { $v1 } publikačných dní
 server-detail-23345a96ecbe = pgBackRest je povolený.

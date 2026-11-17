@@ -44,7 +44,7 @@ struct ColumnMapping {
     field_type: FieldType,
     rounding: MoneyRounding,
     currency: Option<String>,
-    row_currency: crate::column_types::row_currency::RowCurrency,
+    row_currency: common::row_currency::RowCurrency,
     /// Copied as it stands: the copy keeps the physical names of the table it
     /// came from, so a companion's parent is the same column in both.
     generated_from_physical_column: Option<String>,
@@ -757,7 +757,7 @@ async fn load_column_mappings(
                     |error| crate::error::internal(format!("Invalid column rounding: {error}")),
                 )?,
                 currency: row.get("currency"),
-                row_currency: crate::column_types::row_currency::RowCurrency::read(&row)
+                row_currency: crate::column_types::row_currency::read(&row)
                     .map_err(crate::error::internal)?,
                 generated_from_physical_column: row.get("generated_from_physical_column"),
                 generated_role: row.get("generated_role"),

@@ -19,7 +19,7 @@ pub(super) struct Column {
     pub physical: String,
     pub kind: FieldType,
     pub currency: Option<String>,
-    pub row_currency: crate::column_types::row_currency::RowCurrency,
+    pub row_currency: common::row_currency::RowCurrency,
     pub linked: Option<i64>,
 }
 
@@ -37,7 +37,7 @@ pub(super) async fn columns(
             kind: crate::table_definition::models::read_field_type(row, "field_type")
                 .map_err(crate::error::internal)?,
             currency: row.try_get("currency").map_err(crate::error::internal)?,
-            row_currency: crate::column_types::row_currency::RowCurrency::read(row).map_err(crate::error::internal)?,
+            row_currency: crate::column_types::row_currency::read(row).map_err(crate::error::internal)?,
             linked: row.try_get("linked_table_id").map_err(crate::error::internal)?,
         })).collect()
 }
@@ -680,7 +680,7 @@ mod tests {
     fn a_per_row_amount_is_only_read_in_its_own_currency_column() {
         let mut amount = column(10, "price", FieldType::Money);
         amount.currency = None;
-        amount.row_currency = crate::column_types::row_currency::RowCurrency::Amount { currency_column: "mena".into() };
+        amount.row_currency = common::row_currency::RowCurrency::Amount { currency_column: "mena".into() };
         let own = column(11, "mena", FieldType::Currency);
         let other = column(12, "other", FieldType::Currency);
         let columns = [amount.clone(), own.clone(), other.clone()];
@@ -709,9 +709,9 @@ mod tests {
     fn a_source_amount_is_reconciled_in_its_resolved_currency() {
         let mut source = source();
         source.amount.currency = None;
-        source.amount.row_currency = crate::column_types::row_currency::RowCurrency::SourceAmount {
+        source.amount.row_currency = common::row_currency::RowCurrency::SourceAmount {
             field: "Mena".into(),
-            source: crate::column_types::row_currency::CurrencySource {
+            source: common::row_currency::CurrencySource {
                 link_column: "14".into(), source_column: "currency".into(),
             },
         };

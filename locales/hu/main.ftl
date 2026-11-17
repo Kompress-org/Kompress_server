@@ -2412,7 +2412,6 @@ server-backup-wal-level = Nem sikerült beállítani a WAL-szintet: { $detail }
 server-backup-invalid-folder = Érvénytelen mentési mappa
 server-backup-setup-timeout = A beállítási parancs túllépte a 120 másodperces időkorlátot
 server-backup-setup-command = Nem sikerült futtatni a beállítási parancsot: { $detail }
-server-detail-6a3a984cb4f7 = Ismétlődő tervbeállítás: „{ $v0 }”
 server-detail-53a72b2012c4 = Engedélyezés a(z) „{ $v0 }” táblához
 server-detail-cd72f7c26a35 = Ellenőrizve eddig: { $label0 }; késés: { $v1 } közzétételi nap
 server-detail-23345a96ecbe = A pgBackRest engedélyezve.

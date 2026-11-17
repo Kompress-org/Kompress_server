@@ -178,7 +178,7 @@ fn compile_table(
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
         // A COPIED link carries only COPIED values, so the value's own mode is how it reads.
         let mode = crate::table_definition::models::read_link_mode_at(row, "projection_mode")?;
-        let row_currency = crate::column_types::row_currency::RowCurrency::read(row)
+        let row_currency = crate::column_types::row_currency::read(row)
             .map_err(crate::error::internal)?;
         let currency_target_id: Option<i64> = row.try_get("currency_target_id").map_err(crate::error::internal)?;
         // Only an amount locked to its source reads the currency through the

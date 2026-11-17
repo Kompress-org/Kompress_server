@@ -1,6 +1,5 @@
 mod bindings;
 mod blueprint;
-mod blueprint_contract;
 mod capability;
 mod column_role;
 mod context;
@@ -12,7 +11,6 @@ mod public_projection;
 
 pub(crate) use bindings::{ImportBinding, ValueBinding};
 pub(crate) use blueprint::*;
-pub(crate) use blueprint_contract::*;
 pub(crate) use capability::Capability;
 pub(crate) use column_role::ModuleColumnRole;
 pub(crate) use context::*;

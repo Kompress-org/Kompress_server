@@ -36,7 +36,7 @@ fn column_row_currency(
     mapping: &crate::catalog::shared::column_mapping::TableColumnMapping,
     display_names: &HashMap<String, String>,
 ) -> ColumnRowCurrency {
-    use crate::column_types::row_currency::RowCurrency;
+    use common::row_currency::RowCurrency;
     let display = |physical: &str| {
         display_names
             .get(physical)

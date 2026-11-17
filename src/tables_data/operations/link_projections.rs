@@ -67,7 +67,7 @@ struct ProjectionMetadata {
     source_physical_name: String,
     field_type: FieldType,
     currency: Option<String>,
-    row_currency: crate::column_types::row_currency::RowCurrency,
+    row_currency: common::row_currency::RowCurrency,
     source_display_name: String,
     source_version_column: Option<String>,
     output_version_column: Option<String>,
@@ -576,7 +576,7 @@ async fn load_links(
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     currency: row.try_get("output_currency").map_err(row_error)?,
-                    row_currency: crate::column_types::row_currency::RowCurrency::read(&row).map_err(row_error)?,
+                    row_currency: crate::column_types::row_currency::read(&row).map_err(row_error)?,
                     field_type,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
                     source_version_column: row

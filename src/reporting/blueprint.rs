@@ -1,20 +1,13 @@
 use common::proto::komp_ac::analytics::{
     ReportDefinition, ReportQuery, report_definition, report_panel_action,
 };
+use common::blueprint::ReportContract;
 use common::reporting;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction, types::Json};
 use std::collections::{BTreeSet, HashSet};
 use tonic::Status;
 use uuid::Uuid;
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ReportContract {
-    pub id: Uuid,
-    pub definition: ReportDefinition,
-}
 
 fn dataset_keys(
     dashboard: &common::proto::komp_ac::analytics::ReportDashboardDefinition,

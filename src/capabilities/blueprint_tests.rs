@@ -1,4 +1,5 @@
 use super::*;
+use common::blueprint::BlueprintSettings;
 use serde_json::Value;
 
 #[test]

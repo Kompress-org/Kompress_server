@@ -7,8 +7,8 @@
 //! currency it was written in.
 
 use common::proto::komp_ac::common::CurrencyFill;
+use common::row_currency::{CurrencyKey, CurrencySource, FillRule, RowCurrency};
 use rusty_money::iso::Currency;
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use tonic::{Code, Status};
@@ -18,64 +18,6 @@ use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::money::require_iso_currency_code;
-
-/// Where a column stands in the per-row currency relationship. Columns are
-/// named physically.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RowCurrency {
-    /// Not involved: another column type, or money fixed in its definition.
-    #[default]
-    None,
-    /// Money whose currency is in `currency_column` of the same row.
-    Amount { currency_column: String },
-    /// Money in the currency of the row `source.link_column` points at. The
-    /// row stores no currency: an account has one, so its rows have no other.
-    /// Clients read it as the read-only field `field`, which is a name and
-    /// not a column.
-    SourceAmount { field: String, source: CurrencySource },
-    /// A currency column, and who fills it.
-    Currency { fill: FillRule },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FillRule {
-    Manual,
-    DefaultFromSource { source: CurrencySource },
-}
-
-/// A link column of this table, and the column of the linked table holding the
-/// currency.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CurrencySource {
-    pub link_column: String,
-    pub source_column: String,
-}
-
-impl FillRule {
-    pub(crate) fn source(&self) -> Option<&CurrencySource> {
-        match self {
-            Self::Manual => None,
-            Self::DefaultFromSource { source } => Some(source),
-        }
-    }
-
-    pub(crate) fn source_mut(&mut self) -> Option<&mut CurrencySource> {
-        match self {
-            Self::Manual => None,
-            Self::DefaultFromSource { source } => Some(source),
-        }
-    }
-
-    pub(crate) fn to_proto(&self) -> CurrencyFill {
-        match self {
-            Self::Manual => CurrencyFill::Manual,
-            Self::DefaultFromSource { .. } => CurrencyFill::DefaultFromSource,
-        }
-    }
-}
 
 const FILL_MANUAL: &str = "manual";
 const FILL_DEFAULT: &str = "default_from_source";
@@ -93,230 +35,151 @@ pub(crate) struct StoredRowCurrency<'a> {
     pub(crate) source_column: Option<&'a str>,
 }
 
-impl RowCurrency {
-    pub(crate) fn read(row: &PgRow) -> Result<Self, sqlx::Error> {
-        let currency_column: Option<String> = row.try_get("currency_column")?;
-        let fill: Option<String> = row.try_get("currency_fill")?;
-        let source_link: Option<String> = row.try_get("currency_source_link")?;
-        let source_column: Option<String> = row.try_get("currency_source_column")?;
-        Self::from_stored(currency_column, fill, source_link, source_column)
-            .map_err(|error| sqlx::Error::Decode(error.into()))
-    }
+pub(crate) fn read(row: &PgRow) -> Result<RowCurrency, sqlx::Error> {
+    let currency_column: Option<String> = row.try_get("currency_column")?;
+    let fill: Option<String> = row.try_get("currency_fill")?;
+    let source_link: Option<String> = row.try_get("currency_source_link")?;
+    let source_column: Option<String> = row.try_get("currency_source_column")?;
+    from_stored(currency_column, fill, source_link, source_column)
+        .map_err(|error| sqlx::Error::Decode(error.into()))
+}
 
-    fn from_stored(
-        currency_column: Option<String>,
-        fill: Option<String>,
-        source_link: Option<String>,
-        source_column: Option<String>,
-    ) -> Result<Self, String> {
-        let source = || match (source_link.clone(), source_column.clone()) {
-            (Some(link_column), Some(source_column)) => Ok(CurrencySource {
-                link_column,
-                source_column,
-            }),
-            _ => Err("A currency filled from a source must name that source".to_string()),
-        };
-        match (currency_column.clone(), fill.as_deref()) {
-            (None, None) => Ok(Self::None),
-            (Some(currency_column), None) => Ok(Self::Amount { currency_column }),
-            (None, Some(FILL_MANUAL)) => Ok(Self::Currency {
-                fill: FillRule::Manual,
-            }),
-            (None, Some(FILL_DEFAULT)) => Ok(Self::Currency {
-                fill: FillRule::DefaultFromSource { source: source()? },
-            }),
-            (Some(field), Some(FILL_LOCKED)) => Ok(Self::SourceAmount {
-                field,
-                source: source()?,
-            }),
-            (None, Some(FILL_LOCKED)) => {
-                Err("A currency taken from a source is not stored in a column".to_string())
-            }
-            (None, Some(other)) => Err(format!("Unknown currency fill '{other}'")),
-            (Some(_), Some(_)) => Err("A column is either an amount or a currency".to_string()),
+fn from_stored(
+    currency_column: Option<String>,
+    fill: Option<String>,
+    source_link: Option<String>,
+    source_column: Option<String>,
+) -> Result<RowCurrency, String> {
+    let source = || match (source_link.clone(), source_column.clone()) {
+        (Some(link_column), Some(source_column)) => Ok(CurrencySource {
+            link_column,
+            source_column,
+        }),
+        _ => Err("A currency filled from a source must name that source".to_string()),
+    };
+    match (currency_column.clone(), fill.as_deref()) {
+        (None, None) => Ok(RowCurrency::None),
+        (Some(currency_column), None) => Ok(RowCurrency::Amount { currency_column }),
+        (None, Some(FILL_MANUAL)) => Ok(RowCurrency::Currency {
+            fill: FillRule::Manual,
+        }),
+        (None, Some(FILL_DEFAULT)) => Ok(RowCurrency::Currency {
+            fill: FillRule::DefaultFromSource { source: source()? },
+        }),
+        (Some(field), Some(FILL_LOCKED)) => Ok(RowCurrency::SourceAmount {
+            field,
+            source: source()?,
+        }),
+        (None, Some(FILL_LOCKED)) => {
+            Err("A currency taken from a source is not stored in a column".to_string())
         }
+        (None, Some(other)) => Err(format!("Unknown currency fill '{other}'")),
+        (Some(_), Some(_)) => Err("A column is either an amount or a currency".to_string()),
     }
+}
 
-    pub(crate) fn stored(&self) -> StoredRowCurrency<'_> {
-        let mut stored = StoredRowCurrency {
-            currency_column: None,
-            fill: None,
-            source_link: None,
-            source_column: None,
-        };
-        match self {
-            Self::None => {}
-            Self::Amount { currency_column } => stored.currency_column = Some(currency_column),
-            Self::SourceAmount { field, source } => {
-                stored.currency_column = Some(field);
-                stored.fill = Some(FILL_LOCKED);
+pub(crate) fn stored(row_currency: &RowCurrency) -> StoredRowCurrency<'_> {
+    let mut stored = StoredRowCurrency {
+        currency_column: None,
+        fill: None,
+        source_link: None,
+        source_column: None,
+    };
+    match row_currency {
+        RowCurrency::None => {}
+        RowCurrency::Amount { currency_column } => stored.currency_column = Some(currency_column),
+        RowCurrency::SourceAmount { field, source } => {
+            stored.currency_column = Some(field);
+            stored.fill = Some(FILL_LOCKED);
+            stored.source_link = Some(&source.link_column);
+            stored.source_column = Some(&source.source_column);
+        }
+        RowCurrency::Currency { fill } => {
+            stored.fill = Some(match fill {
+                FillRule::Manual => FILL_MANUAL,
+                FillRule::DefaultFromSource { .. } => FILL_DEFAULT,
+            });
+            if let Some(source) = fill.source() {
                 stored.source_link = Some(&source.link_column);
                 stored.source_column = Some(&source.source_column);
             }
-            Self::Currency { fill } => {
-                stored.fill = Some(match fill {
-                    FillRule::Manual => FILL_MANUAL,
-                    FillRule::DefaultFromSource { .. } => FILL_DEFAULT,
-                });
-                if let Some(source) = fill.source() {
-                    stored.source_link = Some(&source.link_column);
-                    stored.source_column = Some(&source.source_column);
-                }
-            }
-        }
-        stored
-    }
-
-    /// The column of the row holding this amount's currency.
-    pub(crate) fn stored_currency_column(&self) -> Option<&str> {
-        match self {
-            Self::Amount { currency_column } => Some(currency_column),
-            _ => None,
         }
     }
-
-    /// The source this amount takes its currency from, storing none itself.
-    pub(crate) fn amount_source(&self) -> Option<&CurrencySource> {
-        match self {
-            Self::SourceAmount { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-
-    /// The source a currency column is filled from or an amount is always in.
-    pub(crate) fn source(&self) -> Option<&CurrencySource> {
-        match self {
-            Self::Currency { fill } => fill.source(),
-            other => other.amount_source(),
-        }
-    }
-
-    pub(crate) fn source_mut(&mut self) -> Option<&mut CurrencySource> {
-        match self {
-            Self::Currency { fill } => fill.source_mut(),
-            Self::SourceAmount { source, .. } => Some(source),
-            Self::None | Self::Amount { .. } => None,
-        }
-    }
-
-    /// Whether this is money whose currency differs from row to row.
-    pub(crate) fn is_row_money(&self) -> bool {
-        matches!(self, Self::Amount { .. } | Self::SourceAmount { .. })
-    }
-
-    /// What tells apart the currencies a row's amounts are in: the currency
-    /// column, or the source currency read through a link.
-    pub(crate) fn currency_key(&self) -> Option<CurrencyKey<'_>> {
-        match self {
-            Self::Amount { currency_column } => Some(CurrencyKey::Column(currency_column)),
-            Self::SourceAmount { source, .. } => Some(CurrencyKey::Source(source)),
-            _ => None,
-        }
-    }
-
-    /// The name clients read this amount's currency under, when it is not a
-    /// column of the row.
-    pub(crate) fn source_currency_field(&self) -> Option<&str> {
-        match self {
-            Self::SourceAmount { field, .. } => Some(field),
-            _ => None,
-        }
-    }
-
-    /// Replaces the names this refers to its columns by, using `physical`.
-    pub(crate) fn resolve_columns(
-        &mut self,
-        physical: impl Fn(&str) -> Result<String, Status>,
-    ) -> Result<(), Status> {
-        match self {
-            Self::None => {}
-            Self::Amount { currency_column } => *currency_column = physical(currency_column)?,
-            Self::SourceAmount { .. } | Self::Currency { .. } => {
-                if let Some(source) = self.source_mut() {
-                    source.link_column = physical(&source.link_column)?;
-                }
-            }
-        }
-        Ok(())
-    }
+    stored
 }
 
-impl RowCurrency {
-    /// What a declaration asks for, still naming columns as the request does.
-    pub(crate) fn from_declaration(
-        field_type: &common::field_type::FieldType,
-        definition: Option<&common::proto::komp_ac::table_definition::RowCurrencyDefinition>,
-    ) -> Result<Self, Status> {
-        let Some(definition) = definition else {
-            // Every currency column has a fill, so every write settles it.
-            return Ok(if *field_type == common::field_type::FieldType::Currency {
-                Self::Currency {
-                    fill: FillRule::Manual,
-                }
-            } else {
-                Self::None
-            });
-        };
-        if field_type.is_money() {
-            let fill = CurrencyFill::try_from(definition.fill).map_err(|_| {
-                crate::i18n::status(Code::InvalidArgument, "server-row-currency-fill")
-            })?;
-            if fill != CurrencyFill::LockedToSource {
-                return Ok(Self::Amount {
-                    currency_column: definition.column.clone(),
-                });
+/// What a declaration asks for, still naming columns as the request does.
+pub(crate) fn from_declaration(
+    field_type: &common::field_type::FieldType,
+    definition: Option<&common::proto::komp_ac::table_definition::RowCurrencyDefinition>,
+) -> Result<RowCurrency, Status> {
+    let Some(definition) = definition else {
+        // Every currency column has a fill, so every write settles it.
+        return Ok(if *field_type == common::field_type::FieldType::Currency {
+            RowCurrency::Currency {
+                fill: FillRule::Manual,
             }
-            if definition.source_link_column.is_empty() || definition.source_column.is_empty() {
-                return Err(crate::i18n::status(
-                    Code::InvalidArgument,
-                    "server-row-currency-fill",
-                ));
-            }
-            return Ok(Self::SourceAmount {
-                field: definition.column.clone(),
-                source: CurrencySource {
-                    link_column: definition.source_link_column.clone(),
-                    source_column: definition.source_column.clone(),
-                },
-            });
-        }
-        if *field_type != common::field_type::FieldType::Currency {
-            return Err(crate::i18n::status(
-                Code::InvalidArgument,
-                "server-row-currency-not-money",
-            ));
-        }
-        Ok(Self::Currency {
-            fill: FillRule::from_definition(definition)?,
-        })
-    }
-}
-
-impl FillRule {
-    pub(crate) fn from_definition(
-        definition: &common::proto::komp_ac::table_definition::RowCurrencyDefinition,
-    ) -> Result<Self, Status> {
+        } else {
+            RowCurrency::None
+        });
+    };
+    if field_type.is_money() {
         let fill = CurrencyFill::try_from(definition.fill).map_err(|_| {
             crate::i18n::status(Code::InvalidArgument, "server-row-currency-fill")
         })?;
-        let has_source =
-            !definition.source_link_column.is_empty() && !definition.source_column.is_empty();
-        let source = || CurrencySource {
-            link_column: definition.source_link_column.clone(),
-            source_column: definition.source_column.clone(),
-        };
-        match fill {
-            CurrencyFill::Manual if definition.source_link_column.is_empty() => Ok(Self::Manual),
-            CurrencyFill::DefaultFromSource if has_source => {
-                Ok(Self::DefaultFromSource { source: source() })
-            }
-            // A currency always taken from a source is read through the link,
-            // so no column is declared for it.
-            _ => Err(crate::i18n::status(
+        if fill != CurrencyFill::LockedToSource {
+            return Ok(RowCurrency::Amount {
+                currency_column: definition.column.clone(),
+            });
+        }
+        if definition.source_link_column.is_empty() || definition.source_column.is_empty() {
+            return Err(crate::i18n::status(
                 Code::InvalidArgument,
                 "server-row-currency-fill",
-            )),
+            ));
         }
+        return Ok(RowCurrency::SourceAmount {
+            field: definition.column.clone(),
+            source: CurrencySource {
+                link_column: definition.source_link_column.clone(),
+                source_column: definition.source_column.clone(),
+            },
+        });
+    }
+    if *field_type != common::field_type::FieldType::Currency {
+        return Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-row-currency-not-money",
+        ));
+    }
+    Ok(RowCurrency::Currency {
+        fill: fill_rule_from_definition(definition)?,
+    })
+}
+
+fn fill_rule_from_definition(
+    definition: &common::proto::komp_ac::table_definition::RowCurrencyDefinition,
+) -> Result<FillRule, Status> {
+    let fill = CurrencyFill::try_from(definition.fill).map_err(|_| {
+        crate::i18n::status(Code::InvalidArgument, "server-row-currency-fill")
+    })?;
+    let has_source =
+        !definition.source_link_column.is_empty() && !definition.source_column.is_empty();
+    let source = || CurrencySource {
+        link_column: definition.source_link_column.clone(),
+        source_column: definition.source_column.clone(),
+    };
+    match fill {
+        CurrencyFill::Manual if definition.source_link_column.is_empty() => Ok(FillRule::Manual),
+        CurrencyFill::DefaultFromSource if has_source => {
+            Ok(FillRule::DefaultFromSource { source: source() })
+        }
+        // A currency always taken from a source is read through the link,
+        // so no column is declared for it.
+        _ => Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-row-currency-fill",
+        )),
     }
 }
 
@@ -382,7 +245,7 @@ pub(crate) async fn validate_table(
                 display_name: row.try_get("display_name")?,
                 field_type: crate::table_definition::models::read_field_type(row, "field_type")?,
                 currency: row.try_get("currency")?,
-                row_currency: RowCurrency::read(row)?,
+                row_currency: read(row)?,
                 linked_table: row.try_get("linked_table_id")?,
             })
         })
@@ -479,12 +342,6 @@ pub(crate) async fn resolve_source_column(
         return Err(unusable());
     }
     row.try_get("physical_name").map_err(crate::error::internal)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum CurrencyKey<'a> {
-    Column(&'a str),
-    Source(&'a CurrencySource),
 }
 
 /// The alias a reader selects a money column's currency under, so the amount
@@ -1398,8 +1255,8 @@ mod tests {
             RowCurrency::Currency { fill: FillRule::Manual },
             RowCurrency::Currency { fill: default_fill() },
         ] {
-            let stored = value.stored();
-            let read = RowCurrency::from_stored(
+            let stored = stored(&value);
+            let read = from_stored(
                 stored.currency_column.map(str::to_owned),
                 stored.fill.map(str::to_owned),
                 stored.source_link.map(str::to_owned),
@@ -1407,13 +1264,13 @@ mod tests {
             );
             assert_eq!(read.unwrap(), value);
         }
-        assert!(RowCurrency::from_stored(None, Some("locked_to_source".into()), None, None).is_err());
-        assert!(RowCurrency::from_stored(None, Some("guess".into()), None, None).is_err());
+        assert!(from_stored(None, Some("locked_to_source".into()), None, None).is_err());
+        assert!(from_stored(None, Some("guess".into()), None, None).is_err());
         assert!(
-            RowCurrency::from_stored(Some("9".into()), Some("manual".into()), None, None).is_err()
+            from_stored(Some("9".into()), Some("manual".into()), None, None).is_err()
         );
         assert!(
-            RowCurrency::from_stored(Some("Mena".into()), Some("locked_to_source".into()), None, None)
+            from_stored(Some("Mena".into()), Some("locked_to_source".into()), None, None)
                 .is_err()
         );
     }

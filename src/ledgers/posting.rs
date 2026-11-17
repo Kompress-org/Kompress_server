@@ -19,7 +19,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
 use super::ContributionOrigin;
-use crate::capabilities::contracts::LedgerPostingContract;
+use common::blueprint::LedgerPostingContract;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::steel::builtins::functions::{
@@ -117,7 +117,7 @@ pub(crate) async fn record_declared(
         .map_err(crate::error::internal)?;
         let source_id: i64 = source_row.try_get("id").map_err(crate::error::internal)?;
         let source_currency: Option<String> = source_row.try_get("currency").map_err(crate::error::internal)?;
-        let source_row_currency = crate::column_types::row_currency::RowCurrency::read(&source_row)
+        let source_row_currency = crate::column_types::row_currency::read(&source_row)
             .map_err(crate::error::internal)?;
 
         let (link_id, target_table_id) = sqlx::query_as::<_, (i64, i64)>(
@@ -234,7 +234,7 @@ pub(crate) async fn record_declared(
 fn fits(
     posting: &DeclaredPosting,
     source_currency: Option<&str>,
-    source_row_currency: &crate::column_types::row_currency::RowCurrency,
+    source_row_currency: &common::row_currency::RowCurrency,
     target: &ColumnDeclaration,
     target_currency: Option<&str>,
 ) -> bool {

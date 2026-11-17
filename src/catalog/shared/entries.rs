@@ -111,7 +111,7 @@ pub(crate) async fn insert_catalog_columns(
 ) -> Result<HashMap<String, i64>, Status> {
     let mut column_ids = HashMap::new();
     for column in columns {
-        let row_currency = column.row_currency.stored();
+        let row_currency = crate::column_types::row_currency::stored(&column.row_currency);
         let column_id = sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO table_definition_columns (
                    table_definition_id, ordinal, physical_name, display_name, canonical_display_name,

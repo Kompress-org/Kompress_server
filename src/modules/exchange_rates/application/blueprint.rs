@@ -6,9 +6,10 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{
-    BlueprintAction, BlueprintApplyResult, BlueprintOperation, BlueprintSettings, BlueprintStep,
+    BlueprintAction, BlueprintApplyResult, BlueprintOperation, BlueprintStep,
     ProfileBlueprint,
 };
+use common::blueprint::BlueprintSettings;
 use crate::capabilities::contracts::{
     BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
 };

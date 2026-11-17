@@ -10,9 +10,10 @@ use super::{
 };
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintApplyResult, BlueprintImportContext, BlueprintImportPhase,
-    BlueprintOperation, BlueprintPlanContext, BlueprintSettings, BlueprintStep, BlueprintTableIds,
-    ProfileBlueprint, TableContract,
+    BlueprintOperation, BlueprintPlanContext, BlueprintStep, BlueprintTableIds,
+    ProfileBlueprint,
 };
+use common::blueprint::{BlueprintSettings, TableContract};
 use crate::table_script::DependencyAnalyzer;
 
 pub(crate) struct AccountingBlueprint;
@@ -632,7 +633,7 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capabilities::contracts::{LinkContract, ScriptContract};
+    use common::blueprint::{LinkContract, ScriptContract};
 
     #[test]
     fn the_currency_setting_is_the_planned_accounting_currency() {

@@ -5,6 +5,7 @@ use tonic::Status;
 
 use super::*;
 use crate::capabilities::contracts::{BlueprintOperation, BlueprintStep};
+use common::blueprint::{BlueprintSettings, TableContract};
 use serde::Serialize;
 
 use crate::modules::accounting::capability::AccountingCapability;
@@ -206,7 +207,7 @@ impl ModuleBlueprint {
 
     pub(crate) fn validate_table(
         &self,
-        table: &super::TableContract,
+        table: &TableContract,
         settings: &BlueprintSettings,
     ) -> Result<(), Status> {
         match self {
@@ -365,7 +366,7 @@ impl ModuleBlueprint {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-        table: &super::TableContract,
+        table: &TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
         match self {
             Self::Accounting(module) => {
@@ -481,7 +482,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn normalize_table_blueprint(
         &self,
-        table: &mut super::TableContract,
+        table: &mut TableContract,
     ) -> Result<(), Status> {
         self.validate_table_blueprint(table)?;
         for provider in self.blueprints() {
@@ -584,7 +585,7 @@ impl CapabilityRegistry {
     pub(crate) fn validate_blueprint_tables(
         &self,
         settings: &BlueprintSettings,
-        tables: &[super::TableContract],
+        tables: &[TableContract],
     ) -> Result<(), Status> {
         for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
@@ -635,7 +636,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_table_blueprint(
         &self,
-        table: &super::TableContract,
+        table: &TableContract,
     ) -> Result<(), Status> {
         self.validate()?;
         for key in table.settings.keys() {
@@ -658,7 +659,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn blueprint_binding_column(
         &self,
-        table: &super::TableContract,
+        table: &TableContract,
         role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         self.validate_table_blueprint(table)?;
@@ -807,7 +808,7 @@ impl CapabilityRegistry {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-        table: &super::TableContract,
+        table: &TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
         let selected = super::selection::for_schema_on(&mut **tx, schema_id).await?;
         selected.validate_table_blueprint(table)?;

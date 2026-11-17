@@ -1,6 +1,7 @@
 use common::field_type::FieldType;
 use super::{configuration, model, storage};
 use crate::capabilities::contracts::*;
+use common::blueprint::{BlueprintSettings, TableContract};
 use common::proto::komp_ac::sales as api;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};

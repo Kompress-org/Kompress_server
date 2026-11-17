@@ -16,45 +16,17 @@ use common::proto::komp_ac::table_definition::{
     ImportProfileBlueprintResponse, PlanProfileBlueprintImportRequest,
     PlanProfileBlueprintImportResponse, ProfileBlueprintImportAction,
 };
-use serde::{Deserialize, Serialize};
-
-const FORMAT: &str = "komp-ac-profile-blueprint";
-/// The current, and only accepted, profile blueprint contract.
-const VERSION: u32 = 4;
+use serde::Serialize;
 
 fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
     crate::capabilities::registry().is_provisioned_blueprint_table(global, name)
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Blueprint {
-    format: String,
-    version: u32,
-    source_profile: String,
-    profile: ProfileContract,
-    tables: Vec<TableContract>,
-    reports: Vec<crate::reporting::blueprint::ReportContract>,
-    modules: Vec<String>,
-    module_tables: Vec<crate::catalog::module_tables::processing::ModuleTableConfiguration>,
-}
+use common::blueprint::ConversionContract;
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-struct ProfileContract {
-    description: Option<String>,
-    is_active: bool,
-    #[serde(
-        flatten,
-        deserialize_with = "crate::capabilities::deserialize_blueprint_settings"
-    )]
-    settings: crate::capabilities::BlueprintSettings,
-}
-
-use crate::capabilities::contracts::ConversionContract;
-
-use crate::capabilities::{
-    ColumnContract, LinkContract, OptionAliasContract, ProjectionContract, ScriptContract,
-    TableContract, ValidationContract,
+use common::blueprint::{
+    Blueprint, ColumnContract, LinkContract, OptionAliasContract, ParseError, ProfileContract,
+    ProjectionContract, ScriptContract, TableContract, ValidationContract, FORMAT, VERSION,
 };
 
 use crate::capabilities::BlueprintAction as ActionRecord;
@@ -111,7 +83,7 @@ impl EnableModuleOperation {
 
 #[derive(Serialize)]
 struct ModuleTableOperation {
-    configuration: crate::catalog::module_tables::processing::ModuleTableConfiguration,
+    configuration: common::blueprint::ModuleTableConfiguration,
     existing: bool,
 }
 
@@ -311,40 +283,24 @@ pub async fn import_profile_blueprint(
 }
 
 fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
-    if json.len() > 16 * 1024 * 1024 {
-        return Err(Status::invalid_argument(crate::i18n::text(
-            "server-extra-b13f349f3673",
-        )));
-    }
-    #[derive(Deserialize)]
-    struct Header {
-        format: String,
-        version: u32,
-    }
-    let header: Header = serde_json::from_str(json).map_err(|error| {
-        crate::i18n::status_args(
+    let mut blueprint = common::blueprint::parse(json).map_err(|error| match error {
+        ParseError::TooLarge => {
+            Status::invalid_argument(crate::i18n::text("server-extra-b13f349f3673"))
+        }
+        ParseError::Invalid(detail) => crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-extra-7e2b69d8aa69",
-            &[("detail0", format!("{}", error))],
-        )
-    })?;
-    if header.format != FORMAT || header.version != VERSION {
-        return Err(crate::i18n::status_args(
+            &[("detail0", detail)],
+        ),
+        ParseError::Unsupported { format, version } => crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-extra-f36070edab95",
             &[
-                ("v0", format!("{}", header.format)),
-                ("v1", format!("{}", header.version)),
+                ("v0", format),
+                ("v1", format!("{}", version)),
                 ("v2", format!("{}", VERSION)),
             ],
-        ));
-    }
-    let mut blueprint: Blueprint = serde_json::from_str(json).map_err(|error| {
-        crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-extra-7e2b69d8aa69",
-            &[("detail0", format!("{}", error))],
-        )
+        ),
     })?;
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
@@ -424,7 +380,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 "server-extra-c71f14bf7d53",
             )));
         }
-        table.validate()?;
+        crate::catalog::module_tables::processing::validate_configuration(table)?;
     }
     selected.validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
@@ -2981,7 +2937,7 @@ mod tests {
     fn core_module_tables_do_not_require_optional_module_selection() {
         let mut original = blueprint(Vec::new());
         original.module_tables.push(
-            crate::catalog::module_tables::processing::ModuleTableConfiguration {
+            common::blueprint::ModuleTableConfiguration {
                 module: "core".into(),
                 table: crate::ledgers::numeric::QUANTITY_LEDGER_TABLE_NAME.into(),
                 columns: Vec::new(),

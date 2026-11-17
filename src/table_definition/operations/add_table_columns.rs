@@ -15,7 +15,7 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
-use crate::column_types::row_currency::RowCurrency;
+use common::row_currency::RowCurrency;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, MoneyRounding, TableDefinitionResponse,
@@ -265,7 +265,7 @@ pub(crate) fn prepare_typed_add_columns(
                 &[("v0", format!("{}", display_name))],
             ));
         }
-        let row_currency = RowCurrency::from_declaration(&field_type, column.row_currency.as_ref())?;
+        let row_currency = crate::column_types::row_currency::from_declaration(&field_type, column.row_currency.as_ref())?;
         let currency = if is_money {
             if column.currency.is_empty() {
                 None
@@ -693,7 +693,7 @@ pub(crate) async fn execute_add_columns(
             },
             None => None,
         };
-        let row_currency = column.row_currency.stored();
+        let row_currency = crate::column_types::row_currency::stored(&column.row_currency);
         sqlx::query(
             r#"
             INSERT INTO table_definition_columns (

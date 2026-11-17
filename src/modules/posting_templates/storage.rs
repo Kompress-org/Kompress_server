@@ -89,7 +89,7 @@ pub(super) async fn target_table(
             linked_table: row.try_get("linked_table_id").map_err(crate::error::internal)?,
             field_type: crate::table_definition::models::read_field_type(row, "field_type")
                 .map_err(crate::error::internal)?,
-            currency: if crate::column_types::row_currency::RowCurrency::read(row)
+            currency: if crate::column_types::row_currency::read(row)
                 .map_err(crate::error::internal)?
                 .is_row_money()
             {

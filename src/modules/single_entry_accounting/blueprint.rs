@@ -18,9 +18,10 @@ use super::model::StoredChoice;
 use super::{books, form, storage};
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
-    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
+    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
     BlueprintStep, ProfileBlueprint,
 };
+use common::blueprint::BlueprintSettings;
 use crate::column_types::money::normalize_currency_code;
 
 const FIELD: &str = super::ID;

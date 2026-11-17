@@ -179,7 +179,7 @@ pub(crate) fn is_company_link(field_type: &FieldType) -> bool {
         common::alias::canonical_table_name(target) == DIRECTORY_TABLE)
 }
 
-pub(crate) fn source_aliases() -> Vec<crate::capabilities::OptionAliasContract> {
+pub(crate) fn source_aliases() -> Vec<common::blueprint::OptionAliasContract> {
     [
         ("cz", "Czechia (ARES)"),
         ("international", "International (GLEIF)"),
@@ -187,7 +187,7 @@ pub(crate) fn source_aliases() -> Vec<crate::capabilities::OptionAliasContract> 
         ("sk", "Slovakia (RPO)"),
     ]
         .into_iter()
-        .map(|(value, label)| crate::capabilities::OptionAliasContract {
+        .map(|(value, label)| common::blueprint::OptionAliasContract {
             canonical_value: value.into(),
             display_alias: label.into(),
         })

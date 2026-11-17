@@ -16,7 +16,7 @@ pub struct TableColumnMapping {
     pub field_type: FieldType,
     pub rounding: MoneyRounding,
     pub currency: Option<String>,
-    pub row_currency: crate::column_types::row_currency::RowCurrency,
+    pub row_currency: common::row_currency::RowCurrency,
     /// Physical column of whatever generated this one, and the role it plays
     /// for it. Both `None` for a column the user declared.
     ///
@@ -141,7 +141,7 @@ pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
                 field_type: crate::table_definition::models::read_field_type(&row, "field_type")?,
                 rounding: crate::column_types::money::read_rounding(&row, "rounding")?,
                 currency: row.try_get("currency")?,
-                row_currency: crate::column_types::row_currency::RowCurrency::read(&row)?,
+                row_currency: crate::column_types::row_currency::read(&row)?,
                 generated_from_physical_column: row.try_get("generated_from_physical_column")?,
                 generated_role: row.try_get("generated_role")?,
             })

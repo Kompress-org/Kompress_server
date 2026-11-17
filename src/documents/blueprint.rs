@@ -3,9 +3,10 @@ use crate::capabilities::contracts::BlueprintActionKind;
 use crate::capabilities::contracts::ModuleColumnRole;
 use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
-    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
-    BlueprintStep, BlueprintTableIds, ProfileBlueprint, TableContract,
+    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
+    BlueprintStep, BlueprintTableIds, ProfileBlueprint,
 };
+use common::blueprint::{BlueprintSettings, TableContract};
 use crate::digest::sha256_hex;
 use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, validate_table_identifier,

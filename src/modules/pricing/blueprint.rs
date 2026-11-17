@@ -3,9 +3,10 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
-    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext, BlueprintSettings,
-    BlueprintStep, ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase, TableContract,
+    BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
+    BlueprintStep, ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase,
 };
+use common::blueprint::{BlueprintSettings, TableContract};
 
 use super::portable::{self, Configuration};
 

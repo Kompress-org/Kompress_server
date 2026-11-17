@@ -1,11 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
+use common::blueprint::{BlueprintSettings, TableContract};
 use serde::Serialize;
-use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-pub(crate) type BlueprintSettings = BTreeMap<String, Value>;
 pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
 
 #[derive(Default)]
@@ -20,8 +19,8 @@ pub(crate) struct BlueprintPlanContext<'a> {
     /// The destination profile's currency, or else the one the blueprint's accounting engine sets.
     pub accounting_currency: Option<&'static rusty_money::iso::Currency>,
     pub target_profile_name: &'a str,
-    pub tables: &'a [super::TableContract],
-    pub created_tables: &'a [&'a super::TableContract],
+    pub tables: &'a [TableContract],
+    pub created_tables: &'a [&'a TableContract],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,12 +35,12 @@ pub(crate) struct BlueprintImportContext<'a> {
     pub target_schema_id: i64,
     pub target_profile_name: &'a str,
     pub actor: uuid::Uuid,
-    pub tables: &'a [super::TableContract],
+    pub tables: &'a [TableContract],
     pub table_ids: &'a BlueprintTableIds,
 }
 
 impl BlueprintImportContext<'_> {
-    pub(crate) fn table_id(&self, table: &super::TableContract) -> Result<i64, Status> {
+    pub(crate) fn table_id(&self, table: &TableContract) -> Result<i64, Status> {
         self.table_ids
             .get(&(
                 table.global,
@@ -171,7 +170,7 @@ pub(crate) trait ProfileBlueprint {
     fn validate_tables(
         &self,
         _settings: &BlueprintSettings,
-        _tables: &[super::TableContract],
+        _tables: &[TableContract],
     ) -> Result<(), Status> {
         Ok(())
     }
@@ -186,7 +185,7 @@ pub(crate) trait ProfileBlueprint {
 
     fn validate_table(
         &self,
-        _table: &super::TableContract,
+        _table: &TableContract,
         _settings: &BlueprintSettings,
     ) -> Result<(), Status> {
         Ok(())
@@ -237,7 +236,7 @@ pub(crate) trait ProfileBlueprint {
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
-        _table: &super::TableContract,
+        _table: &TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
         Ok(Vec::new())
     }

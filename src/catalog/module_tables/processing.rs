@@ -1,3 +1,4 @@
+use common::blueprint::{ModuleColumnConfiguration, ModuleTableConfiguration};
 use common::field_type::FieldType;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -155,15 +156,15 @@ mod configuration_tests {
             validations: vec![],
             scripts: vec![],
         };
-        assert!(configuration.validate().is_ok());
+        assert!(validate_configuration(&configuration).is_ok());
         configuration.row_display_override = Some(vec!["Renamed number".into()]);
-        assert!(configuration.validate().is_err());
+        assert!(validate_configuration(&configuration).is_err());
         configuration.row_display_override = None;
         configuration.columns[1].alias = " NUMBER ".into();
-        assert!(configuration.validate().is_err());
+        assert!(validate_configuration(&configuration).is_err());
         configuration.columns[1].alias = "Renamed number".into();
         configuration.columns[1].physical_name = "title".into();
-        assert!(configuration.validate().is_err());
+        assert!(validate_configuration(&configuration).is_err());
     }
 
     #[test]
@@ -804,88 +805,64 @@ pub(super) async fn register(
     Ok(())
 }
 
-#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ModuleTableConfiguration {
-    pub module: String,
-    pub table: String,
-    pub columns: Vec<ModuleColumnConfiguration>,
-    pub row_display_override: Option<Vec<String>>,
-    pub validations: Vec<crate::capabilities::ValidationContract>,
-    pub scripts: Vec<crate::capabilities::ScriptContract>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ModuleColumnConfiguration {
-    pub physical_name: String,
-    pub field_type: FieldType,
-    pub alias: String,
-    pub required_override: Option<bool>,
-    pub hidden_from_forms: bool,
-    pub option_aliases: Vec<crate::capabilities::OptionAliasContract>,
-}
-
-impl ModuleTableConfiguration {
-    pub(crate) fn validate(&self) -> Result<(), Status> {
-        let mut names = crate::catalog::shared::row_data::ColumnNames::default();
-        let mut physicals = std::collections::HashSet::new();
-        for column in &self.columns {
-            crate::catalog::shared::aliasing::validate_visible_alias(
-                &column.alias,
-                "Column alias",
-            )?;
-            if !physicals.insert(column.physical_name.as_str()) {
-                return Err(Status::invalid_argument(crate::i18n::text(
-                    "server-extra-240936c3cfe9",
-                )));
-            }
-            names
-                .insert(&column.alias, &column.physical_name)
-                .map_err(|_| {
-                    Status::invalid_argument(crate::i18n::text("server-extra-b18e2d5df08e"))
-                })?;
-        }
-        if self.row_display_override.as_ref().is_some_and(|columns| {
-            let mut seen = std::collections::HashSet::new();
-            columns
-                .iter()
-                .any(|column| !physicals.contains(column.as_str()) || !seen.insert(column))
-        }) {
+pub(crate) fn validate_configuration(configuration: &ModuleTableConfiguration) -> Result<(), Status> {
+    let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+    let mut physicals = std::collections::HashSet::new();
+    for column in &configuration.columns {
+        crate::catalog::shared::aliasing::validate_visible_alias(
+            &column.alias,
+            "Column alias",
+        )?;
+        if !physicals.insert(column.physical_name.as_str()) {
             return Err(Status::invalid_argument(crate::i18n::text(
-                "server-extra-cde43bd3c513",
+                "server-extra-240936c3cfe9",
             )));
         }
-        for (keys, label) in [
-            (
-                self.validations
-                    .iter()
-                    .map(|item| item.data_key.as_str())
-                    .collect::<Vec<_>>(),
-                "validation",
-            ),
-            (
-                self.scripts
-                    .iter()
-                    .map(|item| item.target_column.as_str())
-                    .collect::<Vec<_>>(),
-                "script",
-            ),
-        ] {
-            let mut seen = std::collections::HashSet::new();
-            if keys
-                .iter()
-                .any(|key| !physicals.contains(key) || !seen.insert(key))
-            {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-extra-050c4a824f5e",
-                    &[("v0", format!("{}", label))],
-                ));
-            }
-        }
-        Ok(())
+        names
+            .insert(&column.alias, &column.physical_name)
+            .map_err(|_| {
+                Status::invalid_argument(crate::i18n::text("server-extra-b18e2d5df08e"))
+            })?;
     }
+    if configuration.row_display_override.as_ref().is_some_and(|columns| {
+        let mut seen = std::collections::HashSet::new();
+        columns
+            .iter()
+            .any(|column| !physicals.contains(column.as_str()) || !seen.insert(column))
+    }) {
+        return Err(Status::invalid_argument(crate::i18n::text(
+            "server-extra-cde43bd3c513",
+        )));
+    }
+    for (keys, label) in [
+        (
+            configuration.validations
+                .iter()
+                .map(|item| item.data_key.as_str())
+                .collect::<Vec<_>>(),
+            "validation",
+        ),
+        (
+            configuration.scripts
+                .iter()
+                .map(|item| item.target_column.as_str())
+                .collect::<Vec<_>>(),
+            "script",
+        ),
+    ] {
+        let mut seen = std::collections::HashSet::new();
+        if keys
+            .iter()
+            .any(|key| !physicals.contains(key) || !seen.insert(key))
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-extra-050c4a824f5e",
+                &[("v0", format!("{}", label))],
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn export_configurations(
@@ -929,7 +906,7 @@ pub(crate) async fn export_configurations(
                 option_aliases: aliases
                     .into_iter()
                     .map(|(canonical_value, display_alias)| {
-                        crate::capabilities::OptionAliasContract {
+                        common::blueprint::OptionAliasContract {
                             canonical_value,
                             display_alias,
                         }
@@ -947,7 +924,7 @@ pub(crate) async fn export_configurations(
             validations = rows
                 .into_iter()
                 .map(
-                    |(data_key, config, locked)| crate::capabilities::ValidationContract {
+                    |(data_key, config, locked)| common::blueprint::ValidationContract {
                         data_key,
                         config,
                         locked,
@@ -960,7 +937,7 @@ pub(crate) async fn export_configurations(
             scripts = rows
                 .into_iter()
                 .map(|(target_column, target_column_type, script, description)| {
-                    Ok(crate::capabilities::ScriptContract {
+                    Ok(common::blueprint::ScriptContract {
                         target_column,
                         target_column_type: FieldType::parse(&target_column_type)
                             .map_err(crate::error::internal)?,
@@ -996,7 +973,7 @@ pub(crate) async fn restore_configuration(
         ColumnPresentation, OptionValueAlias, SetColumnFormVisibilityRequest,
         SetColumnOptionAliasesRequest, SetColumnRequiredRequest,
     };
-    configuration.validate()?;
+    validate_configuration(configuration)?;
     let table_id = sqlx::query_scalar::<_, i64>(
         "SELECT definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id

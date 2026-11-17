@@ -26,7 +26,8 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::table_source::TableSource;
 use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
 use crate::column_types::stored_decimal;
-use crate::column_types::row_currency::{RowCurrency, CurrencySources, currency_alias, currency_sql};
+use common::row_currency::RowCurrency;
+use crate::column_types::row_currency::{CurrencySources, currency_alias, currency_sql};
 use crate::currency_conversion::{
     ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
     CurrencyConversionOptions, RecordReference,
