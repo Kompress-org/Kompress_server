@@ -16,3 +16,4 @@ pub mod set_row_display_columns_test;
 pub mod set_table_indexes_test;
 
 pub mod portable_conversion_test;
+pub mod converted_profile_check_test;

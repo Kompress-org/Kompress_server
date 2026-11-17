@@ -125,12 +125,17 @@ pub(crate) async fn save(
     table_id: i64,
     recipe: &TableRecipe,
 ) -> Result<(), Status> {
-    sqlx::query("UPDATE table_definitions SET recipe = $1 WHERE id = $2 AND recipe IS DISTINCT FROM $1")
-        .bind(serde_json::to_value(recipe).map_err(crate::error::internal)?)
-        .bind(table_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+    // Bumping only the import revision keeps the row revision: the recipe
+    // follows a table change that already bumped it.
+    sqlx::query(
+        "UPDATE table_definitions SET recipe = $1, import_revision = import_revision + 1
+         WHERE id = $2 AND recipe IS DISTINCT FROM $1",
+    )
+    .bind(serde_json::to_value(recipe).map_err(crate::error::internal)?)
+    .bind(table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     Ok(())
 }
 

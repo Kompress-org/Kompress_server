@@ -215,15 +215,9 @@ async fn execute_copy_profile(
         };
         let new_id =
             crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await?;
-        sqlx::query(
-            "UPDATE table_definitions SET recipe = source.recipe
-             FROM table_definitions source WHERE table_definitions.id = $1 AND source.id = $2",
-        )
-        .bind(new_id)
-        .bind(table.id)
-        .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+        if let Some(recipe) = crate::table_definition::recipe::load(tx, table.id).await? {
+            crate::table_definition::recipe::save(tx, new_id, &recipe).await?;
+        }
         if table.deleted {
             sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1")
                 .bind(new_id)

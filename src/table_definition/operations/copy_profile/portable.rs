@@ -1087,6 +1087,11 @@ async fn declare_table(
                 description: script.description.clone(),
             });
         }
+        // By the name people see: the stored order follows internal names,
+        // which differ between a table and its imported copy.
+        table
+            .scripts
+            .sort_by_key(|script| canonical_alias(&script.column));
     }
     check_recipe(&contract, &table, &modules)?;
     Ok(table)
@@ -1244,15 +1249,22 @@ fn check_recipe(
         )
     })
     .collect::<BTreeSet<_>>();
+    // A generated column no recipe column made was added later by a module,
+    // which makes it again on import.
     let actual = contract
         .columns
         .iter()
         .map(|column| {
             (
-                canonical_alias(&column.display_name),
-                comparable_type(&column.field_type),
+                column.generated_role.is_some(),
+                (
+                    canonical_alias(&column.display_name),
+                    comparable_type(&column.field_type),
+                ),
             )
         })
+        .filter(|(generated, column)| !generated || expected.contains(column))
+        .map(|(_, column)| column)
         .collect::<BTreeSet<_>>();
     if expected == actual {
         return Ok(());

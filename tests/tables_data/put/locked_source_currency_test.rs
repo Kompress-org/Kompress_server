@@ -769,7 +769,7 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|candidate| candidate["display_name"] == name)
+            .find(|candidate| candidate["name"] == name)
             .unwrap()
     }
 
@@ -789,18 +789,17 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
         .blueprint_json,
     )
     .unwrap();
-    let name_column = column_named(&mut exported.clone(), "customers", "name")["physical_name"].clone();
     let tampered: [(&str, Box<dyn Fn(&mut Json)>); 3] = [
-        ("a text source", Box::new(move |blueprint| {
-            column_named(blueprint, "invoices", "price")["row_currency"]["source"]
-                ["source_column"] = name_column.clone();
+        ("a text source", Box::new(|blueprint| {
+            column_named(blueprint, "invoices", "price")["row_currency"]["fill"]["source"]
+                ["source_column"] = "name".into();
         })),
-        ("a currency column without a fill", Box::new(|blueprint| {
-            column_named(blueprint, "customers", "currency")["row_currency"] = json!({"kind": "none"});
+        ("a source read through a column that is no link", Box::new(|blueprint| {
+            column_named(blueprint, "invoices", "price")["row_currency"]["fill"]["source"]
+                ["link_column"] = "note".into();
         })),
-        ("an amount in a column that is no currency", Box::new(|blueprint| {
-            let customer = column_named(blueprint, "invoices", "customer")["physical_name"].clone();
-            column_named(blueprint, "invoices", "price")["row_currency"] = json!({"kind": "amount", "currency_column": customer});
+        ("a currency column named like another column", Box::new(|blueprint| {
+            column_named(blueprint, "invoices", "price")["row_currency"]["column"] = "customer".into();
         })),
     ];
 

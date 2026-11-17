@@ -219,18 +219,13 @@ async fn portable_conversion_round_trip_and_copy() {
         .iter()
         .find(|table| table["name"] == "quotes")
         .unwrap();
-    assert_eq!(table["conversions"].as_array().unwrap().len(), 1);
-    // Import the legacy layout that predates row rate companions.
-    let mut legacy = blueprint.clone();
-    let table = legacy["tables"].as_array_mut().unwrap().iter_mut().find(|table| table["name"] == "quotes").unwrap();
-    let removed = table["columns"].as_array().unwrap().iter().filter(|column|
-        matches!(column["generated_role"].as_str(), Some("rate_mode" | "rate_date" | "rate")))
-        .map(|column| (column["physical_name"].clone(), column["display_name"].clone())).collect::<Vec<_>>();
-    assert_eq!(removed.len(), 3);
-    table["columns"].as_array_mut().unwrap().retain(|column| !removed.iter().any(|(physical, _)| column["physical_name"] == *physical));
-    table["columns_json"].as_array_mut().unwrap().retain(|column| !removed.iter().any(|(_, alias)| column["name"] == *alias));
-    table["links"].as_array_mut().unwrap().retain(|link| !removed.iter().any(|(physical, _)| link["physical_column"] == *physical));
-    let exported = legacy.to_string();
+    let price = table["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|column| column["name"] == "Price")
+        .unwrap();
+    assert_eq!(price["conversion"]["date_column"], "Quote date");
     let imported = crate::common::unique_profile_name();
     let copied = crate::common::unique_profile_name();
     let plan = plan_profile_blueprint_import(
@@ -313,41 +308,20 @@ async fn portable_conversion_round_trip_and_copy() {
             .iter_mut()
             .find(|table| table["name"] == "quotes")
             .unwrap();
+        fn column<'a>(table: &'a mut serde_json::Value, name: &str) -> &'a mut serde_json::Value {
+            table["columns"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|column| column["name"] == name)
+                .unwrap()
+        }
         match mutation {
-            "missing" => table["conversions"][0]["date_physical_column"] = "missing".into(),
-            "optional" | "text" => {
-                let column = table["columns_json"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|column| column["name"] == "Quote date")
-                    .unwrap();
-                if mutation == "optional" {
-                    column["required"] = false.into();
-                } else {
-                    column["field_type"] = "text".into();
-                    table["columns"]
-                        .as_array_mut()
-                        .unwrap()
-                        .iter_mut()
-                        .find(|column| column["display_name"] == "Quote date")
-                        .unwrap()["field_type"] = "text".into();
-                }
-            }
-            "currency" => {
-                table["columns_json"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|column| column["name"] == "Price in EUR")
-                    .unwrap()["currency"] = "CZK".into();
-                table["columns"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|column| column["display_name"] == "Price in EUR")
-                    .unwrap()["currency"] = "CZK".into();
-            }
+            "missing" => column(table, "Price")["conversion"]["date_column"] = "missing".into(),
+            "optional" => column(table, "Quote date")["required"] = false.into(),
+            "text" => column(table, "Quote date")["field_type"] = "text".into(),
+            // Neither side is the accounting currency.
+            "currency" => column(table, "Price")["conversion"]["target_currency"] = "CZK".into(),
             _ => unreachable!(),
         }
         let invalid_json = invalid.to_string();
