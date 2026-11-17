@@ -2742,3 +2742,6 @@ server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$colum
 server-input-requires-copied = Input '{ $input }' requires link '{ $link }' to be COPIED
 server-copied-link-lookup-value = Linked value '{ $value }' must be COPIED because link '{ $link }' is COPIED
 server-row-has-lookup-references = Rows still link to this row; remove those links before deleting it
+server-extra-3c5e0a91b7d2 = Blueprint table '{ $v0 }' lists '{ $v1 }' in { $v2 } more than once or names a column it does not have
+server-extra-9f41c6d2e8a7 = Table '{ $v0 }' cannot be exported as a blueprint: { $detail1 }
+server-extra-b6e2d4f19c03 = Module table column '{ $v0 }' does not exist in the installed module

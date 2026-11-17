@@ -1390,6 +1390,7 @@ mod operation_tests {
                 required: column.required,
                 generated: false,
                 currency: None,
+                row_money: false,
             }).collect();
         }
         assert!(validate_contract(&contract, &tables, DocumentFormat::PlainText).is_ok());

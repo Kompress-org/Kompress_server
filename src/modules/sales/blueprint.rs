@@ -559,6 +559,7 @@ mod tests {
                 required: column.required,
                 generated: false,
                 currency: column.currency.clone().or(table.default_currency.clone()),
+                row_money: false,
             }).collect();
         }
         assert!(SalesBlueprint.validate_tables(&settings, &tables).is_ok());

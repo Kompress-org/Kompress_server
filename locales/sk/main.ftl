@@ -2742,3 +2742,6 @@ server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column
 server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link }“ v režime COPIED
 server-copied-link-lookup-value = Prepojená hodnota „{ $value }“ musí byť COPIED, pretože odkaz „{ $link }“ je COPIED
 server-row-has-lookup-references = Na tento riadok ešte odkazujú iné riadky; pred vymazaním tieto odkazy odstráňte
+server-extra-3c5e0a91b7d2 = Tabuľka predlohy „{ $v0 }“ uvádza „{ $v1 }“ v { $v2 } viackrát alebo uvádza stĺpec, ktorý nemá
+server-extra-9f41c6d2e8a7 = Tabuľku „{ $v0 }“ nie je možné exportovať do predlohy: { $detail1 }
+server-extra-b6e2d4f19c03 = Stĺpec tabuľky modulu „{ $v0 }“ v nainštalovanom module neexistuje
