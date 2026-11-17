@@ -9,14 +9,15 @@ use sqlx::PgConnection;
 pub(crate) struct LinkReads {
     /// Target columns in the target's row label.
     label: Vec<String>,
-    /// (target column read, linked-value column on the linking table).
-    values: Vec<(String, String)>,
+    /// (target column read, linked-value column on the linking table, whether
+    /// that value is COPIED on its own and so reads the saved version).
+    values: Vec<(String, String, bool)>,
 }
 
 impl LinkReads {
     /// Every target column this link shows.
     pub(crate) fn shown(&self) -> impl Iterator<Item = &str> {
-        self.label.iter().chain(self.values.iter().map(|(source, _)| source)).map(String::as_str)
+        self.label.iter().chain(self.values.iter().map(|(source, _, _)| source)).map(String::as_str)
     }
 
     /// Whether changing `changed` target columns changes the link's label.
@@ -28,8 +29,17 @@ impl LinkReads {
     pub(crate) fn changed_values(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
         self.values
             .iter()
-            .filter(|(source, _)| changed.contains(source))
-            .map(|(_, output)| output.clone())
+            .filter(|(source, _, _)| changed.contains(source))
+            .map(|(_, output, _)| output.clone())
+            .collect()
+    }
+
+    /// The COPIED linked-value columns that change when `changed` target columns change.
+    pub(crate) fn changed_copied_values(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
+        self.values
+            .iter()
+            .filter(|(source, _, copied)| *copied && changed.contains(source))
+            .map(|(_, output, _)| output.clone())
             .collect()
     }
 }
@@ -48,8 +58,8 @@ pub(crate) async fn load(
     .fetch_all(&mut *connection)
     .await?;
     // A linked money value also shows its source amount's currency.
-    let values = sqlx::query_as::<_, (String, String)>(
-        "SELECT read.column_name, output.physical_name
+    let values = sqlx::query_as::<_, (String, String, bool)>(
+        "SELECT read.column_name, output.physical_name, projection.mode = $2
          FROM table_definition_link_projections projection
          JOIN table_definition_columns source ON source.id = projection.source_column_id
          JOIN table_definition_columns output ON output.id = projection.output_column_id
@@ -57,6 +67,7 @@ pub(crate) async fn load(
          WHERE projection.link_column_id = $1 AND read.column_name IS NOT NULL",
     )
     .bind(link_column_id)
+    .bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
     .fetch_all(&mut *connection)
     .await?;
     Ok(LinkReads { label, values })

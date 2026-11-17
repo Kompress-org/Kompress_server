@@ -3,7 +3,7 @@ use crate::script_support::naming::ScriptNaming;
 use crate::table_definition::managed_table::ManagedTableKind;
 use common::proto::komp_ac::table_definition::{
     ColumnBehavior, GetProfileDetailsRequest, GetProfileDetailsResponse,
-    LinkedValueDefinition, ScriptInfo, TableDetail,
+    LinkMode, LinkedValueDefinition, ScriptInfo, TableDetail,
 };
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -175,7 +175,7 @@ pub async fn get_profile_details(
     let projection_rows = sqlx::query(
         r#"SELECT output.table_definition_id, output.display_name,
                   link_column.display_name AS link_name,
-                  source_column.display_name AS source_name
+                  source_column.display_name AS source_name, projection.mode
            FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -186,7 +186,7 @@ pub async fn get_profile_details(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
-    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String)>>::new();
+    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode)>>::new();
     for projection in projection_rows {
         let table_id: i64 = projection.try_get("table_definition_id").map_err(|error| {
             crate::error::internal(format!("Invalid projection table: {error}"))
@@ -200,10 +200,11 @@ pub async fn get_profile_details(
         let source: String = projection.try_get("source_name").map_err(|error| {
             crate::error::internal(format!("Invalid projection source: {error}"))
         })?;
+        let mode = crate::table_definition::models::read_link_mode(&projection)?;
         projections_by_table
             .entry(table_id)
             .or_default()
-            .push((output, link, source));
+            .push((output, link, source, mode));
     }
 
     let module_column_metadata = crate::capabilities::registry()
@@ -453,11 +454,12 @@ pub async fn get_profile_details(
                     *semantics = metadata;
                 }
             }
-            for (output, link, source) in projections_by_table.remove(&rec.id).unwrap_or_default() {
+            for (output, link, source, mode) in projections_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(column) = columns.iter_mut().find(|column| column.name == output) {
                     column.linked_value = Some(LinkedValueDefinition {
                         link_column: link.clone(),
                         source_column: source.clone(),
+                        mode: mode as i32,
                     });
                 }
                 if let Some(semantics) = column_semantics_by_name.get_mut(&output) {

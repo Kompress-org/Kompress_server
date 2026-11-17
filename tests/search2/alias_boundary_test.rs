@@ -1143,15 +1143,15 @@ mod linked_index {
             customer.link_mode = mode as i32;
             table(&pool, &profile, name, vec![customer, ColumnDefinition {
                 name: "customer_ico".into(),
-                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "ico".into() }),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "ico".into(), ..Default::default() }),
                 ..Default::default()
             }, ColumnDefinition {
                 name: "customer_amount".into(),
-                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "amount".into() }),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "amount".into(), ..Default::default() }),
                 ..Default::default()
             }, ColumnDefinition {
                 name: "customer_date".into(),
-                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "date".into() }),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "date".into(), ..Default::default() }),
                 ..Default::default()
             }], &["customer"]).await;
         }
@@ -1266,11 +1266,11 @@ mod linked_index {
         table(&pool, &profile, "orders", vec![column("customer", "link(customers)")], &["customer"]).await;
         table(&pool, &profile, "invoices", vec![column("order", "link(orders)"), ColumnDefinition {
             name: "order_customer".into(),
-            linked_value: Some(LinkedValueDefinition { link_column: "order".into(), source_column: "customer".into() }),
+            linked_value: Some(LinkedValueDefinition { link_column: "order".into(), source_column: "customer".into(), ..Default::default() }),
             ..Default::default()
         }, ColumnDefinition {
             name: "customer_ico".into(),
-            linked_value: Some(LinkedValueDefinition { link_column: "order_customer".into(), source_column: "ico".into() }),
+            linked_value: Some(LinkedValueDefinition { link_column: "order_customer".into(), source_column: "ico".into(), ..Default::default() }),
             ..Default::default()
         }], &["order"]).await;
         let (sender, _receiver) = mpsc::channel(100);

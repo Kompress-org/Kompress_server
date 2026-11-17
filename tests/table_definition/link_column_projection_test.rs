@@ -56,6 +56,7 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
         linked_value: Some(LinkedValueDefinition {
             link_column: link.into(),
             source_column: source.into(),
+            ..Default::default()
         }),
         row_currency: None,
         conversion: None,
@@ -2229,4 +2230,77 @@ async fn saved_records_decide_by_what_they_show(
             assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
         }
     }
+}
+
+#[rstest]
+#[tokio::test]
+async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "cards".into(),
+        columns: vec![column("name", "text"), column("price", "text")],
+        row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    let mut pinned_price = linked_value("pinned_price", "card", "price");
+    pinned_price.linked_value.as_mut().unwrap().mode = LinkMode::Copied as i32;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "items".into(),
+        columns: vec![
+            column("card", "link(cards)"), linked_value("card_name", "card", "name"), pinned_price,
+            column("result", "text"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let items = details.tables.iter().find(|table| table.name == "items").unwrap();
+    let mode = |name: &str| items.columns.iter().find(|column| column.name == name).unwrap()
+        .linked_value.as_ref().unwrap().mode;
+    assert_eq!(mode("card_name"), LinkMode::Lookup as i32);
+    assert_eq!(mode("pinned_price"), LinkMode::Copied as i32);
+
+    // Only the pinned value may feed a script.
+    let script = |input: &str| server::table_script::post_table_script(&pool,
+        common::proto::komp_ac::table_script::PostTableScriptRequest {
+            table_definition_id: items.id, target_column: "result".into(),
+            script: format!(r#"(steel_get_column "items" "{input}")"#), description: String::new(),
+        });
+    let error = script("card_name").await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(error.message().contains("COPIED"));
+    script("pinned_price").await.unwrap();
+
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    let card = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "cards".into(),
+        data: HashMap::from([("name".into(), text("Old name")), ("price".into(), text("10"))]),
+    }, &indexer).await.unwrap();
+    let item = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "items".into(),
+        data: HashMap::from([("card".into(), row_id(card.inserted_id)), ("result".into(), text("10"))]),
+    }, &indexer).await.unwrap();
+    let put = |revision: i64, column: &str, value: &str| PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
+        expected_revision: revision, data: HashMap::from([(column.into(), text(value))]),
+    };
+
+    // The live value may change in place; the pinned one may not.
+    let renamed = put_table_data(&pool, put(card.row_revision, "name", "New name"), &indexer).await.unwrap();
+    let error = put_table_data(&pool, put(renamed.row_revision, "price", "20"), &indexer).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
+        expected_revision: renamed.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    let repriced = put_table_data(&pool, put(archived.row_revision, "price", "20"), &indexer).await.unwrap();
+    put_table_data(&pool, put(repriced.row_revision, "name", "Newest name"), &indexer).await.unwrap();
+    let item = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "items".into(), id: item.inserted_id,
+    }).await.unwrap();
+    assert_eq!(item.data["card_name"], "Newest name");
+    assert_eq!(item.data["pinned_price"], "10");
 }

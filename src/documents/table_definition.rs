@@ -455,6 +455,7 @@ fn validate_admin_bundle(
                 if let Some(linked) = definition.columns.iter()
                     .find(|column| canonical_alias(&column.name) == canonical_alias(column_name))
                     .and_then(|column| column.linked_value.as_ref())
+                    .filter(|linked| linked.mode != common::proto::komp_ac::table_definition::LinkMode::Copied as i32)
                 {
                     if definition.columns.iter().any(|column| {
                         canonical_alias(&column.name) == canonical_alias(&linked.link_column)

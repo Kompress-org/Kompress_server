@@ -323,7 +323,8 @@ pub(crate) async fn update_impact(
 
 /// One hop: through each incoming link, a changed label column changes the
 /// link's label and a changed source changes its linked values. A COPIED hop is
-/// a saved record and decides; a LOOKUP hop is live and only passes it on.
+/// a saved record and decides; a LOOKUP hop is live and only passes it on,
+/// except that its COPIED linked values are saved records too.
 /// `seen` ends cycles.
 fn walk_impact<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
@@ -350,6 +351,7 @@ fn walk_impact<'a, 'c: 'a>(
                 .await
                 .map_err(internal("load what a link shows"))?;
             let values = reads.changed_values(&changed);
+            let copied_values = reads.changed_copied_values(&changed);
             let label = reads.label_changed(&changed);
             if values.is_empty() && !label {
                 continue;
@@ -371,7 +373,8 @@ fn walk_impact<'a, 'c: 'a>(
             if referencing.is_empty() {
                 continue;
             }
-            if link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied {
+            let copied = link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied;
+            if copied || !copied_values.is_empty() {
                 if link.source_is_global {
                     impact.profiles.extend(
                         sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE name <> $1")
@@ -384,7 +387,7 @@ fn walk_impact<'a, 'c: 'a>(
                     impact.profiles.insert(link.schema.clone());
                 }
                 // The preview still names the profile; the put refuses.
-                if !values.is_empty() {
+                if (copied && !values.is_empty()) || !copied_values.is_empty() {
                     impact.refused = true;
                     return Ok(());
                 }

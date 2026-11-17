@@ -30,6 +30,8 @@ struct ProjectionDefinition {
     source_column: String,
     required: bool,
     link_mode: common::proto::komp_ac::table_definition::LinkMode,
+    /// COPIED reads the value at the version its link saved.
+    mode: common::proto::komp_ac::table_definition::LinkMode,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -63,6 +65,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
     let LinkedValueDefinition {
         link_column,
         source_column,
+        mode,
     } = column.linked_value.take().ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -70,6 +73,8 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
             &[("v0", format!("{}", column.name))],
         )
     })?;
+    let mode = common::proto::komp_ac::table_definition::LinkMode::try_from(mode)
+        .map_err(|_| Status::invalid_argument("Unknown linked value mode"))?;
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
@@ -102,6 +107,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         source_column,
         required: column.required,
         link_mode,
+        mode,
     })
 }
 
@@ -468,6 +474,7 @@ async fn resolve_source_column(
             linked_value: Some(LinkedValueDefinition {
                 link_column: projection.link_column,
                 source_column: projection.source_column,
+                mode: projection.mode as i32,
             }),
             row_currency: row_currency.is_row_money().then(|| {
                 common::proto::komp_ac::table_definition::RowCurrencyDefinition {
@@ -596,8 +603,8 @@ async fn register_single_projection(
 ) -> Result<(), Status> {
     let result = sqlx::query(
         r#"INSERT INTO table_definition_link_projections
-               (output_column_id, link_column_id, source_column_id)
-           SELECT output.id, link.column_id, $4
+               (output_column_id, link_column_id, source_column_id, mode)
+           SELECT output.id, link.column_id, $4, $6
            FROM table_definition_columns output
            JOIN table_definition_columns link_column
              ON link_column.table_definition_id = output.table_definition_id
@@ -610,6 +617,7 @@ async fn register_single_projection(
     .bind(&projection.definition.link_column)
     .bind(projection.source_column_id)
     .bind(projection.source_table_id)
+    .bind(projection.definition.mode as i16)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -640,11 +648,12 @@ pub(crate) async fn validate_ledger_input(
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
-         SELECT column_definition.display_name, owner.columns, link.mode
+         SELECT column_definition.display_name, owner.columns, link.mode, projection.mode AS projection_mode
          FROM dependencies
          JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id
          JOIN table_definitions owner ON owner.id = column_definition.table_definition_id
-         LEFT JOIN table_definition_links link ON link.column_id = column_definition.id",
+         LEFT JOIN table_definition_links link ON link.column_id = column_definition.id
+         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = column_definition.id",
     ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
     let mut ledger = None;
     let mut copied = require_stable;
@@ -660,6 +669,12 @@ pub(crate) async fn validate_ledger_input(
         }
         if dependency.try_get::<Option<i16>, _>("mode").map_err(row_error)?.is_some()
             && crate::table_definition::models::read_link_mode(&dependency)?
+                == common::proto::komp_ac::table_definition::LinkMode::Copied
+        {
+            copied = true;
+        }
+        if dependency.try_get::<Option<i16>, _>("projection_mode").map_err(row_error)?.is_some()
+            && crate::table_definition::models::read_link_mode_at(&dependency, "projection_mode")?
                 == common::proto::komp_ac::table_definition::LinkMode::Copied
         {
             copied = true;
@@ -681,15 +696,17 @@ pub(crate) async fn require_copied_input(
     follow_link: bool,
     input: &str,
 ) -> Result<(), Status> {
+    // A linked value COPIED on its own reads the saved version even through a LOOKUP link.
     let links = sqlx::query(
         "SELECT link.mode, column_definition.display_name
          FROM table_definition_links link
          JOIN table_definition_columns column_definition ON column_definition.id = link.column_id
          WHERE ($2 AND link.column_id = $1)
-            OR EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = $1 AND projection.link_column_id = link.column_id)",
+            OR EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = $1 AND projection.link_column_id = link.column_id AND projection.mode <> $3)",
     )
     .bind(column_id)
     .bind(follow_link)
+    .bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -720,6 +737,7 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: "C.Skladu".to_string(),
                 source_column: "Nazov skladu.v2".to_string(),
+                ..Default::default()
             }),
             row_currency: None,
             conversion: None,
@@ -739,6 +757,7 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: link.into(),
                 source_column: "value".into(),
+                ..Default::default()
             }),
             row_currency: None,
             conversion: None,
@@ -767,6 +786,7 @@ mod tests {
             linked_value: Some(LinkedValueDefinition {
                 link_column: "customer".into(),
                 source_column: "address".into(),
+                ..Default::default()
             }),
             row_currency: None,
             conversion: None,
@@ -813,6 +833,7 @@ mod tests {
                 linked_value: Some(LinkedValueDefinition {
                     link_column: link.into(),
                     source_column: source.into(),
+                    ..Default::default()
                 }),
                 row_currency: None,
                 conversion: None,

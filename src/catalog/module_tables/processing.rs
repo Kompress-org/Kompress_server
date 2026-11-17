@@ -768,8 +768,11 @@ pub(super) async fn register(
         sqlx::query("DELETE FROM table_definition_links WHERE source_table_id = $1 AND NOT (column_id = ANY($2))")
             .bind(table_id).bind(desired_columns).execute(&mut **tx).await.map_err(crate::error::internal)?;
         for (output, link, source) in &desired_projections {
-            sqlx::query("INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id) VALUES ($1, $2, $3)")
-                .bind(output).bind(link).bind(source).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            // Module linked values read the way their link reads.
+            sqlx::query("INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id, mode) VALUES ($1, $2, $3, $4)")
+                .bind(output).bind(link).bind(source)
+                .bind(common::proto::komp_ac::table_definition::LinkMode::Lookup as i16)
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
     }
     if !desired_projections.is_empty() || !stored_projections.is_empty() {

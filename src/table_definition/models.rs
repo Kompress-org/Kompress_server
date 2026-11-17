@@ -94,8 +94,12 @@ mod link_mode_serde {
 }
 
 pub(crate) fn read_link_mode(row: &sqlx::postgres::PgRow) -> Result<LinkMode, Status> {
+    read_link_mode_at(row, "mode")
+}
+
+pub(crate) fn read_link_mode_at(row: &sqlx::postgres::PgRow, column: &str) -> Result<LinkMode, Status> {
     use sqlx::Row;
-    let value: i16 = row.try_get("mode").map_err(crate::error::internal)?;
+    let value: i16 = row.try_get(column).map_err(crate::error::internal)?;
     LinkMode::try_from(i32::from(value)).map_err(crate::error::internal)
 }
 

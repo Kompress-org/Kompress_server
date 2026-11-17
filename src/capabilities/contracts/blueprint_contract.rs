@@ -68,6 +68,7 @@ pub(crate) struct ProjectionContract {
     pub output_physical_column: String,
     pub link_physical_column: String,
     pub source_physical_column: String,
+    pub mode: common::proto::komp_ac::table_definition::LinkMode,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -146,9 +147,10 @@ mod linked_value_tests {
     use super::ProjectionContract;
 
     #[test]
-    fn projections_round_trip_without_kind() {
+    fn projections_round_trip_with_their_mode() {
         let value = serde_json::json!({
             "output_physical_column": "3", "link_physical_column": "2", "source_physical_column": "1",
+            "mode": "Copied",
         });
         let projection: ProjectionContract = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(projection).unwrap(), value);

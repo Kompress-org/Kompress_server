@@ -1304,7 +1304,7 @@ async fn load_table_contract(
     links.sort();
     let mut projections = sqlx::query(
         r#"SELECT output.physical_name AS output_physical, link_column.physical_name AS link_physical,
-                  source_column.physical_name AS source_physical
+                  source_column.physical_name AS source_physical, projection.mode
            FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -1314,6 +1314,7 @@ async fn load_table_contract(
         .into_iter().map(|row| Ok(ProjectionContract {
             output_physical_column: row.get("output_physical"), link_physical_column: row.get("link_physical"),
             source_physical_column: row.get("source_physical"),
+            mode: crate::table_definition::models::read_link_mode(&row)?,
         })).collect::<Result<Vec<_>, Status>>()?;
     projections.sort();
     let mut conversions = sqlx::query(
@@ -2635,14 +2636,15 @@ async fn insert_projections(
             })?;
         let linked_id = table_id(ids, link.target_global, &link.target_table)?;
         let inserted = sqlx::query(
-            r#"INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id)
-               SELECT output.id, link_column.id, source_column.id
+            r#"INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id, mode)
+               SELECT output.id, link_column.id, source_column.id, $6
                FROM table_definition_columns output, table_definition_columns link_column, table_definition_columns source_column
                WHERE output.table_definition_id = $1 AND output.physical_name = $2
                  AND link_column.table_definition_id = $1 AND link_column.physical_name = $3
                  AND source_column.table_definition_id = $4 AND source_column.physical_name = $5"#,
         ).bind(source_table_id).bind(&projection.output_physical_column).bind(&projection.link_physical_column)
-            .bind(linked_id).bind(&projection.source_physical_column).execute(&mut **tx).await
+            .bind(linked_id).bind(&projection.source_physical_column).bind(projection.mode as i16)
+            .execute(&mut **tx).await
             .map_err(internal("Failed to create imported projection"))?;
         if inserted.rows_affected() != 1 {
             return Err(crate::i18n::status_args(
@@ -2920,6 +2922,7 @@ mod tests {
         });
         other.projections.push(ProjectionContract {
             output_physical_column: "2".into(), link_physical_column: "1".into(), source_physical_column: "1".into(),
+            mode: common::proto::komp_ac::table_definition::LinkMode::Lookup,
         });
         assert!(blueprint_reads_table_columns(&blueprint(vec![kept.clone(), other]), &kept).unwrap());
     }

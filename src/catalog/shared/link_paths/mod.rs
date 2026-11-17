@@ -78,7 +78,7 @@ async fn load_selected(
          )
          SELECT definition.id, (SELECT id FROM root) AS root_id, definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage,
                 output.physical_name AS output, output.field_type, link_column.physical_name AS link,
-                link.version_column_name, link.mode, source_column.physical_name AS source,
+                link.version_column_name, link.mode, projection.mode AS projection_mode, source_column.physical_name AS source,
                 source_column.currency_column, source_column.currency_fill,
                 source_column.currency_source_link, source_column.currency_source_column,
                 currency_link.linked_table_id AS currency_target_id,
@@ -177,6 +177,8 @@ fn compile_table(
         let sql_type = crate::table_definition::models::field_type_sql(&field_type)
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
         let mode = crate::table_definition::models::read_link_mode(&row)?;
+        let pinned = crate::table_definition::models::read_link_mode_at(row, "projection_mode")?
+            == common::proto::komp_ac::table_definition::LinkMode::Copied;
         let row_currency = crate::column_types::row_currency::RowCurrency::read(row)
             .map_err(crate::error::internal)?;
         let currency_target_id: Option<i64> = row.try_get("currency_target_id").map_err(crate::error::internal)?;
@@ -216,7 +218,7 @@ fn compile_table(
             format!(" AND current_row.{} = {}", quote(column), target.schema_id)
         }).unwrap_or_default();
         let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
-            if !frozen_link(mode, frozen) {
+            if !frozen_link(mode, frozen || pinned) {
                 return Ok(format!(
                     "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
                     value = value("current_row", column, false)?, target = target.read_sql(), link = quote(&link),

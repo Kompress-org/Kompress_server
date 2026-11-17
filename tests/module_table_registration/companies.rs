@@ -310,6 +310,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "name".into(),
+                        ..Default::default()
                     }),
                     row_currency: None,
                     conversion: None,
@@ -321,6 +322,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "registration_number".into(),
+                        ..Default::default()
                     }),
                     row_currency: None,
                     conversion: None,
@@ -332,6 +334,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "country_code".into(),
+                        ..Default::default()
                     }),
                     row_currency: None,
                     conversion: None,
@@ -343,6 +346,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "address".into(),
+                        ..Default::default()
                     }),
                     row_currency: None,
                     conversion: None,
@@ -451,6 +455,7 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
                     linked_value: Some(td::LinkedValueDefinition {
                         link_column: "Company".into(),
                         source_column: "name".into(),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },
