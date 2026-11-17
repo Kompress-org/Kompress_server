@@ -65,6 +65,12 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
     }
 }
 
+fn linked_value_as(name: &str, link: &str, source: &str, mode: LinkMode) -> ColumnDefinition {
+    let mut column = linked_value(name, link, source);
+    column.linked_value.as_mut().unwrap().mode = mode as i32;
+    column
+}
+
 fn row_id(id: i64) -> Value {
     Value {
         kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id, version: None })),
@@ -280,9 +286,9 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             columns: vec![
                 copied_link("primary.link", "link(warehouses)"),
                 copied_link("secondary.link", "link(warehouses)"),
-                linked_value("primary_address", "primary.link", "address.v2"),
-                linked_value("primary_name", "primary.link", "name"),
-                linked_value("lookup_address", "primary.link", "address.v2"),
+                linked_value_as("primary_address", "primary.link", "address.v2", LinkMode::Copied),
+                linked_value_as("primary_name", "primary.link", "name", LinkMode::Copied),
+                linked_value_as("lookup_address", "primary.link", "address.v2", LinkMode::Copied),
             ],
             ..Default::default()
         },
@@ -392,10 +398,10 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             profile_name: profile.clone(),
             table_name: "orders".into(),
             columns: vec![
-                linked_value("secondary_address", "secondary.link", "address.v2"),
-                linked_value("late_lookup_address", "primary.link", "address.v2"),
+                linked_value_as("secondary_address", "secondary.link", "address.v2", LinkMode::Copied),
+                linked_value_as("late_lookup_address", "primary.link", "address.v2", LinkMode::Copied),
                 copied_link("third.link", "link(warehouses)"),
-                linked_value("third_address", "third.link", "address.v2"),
+                linked_value_as("third_address", "third.link", "address.v2", LinkMode::Copied),
             ],
             ..Default::default()
         },
@@ -750,7 +756,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "empty_orders".into(),
             columns: vec![
                 copied_link("warehouse", "link(warehouses)"),
-                linked_value("address", "warehouse", "Street.v3"),
+                linked_value_as("address", "warehouse", "Street.v3", LinkMode::Copied),
             ],
             ..Default::default()
         },
@@ -954,16 +960,16 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             table_name: "copies".into(),
             columns: vec![
                 copied_link("source", "link(projection_sources)"),
-                linked_value("phone", "source", "phone"),
-                linked_value("iban", "source", "iban"),
-                linked_value("stock", "source", "stock"),
-                linked_value("flag", "source", "flag"),
-                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner", "source", "partner") },
-                linked_value("partner_name", "partner", "name"),
-                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner_lookup", "source", "partner") },
-                linked_value("partner_lookup_name", "partner_lookup", "name"),
-                linked_value("copied_lookup_name", "partner_lookup", "name"),
-                linked_value("extension", "source", "phone_ext"),
+                linked_value_as("phone", "source", "phone", LinkMode::Copied),
+                linked_value_as("iban", "source", "iban", LinkMode::Copied),
+                linked_value_as("stock", "source", "stock", LinkMode::Copied),
+                linked_value_as("flag", "source", "flag", LinkMode::Copied),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value_as("partner", "source", "partner", LinkMode::Copied) },
+                linked_value_as("partner_name", "partner", "name", LinkMode::Copied),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value_as("partner_lookup", "source", "partner", LinkMode::Copied) },
+                linked_value_as("partner_lookup_name", "partner_lookup", "name", LinkMode::Copied),
+                linked_value_as("copied_lookup_name", "partner_lookup", "name", LinkMode::Copied),
+                linked_value_as("extension", "source", "phone_ext", LinkMode::Copied),
                 column("calculated", "numeric"),
             ],
             ..Default::default()
@@ -1124,9 +1130,9 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             table_name: "chained".into(),
             columns: vec![
                 copied_link("copy", "link(copies)"),
-                linked_value("phone", "copy", "phone"),
-                linked_value("stock", "copy", "stock"),
-                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner", "copy", "partner") },
+                linked_value_as("phone", "copy", "phone", LinkMode::Copied),
+                linked_value_as("stock", "copy", "stock", LinkMode::Copied),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value_as("partner", "copy", "partner", LinkMode::Copied) },
             ],
             ..Default::default()
         },
@@ -1215,13 +1221,13 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             profile_name: profile.clone(),
             table_name: "backfilled".into(),
             columns: vec![
-                linked_value("phone", "source", "phone"),
-                linked_value("iban", "source", "iban"),
-                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner", "source", "partner") },
-                linked_value("partner_name", "partner", "name"),
-                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value("partner_lookup", "source", "partner") },
-                linked_value("partner_lookup_name", "partner_lookup", "name"),
-                linked_value("copied_lookup_name", "partner_lookup", "name"),
+                linked_value_as("phone", "source", "phone", LinkMode::Copied),
+                linked_value_as("iban", "source", "iban", LinkMode::Copied),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value_as("partner", "source", "partner", LinkMode::Copied) },
+                linked_value_as("partner_name", "partner", "name", LinkMode::Copied),
+                ColumnDefinition { link_mode: LinkMode::Copied as i32, ..linked_value_as("partner_lookup", "source", "partner", LinkMode::Copied) },
+                linked_value_as("partner_lookup_name", "partner_lookup", "name", LinkMode::Copied),
+                linked_value_as("copied_lookup_name", "partner_lookup", "name", LinkMode::Copied),
             ],
             ..Default::default()
         },
@@ -1394,10 +1400,10 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     };
     post_table_definition(&pool, table("directory", vec![column("street", "text")])).await.unwrap();
     post_table_definition(&pool, table("adresar", vec![
-        copied_link("firma", "link(directory)"), linked_value("ulica", "firma", "street"),
+        copied_link("firma", "link(directory)"), linked_value_as("ulica", "firma", "street", LinkMode::Copied),
     ])).await.unwrap();
     post_table_definition(&pool, table("tovar", vec![
-        copied_link("odberatel", "link(adresar)"), linked_value("ulica", "odberatel", "ulica"),
+        copied_link("odberatel", "link(adresar)"), linked_value_as("ulica", "odberatel", "ulica", LinkMode::Copied),
     ])).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
@@ -1527,7 +1533,7 @@ async fn link_mode_controls_values_resolution_and_labels(
     link.link_mode = mode as i32;
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "owners".into(),
-        columns: vec![link, linked_value("target_name", "target", "name")],
+        columns: vec![link, linked_value_as("target_name", "target", "name", mode)],
         row_display_columns: vec!["target".into()], ..Default::default()
     }).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
@@ -1591,7 +1597,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
         krajina, column("poznamka", "text"), linked_value("nazov_krajiny", "krajina", "nazov"),
     ], "krajina")).await.unwrap();
     post_table_definition(&pool, table("faktura", vec![
-        copied_link("odberatel", "link(adresar)"), linked_value("nazov_krajiny", "odberatel", "nazov_krajiny"),
+        copied_link("odberatel", "link(adresar)"), linked_value_as("nazov_krajiny", "odberatel", "nazov_krajiny", LinkMode::Copied),
     ], "odberatel")).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
@@ -1778,7 +1784,7 @@ async fn script_inputs_require_copied_links(
     link.link_mode = mode as i32;
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "owners".into(),
-        columns: vec![link, linked_value("target_name", "target", "name"), column("result", "text")],
+        columns: vec![link, linked_value_as("target_name", "target", "name", mode), column("result", "text")],
         ..Default::default()
     }).await.unwrap();
     let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
@@ -1974,7 +1980,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     product_link.link_mode = mode as i32;
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "prices".into(),
-        columns: vec![product_link, linked_value("amount", "product", "price"), column("note", "text")],
+        columns: vec![product_link, linked_value_as("amount", "product", "price", mode), column("note", "text")],
         generated_aliases: vec![GeneratedColumnAlias {
             generated_name: "amount_currency".into(), alias: "price currency".into(),
         }],
@@ -2055,7 +2061,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
     for (name, target, source) in [("direct_copy", "products", "stock"), ("nested_copy", "balances", "balance")] {
         let error = post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: name.into(),
-            columns: vec![copied_link("target", &format!("link({target})")), linked_value("value", "target", source)],
+            columns: vec![copied_link("target", &format!("link({target})")), linked_value_as("value", "target", source, LinkMode::Copied)],
             ..Default::default()
         }).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -2143,7 +2149,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         target.link_mode = mode as i32;
         let definition = post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: if mode == LinkMode::Lookup { "lookup_owners" } else { "copied_owners" }.into(),
-            columns: vec![target, linked_value("value", "target", "ledger_value"), column("result", "text")],
+            columns: vec![target, linked_value_as("value", "target", "ledger_value", mode), column("result", "text")],
             ..Default::default()
         }).await;
         if mode == LinkMode::Copied {
@@ -2190,7 +2196,7 @@ async fn saved_records_decide_by_what_they_show(
     ], "country")).await.unwrap();
     let mut invoice_columns = vec![copied_link("address", "link(addresses)")];
     if !invoice_value.is_empty() {
-        invoice_columns.push(linked_value("shown_value", "address", invoice_value));
+        invoice_columns.push(linked_value_as("shown_value", "address", invoice_value, LinkMode::Copied));
     }
     post_table_definition(&pool, table("invoices", invoice_columns, "address")).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
@@ -2242,12 +2248,11 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
         columns: vec![column("name", "text"), column("price", "text")],
         row_display_columns: vec!["name".into()], ..Default::default()
     }).await.unwrap();
-    let mut pinned_price = linked_value("pinned_price", "card", "price");
-    pinned_price.linked_value.as_mut().unwrap().mode = LinkMode::Copied as i32;
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "items".into(),
         columns: vec![
-            column("card", "link(cards)"), linked_value("card_name", "card", "name"), pinned_price,
+            column("card", "link(cards)"), linked_value("card_name", "card", "name"),
+            linked_value_as("pinned_price", "card", "price", LinkMode::Copied),
             column("result", "text"),
         ],
         ..Default::default()
@@ -2260,6 +2265,15 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
         .linked_value.as_ref().unwrap().mode;
     assert_eq!(mode("card_name"), LinkMode::Lookup as i32);
     assert_eq!(mode("pinned_price"), LinkMode::Copied as i32);
+
+    // A COPIED link pins everything read through it, so a LOOKUP value there is refused.
+    let error = post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "copied_items".into(),
+        columns: vec![copied_link("card", "link(cards)"), linked_value("card_name", "card", "name")],
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-link-lookup-value");
 
     // Only the pinned value may feed a script.
     let script = |input: &str| server::table_script::post_table_script(&pool,

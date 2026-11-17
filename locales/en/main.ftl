@@ -2741,4 +2741,5 @@ server-derived-input-required = {$input} is required because {$output} needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
 
 server-input-requires-copied = Input '{ $input }' requires link '{ $link }' to be COPIED
+server-copied-link-lookup-value = Linked value '{ $value }' must be COPIED because link '{ $link }' is COPIED
 server-row-has-lookup-references = Rows still link to this row; remove those links before deleting it

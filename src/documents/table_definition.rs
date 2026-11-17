@@ -452,21 +452,17 @@ fn validate_admin_bundle(
                         ],
                     ));
                 }
+                // A linked value reads with its own mode: a COPIED link carries only COPIED values.
                 if let Some(linked) = definition.columns.iter()
                     .find(|column| canonical_alias(&column.name) == canonical_alias(column_name))
                     .and_then(|column| column.linked_value.as_ref())
                     .filter(|linked| linked.mode != common::proto::komp_ac::table_definition::LinkMode::Copied as i32)
                 {
-                    if definition.columns.iter().any(|column| {
-                        canonical_alias(&column.name) == canonical_alias(&linked.link_column)
-                            && column.link_mode != common::proto::komp_ac::table_definition::LinkMode::Copied
-                    }) {
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-input-requires-copied",
-                            &[("input", column_name.to_string()), ("link", linked.link_column.clone())],
-                        ));
-                    }
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-input-requires-copied",
+                        &[("input", column_name.to_string()), ("link", linked.link_column.clone())],
+                    ));
                 }
                 if !source_table_name.is_empty() {
                     let expected_link = FieldType::Link(source_table_name.to_string());

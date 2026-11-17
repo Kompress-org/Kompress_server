@@ -2741,4 +2741,5 @@ server-derived-input-required = {$input} kötelező, mert {$output} igényli
 server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányzik {$column}, amelyet {$output} igényel
 
 server-input-requires-copied = A(z) „{ $input }” bemenet „{ $link }” hivatkozásának COPIED típusúnak kell lennie
+server-copied-link-lookup-value = A(z) „{ $value }” kapcsolt értéknek COPIED típusúnak kell lennie, mert a(z) „{ $link }” hivatkozás COPIED
 server-row-has-lookup-references = Más sorok még hivatkoznak erre a sorra; törlés előtt távolítsa el ezeket a hivatkozásokat

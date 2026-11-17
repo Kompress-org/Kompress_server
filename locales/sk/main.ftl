@@ -2741,4 +2741,5 @@ server-derived-input-required = {$input} je povinné, pretože ho potrebuje {$ou
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, ktoré potrebuje {$output}
 
 server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link }“ v režime COPIED
+server-copied-link-lookup-value = Prepojená hodnota „{ $value }“ musí byť COPIED, pretože odkaz „{ $link }“ je COPIED
 server-row-has-lookup-references = Na tento riadok ešte odkazujú iné riadky; pred vymazaním tieto odkazy odstráňte

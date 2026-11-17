@@ -78,7 +78,7 @@ async fn load_selected(
          )
          SELECT definition.id, (SELECT id FROM root) AS root_id, definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage,
                 output.physical_name AS output, output.field_type, link_column.physical_name AS link,
-                link.version_column_name, link.mode, projection.mode AS projection_mode, source_column.physical_name AS source,
+                link.version_column_name, projection.mode AS projection_mode, source_column.physical_name AS source,
                 source_column.currency_column, source_column.currency_fill,
                 source_column.currency_source_link, source_column.currency_source_column,
                 currency_link.linked_table_id AS currency_target_id,
@@ -176,9 +176,8 @@ fn compile_table(
             .map_err(crate::error::internal)?;
         let sql_type = crate::table_definition::models::field_type_sql(&field_type)
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
-        let mode = crate::table_definition::models::read_link_mode(&row)?;
-        let pinned = crate::table_definition::models::read_link_mode_at(row, "projection_mode")?
-            == common::proto::komp_ac::table_definition::LinkMode::Copied;
+        // A COPIED link carries only COPIED values, so the value's own mode is how it reads.
+        let mode = crate::table_definition::models::read_link_mode_at(row, "projection_mode")?;
         let row_currency = crate::column_types::row_currency::RowCurrency::read(row)
             .map_err(crate::error::internal)?;
         let currency_target_id: Option<i64> = row.try_get("currency_target_id").map_err(crate::error::internal)?;
@@ -218,7 +217,7 @@ fn compile_table(
             format!(" AND current_row.{} = {}", quote(column), target.schema_id)
         }).unwrap_or_default();
         let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
-            if !frozen_link(mode, frozen || pinned) {
+            if !frozen_link(mode, frozen) {
                 return Ok(format!(
                     "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
                     value = value("current_row", column, false)?, target = target.read_sql(), link = quote(&link),
@@ -271,14 +270,28 @@ pub(crate) async fn validate_definition(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<(), Status> {
-    let columns = sqlx::query_scalar::<_, i64>(
-        "SELECT output.id FROM table_definition_columns output
+    let columns = sqlx::query(
+        "SELECT output.id, output.display_name, link_column.display_name AS link, link.mode, projection.mode AS projection_mode
+         FROM table_definition_columns output
          JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
+         JOIN table_definition_links link ON link.column_id = projection.link_column_id
+         JOIN table_definition_columns link_column ON link_column.id = link.column_id
          WHERE output.table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for column in columns {
+        let mode = crate::table_definition::models::read_link_mode_at(&column, "projection_mode")?;
+        if !crate::table_definition::models::read_link_mode(&column)?.carries(mode) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-copied-link-lookup-value",
+                &[
+                    ("value", column.try_get::<String, _>("display_name").map_err(crate::error::internal)?),
+                    ("link", column.try_get::<String, _>("link").map_err(crate::error::internal)?),
+                ],
+            ));
+        }
         crate::table_definition::operations::link_column_projection::validate_ledger_input(
-            &mut **tx, column, false,
+            &mut **tx, column.try_get("id").map_err(crate::error::internal)?, false,
         ).await?;
     }
     load(&mut **tx, table_id, true, None).await?;

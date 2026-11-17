@@ -696,17 +696,17 @@ pub(crate) async fn require_copied_input(
     follow_link: bool,
     input: &str,
 ) -> Result<(), Status> {
-    // A linked value COPIED on its own reads the saved version even through a LOOKUP link.
+    // A linked value reads with its own mode: a COPIED link carries only COPIED values.
     let links = sqlx::query(
-        "SELECT link.mode, column_definition.display_name
+        "SELECT COALESCE(projection.mode, link.mode) AS mode, column_definition.display_name
          FROM table_definition_links link
          JOIN table_definition_columns column_definition ON column_definition.id = link.column_id
-         WHERE ($2 AND link.column_id = $1)
-            OR EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = $1 AND projection.link_column_id = link.column_id AND projection.mode <> $3)",
+         LEFT JOIN table_definition_link_projections projection
+           ON projection.output_column_id = $1 AND projection.link_column_id = link.column_id
+         WHERE ($2 AND link.column_id = $1) OR projection.output_column_id IS NOT NULL",
     )
     .bind(column_id)
     .bind(follow_link)
-    .bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;

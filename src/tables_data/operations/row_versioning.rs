@@ -386,8 +386,9 @@ fn walk_impact<'a, 'c: 'a>(
                 } else {
                     impact.profiles.insert(link.schema.clone());
                 }
-                // The preview still names the profile; the put refuses.
-                if (copied && !values.is_empty()) || !copied_values.is_empty() {
+                // The preview still names the profile; the put refuses. A COPIED
+                // link carries only COPIED values, so these are all the pinned ones.
+                if !copied_values.is_empty() {
                     impact.refused = true;
                     return Ok(());
                 }

@@ -10,7 +10,8 @@ pub(crate) struct LinkReads {
     /// Target columns in the target's row label.
     label: Vec<String>,
     /// (target column read, linked-value column on the linking table, whether
-    /// that value is COPIED on its own and so reads the saved version).
+    /// that value is COPIED and so reads the saved version). A COPIED link
+    /// carries only COPIED values.
     values: Vec<(String, String, bool)>,
 }
 
