@@ -392,7 +392,6 @@ impl ProfileBlueprint for SalesBlueprint {
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintStep<SalesOperation>>, Status> {
-        self.validate_tables(settings, context.tables)?;
         let values = decode(settings)?;
         let current = if let Some(schema) = context.target_schema_id {
             let ids: Vec<i64> = sqlx::query_scalar(

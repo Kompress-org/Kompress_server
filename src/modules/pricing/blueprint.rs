@@ -141,7 +141,6 @@ impl ProfileBlueprint for PricingBlueprint {
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintStep<PricingOperation>>, Status> {
         let configuration = decode(settings)?;
-        validate_tables(&configuration, context.tables)?;
         if configuration.is_empty() {
             return Ok(Vec::new());
         }

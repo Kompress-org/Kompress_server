@@ -1038,15 +1038,17 @@ pub(crate) async fn apply_customization(
     };
     validate_customization(customization)?;
     let table_id = customization_table(tx, schema_id, customization).await?;
-    let ids = sqlx::query_as::<_, (String, i64)>(
-        "SELECT physical_name, id FROM table_definition_columns WHERE table_definition_id = $1",
+    let columns = sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT physical_name, id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(crate::error::internal)?
-    .into_iter()
-    .collect::<std::collections::HashMap<_, _>>();
+    .map_err(crate::error::internal)?;
+    let ids = columns
+        .iter()
+        .map(|(physical, id, _)| (physical.clone(), *id))
+        .collect::<std::collections::HashMap<_, _>>();
     if let Some(missing) = customization
         .physical_columns()
         .find(|physical| !ids.contains_key(*physical))
@@ -1057,17 +1059,24 @@ pub(crate) async fn apply_customization(
             &[("v0", format!("{}.{}", customization.table, missing))],
         ));
     }
-    let presentation = customization
+    // Presentation takes every column in order; the ones the customization
+    // does not rename keep their names and places.
+    let renamed = customization
         .columns
+        .values()
+        .any(|column| column.alias.is_some());
+    let presentation = columns
         .iter()
-        .filter_map(|(physical, column)| {
-            column.alias.as_ref().map(|alias| ColumnPresentation {
-                column_id: ids[physical],
-                alias: alias.clone(),
-            })
+        .map(|(physical, id, display_name)| ColumnPresentation {
+            column_id: *id,
+            alias: customization
+                .columns
+                .get(physical)
+                .and_then(|column| column.alias.clone())
+                .unwrap_or_else(|| display_name.clone()),
         })
         .collect::<Vec<_>>();
-    if !presentation.is_empty() {
+    if renamed {
         let expected = table_revision(tx, table_id).await?;
         set_column_presentation::execute_set_column_presentation(
             tx,

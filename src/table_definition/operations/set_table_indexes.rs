@@ -162,7 +162,7 @@ pub(crate) async fn store_table_indexes(
         .iter()
         .map(|column| (column.display_name.as_str(), column))
         .collect::<HashMap<_, _>>();
-    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(&mut tx, table.id).await?;
+    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table.id).await?;
     for index in &requested_indexes {
         let column = columns_by_name.get(index.as_str()).ok_or_else(|| {
             crate::i18n::status_args(

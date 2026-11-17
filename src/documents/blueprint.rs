@@ -120,7 +120,6 @@ impl ProfileBlueprint for DocumentBlueprint {
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintStep<DocumentOperation>>, Status> {
         let contract = self.decode(settings)?;
-        validate_contract(&contract, context.tables, self.0)?;
         let installed: bool =
             sqlx::query_scalar("SELECT to_regclass('doc_templates') IS NOT NULL")
                 .fetch_one(&mut **tx)

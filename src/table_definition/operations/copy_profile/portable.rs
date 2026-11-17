@@ -24,7 +24,7 @@ use common::proto::komp_ac::table_definition::{
     BlueprintTablePart, BlueprintTableRef, ExportProfileBlueprintRequest,
     ExportProfileBlueprintResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
     LinkMode, LinkedValueDefinition, PlanProfileBlueprintImportRequest,
-    PlanProfileBlueprintImportResponse, PostTableDefinitionRequest, ProfileBlueprintImportAction,
+    PlanProfileBlueprintImportResponse, ProfileBlueprintImportAction,
     RowCurrencyDefinition, SetColumnFormVisibilityRequest,
 };
 use common::row_currency::{CurrencySource, FillRule, RowCurrency};
@@ -301,21 +301,8 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     }
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
-    let modules = crate::capabilities::registry().selected(&blueprint.modules)?;
-    // Linked values may read generated columns, so every table first holds
-    // the columns its own columns generate.
-    for table in &mut blueprint.tables {
-        table.expanded = generated_columns(table, &modules);
-    }
-    let mut expanded = Vec::with_capacity(blueprint.tables.len());
     for table in &blueprint.tables {
-        validate_declaration_columns(&blueprint.tables, table)?;
-        expanded.push(expand_declaration(table, &modules, &|column| {
-            linked_source(&blueprint.tables, table, &column.name)
-        })?);
-    }
-    for (table, expanded) in blueprint.tables.iter_mut().zip(expanded) {
-        table.expanded = expanded;
+        validate_declaration_columns(table)?;
     }
     validate_contract(&blueprint)?;
     Ok(blueprint)
@@ -354,24 +341,21 @@ fn order_linked<'a>(columns: &'a [ColumnDeclaration]) -> Vec<&'a ColumnDeclarati
 }
 
 /// The columns creating `columns` of `table` hands to expansion, in creation
-/// order: the table's own columns, then each linked value whose source is
-/// known, typed as creation types it. Linked values with unknown sources are
-/// returned apart.
-fn creation_columns<'a>(
-    columns: &'a [ColumnDeclaration],
+/// order: the table's own columns, then each linked value typed from its source.
+fn creation_columns(
+    columns: &[ColumnDeclaration],
     linked: &dyn Fn(&ColumnDeclaration) -> Option<LinkedSource>,
-) -> Result<(Vec<models::ColumnDeclaration>, Vec<&'a ColumnDeclaration>), Status> {
+) -> Result<Vec<models::ColumnDeclaration>, Status> {
     let mut made = columns
         .iter()
         .filter(|column| column.linked_value.is_none())
         .map(|column| models::ColumnDeclaration::from_request(column.to_definition()))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut untyped = Vec::new();
     for column in order_linked(columns) {
-        let (Some(source), Some(value)) = (linked(column), &column.linked_value) else {
-            untyped.push(column);
-            continue;
-        };
+        let source = linked(column).ok_or_else(|| {
+            crate::error::internal(format!("Linked value '{}' has no source", column.name))
+        })?;
+        let value = column.linked_value.as_ref().unwrap();
         made.push(models::ColumnDeclaration {
             name: column.name.clone(),
             field_type: source.field_type,
@@ -396,52 +380,45 @@ fn creation_columns<'a>(
             ledger_postings: Vec::new(),
         });
     }
-    Ok((made, untyped))
+    Ok(made)
 }
 
 /// Expands `columns` of `table` as creation does, under the table's
-/// generated-column aliases. While a linked value's source is unknown, the
-/// aliases of what it generates are left out.
+/// generated-column aliases.
 fn expand_creation(
     table: &TableDeclaration,
     columns: &[ColumnDeclaration],
     modules: &CapabilityRegistry,
     linked: &dyn Fn(&ColumnDeclaration) -> Option<LinkedSource>,
-) -> Result<(Vec<models::ExpandedColumn>, Vec<ColumnDeclaration>), Status> {
-    let (made, untyped) = creation_columns(columns, linked)?;
-    let aliases = creation_aliases(table, &made, !untyped.is_empty(), modules)?;
+) -> Result<Vec<models::ExpandedColumn>, Status> {
+    let made = creation_columns(columns, linked)?;
+    let aliases = creation_aliases(table, &made, modules)?;
     let aliases = models::GeneratedAliases::new(&aliases)?;
     let expanded = models::expand_generated_columns_with_modules(made, &aliases, modules)?;
-    Ok((expanded, untyped.into_iter().cloned().collect()))
+    Ok(expanded)
 }
 
-/// The table's generated-column aliases creating `made` hands over. While
-/// some linked value's source is unknown, those of what it would generate
-/// are left out.
+/// The table's generated-column aliases belonging to the columns in `made`.
 fn creation_aliases(
     table: &TableDeclaration,
     made: &[models::ColumnDeclaration],
-    untyped: bool,
     modules: &CapabilityRegistry,
 ) -> Result<Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>, Status> {
     let mut aliases = table.to_request("").generated_aliases;
-    if untyped {
-        let generated = models::expand_generated_columns_with_modules(
-            made.to_vec(),
-            &Default::default(),
-            modules,
-        )?
-        .into_iter()
-        .map(|column| canonical_alias(&column.definition.name))
-        .collect::<HashSet<_>>();
-        aliases.retain(|alias| generated.contains(&canonical_alias(&alias.generated_name)));
-    }
+    let generated = models::expand_generated_columns_with_modules(
+        made.to_vec(),
+        &Default::default(),
+        modules,
+    )?
+    .into_iter()
+    .map(|column| canonical_alias(&column.definition.name))
+    .collect::<HashSet<_>>();
+    aliases.retain(|alias| generated.contains(&canonical_alias(&alias.generated_name)));
     Ok(aliases)
 }
 
 /// The columns creating `table` makes on this server, in creation order.
-/// Linked values come after the table's own columns; one whose source is
-/// unknown carries no type.
+/// Linked values come after the table's own columns and require a source.
 fn expand_declaration(
     table: &TableDeclaration,
     modules: &CapabilityRegistry,
@@ -452,8 +429,8 @@ fn expand_declaration(
         .iter()
         .map(|column| canonical_alias(&column.name))
         .collect::<HashSet<_>>();
-    let (expanded, untyped) = expand_creation(table, &table.columns, modules, linked)?;
-    let mut columns = expanded
+    let expanded = expand_creation(table, &table.columns, modules, linked)?;
+    let columns = expanded
         .into_iter()
         .map(|column| {
             let declared = column.definition.linked_value.is_none()
@@ -463,14 +440,6 @@ fn expand_declaration(
             expanded_column(table, column.definition, !declared && !is_linked)
         })
         .collect::<Vec<_>>();
-    columns.extend(untyped.into_iter().map(|column| ExpandedColumn {
-        name: column.name,
-        field_type: None,
-        required: column.required,
-        generated: false,
-        currency: None,
-        row_money: false,
-    }));
     Ok(columns)
 }
 
@@ -497,135 +466,6 @@ fn expanded_column(
     }
 }
 
-/// The columns a table's own columns generate, under the names the
-/// superadmin gave them. Empty when their names collide, which expanding the
-/// whole table reports.
-fn generated_columns(table: &TableDeclaration, modules: &CapabilityRegistry) -> Vec<ExpandedColumn> {
-    let Ok((made, _)) = creation_columns(&table.columns, &|_| None) else {
-        return Vec::new();
-    };
-    let names = made
-        .iter()
-        .map(|column| canonical_alias(&column.name))
-        .collect::<HashSet<_>>();
-    models::expand_generated_columns_with_modules(made, &Default::default(), modules)
-        .map(|expanded| {
-            expanded
-                .into_iter()
-                .filter(|column| !names.contains(&canonical_alias(&column.definition.name)))
-                .map(|mut column| {
-                    column.definition.name =
-                        table.generated_name(&column.definition.name).to_owned();
-                    expanded_column(table, column.definition, true)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The column a blueprint table's column takes its type and currency from
-/// once created: itself, or for a linked value the column it reads, followed
-/// through the linked values the blueprint declares. What it reads may be a
-/// link, which further linked values read through, or a generated column.
-enum SourceColumn<'a> {
-    Declared(&'a TableDeclaration, &'a ColumnDeclaration),
-    Generated(&'a ExpandedColumn),
-}
-
-impl SourceColumn<'_> {
-    fn linked_source(&self) -> Option<LinkedSource> {
-        match self {
-            Self::Declared(table, column) => {
-                let field_type = column.field_type.clone()?;
-                let row_money = field_type.is_money() && column.row_currency.is_some();
-                Some(LinkedSource {
-                    currency: (field_type.is_money() && !row_money)
-                        .then(|| column.currency.clone().or_else(|| table.default_currency.clone()))
-                        .flatten(),
-                    field_type,
-                    row_money,
-                })
-            }
-            Self::Generated(column) => Some(LinkedSource {
-                field_type: column.field_type.clone()?,
-                currency: column.currency.clone(),
-                row_money: column.row_money,
-            }),
-        }
-    }
-}
-
-/// None when the column lies outside the blueprint, or linked values read
-/// each other in a ring.
-fn source_column<'a>(
-    tables: &'a [TableDeclaration],
-    table: &'a TableDeclaration,
-    name: &str,
-) -> Option<SourceColumn<'a>> {
-    source_column_within(tables, table, name, &mut HashSet::new())
-}
-
-fn source_column_within<'a>(
-    tables: &'a [TableDeclaration],
-    table: &'a TableDeclaration,
-    name: &str,
-    resolving: &mut HashSet<(TableKey, String)>,
-) -> Option<SourceColumn<'a>> {
-    let name = canonical_alias(name);
-    let Some(column) = table
-        .columns
-        .iter()
-        .find(|column| canonical_alias(&column.name) == name)
-    else {
-        return table
-            .column(&name)
-            .filter(|column| column.generated)
-            .map(SourceColumn::Generated);
-    };
-    let Some(linked) = &column.linked_value else {
-        return Some(SourceColumn::Declared(table, column));
-    };
-    let key = (table_key(table), name);
-    if !resolving.insert(key.clone()) {
-        return None;
-    }
-    let source = source_column_within(tables, table, &linked.link_column, resolving)
-        .and_then(|link| link.linked_source())
-        .and_then(|link| link.field_type.link_target().map(str::to_owned))
-        .and_then(|target| find_declaration(tables, table.global, &target))
-        .and_then(|target| source_column_within(tables, target, &linked.source_column, resolving));
-    resolving.remove(&key);
-    source
-}
-
-/// What a blueprint table's linked value becomes once created, when the
-/// column it reads is in the blueprint.
-fn linked_source(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    name: &str,
-) -> Option<LinkedSource> {
-    source_column(tables, table, name).and_then(|source| source.linked_source())
-}
-
-/// The table a column of `table` links to: a link column, or a linked value
-/// reading one.
-fn column_link_target(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    name: &str,
-) -> Option<String> {
-    let column = table
-        .columns
-        .iter()
-        .find(|column| canonical_alias(&column.name) == canonical_alias(name));
-    match column.and_then(|column| column.field_type.as_ref()) {
-        Some(field_type) => field_type.link_target().map(str::to_owned),
-        None => linked_source(tables, table, name)
-            .and_then(|source| source.field_type.link_target().map(str::to_owned)),
-    }
-}
-
 /// The blueprint table a link from a table in the given scope reaches. Links
 /// resolve to a profile table first and to a global one after it; a global
 /// table only ever links to global tables.
@@ -647,21 +487,8 @@ fn find_declaration<'a>(
     }
 }
 
-/// The table a linked value's link column points at; that column is a link,
-/// or a linked value reading one.
-fn linked_value_target(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    linked: &LinkedValueDeclaration,
-) -> Option<String> {
-    column_link_target(tables, table, &linked.link_column)
-}
-
 /// What can be checked about a declaration's own columns before expanding it.
-fn validate_declaration_columns(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-) -> Result<(), Status> {
+fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> {
     if let Some(currency) = &table.default_currency {
         crate::column_types::money::normalize_currency_code(currency)?;
     }
@@ -678,7 +505,10 @@ fn validate_declaration_columns(
         match &column.linked_value {
             Some(linked) => {
                 validate_column_alias(&linked.source_column)?;
-                if linked_value_target(tables, table, linked).is_none() {
+                if !table.columns.iter().any(|candidate| {
+                    canonical_alias(&candidate.name) == canonical_alias(&linked.link_column)
+                        && canonical_alias(&candidate.name) != canonical_alias(&column.name)
+                }) {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
                         "server-extra-40479ad8e538",
@@ -816,44 +646,6 @@ fn validate_declaration_references(table: &TableDeclaration) -> Result<(), Statu
     Ok(())
 }
 
-/// Checks each conversion a table declares against the columns it expands
-/// into. Without the destination's accounting currency, only the date and
-/// the target currency itself are checked.
-fn validate_conversions(
-    table: &TableDeclaration,
-    accounting_currency: Option<Option<&str>>,
-) -> Result<(), Status> {
-    let columns = table
-        .expanded
-        .iter()
-        .filter_map(|column| {
-            let mut declared = models::ColumnDeclaration::new(&column.name, column.field_type.clone()?);
-            declared.required = column.required;
-            declared.currency = column.currency.clone().unwrap_or_default();
-            declared.row_currency = column.row_money.then(RowCurrencyDefinition::default);
-            Some(declared)
-        })
-        .collect::<Vec<_>>();
-    for column in &table.columns {
-        let Some(conversion) = &column.conversion else {
-            continue;
-        };
-        let target_currency =
-            crate::column_types::money::require_iso_currency_code(&conversion.target_currency)
-                .map_err(Status::invalid_argument)?;
-        crate::column_types::conversion::validate_declared(
-            &crate::column_types::conversion::DeclaredConversion {
-                amount_column: column.name.clone(),
-                target_currency,
-                date_column: conversion.date_column.clone(),
-            },
-            &columns,
-            accounting_currency.unwrap_or(Some(target_currency.iso_alpha_code)),
-        )?;
-    }
-    Ok(())
-}
-
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     crate::reporting::blueprint::validate(&blueprint.reports)?;
     let selected = crate::capabilities::registry().selected(&blueprint.modules)?;
@@ -885,7 +677,6 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 &[("v0", format!("{}", table.name))],
             ));
         }
-        validate_declaration_references(table)?;
         if let Some(root) = &table.root_table {
             validate_table_identifier(
                 root,
@@ -909,7 +700,6 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         if table.columns.iter().any(|column| column.conversion.is_some()) {
             selected.require_modules(&["exchange_rates"])?;
         }
-        validate_conversions(table, None)?;
     }
     for table in &blueprint.tables {
         if let Some(root) = &table.root_table {
@@ -958,28 +748,8 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 ));
             }
         }
-        for linked in table.columns.iter().filter_map(|column| column.linked_value.as_ref()) {
-            let Some(target) = linked_value_target(&blueprint.tables, table, linked)
-                .and_then(|target| find_declaration(&blueprint.tables, table.global, &target))
-            else {
-                continue;
-            };
-            if target.column(&linked.source_column).is_none() {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-extra-28dd8f47f34d",
-                    &[
-                        ("v0", format!("{}", table.name)),
-                        ("v1", format!("{}", target.name)),
-                        ("v2", format!("{}", linked.source_column)),
-                    ],
-                ));
-            }
-        }
     }
     validate_blueprint_script_paths(blueprint)?;
-    crate::capabilities::registry()
-        .validate_blueprint_tables(&blueprint.profile.settings, &blueprint.tables)?;
     Ok(())
 }
 
@@ -1484,6 +1254,26 @@ fn catalog_linked_source(contract: &TableContract, name: &str) -> Option<LinkedS
     })
 }
 
+fn catalog_expanded(contract: &TableContract) -> Result<Vec<ExpandedColumn>, Status> {
+    let stored: Vec<models::ColumnDeclaration> =
+        serde_json::from_value(contract.columns_json.clone())
+            .map_err(|error| export_error(&contract.name, error))?;
+    Ok(contract
+        .columns
+        .iter()
+        .map(|column| ExpandedColumn {
+            name: column.display_name.clone(),
+            field_type: Some(column.field_type.clone()),
+            required: stored
+                .iter()
+                .any(|stored| stored.name == column.display_name && stored.required),
+            generated: column.generated_from_physical_column.is_some(),
+            currency: column.currency.clone(),
+            row_money: column.row_currency.is_row_money(),
+        })
+        .collect())
+}
+
 /// Folds a catalog table back into what the superadmin declared: the columns
 /// they asked for, the names they gave generated columns, and what they
 /// changed afterwards. Physical names, companions and default validation are
@@ -1713,7 +1503,7 @@ fn fold_table(
     // A companion is named after its parent unless the superadmin renamed
     // it; creating the folded columns without aliases gives each default
     // name, found by the parent and the role the companion plays for it.
-    let (defaults, _) = expand_creation(&table, &table.columns, modules, &|column| {
+    let defaults = expand_creation(&table, &table.columns, modules, &|column| {
         catalog_linked_source(contract, &column.name)
     })
     .map_err(|error| export_error(&contract.name, error.message()))?;
@@ -2017,68 +1807,6 @@ async fn load_profile_contract(
 /// columns of `kept`. Deliberately conservative: scripts, reports and module
 /// tables that mention the table, or a link column pointing to it, count as
 /// reading it.
-fn blueprint_reads_table_columns(
-    blueprint: &Blueprint,
-    kept: &TableDeclaration,
-) -> Result<bool, Status> {
-    let is_kept = |table: &TableDeclaration| table_key(table) == table_key(kept);
-    let mut names = vec![canonical_alias(&kept.name)];
-    let mut mentions = Vec::new();
-    for table in &blueprint.tables {
-        if is_kept(table) {
-            continue;
-        }
-        let links = table
-            .columns
-            .iter()
-            .filter(|column| {
-                column_link_target(&blueprint.tables, table, &column.name)
-                    .and_then(|target| find_declaration(&blueprint.tables, table.global, &target))
-                    .is_some_and(is_kept)
-            })
-            .map(|column| canonical_alias(&column.name))
-            .collect::<HashSet<_>>();
-        let through = |name: &str| links.contains(&canonical_alias(name));
-        let reads_through_link = table.columns.iter().any(|column| {
-            column
-                .linked_value
-                .as_ref()
-                .is_some_and(|linked| through(&linked.link_column))
-                || column
-                    .ledger_postings
-                    .iter()
-                    .any(|posting| through(&posting.link_column))
-                || column
-                    .row_currency
-                    .as_ref()
-                    .is_some_and(|row_currency| match &row_currency.fill {
-                        CurrencyFillDeclaration::Manual => false,
-                        CurrencyFillDeclaration::DefaultFromSource { source }
-                        | CurrencyFillDeclaration::LockedToSource { source } => {
-                            through(&source.link_column)
-                        }
-                    })
-        });
-        if reads_through_link {
-            return Ok(true);
-        }
-        names.extend(links);
-        mentions.push(serde_json::to_value(&table.scripts));
-    }
-    mentions.push(serde_json::to_value((
-        &blueprint.profile,
-        &blueprint.reports,
-        &blueprint.module_tables,
-    )));
-    for value in mentions {
-        let text = canonical_alias(&value.map_err(crate::error::internal)?.to_string());
-        if names.iter().any(|name| text.contains(name.as_str())) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 async fn plan_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
@@ -2178,18 +1906,11 @@ async fn plan_in_tx(
                     scripts,
                 }
             } else if keep_requested {
-                if blueprint_reads_table_columns(blueprint, table)? {
-                    TableImportOperation::Conflict {
-                        detail: "other tables in the blueprint read columns of this table, so it must match the blueprint".into(),
-                        differences: None,
-                    }
-                } else {
-                    kept = true;
-                    TableImportOperation::Reuse {
-                        id,
-                        validations: Vec::new(),
-                        scripts: Vec::new(),
-                    }
+                kept = true;
+                TableImportOperation::Reuse {
+                    id,
+                    validations: Vec::new(),
+                    scripts: Vec::new(),
                 }
             } else {
                 TableImportOperation::Conflict {
@@ -2207,7 +1928,6 @@ async fn plan_in_tx(
                     differences: None,
                 }
             } else {
-                rehearse_creation(&blueprint.tables, table, target, &modules)?;
                 TableImportOperation::Create
             }
         } else if !table.create {
@@ -2221,7 +1941,6 @@ async fn plan_in_tx(
                 differences: None,
             }
         } else {
-            rehearse_creation(&blueprint.tables, table, target, &modules)?;
             TableImportOperation::Create
         };
         let (kind, detail) = match &operation {
@@ -2273,12 +1992,6 @@ async fn plan_in_tx(
     let accounting_currency = prospective
         .plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings)
         .await?;
-    for table in &created_tables {
-        validate_conversions(
-            table,
-            Some(accounting_currency.map(|currency| currency.iso_alpha_code)),
-        )?;
-    }
     let modules = prospective
         .plan_profile_blueprint(
             tx,
@@ -2350,61 +2063,6 @@ async fn plan_in_tx(
         can_import,
         hash,
     })
-}
-
-/// Runs the creation request through the same preparation the builder's
-/// request goes through, so a declaration this server cannot build shows up
-/// in preflight. A link to the table itself is made once it exists, and a
-/// linked value whose source lies outside the blueprint has no type yet, so
-/// the rehearsal leaves both out.
-fn rehearse_creation(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    target: &str,
-    modules: &CapabilityRegistry,
-) -> Result<(), Status> {
-    let own_name = canonical_table_name(&table.name);
-    let columns = table
-        .columns
-        .iter()
-        .filter(|column| {
-            column
-                .field_type
-                .as_ref()
-                .and_then(FieldType::link_target)
-                .is_none_or(|target| canonical_table_name(target) != own_name)
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let linked = |column: &ColumnDeclaration| linked_source(tables, table, &column.name);
-    let (made, untyped) = creation_columns(&columns, &linked)?;
-    let aliases = creation_aliases(table, &made, !untyped.is_empty(), modules)?;
-    let kept = made
-        .iter()
-        .map(|column| canonical_alias(&column.name))
-        .collect::<HashSet<_>>();
-    // What is not a declared column is a generated one, and stays.
-    let made_name = |name: &String| {
-        let name = canonical_alias(name);
-        kept.contains(&name)
-            || table
-                .columns
-                .iter()
-                .all(|column| canonical_alias(&column.name) != name)
-    };
-    let mut request = models::TableDefinitionRequest::try_from(PostTableDefinitionRequest {
-        columns: Vec::new(),
-        ..table.to_request(target)
-    })?;
-    request.columns = made;
-    request.generated_aliases = aliases;
-    request.indexes.retain(made_name);
-    request.row_display_columns.retain(made_name);
-    crate::capabilities::registry().validate_public_definition(&request)?;
-    crate::table_definition::operations::post_table_definition::prepare_table_definition(
-        request, modules,
-    )?;
-    Ok(())
 }
 
 /// A declaration with the currencies it leaves to creation filled in as the
@@ -2909,15 +2567,28 @@ async fn apply_blueprint(
             }
         }
     }
-    create_tables(
-        tx,
-        target,
-        target_schema_id,
-        &blueprint.tables,
-        &created,
-        &mut ids,
-    )
-    .await?;
+    create_tables(tx, target, target_schema_id, &created, &mut ids).await?;
+    let mut tables = blueprint.tables.clone();
+    for (table, operation) in tables.iter_mut().zip(&plan.tables) {
+        if let Some(id) = ids.get(&table_key(table)) {
+            let contract =
+                load_table_contract(tx, *id, matches!(operation, TableImportOperation::Create))
+                    .await?;
+            table.expanded = catalog_expanded(&contract)?;
+        }
+        if matches!(operation, TableImportOperation::Create) {
+            validate_declaration_references(table)?;
+        }
+    }
+    crate::capabilities::registry()
+        .validate_blueprint_tables(&blueprint.profile.settings, &tables)?;
+    let created = tables
+        .iter()
+        .zip(&plan.tables)
+        .filter_map(|(table, operation)| {
+            matches!(operation, TableImportOperation::Create).then_some(table)
+        })
+        .collect::<Vec<_>>();
     crate::capabilities::registry()
         .execute_profile_blueprint(
             tx,
@@ -2926,7 +2597,7 @@ async fn apply_blueprint(
                 target_schema_id,
                 target_profile_name: target,
                 actor,
-                tables: &blueprint.tables,
+                tables: &tables,
                 table_ids: &ids,
             },
             &plan.modules,
@@ -2935,15 +2606,6 @@ async fn apply_blueprint(
 
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
-        if let Some(root) = &table.root_table {
-            let root_id = table_id(&ids, table.global, root)?;
-            sqlx::query("UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1")
-                .bind(id)
-                .bind(root_id)
-                .execute(&mut **tx)
-                .await
-                .map_err(internal("Failed to restore table family"))?;
-        }
         restore_declared_settings(tx, target, id, table).await?;
     }
 
@@ -2955,7 +2617,7 @@ async fn apply_blueprint(
                 target_schema_id,
                 target_profile_name: target,
                 actor,
-                tables: &blueprint.tables,
+                tables: &tables,
                 table_ids: &ids,
             },
             &plan.modules,
@@ -3004,7 +2666,7 @@ async fn apply_blueprint(
                 target_schema_id,
                 target_profile_name: target,
                 actor,
-                tables: &blueprint.tables,
+                tables: &tables,
                 table_ids: &ids,
             },
             &plan.modules,
@@ -3086,246 +2748,284 @@ fn table_key(table: &TableDeclaration) -> TableKey {
     (table.global, canonical_table_name(&table.name))
 }
 
-/// Whether a link from `table` to `target` can be made: the table it reaches
-/// is none of those still `missing`.
-fn link_ready(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    target: &str,
-    missing: &HashSet<TableKey>,
-) -> bool {
-    find_declaration(tables, table.global, target)
-        .is_none_or(|linked| !missing.contains(&table_key(linked)))
-}
-
-/// Whether `column` can be created now. A link needs its table to exist; a
-/// linked value needs that table complete, since its source may be a column
-/// added late.
-fn column_ready(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    column: &ColumnDeclaration,
-    waiting: &HashSet<TableKey>,
-    incomplete: &HashSet<TableKey>,
-) -> bool {
-    match &column.linked_value {
-        Some(linked) => linked_value_target(tables, table, linked)
-            .is_some_and(|target| link_ready(tables, table, &target, incomplete)),
-        None => column
-            .field_type
-            .as_ref()
-            .and_then(FieldType::link_target)
-            .is_none_or(|target| link_ready(tables, table, target, waiting)),
-    }
-}
-
-/// Creates the blueprint's new tables through the builder's own creation
-/// path, each after the tables it links to and those its modules need first.
-/// Tables linking to each other are created with the columns that can be made
-/// so far and completed once every table exists.
+/// Creates independent columns first, then links and source-dependent columns,
+/// and finally linked values once their catalog sources exist.
 async fn create_tables(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     target_schema_id: i64,
-    tables: &[TableDeclaration],
     created: &[&TableDeclaration],
     ids: &mut crate::capabilities::BlueprintTableIds,
 ) -> Result<(), Status> {
+    let independent = |column: &ColumnDeclaration| {
+        column.linked_value.is_none()
+            && column
+                .field_type
+                .as_ref()
+                .and_then(FieldType::link_target)
+                .is_none()
+            && column.ledger_postings.is_empty()
+            && column.row_currency.as_ref().is_none_or(|currency| {
+                matches!(&currency.fill, CurrencyFillDeclaration::Manual)
+            })
+    };
     let registry = crate::capabilities::registry();
     let mut pending = created.to_vec();
-    let mut partial: Vec<(&TableDeclaration, Vec<ColumnDeclaration>)> = Vec::new();
     while !pending.is_empty() {
-        let waiting = pending.iter().map(|table| table_key(table)).collect::<HashSet<_>>();
-        let incomplete = waiting
-            .iter()
-            .cloned()
-            .chain(partial.iter().map(|(table, _)| table_key(table)))
-            .collect::<HashSet<_>>();
-        let unblocked = |table: &TableDeclaration| {
-            pending.iter().all(|earlier| {
-                std::ptr::eq(*earlier, table) || !registry.blueprint_creates_before(earlier, table)
-            })
-        };
-        if let Some(index) = pending.iter().position(|table| {
-            unblocked(table)
-                && table
-                    .columns
-                    .iter()
-                    .all(|column| column_ready(tables, table, column, &waiting, &incomplete))
-        }) {
-            let table = pending.remove(index);
-            create_table(tx, target, target_schema_id, table, &table.columns, ids).await?;
-            continue;
-        }
         let index = pending
             .iter()
-            .position(|table| unblocked(table))
+            .position(|table| {
+                pending.iter().all(|earlier| {
+                    std::ptr::eq(*earlier, *table)
+                        || !registry.blueprint_creates_before(earlier, table)
+                })
+            })
             .unwrap_or(0);
         let table = pending.remove(index);
-        let ready = |column: &ColumnDeclaration| {
-            column_ready(tables, table, column, &waiting, &incomplete)
-        };
-        let mut prefix = table
+        let columns = table
             .columns
             .iter()
-            .filter(|column| column.linked_value.is_none())
-            .take_while(|column| ready(column))
+            .filter(|column| independent(column))
             .cloned()
             .collect::<Vec<_>>();
-        if prefix.is_empty() {
-            prefix = table
-                .columns
-                .iter()
-                .filter(|column| column.linked_value.is_none() && ready(column))
-                .cloned()
-                .collect();
-        }
-        let links = prefix
-            .iter()
-            .map(|column| canonical_alias(&column.name))
-            .collect::<HashSet<_>>();
-        prefix.extend(
-            table
-                .columns
-                .iter()
-                .filter(|column| {
-                    column.linked_value.as_ref().is_some_and(|linked| {
-                        links.contains(&canonical_alias(&linked.link_column))
-                    }) && ready(column)
-                })
-                .cloned(),
-        );
-        let deferred = table
-            .columns
-            .iter()
-            .filter(|column| !prefix.contains(column))
-            .cloned()
-            .collect::<Vec<_>>();
-        create_table(tx, target, target_schema_id, table, &prefix, ids).await?;
-        partial.push((table, deferred));
-    }
-    for (table, deferred) in &partial {
-        let columns = deferred
-            .iter()
-            .filter(|column| column.linked_value.is_none())
-            .cloned()
-            .collect::<Vec<_>>();
-        if !columns.is_empty() {
-            add_columns(tx, target, table, &columns).await?;
-        }
-    }
-    // A linked value can read another one still waiting, so each is added
-    // once the column it reads exists.
-    let mut waiting = partial
-        .iter()
-        .map(|(table, deferred)| {
-            let linked = deferred
-                .iter()
-                .filter(|column| column.linked_value.is_some())
-                .cloned()
-                .collect::<Vec<_>>();
-            (*table, linked)
-        })
-        .filter(|(_, linked)| !linked.is_empty())
-        .collect::<Vec<_>>();
-    let mut missing = HashSet::new();
-    for (table, linked) in &waiting {
         let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
             &mut **tx,
             scope_name(table, target),
         )
         .await?;
-        for column in linked {
-            let made = PartialColumns::of(table, std::slice::from_ref(column), &modules)?.names;
-            missing.extend(made.into_iter().map(|name| (table_key(table), name)));
+        let made = creation_columns(&columns, &|_| None)?;
+        let mut request = table.to_request(target);
+        request.columns = columns.iter().map(ColumnDeclaration::to_definition).collect();
+        request.indexes = Vec::new();
+        request.row_display_columns = Vec::new();
+        request.generated_aliases = creation_aliases(table, &made, &modules)?;
+        crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
+            tx, request,
+        )
+        .await?;
+        let id = if table.global {
+            find_global_table(tx, &table.name).await?
+        } else {
+            find_local_table(tx, target_schema_id, &table.name).await?
+        }
+        .ok_or_else(|| crate::error::internal(format!("Created table '{}' is missing", table.name)))?;
+        ids.insert(table_key(table), id);
+    }
+
+    for table in created {
+        let columns = table
+            .columns
+            .iter()
+            .filter(|column| column.linked_value.is_none() && !independent(column))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !columns.is_empty() {
+            add_columns(tx, target, table, &columns, None).await?;
         }
     }
-    while !waiting.is_empty() {
+
+    let mut pending = created
+        .iter()
+        .flat_map(|table| {
+            order_linked(&table.columns)
+                .into_iter()
+                .map(move |column| (*table, column))
+        })
+        .collect::<Vec<_>>();
+    while !pending.is_empty() {
         let mut added_any = false;
-        for (table, linked) in &mut waiting {
-            let ready = linked
-                .extract_if(.., |column| !reads_missing(tables, table, column, &missing))
-                .collect::<Vec<_>>();
-            if ready.is_empty() {
-                continue;
-            }
-            added_any = true;
-            for name in add_columns(tx, target, table, &ready).await? {
-                missing.remove(&(table_key(table), name));
+        let mut waiting = Vec::new();
+        for (table, column) in pending {
+            let id = table_id(ids, table.global, &table.name)?;
+            let linked = column.linked_value.as_ref().unwrap();
+            let source = catalog_source(tx, id, &linked.link_column, &linked.source_column).await?;
+            if let Some(source) = source {
+                add_columns(
+                    tx,
+                    target,
+                    table,
+                    std::slice::from_ref(column),
+                    Some(source),
+                )
+                .await?;
+                added_any = true;
+            } else {
+                waiting.push((table, column));
             }
         }
-        waiting.retain(|(_, linked)| !linked.is_empty());
+        pending = waiting;
         if !added_any {
-            // Linked values reading each other in a ring; creation says so.
-            for (table, linked) in &waiting {
-                add_columns(tx, target, table, linked).await?;
-            }
+            let (table, column) = pending[0];
+            // Let creation report the missing source or dependency cycle.
+            add_columns(tx, target, table, std::slice::from_ref(column), None).await?;
             break;
         }
     }
-    for (table, _) in &partial {
-        if table.row_display_columns.is_empty() {
-            continue;
-        }
+
+    for table in created {
         let id = table_id(ids, table.global, &table.name)?;
-        let mut physical = Vec::with_capacity(table.row_display_columns.len());
-        for name in &table.row_display_columns {
-            physical.push(physical_column(tx, id, name).await?.1);
+        restore_column_order(tx, target, table, id).await?;
+        if let Some(root) = &table.root_table {
+            let root_id = table_id(ids, table.global, root)?;
+            sqlx::query("UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1")
+                .bind(id)
+                .bind(root_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(internal("Failed to restore table family"))?;
         }
-        crate::table_definition::operations::set_row_display_columns::store_row_display_columns(
-            tx, id, physical, false,
-        )
-        .await?;
-    }
-    for table in created.iter().filter(|table| !table.indexes.is_empty()) {
-        let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-            &mut **tx,
-            scope_name(table, target),
-            &table.name,
-        )
-        .await?;
-        crate::table_definition::operations::set_table_indexes::store_table_indexes(
-            tx,
-            &resolved,
-            table.indexes.clone(),
-        )
-        .await?;
+        if !table.row_display_columns.is_empty() {
+            let mut physical = Vec::with_capacity(table.row_display_columns.len());
+            for name in &table.row_display_columns {
+                physical.push(physical_column(tx, id, name).await?.1);
+            }
+            crate::table_definition::operations::set_row_display_columns::store_row_display_columns(
+                tx, id, physical, false,
+            )
+            .await?;
+        }
+        if !table.indexes.is_empty() {
+            let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+                &mut **tx,
+                scope_name(table, target),
+                &table.name,
+            )
+            .await?;
+            crate::table_definition::operations::set_table_indexes::store_table_indexes(
+                tx,
+                &resolved,
+                table.indexes.clone(),
+            )
+            .await?;
+        }
     }
     Ok(())
 }
 
-/// Whether a linked value reads a column in `missing`, which is still to be
-/// added, or reads through one.
-fn reads_missing(
-    tables: &[TableDeclaration],
-    table: &TableDeclaration,
-    column: &ColumnDeclaration,
-    missing: &HashSet<(TableKey, String)>,
-) -> bool {
-    let Some(linked) = &column.linked_value else {
-        return false;
+/// Reads a linked value's source only once both catalog columns and the link exist.
+async fn catalog_source(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    link_column: &str,
+    source_column: &str,
+) -> Result<Option<LinkedSource>, Status> {
+    let links = sqlx::query_as::<_, (String, i64)>(
+        "SELECT column_meta.display_name, link.linked_table_id
+         FROM table_definition_columns column_meta
+         JOIN table_definition_links link ON link.column_id = column_meta.id
+         WHERE column_meta.table_definition_id = $1",
+    )
+    .bind(table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal("Failed to load linked value link"))?;
+    let Some((_, linked_table_id)) = links
+        .into_iter()
+        .find(|(name, _)| canonical_alias(name) == canonical_alias(link_column))
+    else {
+        return Ok(None);
     };
-    missing.contains(&(table_key(table), canonical_alias(&linked.link_column)))
-        || linked_value_target(tables, table, linked)
-            .and_then(|target| find_declaration(tables, table.global, &target))
-            .is_some_and(|source| {
-                missing.contains(&(table_key(source), canonical_alias(&linked.source_column)))
-            })
+    let columns = sqlx::query(
+        "SELECT display_name, field_type, currency,
+                currency_column, currency_fill, currency_source_link, currency_source_column
+         FROM table_definition_columns WHERE table_definition_id = $1",
+    )
+    .bind(linked_table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal("Failed to load linked value source"))?;
+    let Some(row) = columns.into_iter().find(|row| {
+        canonical_alias(row.get::<&str, _>("display_name")) == canonical_alias(source_column)
+    }) else {
+        return Ok(None);
+    };
+    Ok(Some(LinkedSource {
+        field_type: models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
+        currency: row.get("currency"),
+        row_money: crate::column_types::row_currency::read(&row)
+            .map_err(crate::error::internal)?
+            .is_row_money(),
+    }))
 }
 
-/// Adds columns a table was created without, returning the canonical names
-/// of every column that made.
+/// Puts the columns of a table made in steps in the order creating it at
+/// once gives them, which is the order its declaration expands into.
+async fn restore_column_order(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+    table: &TableDeclaration,
+    id: i64,
+) -> Result<(), Status> {
+    let contract = load_table_contract(tx, id, true).await?;
+    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
+        &mut **tx,
+        scope_name(table, target),
+    )
+    .await?;
+    let expanded = expand_declaration(table, &modules, &|column| {
+        catalog_linked_source(&contract, &column.name)
+    })?;
+    let position = |name: &str| {
+        expanded
+            .iter()
+            .position(|column| canonical_alias(&column.name) == canonical_alias(name))
+            .unwrap_or(usize::MAX)
+    };
+    let stored = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal("Failed to load imported columns"))?;
+    let mut ordered = stored.clone();
+    ordered.sort_by_key(|(_, name)| position(name));
+    if ordered == stored {
+        return Ok(());
+    }
+    let expected_row_version =
+        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal("Failed to read table revision"))?;
+    crate::table_definition::operations::set_column_presentation::execute_set_column_presentation(
+        tx,
+        scope_name(table, target),
+        &table.name,
+        expected_row_version,
+        ordered
+            .into_iter()
+            .map(|(column_id, alias)| {
+                common::proto::komp_ac::table_definition::ColumnPresentation { column_id, alias }
+            })
+            .collect(),
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Adds one batch with only the generated aliases belonging to that batch.
 async fn add_columns(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     table: &TableDeclaration,
     columns: &[ColumnDeclaration],
-) -> Result<HashSet<String>, Status> {
+    source: Option<LinkedSource>,
+) -> Result<(), Status> {
     let scope = scope_name(table, target);
     let modules =
         crate::capabilities::runtime::configuration::selection_for_creation_on(&mut **tx, scope)
             .await?;
-    let added = PartialColumns::of(table, columns, &modules)?;
+    let generated_aliases = if columns.iter().any(|column| column.linked_value.is_some())
+        && source.is_none()
+    {
+        Vec::new()
+    } else {
+        let made = creation_columns(columns, &|_| source.clone())?;
+        creation_aliases(table, &made, &modules)?
+    };
     crate::table_definition::operations::link_column_projection::execute_add_table_columns_with_projections(
         tx,
         AddTableColumnsRequest {
@@ -3333,11 +3033,11 @@ async fn add_columns(
             table_name: table.name.clone(),
             columns: columns.iter().map(ColumnDeclaration::to_definition).collect(),
             indexes: Vec::new(),
-            generated_aliases: added.aliases,
+            generated_aliases,
         },
     )
     .await?;
-    Ok(added.names)
+    Ok(())
 }
 
 fn scope_name<'a>(table: &TableDeclaration, target: &'a str) -> &'a str {
@@ -3346,118 +3046,6 @@ fn scope_name<'a>(table: &TableDeclaration, target: &'a str) -> &'a str {
     } else {
         target
     }
-}
-
-/// The part of a declaration made in one step when a cycle splits it: the
-/// generated-column aliases its columns claim and the names they produce.
-struct PartialColumns {
-    aliases: Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>,
-    names: HashSet<String>,
-}
-
-impl PartialColumns {
-    fn of(
-        table: &TableDeclaration,
-        columns: &[ColumnDeclaration],
-        modules: &CapabilityRegistry,
-    ) -> Result<Self, Status> {
-        let request = table.to_request("");
-        // Linked values are made as parsing typed them.
-        let (declared, _) = creation_columns(columns, &|column| {
-            let expanded = table.column(&column.name)?;
-            Some(LinkedSource {
-                field_type: expanded.field_type.clone()?,
-                currency: expanded.currency.clone(),
-                row_money: expanded.row_money,
-            })
-        })?;
-        let declared_names = declared
-            .iter()
-            .map(|column| canonical_alias(&column.name))
-            .collect::<HashSet<_>>();
-        // A column that generates others claims their aliases. When the
-        // defaults collide, the expansion cannot tell, and every alias goes
-        // along for creation to judge.
-        let aliases = match models::expand_generated_columns_with_modules(
-            declared.clone(),
-            &Default::default(),
-            modules,
-        ) {
-            Ok(expanded) => {
-                let generated = expanded
-                    .iter()
-                    .map(|column| canonical_alias(&column.definition.name))
-                    .filter(|name| !declared_names.contains(name))
-                    .collect::<HashSet<_>>();
-                request
-                    .generated_aliases
-                    .into_iter()
-                    .filter(|alias| generated.contains(&canonical_alias(&alias.generated_name)))
-                    .collect()
-            }
-            Err(_) => request.generated_aliases,
-        };
-        let mut names = models::GeneratedAliases::new(&aliases)
-            .and_then(|parsed| {
-                models::expand_generated_columns_with_modules(
-                    declared, &parsed, modules,
-                )
-            })
-            .map(|expanded| {
-                expanded
-                    .into_iter()
-                    .map(|column| canonical_alias(&column.definition.name))
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or(declared_names);
-        names.extend(columns.iter().map(|column| canonical_alias(&column.name)));
-        Ok(Self { aliases, names })
-    }
-
-    /// The entries of a list of column names that name these columns.
-    fn retain_named(&self, list: &[String]) -> Vec<String> {
-        list.iter()
-            .filter(|name| self.names.contains(&canonical_alias(name)))
-            .cloned()
-            .collect()
-    }
-}
-
-async fn create_table(
-    tx: &mut Transaction<'_, Postgres>,
-    target: &str,
-    target_schema_id: i64,
-    table: &TableDeclaration,
-    columns: &[ColumnDeclaration],
-    ids: &mut crate::capabilities::BlueprintTableIds,
-) -> Result<(), Status> {
-    let mut request: PostTableDefinitionRequest = table.to_request(target);
-    // A table split around a cycle cannot index the columns it lacks, so
-    // indexes are set once every column exists.
-    request.indexes = Vec::new();
-    if columns.len() < table.columns.len() {
-        let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
-            &mut **tx,
-            scope_name(table, target),
-        )
-        .await?;
-        let part = PartialColumns::of(table, columns, &modules)?;
-        request.columns = columns.iter().map(ColumnDeclaration::to_definition).collect();
-        request.row_display_columns = part.retain_named(&table.row_display_columns);
-        request.generated_aliases = part.aliases;
-    }
-    crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
-        tx, request,
-    )
-    .await?;
-    let id = if table.global {
-        find_global_table(tx, &table.name).await?
-    } else {
-        find_local_table(tx, target_schema_id, &table.name).await?
-    }
-    .ok_or_else(|| crate::error::internal(format!("Created table '{}' is missing", table.name)))?;
-    ids.insert(table_key(table), id);
-    Ok(())
 }
 
 /// A column of a table by its display name: its id and physical name.
@@ -3631,9 +3219,7 @@ mod tests {
     }
 
     fn declaration(value: serde_json::Value) -> TableDeclaration {
-        let mut table: TableDeclaration = serde_json::from_value(value).unwrap();
-        table.expanded = expand_declaration(&table, &core_modules(), &|_| None).unwrap();
-        table
+        serde_json::from_value(value).unwrap()
     }
 
     fn table(name: &str, create: bool) -> TableDeclaration {
@@ -3703,10 +3289,6 @@ mod tests {
 
     fn fold(contract: &TableContract, linked: HashMap<String, LinkedValueDeclaration>) -> TableDeclaration {
         fold_table(contract, &[], linked, &HashMap::new(), &core_modules()).unwrap()
-    }
-
-    fn linked_source_type(tables: &[TableDeclaration], table: &TableDeclaration, name: &str) -> Option<FieldType> {
-        linked_source(tables, table, name).map(|source| source.field_type)
     }
 
     #[test]
@@ -3792,82 +3374,6 @@ mod tests {
     }
 
     #[test]
-    fn parsing_expands_generated_columns_under_their_aliases() {
-        let parsed = parse(&blueprint(vec![declaration(serde_json::json!({
-            "name": "contacts",
-            "columns": [{ "name": "Phone", "field_type": "phone" }],
-            "generated_aliases": { "Phone_ext": "Extension" },
-            "hidden_from_forms": ["Phone_type"],
-            "validations": [{ "column": "Extension", "changes": { "required": true } }],
-        }))]))
-        .unwrap();
-        let expanded = &parsed.tables[0].expanded;
-        assert_eq!(expanded[0].name, "Phone");
-        assert!(!expanded[0].generated);
-        assert!(expanded.iter().any(|column| column.name == "Extension" && column.generated));
-        assert!(parsed.tables[0].column("phone_type").is_some());
-        assert!(parsed.tables[0].column("Phone_ext").is_none());
-
-        let mut misnamed = parsed.clone();
-        misnamed.tables[0].validations[0].column = "Phone_ext".into();
-        assert!(parse(&misnamed).is_err());
-        let mut unclaimed = parsed.clone();
-        unclaimed.tables[0]
-            .generated_aliases
-            .insert("Fax_ext".into(), "Fax".into());
-        assert!(parse(&unclaimed).is_err());
-        let mut unknown_change = parsed;
-        unknown_change.tables[0].validations[0]
-            .changes
-            .insert("data_key".into(), "1".into());
-        assert!(parse(&unknown_change).is_err());
-    }
-
-    #[test]
-    fn hidden_columns_cannot_display_rows() {
-        let mut orders = table("orders", true);
-        orders.hidden_from_forms = vec!["Note".into()];
-        assert!(validate_contract(&blueprint(vec![orders.clone()])).is_ok());
-        orders.row_display_columns = vec!["note".into()];
-        assert!(validate_contract(&blueprint(vec![orders.clone()])).is_err());
-        orders.row_display_columns.clear();
-        orders.hidden_from_forms.push("NOTE".into());
-        assert!(validate_contract(&blueprint(vec![orders])).is_err());
-    }
-
-    #[test]
-    fn linked_values_need_a_link_column_and_a_known_source() {
-        let customers = declaration(serde_json::json!({
-            "name": "customers", "columns": [{ "name": "Name", "field_type": "text" }],
-        }));
-        let orders = |source: &str, link_type: &str| {
-            declaration(serde_json::json!({
-                "name": "orders",
-                "columns": [
-                    { "name": "Customer", "field_type": link_type },
-                    { "name": "Customer name", "linked_value": { "link_column": "Customer", "source_column": source } },
-                ],
-            }))
-        };
-        let valid = blueprint(vec![customers.clone(), orders("name", "link(customers)")]);
-        assert!(parse(&valid).is_ok());
-        assert!(parse(&blueprint(vec![customers.clone(), orders("Email", "link(customers)")])).is_err());
-        let mut typed = valid.clone();
-        typed.tables[1].columns[1].field_type = Some(FieldType::Text);
-        assert!(parse(&typed).is_err());
-        let unlinked = serde_json::json!({
-            "name": "orders",
-            "columns": [
-                { "name": "Customer", "field_type": "text" },
-                { "name": "Customer name", "linked_value": { "link_column": "Customer", "source_column": "Name" } },
-            ],
-        });
-        let mut unlinked_blueprint = serde_json::to_value(&valid).unwrap();
-        unlinked_blueprint["tables"][1] = unlinked;
-        assert!(parse_blueprint(&unlinked_blueprint.to_string()).is_err());
-    }
-
-    #[test]
     fn existing_selected_table_can_receive_only_missing_configuration() {
         let mut expected = table("orders", true);
         expected.scripts.push(ScriptDeclaration {
@@ -3908,49 +3414,6 @@ mod tests {
         let mut global = table("orders", false);
         global.global = true;
         assert!(reuse_completion(&expected, &global).is_none());
-    }
-
-    #[test]
-    fn blueprint_reads_table_columns_allows_plain_links() {
-        let mut kept = table("Directory", false);
-        kept.global = true;
-        let orders = declaration(serde_json::json!({
-            "name": "orders", "columns": [{ "name": "Supplier", "field_type": "link(directory)" }],
-        }));
-        assert!(!blueprint_reads_table_columns(&blueprint(vec![kept.clone(), orders]), &kept).unwrap());
-    }
-
-    #[test]
-    fn blueprint_reads_table_columns_refuses_linked_values() {
-        let mut kept = table("Directory", false);
-        kept.global = true;
-        let orders = declaration(serde_json::json!({
-            "name": "orders",
-            "columns": [
-                { "name": "Supplier", "field_type": "link(directory)" },
-                { "name": "Supplier note", "linked_value": { "link_column": "Supplier", "source_column": "Note" } },
-            ],
-        }));
-        assert!(blueprint_reads_table_columns(&blueprint(vec![kept.clone(), orders]), &kept).unwrap());
-    }
-
-    #[test]
-    fn blueprint_reads_table_columns_refuses_scripts_naming_the_link() {
-        let mut kept = table("Directory", false);
-        kept.global = true;
-        let mut orders = declaration(serde_json::json!({
-            "name": "orders",
-            "columns": [
-                { "name": "Supplier", "field_type": "link(directory)" },
-                { "name": "Total", "field_type": "text" },
-            ],
-        }));
-        orders.scripts.push(ScriptDeclaration {
-            column: "Total".into(),
-            script: "(get-column \"supplier\" \"name\")".into(),
-            description: None,
-        });
-        assert!(blueprint_reads_table_columns(&blueprint(vec![kept.clone(), orders]), &kept).unwrap());
     }
 
     #[test]
@@ -4272,112 +3735,6 @@ mod tests {
     }
 
     #[test]
-    fn creation_order_waits_for_link_targets_and_complete_sources() {
-        let customers = table("customers", true);
-        let orders = declaration(serde_json::json!({
-            "name": "orders",
-            "columns": [
-                { "name": "Customer", "field_type": "link(customers)" },
-                { "name": "Parent", "field_type": "link(orders)" },
-                { "name": "Customer note", "linked_value": { "link_column": "Customer", "source_column": "Note" } },
-            ],
-        }));
-        let tables = vec![customers.clone(), orders.clone()];
-        let both = HashSet::from([table_key(&customers), table_key(&orders)]);
-        let only_orders = HashSet::from([table_key(&orders)]);
-        let ready = |column: usize, waiting: &HashSet<TableKey>, incomplete: &HashSet<TableKey>| {
-            column_ready(&tables, &orders, &orders.columns[column], waiting, incomplete)
-        };
-        assert!(!ready(0, &both, &both));
-        assert!(ready(0, &only_orders, &only_orders));
-        assert!(!ready(1, &only_orders, &only_orders));
-        assert!(!ready(2, &only_orders, &both));
-        assert!(ready(2, &only_orders, &only_orders));
-    }
-
-    #[test]
-    fn a_split_table_claims_only_its_own_generated_aliases() {
-        let contacts = declaration(serde_json::json!({
-            "name": "contacts",
-            "columns": [{ "name": "Phone", "field_type": "phone" }, { "name": "Fax", "field_type": "phone" }],
-            "generated_aliases": { "Phone_ext": "Extension", "Fax_ext": "Fax extension" },
-            "indexes": ["Extension", "Fax extension"],
-        }));
-        let part = PartialColumns::of(&contacts, &contacts.columns[..1], &core_modules()).unwrap();
-        assert_eq!(
-            part.aliases
-                .iter()
-                .map(|alias| alias.generated_name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Phone_ext"]
-        );
-        assert_eq!(part.retain_named(&contacts.indexes), vec!["Extension"]);
-    }
-
-    #[test]
-    fn linked_phone_values_bring_their_companions() {
-        let customers = declaration(serde_json::json!({
-            "name": "customers", "columns": [{ "name": "Phone", "field_type": "phone" }],
-        }));
-        // Only parsing knows what the linked value reads, so the fixture
-        // is left unexpanded.
-        let orders: TableDeclaration = serde_json::from_value(serde_json::json!({
-            "name": "orders",
-            "columns": [
-                { "name": "Customer", "field_type": "link(customers)" },
-                { "name": "Customer phone", "linked_value": { "link_column": "Customer", "source_column": "Phone" } },
-            ],
-            "generated_aliases": { "Customer phone_ext": "Extension" },
-        }))
-        .unwrap();
-        let parsed = parse(&blueprint(vec![customers, orders])).unwrap();
-        let expanded = &parsed.tables[1].expanded;
-        let phone = expanded.iter().find(|column| column.name == "Customer phone").unwrap();
-        assert_eq!(phone.field_type, Some(FieldType::Phone));
-        assert!(!phone.generated);
-        assert!(expanded.iter().any(|column| column.name == "Extension" && column.generated));
-        assert!(expanded.iter().any(|column| column.name == "Customer phone_type"));
-    }
-
-    #[test]
-    fn a_self_referencing_table_rehearses() {
-        let tree = declaration(serde_json::json!({
-            "name": "nodes",
-            "columns": [{ "name": "Name", "field_type": "text" }, { "name": "Parent", "field_type": "link(nodes)" }],
-            "indexes": ["Parent"],
-        }));
-        rehearse_creation(std::slice::from_ref(&tree), &tree, "target", &core_modules()).unwrap();
-    }
-
-    #[test]
-    fn a_linked_value_waits_for_the_linked_value_it_reads() {
-        let customers = table("customers", true);
-        let orders = declaration(serde_json::json!({
-            "name": "orders",
-            "columns": [
-                { "name": "Customer", "field_type": "link(customers)" },
-                { "name": "Customer note", "linked_value": { "link_column": "Customer", "source_column": "Note" } },
-            ],
-        }));
-        let invoices = declaration(serde_json::json!({
-            "name": "invoices",
-            "columns": [
-                { "name": "Order", "field_type": "link(orders)" },
-                { "name": "Order note", "linked_value": { "link_column": "Order", "source_column": "Customer note" } },
-            ],
-        }));
-        let tables = vec![customers, orders.clone(), invoices.clone()];
-        let missing = HashSet::from([(table_key(&orders), canonical_alias("Customer note"))]);
-        assert!(reads_missing(&tables, &invoices, &invoices.columns[1], &missing));
-        assert!(!reads_missing(&tables, &invoices, &invoices.columns[1], &HashSet::new()));
-        assert!(!reads_missing(&tables, &orders, &orders.columns[1], &missing));
-        assert_eq!(
-            linked_source_type(&tables, &invoices, "Order note"),
-            Some(FieldType::Text)
-        );
-    }
-
-    #[test]
     fn omitted_currencies_match_the_ones_creation_resolved() {
         let expected = declaration(serde_json::json!({
             "name": "prices", "columns": [{ "name": "Price", "field_type": "money" }],
@@ -4392,103 +3749,53 @@ mod tests {
         assert!(reuse_completion(&with_resolved_currencies(&expected, &actual), &actual).is_none());
     }
 
-    #[test]
-    fn a_linked_value_chain_may_revisit_tables() {
-        let linked = |name: &str, link: &str, source: &str| {
-            serde_json::json!({ "name": name, "linked_value": { "link_column": link, "source_column": source } })
-        };
-        let a = declaration(serde_json::json!({
-            "name": "a",
-            "columns": [
-                { "name": "B", "field_type": "link(b)" },
-                linked("X1", "B", "Y1"), linked("X2", "B", "Y2"), { "name": "X3", "field_type": "phone" },
-                linked("Ring", "B", "Ring"),
-            ],
-        }));
-        let b = declaration(serde_json::json!({
-            "name": "b",
-            "columns": [
-                { "name": "A", "field_type": "link(a)" },
-                linked("Y1", "A", "X2"), linked("Y2", "A", "X3"), linked("Ring", "A", "Ring"),
-            ],
-        }));
-        let tables = vec![a.clone(), b];
-        assert_eq!(linked_source_type(&tables, &a, "X1"), Some(FieldType::Phone));
-        assert_eq!(linked_source_type(&tables, &a, "Ring"), None);
-    }
 
     #[test]
-    fn a_linked_value_can_read_through_a_projected_link() {
-        let customers = declaration(serde_json::json!({
-            "name": "customers", "columns": [{ "name": "Name", "field_type": "text" }],
-        }));
-        let orders = declaration(serde_json::json!({
-            "name": "orders", "columns": [{ "name": "Customer", "field_type": "link(customers)" }],
-        }));
-        let invoices: TableDeclaration = serde_json::from_value(serde_json::json!({
-            "name": "invoices",
-            "columns": [
-                { "name": "Order", "field_type": "link(orders)" },
-                { "name": "Customer", "linked_value": { "link_column": "Order", "source_column": "Customer" } },
-                { "name": "Customer name", "linked_value": { "link_column": "Customer", "source_column": "Name" } },
-            ],
-        }))
-        .unwrap();
-        let parsed = parse(&blueprint(vec![customers, orders, invoices])).unwrap();
-        let invoices = &parsed.tables[2];
-        assert_eq!(
-            invoices.column("Customer").unwrap().field_type,
-            Some(field_type("link(customers)"))
-        );
-        assert_eq!(invoices.column("Customer name").unwrap().field_type, Some(FieldType::Text));
-    }
-
-    #[test]
-    fn indexes_on_generated_columns_are_left_to_after_creation() {
-        let contacts = declaration(serde_json::json!({
-            "name": "contacts",
-            "columns": [{ "name": "Phone", "field_type": "phone" }],
-            "indexes": ["Phone", "Phone_ext"],
-        }));
-        rehearse_creation(std::slice::from_ref(&contacts), &contacts, "target", &core_modules())
-            .unwrap();
-    }
-
-    #[test]
-    fn linked_values_read_generated_columns_and_money_currencies() {
-        let customers = declaration(serde_json::json!({
-            "name": "customers",
-            "default_currency": "EUR",
-            "columns": [
-                { "name": "Phone", "field_type": "phone" },
-                { "name": "Credit", "field_type": "money" },
-                { "name": "Limit", "field_type": "money", "currency": "USD" },
-                { "name": "Balance", "field_type": "money", "row_currency": { "fill": { "kind": "manual" } } },
-            ],
-            "generated_aliases": { "Phone_ext": "Extension" },
-        }));
-        let orders: TableDeclaration = serde_json::from_value(serde_json::json!({
+    fn linked_values_need_a_declared_link_column() {
+        let mut orders = declaration(serde_json::json!({
             "name": "orders",
             "columns": [
-                { "name": "Customer", "field_type": "link(customers)" },
-                { "name": "Customer extension", "linked_value": { "link_column": "Customer", "source_column": "Extension" } },
-                { "name": "Customer credit", "linked_value": { "link_column": "Customer", "source_column": "Credit" } },
-                { "name": "Customer limit", "linked_value": { "link_column": "Customer", "source_column": "Limit" } },
-                { "name": "Customer balance", "linked_value": { "link_column": "Customer", "source_column": "Balance" } },
+                { "name": "Customer", "field_type": "text" },
+                { "name": "Customer name", "linked_value": { "link_column": "missing", "source_column": "Name" } },
             ],
-        }))
-        .unwrap();
-        let parsed = parse(&blueprint(vec![customers, orders])).unwrap();
-        let orders = &parsed.tables[1];
-        assert_eq!(
-            orders.column("Customer extension").unwrap().field_type,
-            Some(FieldType::PhoneExtension)
-        );
-        assert_eq!(orders.column("Customer credit").unwrap().currency.as_deref(), Some("EUR"));
-        assert_eq!(orders.column("Customer limit").unwrap().currency.as_deref(), Some("USD"));
-        let balance = orders.column("Customer balance").unwrap();
-        assert!(balance.row_money);
-        assert!(balance.currency.is_none());
-        assert!(orders.column("Customer balance_currency").is_some_and(|column| column.generated));
+        }));
+        assert!(parse(&blueprint(vec![orders.clone()])).is_err());
+        orders.columns[1].linked_value.as_mut().unwrap().link_column = "customer".into();
+        let parsed = parse(&blueprint(vec![orders])).unwrap();
+        assert!(parsed.tables[0].expanded.is_empty());
+    }
+
+    #[test]
+    fn creation_aliases_keep_only_the_given_columns() {
+        let contacts = declaration(serde_json::json!({
+            "name": "contacts",
+            "columns": [{ "name": "Phone", "field_type": "phone" }, { "name": "Fax", "field_type": "phone" }],
+            "generated_aliases": { "Phone_ext": "Extension", "Fax_ext": "Fax extension" },
+        }));
+        let made = creation_columns(&contacts.columns[..1], &|_| None).unwrap();
+        let aliases = creation_aliases(&contacts, &made, &core_modules()).unwrap();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].generated_name, "Phone_ext");
+        assert_eq!(aliases[0].alias, "Extension");
+    }
+
+    #[test]
+    fn catalog_expanded_reads_generated_columns_and_stored_requirements() {
+        let phone = catalog_column(0, "Phone", FieldType::Phone);
+        let mut extension = catalog_column(1, "Extension", FieldType::PhoneExtension);
+        extension.generated_from_physical_column = Some(phone.physical_name.clone());
+        let contract = catalog_table("contacts", vec![phone, extension], &["Extension"]);
+        let expanded = catalog_expanded(&contract).unwrap();
+        assert_eq!(expanded.len(), 2);
+        assert_eq!(expanded[0].name, "Phone");
+        assert_eq!(expanded[0].field_type, Some(FieldType::Phone));
+        assert!(!expanded[0].required);
+        assert!(!expanded[0].generated);
+        assert_eq!(expanded[1].name, "Extension");
+        assert_eq!(expanded[1].field_type, Some(FieldType::PhoneExtension));
+        assert!(expanded[1].required);
+        assert!(expanded[1].generated);
+        assert_eq!(expanded[1].currency, None);
+        assert!(!expanded[1].row_money);
     }
 }
