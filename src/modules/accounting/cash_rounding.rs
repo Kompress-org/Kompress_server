@@ -192,6 +192,8 @@ async fn bind(
         crate::table_definition::operations::link_column_projection::require_copied_input(
             &mut **tx, id, false, &column.display_name,
         ).await?;
+        // A currency locked to its source is final once a row uses it, so it
+        // is stable whatever mode its link has.
         let currency_inputs = sqlx::query_as::<_, (i64, bool)>(
             "SELECT currency.id, FALSE FROM table_definition_columns amount
              JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id
@@ -203,7 +205,7 @@ async fn bind(
                AND (currency.id = amount.id OR currency.physical_name = amount.currency_column)
              JOIN table_definition_columns link ON link.table_definition_id = currency.table_definition_id
                AND link.physical_name = currency.currency_source_link
-             WHERE amount.id = $1",
+             WHERE amount.id = $1 AND currency.currency_fill IS DISTINCT FROM 'locked_to_source'",
         ).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for (currency_id, follow_link) in currency_inputs {
             crate::table_definition::operations::link_column_projection::require_copied_input(
