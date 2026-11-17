@@ -301,8 +301,13 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     }
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
-    for table in &blueprint.tables {
+    for table in &mut blueprint.tables {
         validate_declaration_columns(table)?;
+        // Scripts in the order export gives them, so a file listing them
+        // in another order still matches the imported table.
+        table
+            .scripts
+            .sort_by_key(|script| canonical_alias(&script.column));
     }
     validate_contract(&blueprint)?;
     Ok(blueprint)

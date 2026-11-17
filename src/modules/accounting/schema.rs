@@ -138,9 +138,6 @@ pub(crate) fn expand_column(
             // columns need no provenance here.
             let mut declaration = ColumnDeclaration::new(name, companion_type.clone());
             declaration.rounding = rounding;
-            if matches!(companion_type, FieldType::Link(_)) {
-                declaration.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
-            }
             // An account has one currency, so the debit and the credit of a row
             // are always in the currency of the row's account.
             declaration.row_currency = (companion_type == FieldType::Money).then(|| {
