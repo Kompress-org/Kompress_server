@@ -341,18 +341,8 @@ pub(crate) async fn close_journal_in_transaction(
     let closed: bool = state.try_get("closed").map_err(row_error)?;
     if !closed {
         ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
-        refresh_journal_totals(tx, &relations, request.journal_id).await?;
-        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT balance = 0 FROM {} WHERE id = $1",
-            relations.journal_books()
-        )))
-        .bind(request.journal_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to verify journal balance: {error}"))
-        })?;
-        if !balanced {
+        let totals = refresh_journal_totals(tx, &relations, request.journal_id).await?;
+        if !ledger_core::posting::is_balanced(&totals) {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-6a871d66df86",
@@ -1107,7 +1097,7 @@ pub(crate) async fn refresh_journal_totals(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     journal_id: i64,
-) -> Result<(), Status> {
+) -> Result<ledger_core::Totals, Status> {
     let currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         "SELECT currency FROM {} WHERE id = $1",
         relations.journal_books()
@@ -1125,10 +1115,6 @@ pub(crate) async fn refresh_journal_totals(
     })?;
     let currency_definition =
         require_iso_currency_code(&currency).map_err(crate::error::internal)?;
-    let mut total_debit =
-        crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
-    let mut total_credit =
-        crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT side, amount FROM {} line WHERE line.journal_book_id = $1",
         relations.effective_journal_lines()
@@ -1139,6 +1125,7 @@ pub(crate) async fn refresh_journal_totals(
     .map_err(|error| journal_mutation_error("load journal totals", error))?;
     let active_line_count = i64::try_from(lines.len())
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-0b247da317fc"))?;
+    let mut ledger_lines = Vec::with_capacity(lines.len());
     for line in lines {
         let side: AccountSide = line
             .try_get::<String, _>("side")
@@ -1146,15 +1133,21 @@ pub(crate) async fn refresh_journal_totals(
             .parse()
             .map_err(crate::error::internal)?;
         let money = read_money(&line, "amount", &currency)?;
-        match side {
-            AccountSide::Debit => {
-                total_debit = total_debit.add(money).map_err(crate::error::money)?
-            }
-            AccountSide::Credit => {
-                total_credit = total_credit.add(money).map_err(crate::error::money)?
-            }
-        }
+        let ledger_line = ledger_core::Line::new(side.ledger(), money.into()).ok_or_else(|| {
+            crate::error::internal(format!(
+                "Journal {journal_id} has a line with more decimals than {currency} allows"
+            ))
+        })?;
+        ledger_lines.push(ledger_line);
     }
+    let totals = ledger_core::posting::sum_sides(&ledger_lines, currency_definition).map_err(
+        |error| match error {
+            ledger_core::SumError::CurrencyMismatch { .. } => crate::error::internal(format!(
+                "Journal {journal_id} has a line in another currency than {currency}"
+            )),
+            ledger_core::SumError::Money(error) => crate::error::money(error),
+        },
+    )?;
 
     let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE {} journal
@@ -1166,8 +1159,8 @@ pub(crate) async fn refresh_journal_totals(
         profile_id = relations.schema_id()
     )))
     .bind(journal_id)
-    .bind(*total_debit.amount())
-    .bind(*total_credit.amount())
+    .bind(*totals.debit.iso().amount())
+    .bind(*totals.credit.iso().amount())
     .bind(active_line_count)
     .execute(&mut **tx)
     .await
@@ -1179,7 +1172,7 @@ pub(crate) async fn refresh_journal_totals(
             &[("v0", format!("{}", journal_id))],
         ));
     }
-    Ok(())
+    Ok(totals)
 }
 
 fn validate_journal_description(description: &str) -> Result<(), Status> {

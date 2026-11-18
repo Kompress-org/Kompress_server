@@ -271,11 +271,7 @@ pub(super) async fn generate(template: &Template, filled: &Filled) -> Result<Gen
 
     let posting = PostingPlan::new(rows.iter().map(|row| row.line.clone()).collect())
         .validate()?;
-    if !posting
-        .balance()
-        .map_err(crate::error::money)?
-        .is_zero()
-    {
+    if !posting.is_balanced() {
         return Err(crate::i18n::status_args(
             Code::InvalidArgument,
             "server-template-2428dbe2b787",

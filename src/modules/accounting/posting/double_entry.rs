@@ -1,7 +1,7 @@
 //! Policy-neutral double-entry values and calculations.
 
+use ledger_core::posting::{self as ledger, PostingError};
 use rust_decimal::Decimal;
-use rusty_money::Round;
 #[cfg(test)]
 use rusty_money::iso;
 
@@ -25,6 +25,13 @@ impl AccountSide {
             Self::Credit => "credit",
         }
     }
+
+    pub(crate) fn ledger(self) -> ledger_core::Side {
+        match self {
+            Self::Debit => ledger_core::Side::Debit,
+            Self::Credit => ledger_core::Side::Credit,
+        }
+    }
 }
 
 impl std::str::FromStr for AccountSide {
@@ -46,7 +53,7 @@ impl std::str::FromStr for AccountSide {
 pub struct PostingLine {
     account: AccountNumber,
     side: AccountSide,
-    money: IsoMoney,
+    line: ledger_core::Line,
     description: String,
 }
 
@@ -84,7 +91,7 @@ impl PostingLine {
         // so it stays on the side the caller chose. Zero is allowed here because
         // a single line is not the unit that has to move value; the posting it
         // belongs to is, and `PostingPlan::validate` enforces that.
-        if money.round(money.currency().exponent, Round::HalfUp) != money {
+        let Some(line) = ledger_core::Line::new(side.ledger(), money.into()) else {
             return Err(crate::i18n::text_args(
                 "server-extra-7cfb6515c258",
                 &[
@@ -92,12 +99,12 @@ impl PostingLine {
                     ("v1", format!("{}", money.currency().iso_alpha_code)),
                 ],
             ));
-        }
+        };
 
         Ok(Self {
             account,
             side,
-            money,
+            line,
             description,
         })
     }
@@ -111,15 +118,15 @@ impl PostingLine {
     }
 
     pub fn amount(&self) -> Decimal {
-        *self.money.amount()
+        *self.money().amount()
     }
 
     pub fn money(&self) -> IsoMoney {
-        self.money
+        self.line.money().iso()
     }
 
     pub fn currency_code(&self) -> &'static str {
-        self.money.currency().iso_alpha_code
+        self.money().currency().iso_alpha_code
     }
 
     pub fn description(&self) -> &str {
@@ -138,45 +145,30 @@ impl PostingPlan {
     }
 
     pub fn validate(self) -> Result<ValidatedPosting, tonic::Status> {
-        if self.lines.is_empty() {
-            return Err(tonic::Status::invalid_argument("A posting must contain at least one journal line"));
-        }
         // A zero line is meaningful next to a line that moves value, so zero is
         // only rejected when the whole posting moves nothing.
-        if self.lines.iter().all(|line| line.amount().is_zero()) {
-            return Err(tonic::Status::invalid_argument("A posting must move a nonzero amount"));
-        }
-
-        let currency = self.lines[0].money().currency();
-        let mut total_debit = IsoMoney::from_decimal(Decimal::ZERO, currency);
-        let mut total_credit = IsoMoney::from_decimal(Decimal::ZERO, currency);
-
-        for line in &self.lines {
-            if line.money().currency() != currency {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-extra-d94aced0d6cc",
-                    &[
-                        ("v0", format!("{}", currency.iso_alpha_code)),
-                        ("v1", format!("{}", line.currency_code())),
-                    ],
-                ));
+        let lines = self.lines.iter().map(|line| line.line).collect::<Vec<_>>();
+        let totals = ledger::validate(&lines).map_err(|error| match error {
+            PostingError::Empty => {
+                tonic::Status::invalid_argument("A posting must contain at least one journal line")
             }
-
-            match line.side() {
-                AccountSide::Debit => {
-                    total_debit = total_debit.add(line.money()).map_err(crate::error::money)?;
-                }
-                AccountSide::Credit => {
-                    total_credit = total_credit.add(line.money()).map_err(crate::error::money)?;
-                }
+            PostingError::NothingMoves => {
+                tonic::Status::invalid_argument("A posting must move a nonzero amount")
             }
-        }
+            PostingError::CurrencyMismatch { index } => crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-extra-d94aced0d6cc",
+                &[
+                    ("v0", format!("{}", self.lines[0].currency_code())),
+                    ("v1", format!("{}", self.lines[index].currency_code())),
+                ],
+            ),
+            PostingError::Money(error) => crate::error::money(error),
+        })?;
 
         Ok(ValidatedPosting {
             lines: self.lines,
-            total_debit,
-            total_credit,
+            totals,
         })
     }
 }
@@ -184,8 +176,7 @@ impl PostingPlan {
 #[derive(Clone, Debug)]
 pub struct ValidatedPosting {
     lines: Vec<PostingLine>,
-    total_debit: IsoMoney,
-    total_credit: IsoMoney,
+    totals: ledger_core::Totals,
 }
 
 impl ValidatedPosting {
@@ -194,19 +185,23 @@ impl ValidatedPosting {
     }
 
     pub fn currency(&self) -> &str {
-        self.total_debit.currency().iso_alpha_code
+        self.total_debit().currency().iso_alpha_code
     }
 
     pub fn total_debit(&self) -> IsoMoney {
-        self.total_debit
+        self.totals.debit.iso()
     }
 
     pub fn total_credit(&self) -> IsoMoney {
-        self.total_credit
+        self.totals.credit.iso()
     }
 
     pub fn balance(&self) -> Result<IsoMoney, rusty_money::MoneyError> {
-        self.total_credit.sub(self.total_debit)
+        ledger::balance(&self.totals).map(ledger_core::Money::iso)
+    }
+
+    pub fn is_balanced(&self) -> bool {
+        ledger::is_balanced(&self.totals)
     }
 }
 

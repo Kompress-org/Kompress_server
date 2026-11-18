@@ -51,16 +51,14 @@ impl DirectQuote {
         money: crate::column_types::money::IsoMoney,
     ) -> Result<crate::column_types::money::IsoMoney, ExchangeRateError> {
         // One quote prices both directions: the money's currency says which.
-        let (from, to, multiply, divide) = if money.currency() == self.foreign_currency.as_iso() {
+        let (to, multiply, divide) = if money.currency() == self.foreign_currency.as_iso() {
             (
-                self.foreign_currency,
                 self.accounting_currency,
                 self.accounting_units,
                 self.foreign_units,
             )
         } else if money.currency() == self.accounting_currency.as_iso() {
             (
-                self.accounting_currency,
                 self.foreign_currency,
                 self.foreign_units,
                 self.accounting_units,
@@ -71,9 +69,8 @@ impl DirectQuote {
             ));
         };
         // Multiply before dividing: a pre-divided rate such as 1/24.153 is already rounded.
-        rusty_money::ExchangeRate::new(from.as_iso(), to.as_iso(), multiply)
-            .and_then(|rate| rate.convert(&money))
-            .and_then(|converted| converted.div(divide))
+        ledger_core::money::convert(&money.into(), to.as_iso(), multiply, divide)
+            .map(ledger_core::Money::iso)
             .map_err(ExchangeRateError::Arithmetic)
     }
 }
