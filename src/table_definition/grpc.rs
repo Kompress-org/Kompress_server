@@ -7,11 +7,12 @@ use crate::table_definition::operations::{
     delete_profile, delete_table, export_profile_blueprint, get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_catalog, import_profile_blueprint,
     list_column_types, plan_profile_blueprint_import, post_table_definition, put_table_definition,
-    set_column_form_visibility, set_column_option_aliases_for_actor,
+    set_carry_rules, set_column_form_visibility, set_column_option_aliases_for_actor,
     set_column_presentation_for_actor, set_column_required, set_column_unique,
     set_row_display_columns, set_table_indexes,
 };
 use common::proto::komp_ac::{
+    carry_rules::{SetCarryRulesRequest, SetCarryRulesResponse},
     common::Empty,
     table_definition::{
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
@@ -302,6 +303,15 @@ impl TableDefinition for TableDefinitionService {
             Some(actor_id),
         )
         .await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_carry_rules(
+        &self,
+        request: Request<SetCarryRulesRequest>,
+    ) -> Result<Response<SetCarryRulesResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_carry_rules(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

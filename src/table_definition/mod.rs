@@ -1,5 +1,6 @@
 // src/table_definition/mod.rs
 
+mod carry_rules;
 pub mod grpc;
 pub(crate) mod managed_table;
 pub mod models;
@@ -13,7 +14,7 @@ pub use operations::{
     delete_profile, delete_table, export_profile_blueprint, get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_deletion_plan, import_profile_blueprint, list_column_types,
     plan_profile_blueprint_import, post_table_definition, put_table_definition,
-    reset_module_defaults, set_column_form_visibility, set_column_option_aliases,
+    reset_module_defaults, set_carry_rules, set_column_form_visibility, set_column_option_aliases,
     set_column_presentation, set_column_required, set_column_unique, set_row_display_columns,
     set_table_indexes,
 };

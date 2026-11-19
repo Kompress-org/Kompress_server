@@ -1,12 +1,14 @@
-use crate::common::{setup_isolated_db, unique_profile_name};
+use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
+use common::carry::{CarryDestination, CarryRule, CarryTransfer};
+use common::proto::komp_ac::carry_rules::SetCarryRulesRequest;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
-    PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
+    ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
+    ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
 };
 use server::db::DatabaseContext;
 use server::table_definition::{
-    export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
-    post_table_definition,
+    export_profile_blueprint, get_profile_details, import_profile_blueprint,
+    plan_profile_blueprint_import, post_table_definition, set_carry_rules,
 };
 
 const GLOBAL_TABLE: &str = "portable_tax_codes";
@@ -251,6 +253,42 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
             .expect("built-in global schema");
     assert!(global_schema_exists);
     create_source_contract(&source_pool, &source_profile).await;
+    let child_table = "portable_orders_lines";
+    post_table_definition(
+        &source_pool,
+        PostTableDefinitionRequest {
+            profile_name: source_profile.clone(),
+            table_name: child_table.into(),
+            columns: vec![column("order", &format!("link({LOCAL_TABLE})")), column("note", "text")],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("source child table");
+    let carry = [
+        CarryTransfer {
+            destination: CarryDestination::Child {
+                table: child_table.into(),
+                link_column: "order".into(),
+            },
+            fields: [("note".into(), CarryRule::Copy { source: "note".into() })].into(),
+        },
+        CarryTransfer {
+            destination: CarryDestination::Parent { link_column: "tax code".into() },
+            fields: [("code".into(), CarryRule::Sticky)].into(),
+        },
+    ];
+    set_carry_rules(
+        &source_pool,
+        SetCarryRulesRequest {
+            profile_name: source_profile.clone(),
+            table_name: LOCAL_TABLE.into(),
+            expected_row_version: 1,
+            transfers: carry.iter().map(Into::into).collect(),
+        },
+    )
+    .await
+    .expect("save carry rules for blueprint export");
 
     let global_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO "global"."portable_tax_codes" ("1") VALUES ('VAT') RETURNING id"#,
@@ -268,6 +306,9 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     .expect("source local row");
 
     let blueprint_json = export(&source_pool, &source_profile).await;
+    let blueprint: common::blueprint::Blueprint = serde_json::from_str(&blueprint_json).unwrap();
+    let declaration = blueprint.tables.iter().find(|table| table.name == LOCAL_TABLE).unwrap();
+    assert_eq!(declaration.carry.as_slice(), carry.as_slice());
     let plan = plan_profile_blueprint_import(
         &target_pool,
         PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
@@ -290,6 +331,24 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     )
     .await
     .expect("blueprint import");
+    let imported = get_profile_details(
+        &target_pool,
+        superadmin_request(GetProfileDetailsRequest { profile_name: target_profile.clone() }),
+    )
+    .await
+    .expect("imported profile details")
+    .into_inner()
+    .tables
+    .into_iter()
+    .find(|table| table.name == LOCAL_TABLE)
+    .expect("imported table");
+    let imported_carry = imported
+        .carry_rules
+        .into_iter()
+        .map(CarryTransfer::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("decode imported carry rules");
+    assert_eq!(imported_carry.as_slice(), carry.as_slice());
 
     let local_rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM \"{}\".\"{}\"",

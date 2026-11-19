@@ -1035,6 +1035,20 @@ async fn build_blueprint(
         tables.push(declare_table(tx, id, false).await?);
     }
     tables.sort_by(|left, right| (left.global, &left.name).cmp(&(right.global, &right.name)));
+    // A child rule opens a record in a table of its own; when the blueprint
+    // leaves that table out, the rule has nothing to open and stays behind.
+    let names = tables
+        .iter()
+        .map(|table| canonical_table_name(&table.name))
+        .collect::<HashSet<_>>();
+    for table in &mut tables {
+        table.carry.retain(|transfer| match &transfer.destination {
+            common::carry::CarryDestination::Child { table, .. } => {
+                names.contains(&canonical_table_name(table))
+            }
+            _ => true,
+        });
+    }
 
     let profile = load_profile_contract(
         tx,
@@ -1083,6 +1097,10 @@ async fn declare_table(
         .await?
         .ok_or_else(|| export_error(&contract.name, "it has no saved recipe"))?;
     let mut table = declare_from_recipe(&contract, recipe, &modules)?;
+    table.carry = crate::table_definition::carry_rules::load(&mut **tx, &[id], None)
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
     if !contract.scripts.is_empty() {
         let naming = ScriptNaming::load(tx, schema_id, id).await?;
         for script in &contract.scripts {
@@ -1184,6 +1202,7 @@ fn declare_from_recipe(
             .collect(),
         validations: Vec::new(),
         scripts: Vec::new(),
+        carry: Vec::new(),
     };
 
     let expanded = expand_creation(&table, &table.columns, modules, &|column| {
@@ -1937,6 +1956,7 @@ fn table_differences(
                 || expected.row_display_columns != actual.row_display_columns
                 || expected.default_currency != actual.default_currency
                 || expected.hidden_from_forms != actual.hidden_from_forms
+                || expected.carry != actual.carry
                 || expected.generated_aliases != actual.generated_aliases,
             BlueprintTablePart::Presentation,
         ),
@@ -1955,6 +1975,7 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "column definitions differ"
     } else if expected.option_aliases != actual.option_aliases
         || expected.hidden_from_forms != actual.hidden_from_forms
+        || expected.carry != actual.carry
     {
         "column presentation or option aliases differ"
     } else if expected.validations != actual.validations {
@@ -2281,6 +2302,11 @@ async fn apply_blueprint(
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
         restore_declared_settings(tx, target, id, table).await?;
+    }
+    for table in &created {
+        let id = table_id(&ids, table.global, &table.name)?;
+        let profile = if table.global { GLOBAL_SCHEMA_NAME } else { target };
+        crate::table_definition::carry_rules::replace(tx, id, profile, &table.carry).await?;
     }
 
     let completed = crate::capabilities::registry()

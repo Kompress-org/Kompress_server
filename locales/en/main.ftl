@@ -2745,3 +2745,10 @@ server-row-has-lookup-references = Rows still link to this row; remove those lin
 server-extra-3c5e0a91b7d2 = Blueprint table '{ $v0 }' lists '{ $v1 }' in { $v2 } more than once or names a column it does not have
 server-extra-9f41c6d2e8a7 = Table '{ $v0 }' cannot be exported as a blueprint: { $detail1 }
 server-extra-b6e2d4f19c03 = Module table column '{ $v0 }' does not exist in the installed module
+
+server-carry-invalid-rules = Invalid carry rules: { $detail }
+server-carry-unknown-table = Carry destination table “{ $table }” does not exist in this profile
+server-carry-unknown-column = Unknown carry rule column “{ $column }”
+server-carry-invalid-link = Column “{ $column }” does not link to the required table
+server-carry-duplicate-destination = A carry destination is listed more than once
+server-carry-invalid-target = Column “{ $column }” cannot receive the “{ $rule }” carry rule

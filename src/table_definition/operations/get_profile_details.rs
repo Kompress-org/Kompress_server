@@ -110,6 +110,12 @@ pub async fn get_profile_details(
         .iter()
         .map(|record| record.id)
         .collect::<Vec<_>>();
+    let mut carry_rules_by_table = crate::table_definition::carry_rules::load(
+        db_pool,
+        &visible_table_ids,
+        Some(&visible_table_ids),
+    )
+    .await?;
     let mut has_data_by_table = HashMap::with_capacity(table_records.len());
     for record in &table_records {
         let has_data = crate::catalog::shared::table_data_state::table_has_rows(
@@ -576,6 +582,12 @@ pub async fn get_profile_details(
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
                 indexes,
+                carry_rules: carry_rules_by_table
+                    .remove(&rec.id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(Into::into)
+                    .collect(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

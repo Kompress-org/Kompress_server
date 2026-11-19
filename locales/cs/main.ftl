@@ -2745,3 +2745,10 @@ server-row-has-lookup-references = Na tento řádek stále odkazují jiné řád
 server-extra-3c5e0a91b7d2 = Tabulka předlohy „{ $v0 }“ uvádí „{ $v1 }“ v { $v2 } vícekrát nebo uvádí sloupec, který nemá
 server-extra-9f41c6d2e8a7 = Tabulku „{ $v0 }“ nelze exportovat do předlohy: { $detail1 }
 server-extra-b6e2d4f19c03 = Sloupec tabulky modulu „{ $v0 }“ v nainstalovaném modulu neexistuje
+
+server-carry-invalid-rules = Neplatná pravidla přenosu: { $detail }
+server-carry-unknown-table = Cílová tabulka přenosu „{ $table }“ v tomto profilu neexistuje
+server-carry-unknown-column = Neznámý sloupec pravidla přenosu „{ $column }“
+server-carry-invalid-link = Sloupec „{ $column }“ neodkazuje na požadovanou tabulku
+server-carry-duplicate-destination = Cíl přenosu je uveden vícekrát
+server-carry-invalid-target = Na sloupec „{ $column }“ nelze použít pravidlo přenosu „{ $rule }“

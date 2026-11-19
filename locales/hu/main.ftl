@@ -2745,3 +2745,10 @@ server-row-has-lookup-references = Más sorok még hivatkoznak erre a sorra; tö
 server-extra-3c5e0a91b7d2 = A(z) „{ $v0 }” tervtábla a(z) { $v2 } listában többször vagy nem létező oszlopként adja meg ezt: „{ $v1 }”
 server-extra-9f41c6d2e8a7 = A(z) „{ $v0 }” tábla nem exportálható profiltervként: { $detail1 }
 server-extra-b6e2d4f19c03 = A(z) „{ $v0 }” modultábla-oszlop nem létezik a telepített modulban
+
+server-carry-invalid-rules = Érvénytelen átviteli szabályok: { $detail }
+server-carry-unknown-table = A(z) „{ $table }” átviteli céltábla nem létezik ebben a profilban
+server-carry-unknown-column = Az átviteli szabály ismeretlen oszlopa: „{ $column }”
+server-carry-invalid-link = A(z) „{ $column }” oszlop nem a szükséges táblára mutat
+server-carry-duplicate-destination = Egy átviteli cél többször szerepel
+server-carry-invalid-target = A(z) „{ $column }” oszlopra nem alkalmazható a(z) „{ $rule }” átviteli szabály
