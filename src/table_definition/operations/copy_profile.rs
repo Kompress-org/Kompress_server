@@ -333,7 +333,7 @@ async fn execute_copy_profile(
     }
 
     copy_link_projections(tx, &table_id_map).await?;
-    copy_carry_rules(tx, &table_id_map).await?;
+    copy_carry_rules(tx, target_profile_name, &source_tables, &table_id_map).await?;
     for (source_table_id, target_table_id) in &table_id_map {
         crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
     }
@@ -987,53 +987,22 @@ async fn copy_link_projections(
 
 async fn copy_carry_rules(
     tx: &mut Transaction<'_, Postgres>,
+    target_profile_name: &str,
+    source_tables: &[SourceTable],
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
-    let (source_ids, copied_ids): (Vec<_>, Vec<_>) = table_id_map
-        .iter()
-        .map(|(&source, &copied)| (source, copied))
-        .unzip();
-
-    // A child link can point at the copied owner only when the child is copied too.
-    sqlx::query(
-        r#"WITH copied_tables AS (
-               SELECT * FROM unnest($1::bigint[], $2::bigint[]) AS ids(source_id, copied_id)
-           )
-           INSERT INTO table_definition_carry_rules
-               (table_definition_id, destination, link_column_id, target_column_id, rule, source_column_id)
-           SELECT owner.copied_id, carry.destination, copied_link.column_id,
-                  copied_target.id, carry.rule, copied_source.id
-           FROM table_definition_carry_rules carry
-           JOIN copied_tables owner ON owner.source_id = carry.table_definition_id
-           JOIN table_definition_columns target ON target.id = carry.target_column_id
-           LEFT JOIN table_definition_columns link_column ON link_column.id = carry.link_column_id
-           LEFT JOIN copied_tables child
-             ON carry.destination = 'child' AND child.source_id = link_column.table_definition_id
-           LEFT JOIN table_definition_columns copied_link_column
-             ON copied_link_column.table_definition_id = CASE carry.destination
-                 WHEN 'child' THEN child.copied_id
-                 WHEN 'parent' THEN owner.copied_id
-             END
-            AND copied_link_column.physical_name = link_column.physical_name
-           LEFT JOIN table_definition_links copied_link ON copied_link.column_id = copied_link_column.id
-           LEFT JOIN table_definition_columns copied_target
-             ON copied_target.table_definition_id = CASE carry.destination
-                 WHEN 'this' THEN owner.copied_id
-                 WHEN 'child' THEN copied_link.source_table_id
-                 WHEN 'parent' THEN copied_link.linked_table_id
-             END
-            AND copied_target.canonical_display_name = target.canonical_display_name
-           LEFT JOIN table_definition_columns source ON source.id = carry.source_column_id
-           LEFT JOIN table_definition_columns copied_source
-             ON copied_source.table_definition_id = owner.copied_id
-            AND copied_source.physical_name = source.physical_name
-           WHERE carry.destination <> 'child' OR child.copied_id IS NOT NULL"#,
-    )
-    .bind(&source_ids)
-    .bind(&copied_ids)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to copy carry rules: {error}")))?;
+    let source_ids = table_id_map.keys().copied().collect::<Vec<_>>();
+    let copied = source_tables.iter().map(|table| table.table_name.as_str()).collect::<HashSet<_>>();
+    let rules = crate::table_definition::carry_rules::load(&mut **tx, &source_ids, None).await?;
+    for (source_id, mut transfers) in rules {
+        // A child rule opens a record in its child table, so it is copied only with that table.
+        transfers.retain(|transfer| match &transfer.destination {
+            common::carry::CarryDestination::Child { table, .. } => copied.contains(table.as_str()),
+            _ => true,
+        });
+        let target_id = mapped_table_id(table_id_map, source_id)?;
+        crate::table_definition::carry_rules::replace(tx, target_id, target_profile_name, &transfers).await?;
+    }
     Ok(())
 }
 
