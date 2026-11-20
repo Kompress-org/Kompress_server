@@ -1,10 +1,11 @@
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
-use common::carry::{CarryDestination, CarryRule, CarryTransfer};
+use common::carry::{CarryDestination, CarryRule, CarryRules, CarryTransfer};
 use common::proto::komp_ac::carry_rules::SetCarryRulesRequest;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
     ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
 };
+use server::auth::{error::AuthError, rbac};
 use server::db::DatabaseContext;
 use server::table_definition::{
     export_profile_blueprint, get_profile_details, import_profile_blueprint,
@@ -234,6 +235,11 @@ async fn export(pool: &DatabaseContext, profile: &str) -> String {
 async fn portable_import_creates_missing_global_and_never_copies_rows() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    match rbac::init_rbac(&target_pool).await {
+        Ok(()) => {}
+        Err(AuthError::ConfigError(message)) if message == "RBAC already initialized" => {}
+        Err(error) => panic!("initialize blueprint test RBAC: {error}"),
+    }
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&target_pool)
         .await
@@ -280,12 +286,12 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     ];
     set_carry_rules(
         &source_pool,
-        SetCarryRulesRequest {
+        superadmin_request(SetCarryRulesRequest {
             profile_name: source_profile.clone(),
             table_name: LOCAL_TABLE.into(),
             expected_row_version: 1,
             transfers: carry.iter().map(Into::into).collect(),
-        },
+        }),
     )
     .await
     .expect("save carry rules for blueprint export");
@@ -342,13 +348,10 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     .into_iter()
     .find(|table| table.name == LOCAL_TABLE)
     .expect("imported table");
-    let imported_carry = imported
-        .carry_rules
-        .into_iter()
-        .map(CarryTransfer::try_from)
-        .collect::<Result<Vec<_>, _>>()
+    let imported_carry = CarryRules::try_from(imported.carry_rules.expect("imported carry rules"))
         .expect("decode imported carry rules");
-    assert_eq!(imported_carry.as_slice(), carry.as_slice());
+    assert_eq!(imported_carry.defaults.as_slice(), carry.as_slice());
+    assert!(imported_carry.mine.is_none());
 
     let local_rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM \"{}\".\"{}\"",

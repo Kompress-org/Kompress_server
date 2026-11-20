@@ -1,9 +1,11 @@
 use common::alias::canonical_alias;
-use common::carry::{self, CarryDestination, CarryRuleKind, CarryTransfer};
+use common::carry::{self, CarryDestination, CarryRuleKind, CarryTransfer, MyCarryRules};
 use common::field_type::FieldType;
 use sqlx::{PgExecutor, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 use tonic::{Code, Status};
+use uuid::Uuid;
 
 use crate::catalog::shared::table_resolution::resolve_visible_table;
 use crate::table_definition::models::read_field_type;
@@ -30,8 +32,78 @@ pub(crate) async fn load(
     .await
     .map_err(crate::error::internal)?;
 
+    group_transfers(rows.into_iter().map(
+        |(table_id, destination, table, link_column, target, rule, source)| {
+            (table_id, (destination, table, link_column, target, rule, source))
+        },
+    ))
+}
+
+pub(crate) async fn load_mine(
+    executor: impl PgExecutor<'_>,
+    user_id: Uuid,
+    table_ids: &[i64],
+    visible_destinations: Option<&[i64]>,
+) -> Result<HashMap<i64, MyCarryRules>, Status> {
+    let rows = sqlx::query_as::<_, (
+        i64, Option<bool>, Option<String>, Option<String>, Option<String>, Option<String>,
+        Option<String>, Option<String>,
+    )>(
+        r#"SELECT sets.table_definition_id, carry.seen_default, carry.destination, target_table.table_name,
+                  link_column.display_name, target.display_name, carry.rule, source.display_name
+           FROM user_carry_rule_sets sets
+           LEFT JOIN (
+               user_carry_rules carry
+               JOIN table_definition_columns target ON target.id = carry.target_column_id
+               JOIN table_definitions target_table ON target_table.id = target.table_definition_id
+               LEFT JOIN table_definition_columns link_column ON link_column.id = carry.link_column_id
+               LEFT JOIN table_definition_columns source ON source.id = carry.source_column_id
+           ) ON carry.set_id = sets.id
+             AND ($3::bigint[] IS NULL OR target.table_definition_id = ANY($3))
+           WHERE sets.user_id = $1 AND sets.table_definition_id = ANY($2)"#,
+    )
+    .bind(user_id)
+    .bind(table_ids)
+    .bind(visible_destinations)
+    .fetch_all(executor)
+    .await
+    .map_err(crate::error::internal)?;
+
+    let mut mine_by_table = HashMap::<_, MyCarryRules>::new();
+    let mut fields = Vec::new();
+    for (table_id, seen_default, destination, table, link_column, target, rule, source) in rows {
+        mine_by_table.entry(table_id).or_default();
+        let Some(seen_default) = seen_default else {
+            continue;
+        };
+        let (Some(destination), Some(table), Some(target), Some(rule)) =
+            (destination, table, target, rule)
+        else {
+            return Err(crate::error::internal("Incomplete stored carry rule"));
+        };
+        fields.push((
+            (table_id, seen_default),
+            (destination, table, link_column, target, rule, source),
+        ));
+    }
+    for ((table_id, seen_default), transfers) in group_transfers(fields)? {
+        let mine = mine_by_table.entry(table_id).or_default();
+        if seen_default {
+            mine.seen_defaults = transfers;
+        } else {
+            mine.transfers = transfers;
+        }
+    }
+    Ok(mine_by_table)
+}
+
+type LoadedField = (String, String, Option<String>, String, String, Option<String>);
+
+fn group_transfers<K: Eq + Hash>(
+    rows: impl IntoIterator<Item = (K, LoadedField)>,
+) -> Result<HashMap<K, Vec<CarryTransfer>>, Status> {
     let mut fields_by_destination = HashMap::<_, BTreeMap<_, _>>::new();
-    for (table_id, destination, table, link_column, target, rule, source) in rows {
+    for (key, (destination, table, link_column, target, rule, source)) in rows {
         let destination = match (destination.as_str(), link_column) {
             ("this", None) => CarryDestination::This,
             ("child", Some(link_column)) => CarryDestination::Child { table, link_column },
@@ -42,22 +114,22 @@ pub(crate) async fn load(
             .filter(|kind| kind.needs_source() == source.is_some())
             .ok_or_else(|| crate::error::internal("Invalid stored carry rule"))?;
         fields_by_destination
-            .entry((table_id, destination))
+            .entry((key, destination))
             .or_default()
             .insert(target, kind.rule(source.unwrap_or_default()));
     }
 
-    let mut transfers_by_table = HashMap::<i64, Vec<CarryTransfer>>::new();
-    for ((table_id, destination), fields) in fields_by_destination {
-        transfers_by_table
-            .entry(table_id)
+    let mut transfers_by_key = HashMap::<K, Vec<CarryTransfer>>::new();
+    for ((key, destination), fields) in fields_by_destination {
+        transfers_by_key
+            .entry(key)
             .or_default()
             .push(CarryTransfer { destination, fields });
     }
-    for transfers in transfers_by_table.values_mut() {
+    for transfers in transfers_by_key.values_mut() {
         carry::sort(transfers);
     }
-    Ok(transfers_by_table)
+    Ok(transfers_by_key)
 }
 
 #[derive(sqlx::FromRow, PartialEq, Eq, Hash)]
@@ -138,12 +210,12 @@ pub(crate) fn invalid_rules(detail: String) -> Status {
     )
 }
 
-pub(crate) async fn replace(
+async fn resolve_rules(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     profile_name: &str,
     transfers: &[CarryTransfer],
-) -> Result<bool, Status> {
+) -> Result<HashSet<StoredRule>, Status> {
     carry::validate(transfers).map_err(invalid_rules)?;
 
     let mut rules = HashSet::new();
@@ -213,7 +285,16 @@ pub(crate) async fn replace(
             }
         }
     }
+    Ok(rules)
+}
 
+pub(crate) async fn replace(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    profile_name: &str,
+    transfers: &[CarryTransfer],
+) -> Result<bool, Status> {
+    let rules = resolve_rules(tx, table_id, profile_name, transfers).await?;
     let old_rules = sqlx::query_as::<_, StoredRule>(
         r#"SELECT destination, link_column_id, target_column_id, rule, source_column_id
            FROM table_definition_carry_rules WHERE table_definition_id = $1"#,
@@ -248,4 +329,71 @@ pub(crate) async fn replace(
         .map_err(crate::error::internal)?;
     }
     Ok(true)
+}
+
+pub(crate) async fn replace_mine(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    table_id: i64,
+    profile_name: &str,
+    transfers: &[CarryTransfer],
+) -> Result<(), Status> {
+    let rules = resolve_rules(tx, table_id, profile_name, transfers).await?;
+    let set_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO user_carry_rule_sets (user_id, table_definition_id) VALUES ($1, $2)
+           ON CONFLICT (user_id, table_definition_id) DO UPDATE SET user_id = EXCLUDED.user_id
+           RETURNING id"#,
+    )
+    .bind(user_id)
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM user_carry_rules WHERE set_id = $1")
+        .bind(set_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    for rule in rules {
+        sqlx::query(
+            r#"INSERT INTO user_carry_rules
+                   (set_id, seen_default, destination, link_column_id, target_column_id, rule, source_column_id)
+               VALUES ($1, FALSE, $2, $3, $4, $5, $6)"#,
+        )
+        .bind(set_id)
+        .bind(rule.destination)
+        .bind(rule.link_column_id)
+        .bind(rule.target_column_id)
+        .bind(rule.rule)
+        .bind(rule.source_column_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
+    sqlx::query(
+        r#"INSERT INTO user_carry_rules
+               (set_id, seen_default, destination, link_column_id, target_column_id, rule, source_column_id)
+           SELECT $1, TRUE, destination, link_column_id, target_column_id, rule, source_column_id
+           FROM table_definition_carry_rules WHERE table_definition_id = $2"#,
+    )
+    .bind(set_id)
+    .bind(table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+pub(crate) async fn reset_mine(
+    executor: impl PgExecutor<'_>,
+    user_id: Uuid,
+    table_id: i64,
+) -> Result<(), Status> {
+    sqlx::query("DELETE FROM user_carry_rule_sets WHERE user_id = $1 AND table_definition_id = $2")
+        .bind(user_id)
+        .bind(table_id)
+        .execute(executor)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(())
 }

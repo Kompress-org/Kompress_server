@@ -1,6 +1,7 @@
 // src/table_definition/operations/get_profile_details.rs
 use crate::script_support::naming::ScriptNaming;
 use crate::table_definition::managed_table::ManagedTableKind;
+use common::carry::CarryRules;
 use common::proto::komp_ac::table_definition::{
     ColumnBehavior, GetProfileDetailsRequest, GetProfileDetailsResponse,
     LinkMode, LinkedValueDefinition, ScriptInfo, TableDetail,
@@ -33,6 +34,7 @@ pub async fn get_profile_details(
     db_pool: &PgPool,
     request: Request<GetProfileDetailsRequest>,
 ) -> Result<Response<GetProfileDetailsResponse>, Status> {
+    let user_id = crate::auth::rbac::claims(&request)?.sub;
     let role = crate::auth::rbac::role_of(db_pool, &request).await?;
     let sees_every_table = crate::auth::rbac::enforce(
         &role,
@@ -112,6 +114,13 @@ pub async fn get_profile_details(
         .collect::<Vec<_>>();
     let mut carry_rules_by_table = crate::table_definition::carry_rules::load(
         db_pool,
+        &visible_table_ids,
+        Some(&visible_table_ids),
+    )
+    .await?;
+    let mut my_carry_rules_by_table = crate::table_definition::carry_rules::load_mine(
+        db_pool,
+        user_id,
         &visible_table_ids,
         Some(&visible_table_ids),
     )
@@ -582,12 +591,10 @@ pub async fn get_profile_details(
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
                 indexes,
-                carry_rules: carry_rules_by_table
-                    .remove(&rec.id)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(Into::into)
-                    .collect(),
+                carry_rules: Some((&CarryRules {
+                    defaults: carry_rules_by_table.remove(&rec.id).unwrap_or_default(),
+                    mine: my_carry_rules_by_table.remove(&rec.id),
+                }).into()),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
