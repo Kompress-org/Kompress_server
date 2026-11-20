@@ -2,6 +2,7 @@ use common::proto::komp_ac::common::CellValue as Value;
 use common::proto::komp_ac::common::cell_value::Kind;
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, LedgerPostingDefinition, PostTableDefinitionRequest,
+    SetColumnLedgerPostingsRequest,
 };
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PostTableDataResponse,
@@ -9,7 +10,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
-use crate::table_definition::post_table_definition;
+use crate::table_definition::{post_table_definition, set_column_ledger_postings};
 use crate::tables_data::{delete_table_data, get_table_data, post_table_data, put_table_data};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -90,8 +91,8 @@ async fn define(
     .map(|_| ())
 }
 
-/// Goods holding one ledger of each kind, and moves posting into them.
-async fn define_goods_and_moves(pool: &DatabaseContext) {
+/// Goods holding one ledger of each kind.
+async fn define_goods(pool: &DatabaseContext) {
     define(
         pool,
         "goods",
@@ -110,6 +111,11 @@ async fn define_goods_and_moves(pool: &DatabaseContext) {
     )
     .await
     .unwrap();
+}
+
+/// Goods and moves posting into their ledgers.
+async fn define_goods_and_moves(pool: &DatabaseContext) {
+    define_goods(pool).await;
     define(
         pool,
         "moves",
@@ -223,6 +229,111 @@ async fn delete_move(
     )
     .await
     .unwrap();
+}
+
+async fn moves_without_postings(
+    pool: &DatabaseContext,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> (i64, SetColumnLedgerPostingsRequest) {
+    define_goods(pool).await;
+    define(
+        pool,
+        "moves",
+        vec![column("goods", "link(goods)"), column("quantity", "int")],
+    )
+    .await
+    .unwrap();
+    let chair = goods(pool, indexer_tx).await;
+    for quantity in [5, 2] {
+        post_move(pool, indexer_tx, vec![("goods", link(chair)), ("quantity", integer(quantity))])
+            .await
+            .unwrap();
+    }
+
+    let (column_id, row_version) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT column_definition.id, definition.row_revision
+         FROM table_definition_columns column_definition
+         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'moves'
+           AND column_definition.display_name = 'quantity'",
+    )
+    .bind(PROFILE)
+    .fetch_one(pool.pool())
+    .await
+    .unwrap();
+
+    let request = SetColumnLedgerPostingsRequest {
+        profile_name: PROFILE.to_string(),
+        table_name: "moves".to_string(),
+        column_id,
+        ledger_postings: posting("quantity", "int", "stock", "").ledger_postings,
+        expected_row_version: row_version,
+    };
+    (chair, request)
+}
+
+#[sqlx::test(migrations = false)]
+async fn setting_column_postings_reposts_only_active_rows(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+    let (chair, request) = moves_without_postings(&pool, &indexer_tx).await;
+    let deleted = post_move(&pool, &indexer_tx, vec![("goods", link(chair)), ("quantity", integer(100))])
+        .await
+        .unwrap();
+    delete_move(&pool, &indexer_tx, deleted.inserted_id, deleted.row_revision).await;
+
+    assert_eq!(read(&pool, chair, "stock").await, "0");
+    let previous_version = request.expected_row_version;
+    let response = set_column_ledger_postings(&pool, request).await.unwrap();
+    assert_eq!(response.row_version, previous_version + 1);
+    assert_eq!(response.reposted_rows, 2);
+    assert_eq!(read(&pool, chair, "stock").await, "7");
+}
+
+#[sqlx::test(migrations = false)]
+async fn clearing_column_postings_reverses_existing_contributions(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+    let (chair, mut request) = moves_without_postings(&pool, &indexer_tx).await;
+    let original_stock = read(&pool, chair, "stock").await;
+
+    let added = set_column_ledger_postings(&pool, request.clone()).await.unwrap();
+    assert_eq!(read(&pool, chair, "stock").await, "7");
+    request.ledger_postings.clear();
+    request.expected_row_version = added.row_version;
+    let cleared = set_column_ledger_postings(&pool, request).await.unwrap();
+    assert_eq!(cleared.row_version, added.row_version + 1);
+    assert_eq!(cleared.reposted_rows, 2);
+    assert_eq!(read(&pool, chair, "stock").await, original_stock);
+
+    post_move(&pool, &indexer_tx, vec![("goods", link(chair)), ("quantity", integer(3))])
+        .await
+        .unwrap();
+    assert_eq!(read(&pool, chair, "stock").await, original_stock);
+}
+
+#[sqlx::test(migrations = false)]
+async fn stale_column_postings_request_leaves_postings_and_balance_intact(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+    let (chair, mut request) = moves_without_postings(&pool, &indexer_tx).await;
+
+    let added = set_column_ledger_postings(&pool, request.clone()).await.unwrap();
+    request.ledger_postings.clear();
+    let stale = set_column_ledger_postings(&pool, request.clone()).await.unwrap_err();
+    assert_eq!(stale.code(), Code::FailedPrecondition);
+    assert_eq!(read(&pool, chair, "stock").await, "7");
+
+    post_move(&pool, &indexer_tx, vec![("goods", link(chair)), ("quantity", integer(3))])
+        .await
+        .unwrap();
+    assert_eq!(read(&pool, chair, "stock").await, "10");
+    request.expected_row_version = added.row_version;
+    set_column_ledger_postings(&pool, request).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]

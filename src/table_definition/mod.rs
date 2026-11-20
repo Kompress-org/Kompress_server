@@ -15,7 +15,8 @@ pub use operations::{
     get_profile_details, get_profile_tree, get_table_deletion_plan, import_profile_blueprint, list_column_types,
     plan_profile_blueprint_import, post_table_definition, put_table_definition,
     reset_module_defaults, reset_my_carry_rules, set_carry_rules, set_column_form_visibility,
-    set_column_option_aliases, set_column_presentation, set_column_required, set_column_unique,
+    set_column_ledger_postings, set_column_option_aliases, set_column_presentation,
+    set_column_required, set_column_unique,
     set_my_carry_rules, set_row_display_columns, set_table_indexes,
 };
 pub use repo::{TableDefRow, get_table_definition};

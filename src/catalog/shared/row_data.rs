@@ -1,11 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 
 use common::alias::canonical_alias;
+use common::field_type::FieldType;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 
+use super::cell::{Cell, read_cast};
 use super::column_mapping::TableColumnMapping;
+use super::schema_qualifier::quote_identifier;
+use crate::column_types::row_currency::{CurrencySources, currency_on_row, currency_select_items};
 
 #[derive(Clone, Debug, Default)]
 pub struct ColumnNames {
@@ -114,6 +119,82 @@ impl<T> DerefMut for PhysicalRow<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
+}
+
+pub(crate) async fn stored_row_select(
+    connection: &mut PgConnection,
+    table_definition_id: i64,
+    required_columns: &HashSet<String>,
+    logical_types: &HashMap<String, FieldType>,
+    column_mappings: &[TableColumnMapping],
+    qualifier: &str,
+) -> Result<(String, CurrencySources), Status> {
+    let columns_clause = required_columns
+        .iter()
+        .map(|name| {
+            let quoted = quote_identifier(name);
+            let cast = logical_types.get(name).map_or("", read_cast);
+            format!("{quoted}{cast} AS {quoted}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let sources = CurrencySources::load(connection, table_definition_id, column_mappings).await?;
+    let required_currencies = currency_select_items(
+        column_mappings
+            .iter()
+            .filter(|mapping| required_columns.contains(&mapping.physical_name)),
+        qualifier,
+        &sources,
+    )?
+    .into_iter()
+    .map(|item| format!(", {item}"))
+    .collect::<String>();
+    Ok((format!("{columns_clause}{required_currencies}"), sources))
+}
+
+pub(crate) fn read_stored_row(
+    current_row: &PgRow,
+    required_columns: &HashSet<String>,
+    logical_types: &HashMap<String, FieldType>,
+    column_mappings: &[TableColumnMapping],
+) -> Result<PhysicalRow<Cell>, Status> {
+    let mut current_row_data = PhysicalRow::from_storage(HashMap::new());
+    for col_name in required_columns {
+        let read_error = |error| {
+            crate::error::internal(format!("Failed to read current '{col_name}': {error}"))
+        };
+        let value = match (col_name.as_str(), logical_types.get(col_name)) {
+            (_, Some(field_type)) => {
+                let currency = match column_mappings
+                    .iter()
+                    .find(|mapping| mapping.physical_name == *col_name)
+                {
+                    Some(mapping) => currency_on_row(
+                        current_row,
+                        field_type,
+                        mapping.currency.as_deref(),
+                        &mapping.row_currency,
+                    )?,
+                    None => None,
+                };
+                Cell::read(current_row, col_name, field_type, currency.as_deref())?
+            }
+            ("deleted", None) => Cell::Boolean(
+                current_row.try_get(col_name.as_str()).map_err(read_error)?,
+            ),
+            ("id" | "row_revision", None) => Cell::Integer(
+                current_row.try_get(col_name.as_str()).map_err(read_error)?,
+            ),
+            (_, None) => {
+                return Err(crate::error::internal(format!(
+                    "Current row column '{col_name}' has no column type"
+                )));
+            }
+        };
+        current_row_data.insert(col_name.clone(), value);
+    }
+    Ok(current_row_data)
 }
 
 pub(crate) fn physical_column_definitions(

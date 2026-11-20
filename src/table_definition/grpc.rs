@@ -8,6 +8,7 @@ use crate::table_definition::operations::{
     get_profile_details, get_profile_tree, get_table_catalog, import_profile_blueprint,
     list_column_types, plan_profile_blueprint_import, post_table_definition, put_table_definition,
     reset_my_carry_rules, set_carry_rules, set_column_form_visibility,
+    set_column_ledger_postings,
     set_column_option_aliases_for_actor, set_column_presentation_for_actor, set_column_required, set_column_unique,
     set_my_carry_rules, set_row_display_columns, set_table_indexes,
 };
@@ -30,7 +31,8 @@ use common::proto::komp_ac::{
         PlanProfileBlueprintImportResponse, PostTableDefinitionRequest, ProfileTreeResponse,
         PutTableDefinitionRequest, PutTableDefinitionResponse, ResetModuleDefaultsRequest,
         ResetModuleDefaultsResponse, SetColumnFormVisibilityRequest,
-        SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
+        SetColumnFormVisibilityResponse, SetColumnLedgerPostingsRequest,
+        SetColumnLedgerPostingsResponse, SetColumnOptionAliasesRequest,
         SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
         SetColumnPresentationResponse, SetColumnRequiredRequest, SetColumnRequiredResponse,
         SetColumnUniqueRequest, SetColumnUniqueResponse,
@@ -248,6 +250,15 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<SetColumnRequiredResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = set_column_required(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_column_ledger_postings(
+        &self,
+        request: Request<SetColumnLedgerPostingsRequest>,
+    ) -> Result<Response<SetColumnLedgerPostingsResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_column_ledger_postings(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

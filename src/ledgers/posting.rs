@@ -9,7 +9,7 @@
 //! hands the value to the same reconciliation scripts use, so an unchanged
 //! value changes nothing and a changed one replaces what the row posted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use common::alias::canonical_alias;
 use common::field_type::FieldType;
@@ -21,7 +21,9 @@ use tonic::{Code, Status};
 use super::ContributionOrigin;
 use crate::capabilities::LedgerPostingContract;
 use crate::catalog::shared::cell::Cell;
-use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::column_mapping::load_table_column_mappings;
+use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_select};
+use crate::catalog::shared::table_source::TableSource;
 use crate::steel::builtins::functions::{
     BooleanLedgerEffect, EnumLedgerEffect, QuantityLedgerEffect, QuantityLedgerOperation,
     ScriptLedgerAmount,
@@ -463,84 +465,185 @@ pub(crate) async fn reconcile(
 ) -> Result<(), Status> {
     for column_postings in postings.chunk_by(|left, right| left.origin == right.origin) {
         let (origin, kind) = (column_postings[0].origin, column_postings[0].kind);
-        let mut values = Vec::with_capacity(column_postings.len());
-        for posting in column_postings {
-            let linked = row.get(&posting.link).is_some_and(|link| !link.is_empty());
-            let value = match row.get(&posting.source) {
-                Some(cell) if linked => cell.script_value(Some(&posting.source_type))?,
-                _ => ScriptValue::Empty,
-            };
-            values.push((posting, value));
+        reconcile_column(
+            tx,
+            profile_name,
+            table_definition_id,
+            row_id,
+            row_revision,
+            row,
+            origin,
+            kind,
+            column_postings,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn reconcile_column(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    row_id: i64,
+    row_revision: i64,
+    row: &PhysicalRow<Cell>,
+    origin: ContributionOrigin,
+    kind: PostingKind,
+    postings: &[LedgerPosting],
+) -> Result<(), Status> {
+    let mut values = Vec::with_capacity(postings.len());
+    for posting in postings {
+        let linked = row.get(&posting.link).is_some_and(|link| !link.is_empty());
+        let value = match row.get(&posting.source) {
+            Some(cell) if linked => cell.script_value(Some(&posting.source_type))?,
+            _ => ScriptValue::Empty,
+        };
+        values.push((posting, value));
+    }
+    match kind {
+        PostingKind::Quantity => {
+            let effects = values
+                .into_iter()
+                .filter_map(|(posting, value)| quantity_effect(posting, value))
+                .collect::<Vec<_>>();
+            super::numeric::reconcile_effects(
+                tx,
+                profile_name,
+                table_definition_id,
+                row_id,
+                row_revision,
+                origin,
+                row,
+                &effects,
+            )
+            .await?;
         }
-        match kind {
-            PostingKind::Quantity => {
-                let effects = values
-                    .into_iter()
-                    .filter_map(|(posting, value)| quantity_effect(posting, value))
-                    .collect::<Vec<_>>();
-                super::numeric::reconcile_effects(
-                    tx,
-                    profile_name,
-                    table_definition_id,
-                    row_id,
-                    row_revision,
-                    origin,
-                    row,
-                    &effects,
-                )
-                .await?;
-            }
-            PostingKind::Boolean => {
-                let effects = values
-                    .into_iter()
-                    .filter_map(|(posting, value)| match value {
-                        ScriptValue::Boolean(value) => Some(BooleanLedgerEffect {
-                            target_table: posting.link.clone(),
-                            target_column: posting.target.clone(),
-                            value,
-                        }),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                super::boolean::reconcile_effects(
-                    tx,
-                    profile_name,
-                    table_definition_id,
-                    row_id,
-                    origin,
-                    row,
-                    &effects,
-                )
-                .await?;
-            }
-            PostingKind::Enum => {
-                let mut effects = Vec::new();
-                for (posting, value) in values {
-                    if let ScriptValue::Text(option) = value
-                        && !option.is_empty()
-                    {
-                        effects.push(EnumLedgerEffect {
-                            target_table: posting.link.clone(),
-                            target_column: posting.target.clone(),
-                            date: push_date(posting, row)?,
-                            option,
-                        });
-                    }
+        PostingKind::Boolean => {
+            let effects = values
+                .into_iter()
+                .filter_map(|(posting, value)| match value {
+                    ScriptValue::Boolean(value) => Some(BooleanLedgerEffect {
+                        target_table: posting.link.clone(),
+                        target_column: posting.target.clone(),
+                        value,
+                    }),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            super::boolean::reconcile_effects(
+                tx,
+                profile_name,
+                table_definition_id,
+                row_id,
+                origin,
+                row,
+                &effects,
+            )
+            .await?;
+        }
+        PostingKind::Enum => {
+            let mut effects = Vec::new();
+            for (posting, value) in values {
+                if let ScriptValue::Text(option) = value
+                    && !option.is_empty()
+                {
+                    effects.push(EnumLedgerEffect {
+                        target_table: posting.link.clone(),
+                        target_column: posting.target.clone(),
+                        date: push_date(posting, row)?,
+                        option,
+                    });
                 }
-                super::enumeration::reconcile_effects(
-                    tx,
-                    profile_name,
-                    table_definition_id,
-                    row_id,
-                    origin,
-                    row,
-                    &effects,
-                )
-                .await?;
             }
+            super::enumeration::reconcile_effects(
+                tx,
+                profile_name,
+                table_definition_id,
+                row_id,
+                origin,
+                row,
+                &effects,
+            )
+            .await?;
         }
     }
     Ok(())
+}
+
+/// Posts every non-deleted row of the table again under the column's current
+/// postings. Returns how many rows it posted.
+pub(crate) async fn repost_column(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    source: &TableSource,
+    source_column_id: i64,
+) -> Result<i64, Status> {
+    let origin = ContributionOrigin::Posting(source_column_id);
+    let mut column_mappings = load_table_column_mappings(&mut **tx, table_definition_id, &[])
+        .await
+        .map_err(crate::error::internal)?;
+    let source_column = column_mappings
+        .iter()
+        .find(|column| column.id == source_column_id)
+        .ok_or_else(|| crate::error::internal("Ledger posting source column is missing"))?;
+    let kind = PostingKind::of(&source_column.field_type);
+    let mut postings = load(&mut **tx, table_definition_id).await?;
+    postings.retain(|posting| posting.origin == origin);
+
+    let mut required_columns = HashSet::from(["id".to_owned(), "row_revision".to_owned()]);
+    for posting in &postings {
+        required_columns.extend(posting.row_columns().map(str::to_owned));
+    }
+    column_mappings.retain(|mapping| required_columns.contains(&mapping.physical_name));
+    let logical_types = column_mappings
+        .iter()
+        .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+        .collect();
+    let (columns_clause, _) = stored_row_select(
+        &mut **tx,
+        table_definition_id,
+        &required_columns,
+        &logical_types,
+        &column_mappings,
+        "current_source.",
+    )
+    .await?;
+    let table = source.physical_relation();
+    let scope = source.scope_predicate();
+    let select_sql = format!(
+        "SELECT {columns_clause} FROM {table} current_source
+         WHERE deleted = FALSE AND {scope} ORDER BY id FOR UPDATE",
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+
+    let mut reposted_rows = 0;
+    for stored_row in rows {
+        let row = read_stored_row(&stored_row, &required_columns, &logical_types, &column_mappings)?;
+        // Only types accepted by declared can have contributions to reconcile.
+        if let Some(kind) = kind {
+            let row_id = stored_row.try_get("id").map_err(crate::error::internal)?;
+            let row_revision = stored_row.try_get("row_revision").map_err(crate::error::internal)?;
+            reconcile_column(
+                tx,
+                profile_name,
+                table_definition_id,
+                row_id,
+                row_revision,
+                &row,
+                origin,
+                kind,
+                &postings,
+            )
+            .await?;
+        }
+        reposted_rows += 1;
+    }
+    Ok(reposted_rows)
 }
 
 /// A non-zero amount as the quantity effect a script would ask for: a

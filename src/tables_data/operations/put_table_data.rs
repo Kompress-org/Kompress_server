@@ -1,7 +1,7 @@
 use common::field_type::FieldType;
 // src/tables_data/operations/put_table_data.rs
 
-use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use std::collections::HashMap;
 
-use crate::catalog::shared::cell::{Cell, read_cast, request_cells};
+use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -479,6 +479,12 @@ async fn put_table_data_attempt_with_transaction(
                 crate::error::internal(format!("Failed to isolate data transaction: {}", error))
             })?;
     }
+    // Keep ledger postings stable for the entire row write.
+    sqlx::query("SELECT 1 FROM table_definitions WHERE id = $1 FOR SHARE")
+        .bind(table_def.id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script
            FROM table_scripts script
@@ -532,30 +538,17 @@ async fn put_table_data_attempt_with_transaction(
     required_columns.extend(validations.keys().cloned());
     required_columns.extend(logical_types.keys().cloned());
 
-    let columns_clause = required_columns
-        .iter()
-        .map(|name| {
-            let quoted = quote_identifier(name);
-            let cast = logical_types.get(name).map_or("", read_cast);
-            format!("{quoted}{cast} AS {quoted}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table_def.id, &column_mappings).await?;
-    let required_currencies = crate::column_types::row_currency::currency_select_items(
-        column_mappings
-            .iter()
-            .filter(|mapping| required_columns.contains(&mapping.physical_name)),
+    let (columns_clause, sources) = stored_row_select(
+        &mut **tx,
+        table_def.id,
+        &required_columns,
+        &logical_types,
+        &column_mappings,
         "current_source.",
-        &sources,
-    )?
-    .into_iter()
-    .map(|item| format!(", {item}"))
-    .collect::<String>();
+    )
+    .await?;
     let select_sql = format!(
-        "SELECT {}{}, version AS __row_version FROM {} current_source WHERE id = $1 FOR UPDATE",
-        columns_clause, required_currencies, qualified_table
+        "SELECT {columns_clause}, version AS __row_version FROM {qualified_table} current_source WHERE id = $1 FOR UPDATE",
     );
 
     let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
@@ -565,42 +558,8 @@ async fn put_table_data_attempt_with_transaction(
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
 
-    let mut current_row_data =
-        crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
-    for col_name in &required_columns {
-        let read_error = |error| {
-            crate::error::internal(format!("Failed to read current '{col_name}': {error}"))
-        };
-        let value = match (col_name.as_str(), logical_types.get(col_name)) {
-            (_, Some(field_type)) => {
-                let currency = match column_mappings
-                    .iter()
-                    .find(|mapping| mapping.physical_name == *col_name)
-                {
-                    Some(mapping) => crate::column_types::row_currency::currency_on_row(
-                        &current_row,
-                        field_type,
-                        mapping.currency.as_deref(),
-                        &mapping.row_currency,
-                    )?,
-                    None => None,
-                };
-                Cell::read(&current_row, col_name, field_type, currency.as_deref())?
-            }
-            ("deleted", None) => Cell::Boolean(
-                current_row.try_get(col_name.as_str()).map_err(read_error)?,
-            ),
-            ("id" | "row_revision", None) => Cell::Integer(
-                current_row.try_get(col_name.as_str()).map_err(read_error)?,
-            ),
-            (_, None) => {
-                return Err(crate::error::internal(format!(
-                    "Current row column '{col_name}' has no column type"
-                )));
-            }
-        };
-        current_row_data.insert(col_name.clone(), value);
-    }
+    let current_row_data =
+        read_stored_row(&current_row, &required_columns, &logical_types, &column_mappings)?;
     let capability_state = crate::capabilities::registry()
         .prepare_write(
             &mut tx,
