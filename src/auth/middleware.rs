@@ -12,37 +12,50 @@
 //
 // `AuthService` is the one service that cannot sit behind the layer, because
 // Register and Login must be reachable without a token. Its authenticated calls
-// use [`authenticate`] instead, which performs exactly the same two checks.
+// use [`authenticate`] instead, which performs exactly the same checks.
+//
+// The checks of one request share a single pooled connection, released before
+// the handler runs, and the role they read is kept on the request as
+// [`VerifiedRole`] so that [`crate::auth::rbac::role_of`] does not read it again.
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, pool::PoolConnection};
 use tonic::body::Body;
 use tonic::{Status, service::LayerExt};
 use tower::{Layer, Service};
 
 use crate::auth::jwt::{self, Claims};
-use crate::auth::sessions;
 
 /// A role asserted directly on a request, bypassing the lookup in
 /// [`crate::auth::rbac::role_of`].
 ///
 /// Nothing in the server inserts this: [`AuthLayer`] and [`authenticate`] insert
-/// [`Claims`] and nothing else, so in a running server the role always comes
-/// from the user's row. It exists for the integration tests, which need a
-/// request that holds a role without a `users` row behind it.
+/// `VerifiedRole` instead, so in a running server the role always comes from
+/// the user's row. It exists for the integration tests, which need a request
+/// that holds a role without a `users` row behind it.
 #[derive(Clone, Debug)]
 pub struct AuthenticatedUser {
     pub id: uuid::Uuid,
     pub role: String,
 }
 
+/// The role read from the user's row while this request was authenticated, in
+/// the same lookup that checked the token's epoch. Private to the crate, so only
+/// [`AuthLayer`] and [`authenticate`] can put it on a request.
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedRole {
+    pub(crate) user_id: uuid::Uuid,
+    pub(crate) role: String,
+}
+
 struct VerifiedUser {
     session_id: crate::connection_management::SessionId,
     claims: Claims,
+    role: String,
 }
 
 /// Verifies the bearer token of every request reaching the wrapped service and
@@ -105,7 +118,20 @@ where
         let pool = self.pool.clone();
 
         Box::pin(async move {
-            let verified = match verify(&pool, request.headers()).await {
+            let checked = async {
+                let (verified, mut connection) = verify(&pool, request.headers()).await?;
+                require_enrollment(
+                    &mut connection,
+                    crate::ssh_auth::flows::Binding {
+                        user: verified.claims.sub,
+                        session: verified.session_id.0,
+                        epoch: verified.claims.epoch,
+                    },
+                )
+                .await?;
+                Ok::<_, Status>(verified)
+            };
+            let verified = match checked.await {
                 Ok(verified) => verified,
                 // A refusal is returned as a gRPC status rather than an HTTP
                 // error so the client sees `Unauthenticated`, not a transport
@@ -113,19 +139,11 @@ where
                 Err(status) => return Ok(status.into_http()),
             };
             let user_id = verified.claims.sub;
-            if let Err(status) = require_enrollment(
-                &pool,
-                crate::ssh_auth::flows::Binding {
-                    user: user_id,
-                    session: verified.session_id.0,
-                    epoch: verified.claims.epoch,
-                },
-            )
-            .await
-            {
-                return Ok(status.into_http());
-            }
             let grpc_method = request.uri().path().to_string();
+            request.extensions_mut().insert(VerifiedRole {
+                user_id,
+                role: verified.role,
+            });
             request.extensions_mut().insert(verified.session_id);
             request.extensions_mut().insert(verified.claims);
             crate::diagnostics::in_request(user_id, grpc_method, ready.call(request)).await
@@ -136,27 +154,39 @@ where
 /// Authenticates a request in place, for the calls that cannot sit behind
 /// [`AuthLayer`]. See the module header.
 pub async fn authenticate<T>(pool: &PgPool, request: &mut tonic::Request<T>) -> Result<(), Status> {
-    authenticate_for_setup(pool, request).await?;
-    require_enrollment(pool, crate::ssh_auth::service::binding(request)?).await
+    let mut connection = authenticate_on(pool, request).await?;
+    require_enrollment(&mut connection, crate::ssh_auth::service::binding(request)?).await
 }
 
 pub async fn authenticate_for_setup<T>(
     pool: &PgPool,
     request: &mut tonic::Request<T>,
 ) -> Result<(), Status> {
-    let verified = verify(pool, headers(request)).await?;
+    authenticate_on(pool, request).await.map(drop)
+}
+
+/// Authenticates a request in place and hands back the connection the checks
+/// ran on, so [`authenticate`] can go on to [`require_enrollment`] with it.
+async fn authenticate_on<T>(
+    pool: &PgPool,
+    request: &mut tonic::Request<T>,
+) -> Result<PoolConnection<Postgres>, Status> {
+    let (verified, connection) = verify(pool, headers(request)).await?;
+    request.extensions_mut().insert(VerifiedRole {
+        user_id: verified.claims.sub,
+        role: verified.role,
+    });
     request.extensions_mut().insert(verified.session_id);
     request.extensions_mut().insert(verified.claims);
-    Ok(())
+    Ok(connection)
 }
 
 async fn require_enrollment(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     actor: crate::ssh_auth::flows::Binding,
 ) -> Result<(), Status> {
-    let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
     crate::auth::security_policy::require_on(
-        &mut connection,
+        connection,
         actor,
         crate::auth::security_policy::Access::Everyday,
         false,
@@ -169,8 +199,12 @@ fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {
     request.metadata().as_ref()
 }
 
-/// Verifies the token and checks that its session is still current.
-async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser, Status> {
+/// Verifies the token and checks that its session is still current, returning
+/// the pooled connection the check ran on for the caller's remaining checks.
+async fn verify(
+    pool: &PgPool,
+    headers: &http::HeaderMap,
+) -> Result<(VerifiedUser, PoolConnection<Postgres>), Status> {
     let token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -179,10 +213,15 @@ async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser
 
     let session = jwt::validate_session_token(token)
         .map_err(|error| Status::unauthenticated(error.to_string()))?;
-    sessions::ensure_current_role(pool, &session.claims).await?;
-    crate::connection_management::sessions::ensure_live(pool, &session).await?;
-    Ok(VerifiedUser {
+    // Acquired only after the token parses, so a request without a valid token
+    // is refused without touching the pool.
+    let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
+    let role =
+        crate::connection_management::sessions::ensure_live(&mut *connection, &session).await?;
+    let verified = VerifiedUser {
         session_id: crate::connection_management::SessionId(session.sid),
         claims: session.claims,
-    })
+        role,
+    };
+    Ok((verified, connection))
 }

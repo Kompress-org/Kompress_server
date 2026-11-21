@@ -73,23 +73,3 @@ pub async fn ensure_current(pool: &PgPool, claims: &Claims) -> Result<(), Status
     }
     Ok(())
 }
-
-/// Rejects a revoked token and returns the user's current role from the same lookup.
-pub async fn ensure_current_role(pool: &PgPool, claims: &Claims) -> Result<String, Status> {
-    let current =
-        sqlx::query_as::<_, (i32, String)>("SELECT token_epoch, role FROM users WHERE id = $1")
-            .bind(claims.sub)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("Failed to read session: {error}")))?
-            .ok_or_else(|| {
-                crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2")
-            })?;
-    if current.0 != claims.epoch {
-        return Err(crate::i18n::status(
-            tonic::Code::Unauthenticated,
-            "server-7a0eb9e34707",
-        ));
-    }
-    Ok(current.1)
-}
