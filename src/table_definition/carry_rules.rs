@@ -161,7 +161,7 @@ async fn load_columns(
            FROM table_definition_columns col
            LEFT JOIN table_definition_links link ON link.column_id = col.id
            LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = col.id
-           WHERE col.table_definition_id = $1"#,
+           WHERE col.table_definition_id = $1 AND col.child_link_column_id IS NULL"#,
     )
     .bind(table_id)
     .fetch_all(&mut **tx)

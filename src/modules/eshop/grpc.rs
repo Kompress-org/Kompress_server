@@ -209,7 +209,7 @@ impl EshopService {
             }
             drop(connection);
             let columns = sqlx::query("SELECT c.id, c.display_name, c.field_type, c.currency, l.linked_table_id FROM table_definition_columns c
-                LEFT JOIN table_definition_links l ON l.column_id = c.id WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
+                LEFT JOIN table_definition_links l ON l.column_id = c.id WHERE c.table_definition_id = $1 AND c.child_link_column_id IS NULL ORDER BY c.ordinal")
                 .bind(id).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?.into_iter().map(|c| Ok(api::Column {
                     id: c.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
                     name: c.try_get("display_name").map_err(crate::error::internal)?,

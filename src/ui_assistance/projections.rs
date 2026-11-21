@@ -46,7 +46,8 @@ pub(super) fn format_hint(value: &FieldType) -> FormatHint {
         | FieldType::Inventory(_)
         | FieldType::PostingTemplates(_)
         | FieldType::Pricing(_)
-        | FieldType::Sales(_) => FormatHint::Text,
+        | FieldType::Sales(_)
+        | FieldType::ChildReference => FormatHint::Text,
     }
 }
 pub(super) fn validation(

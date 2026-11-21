@@ -95,7 +95,8 @@ fn core(field_type: &FieldType) -> Option<Storage> {
         | FieldType::Inventory(_)
         | FieldType::PostingTemplates(_)
         | FieldType::Pricing(_)
-        | FieldType::Sales(_) => return None,
+        | FieldType::Sales(_)
+        | FieldType::ChildReference => return None,
     })
 }
 

@@ -1,6 +1,7 @@
 // src/table_definition/mod.rs
 
 mod carry_rules;
+pub(crate) mod child_references;
 pub mod grpc;
 pub(crate) mod managed_table;
 pub mod models;

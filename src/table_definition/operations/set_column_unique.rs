@@ -100,7 +100,7 @@ pub async fn set_column_unique(
     let column = sqlx::query_as::<_, UniqueColumn>(
         r#"SELECT display_name, physical_name
            FROM table_definition_columns
-           WHERE table_definition_id = $1 AND id = $2"#,
+           WHERE table_definition_id = $1 AND id = $2 AND child_link_column_id IS NULL"#,
     )
     .bind(table.id)
     .bind(request.column_id)

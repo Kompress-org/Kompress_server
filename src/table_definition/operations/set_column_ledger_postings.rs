@@ -86,7 +86,7 @@ pub async fn set_column_ledger_postings(
         )
     };
     let display_name = sqlx::query_scalar::<_, String>(
-        "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND id = $2",
+        "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND id = $2 AND child_link_column_id IS NULL",
     )
     .bind(table.id)
     .bind(column_id)

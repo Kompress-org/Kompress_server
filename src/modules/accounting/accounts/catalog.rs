@@ -36,7 +36,7 @@ pub(crate) async fn register_account_catalog(
     let row = sqlx::query(
         r#"SELECT id, physical_name
            FROM table_definition_columns
-           WHERE table_definition_id = $1 AND display_name = $2"#,
+           WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND display_name = $2"#,
     )
     .bind(table_definition_id)
     .bind(account_display_name)
@@ -254,7 +254,7 @@ pub(crate) async fn guard_account_edit(
         return Ok(());
     }
     let columns = sqlx::query(
-        "SELECT field_type, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT field_type, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     )
     .bind(table_definition_id)
     .fetch_all(&mut **tx)

@@ -118,7 +118,7 @@ pub(crate) async fn record_declared(
         let source_row = sqlx::query(
             "SELECT id, currency, currency_column, currency_fill, currency_source_link, currency_source_column
              FROM table_definition_columns
-             WHERE table_definition_id = $1 AND canonical_display_name = $2",
+             WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
         )
         .bind(table_definition_id)
         .bind(canonical_alias(source))
@@ -164,7 +164,7 @@ pub(crate) async fn record_declared(
         let (target_id, target_name, target_currency) =
             sqlx::query_as::<_, (i64, String, Option<String>)>(
                 "SELECT id, display_name, currency FROM table_definition_columns
-                 WHERE table_definition_id = $1 AND canonical_display_name = $2",
+                 WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
             )
             .bind(target_table_id)
             .bind(canonical_alias(&definition.target_column))
@@ -207,7 +207,7 @@ pub(crate) async fn record_declared(
             Some(
                 sqlx::query_scalar::<_, i64>(
                     "SELECT id FROM table_definition_columns
-                     WHERE table_definition_id = $1 AND canonical_display_name = $2",
+                     WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
                 )
                 .bind(table_definition_id)
                 .bind(canonical_alias(date))

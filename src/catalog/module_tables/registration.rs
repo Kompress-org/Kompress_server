@@ -151,7 +151,7 @@ async fn register_storage(
     if let Some(row) = &existing {
         let table_id: i64 = row.try_get("id").map_err(crate::error::internal)?;
         let hidden: Vec<String> = sqlx::query_scalar(
-            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND hidden_from_forms = TRUE",
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND hidden_from_forms = TRUE",
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for column in &configuration.columns {
             if hidden.contains(&column.storage.physical_name)
@@ -271,7 +271,7 @@ async fn register_storage(
             .map(|column| column.physical_name.clone())
             .collect::<Vec<_>>();
         let removed = sqlx::query_scalar::<_, String>(
-            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND NOT (physical_name = ANY($2))",
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND NOT (physical_name = ANY($2))",
         ).bind(id).bind(&names).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         if !removed.is_empty() {
             crate::capabilities::registry()
@@ -289,7 +289,7 @@ async fn register_storage(
             sqlx::query(
                 "INSERT INTO table_definition_columns (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type, rounding, hidden_from_forms)
                  VALUES ($1, $2, $3, $4, $5, $6, 'none', $7)
-                 ON CONFLICT (table_definition_id, physical_name) DO UPDATE
+                 ON CONFLICT (table_definition_id, scope_schema_id, physical_name) DO UPDATE
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
             ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
                 .bind(&column.storage.physical_name).bind(&column.display_name)
@@ -297,6 +297,7 @@ async fn register_storage(
                 .bind(spec.defaults.columns.iter().any(|default| default.physical_name == column.storage.physical_name && default.hidden_from_forms))
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
+        crate::table_definition::child_references::place_staged_after_columns(tx, id).await?;
         id
     } else {
         let definition = ManagedTableDefinition {
@@ -423,7 +424,7 @@ async fn validate_column_changes(
     spec: &TableSpec,
 ) -> Result<(), Status> {
     let columns = sqlx::query(
-        "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let columns = columns.into_iter().map(|row| {
         Ok((

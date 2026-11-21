@@ -43,6 +43,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         row_currency: None,
         conversion: None,
         ledger_postings: Vec::new(),
+        child_reference: None,
     }
 }
 

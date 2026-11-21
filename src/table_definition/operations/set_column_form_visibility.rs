@@ -95,13 +95,18 @@ pub(crate) async fn execute_set_column_form_visibility(
         ));
     }
 
+    let caller_schema_id =
+        crate::table_definition::child_references::profile_schema_id(&mut **tx, &profile_name)
+            .await?;
     let column = sqlx::query(
         r#"SELECT display_name, hidden_from_forms
            FROM table_definition_columns
-           WHERE table_definition_id = $1 AND id = $2"#,
+           WHERE table_definition_id = $1 AND id = $2
+             AND (scope_schema_id IS NULL OR scope_schema_id = $3)"#,
     )
     .bind(table.id)
     .bind(request.column_id)
+    .bind(caller_schema_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?

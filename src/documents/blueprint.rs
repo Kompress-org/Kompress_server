@@ -1157,7 +1157,7 @@ async fn find_display_column_id(
     display_name: &str,
 ) -> Result<i64, Status> {
     let columns: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     ).bind(table_id).fetch_all(&mut **tx).await
         .map_err(internal("Failed to resolve imported column"))?;
     columns.into_iter()

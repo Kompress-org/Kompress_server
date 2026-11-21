@@ -114,7 +114,7 @@ pub async fn load_profile_catalog(
             SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency,
                    currency_column IS NOT NULL AS per_row_money
             FROM table_definition_columns
-            WHERE table_definition_id = ANY($1)
+            WHERE table_definition_id = ANY($1) AND child_link_column_id IS NULL
             ORDER BY table_definition_id, ordinal
             "#,
         )

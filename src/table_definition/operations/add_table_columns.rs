@@ -451,10 +451,16 @@ pub(crate) async fn execute_add_columns(
     let mut stored_indexes: Vec<String> = serde_json::from_value(table_def.indexes.clone())
         .map_err(|e| crate::error::internal(format!("Failed to parse table indexes: {}", e)))?;
 
-    let existing_columns = stored_columns
+    // A child reference column is named too, in some profile's view if not in
+    // this one's, and a column of the table is seen in every view.
+    let mut existing_columns = stored_columns
         .iter()
         .map(|column| canonical_alias(&column.name))
         .collect::<HashSet<_>>();
+    existing_columns.extend(
+        crate::table_definition::child_references::canonical_names_on_table(&mut **tx, table_def.id)
+            .await?,
+    );
     for column in &prepared.columns {
         let shares_currency = matches!(column.row_currency, RowCurrency::Currency { .. })
             && prepared.columns.iter().any(|amount| {
@@ -484,7 +490,7 @@ pub(crate) async fn execute_add_columns(
                     CASE WHEN physical_name ~ '^[0-9]+$' THEN physical_name::BIGINT END
                   ), 0)::BIGINT
            FROM table_definition_columns
-           WHERE table_definition_id = $1"#,
+           WHERE table_definition_id = $1 AND scope_schema_id IS NULL"#,
     )
     .bind(table_def.id)
     .fetch_one(&mut **tx)
@@ -690,7 +696,8 @@ pub(crate) async fn execute_add_columns(
                 None => Some(
                     sqlx::query_scalar::<_, String>(
                         "SELECT physical_name FROM table_definition_columns
-                         WHERE table_definition_id = $1 AND display_name = $2",
+                         WHERE table_definition_id = $1 AND display_name = $2
+                           AND child_link_column_id IS NULL",
                     )
                     .bind(table_def.id)
                     .bind(parent)
@@ -795,6 +802,8 @@ pub(crate) async fn execute_add_columns(
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;
+
+        crate::table_definition::child_references::ensure_for_link(tx, column_id, None).await?;
 
         if additions.iter().any(|column| column.physical_name == *physical_name && column.virtual_value) {
             continue;

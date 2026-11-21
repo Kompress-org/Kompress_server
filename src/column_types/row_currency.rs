@@ -231,7 +231,7 @@ pub(crate) async fn validate_table(
         "SELECT physical_name, display_name, field_type, currency, {ROW_CURRENCY_COLUMNS}, linked_table_id
          FROM table_definition_columns
          LEFT JOIN table_definition_links ON column_id = table_definition_columns.id
-         WHERE table_definition_id = $1"
+         WHERE table_definition_id = $1 AND child_link_column_id IS NULL"
     );
     let columns = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(table_definition_id)
@@ -321,7 +321,7 @@ pub(crate) async fn resolve_source_column(
 ) -> Result<String, Status> {
     let row = sqlx::query(
         "SELECT physical_name, field_type FROM table_definition_columns
-         WHERE table_definition_id = $1 AND display_name = $2",
+         WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND display_name = $2",
     )
     .bind(linked_table)
     .bind(source_column)

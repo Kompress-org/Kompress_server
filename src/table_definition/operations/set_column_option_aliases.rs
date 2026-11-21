@@ -95,7 +95,7 @@ pub(crate) async fn execute_set_column_option_aliases(
            LEFT JOIN table_validation_rules validation
              ON validation.table_def_id = column_definition.table_definition_id
             AND validation.data_key = column_definition.physical_name
-           WHERE column_definition.id = $1
+           WHERE column_definition.id = $1 AND column_definition.child_link_column_id IS NULL
              AND column_definition.table_definition_id = $2"#,
     )
     .bind(request.column_id)

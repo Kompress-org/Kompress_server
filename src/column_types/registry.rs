@@ -19,6 +19,9 @@ pub struct ColumnTypeSpec {
     /// A definition row that expands into companion columns and leaves no
     /// column of its own name behind.
     pub compound: bool,
+    /// A column the server describes but never stores: it has no PostgreSQL
+    /// column, so it has no SQL type either.
+    pub virtual_column: bool,
     /// Safe to copy as one logical value into one projection column.
     pub projection_atomic: bool,
     pub requires_currency: bool,
@@ -42,6 +45,7 @@ impl ColumnTypeSpec {
             required_modules: &[],
             declarable: true,
             compound: false,
+            virtual_column: false,
             projection_atomic: false,
             requires_currency: false,
             creation_only: false,
@@ -55,6 +59,12 @@ impl ColumnTypeSpec {
     pub(crate) const fn generated(kind: FieldType) -> Self {
         let mut spec = Self::declarable(kind);
         spec.declarable = false;
+        spec
+    }
+
+    pub(crate) const fn virtual_generated(kind: FieldType) -> Self {
+        let mut spec = Self::generated(kind);
+        spec.virtual_column = true;
         spec
     }
 
@@ -120,9 +130,9 @@ impl ColumnTypeSpec {
     }
 
     /// Returns the PostgreSQL type used by the table-definition
-    /// implementation, empty for a compound type.
+    /// implementation, empty for a compound or virtual type.
     pub fn sql_type(&self) -> Result<String, Status> {
-        if self.compound {
+        if self.compound || self.virtual_column {
             return Ok(String::new());
         }
         crate::table_definition::models::field_type_sql(&self.kind).ok_or_else(|| {
@@ -210,6 +220,7 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::IbanBban),
     ColumnTypeSpec::generated(FieldType::IbanBankIdentifier),
     ColumnTypeSpec::generated(FieldType::IbanBranchIdentifier),
+    ColumnTypeSpec::virtual_generated(FieldType::ChildReference),
 ];
 
 pub(crate) fn column_type_catalog() -> Vec<&'static ColumnTypeSpec> {
@@ -233,7 +244,7 @@ mod tests {
     fn every_catalogued_type_has_a_sql_mapping() {
         for spec in column_type_catalog() {
             let sql_type = spec.sql_type().unwrap();
-            assert_eq!(sql_type.is_empty(), spec.compound, "{}", spec.kind);
+            assert_eq!(sql_type.is_empty(), spec.compound || spec.virtual_column, "{}", spec.kind);
         }
     }
 

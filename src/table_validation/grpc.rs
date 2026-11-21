@@ -300,7 +300,7 @@ impl TableValidationService for TableValidationSvc {
         }
 
         let columns: Vec<String> = sqlx::query_scalar(
-            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
         ).bind(table_def_id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         let mut removed = Vec::new();
         for physical in columns {

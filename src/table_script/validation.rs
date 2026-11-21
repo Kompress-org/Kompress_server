@@ -277,7 +277,7 @@ pub(crate) async fn physical_validation_columns(
     columns: Value,
 ) -> Result<Vec<ColumnDeclaration>, Status> {
     let mappings = sqlx::query_as::<_, (String, String)>(
-        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
     for (alias, physical) in mappings {

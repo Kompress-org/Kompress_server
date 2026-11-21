@@ -96,9 +96,11 @@ pub async fn get_table_import_descriptor(
 
     let requirements = crate::table_script::derived::display_requirements(db_pool, &[resolved.table_definition_id]).await?
         .remove(&resolved.table_definition_id).unwrap_or_default();
+    // A child reference column holds no value of its own, so nothing imports it.
     let fields = structure
         .columns
         .into_iter()
+        .filter(|column| column.child_reference.is_none())
         .map(|column| {
             let system = is_system_column(&column.name);
             let mapping = mappings_by_name.get(column.name.as_str()).copied();

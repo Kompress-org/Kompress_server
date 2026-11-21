@@ -117,6 +117,16 @@ pub async fn get_table_structure(
     db_pool: &PgPool,
     request: GetTableStructureRequest,
 ) -> Result<GetTableStructureResponse, Status> {
+    get_table_structure_seen_by(db_pool, request, None).await
+}
+
+/// The structure as `role` sees it: a child reference column is listed only
+/// when the role may see its child table. `None` sees every table.
+pub async fn get_table_structure_seen_by(
+    db_pool: &PgPool,
+    request: GetTableStructureRequest,
+    role: Option<&str>,
+) -> Result<GetTableStructureResponse, Status> {
     let profile_name = request.profile_name;
     let requested_table_names = request.table_names;
     validate_table_names(&requested_table_names)?;
@@ -210,7 +220,8 @@ pub async fn get_table_structure(
     let mut roles_by_table = HashMap::new();
     let mut link_modes_by_table = HashMap::<String, HashMap<String, common::proto::komp_ac::table_definition::LinkMode>>::new();
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
-    let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
+    let mut column_order_by_table = HashMap::<String, HashMap<String, (bool, i32)>>::new();
+    let mut table_names_by_id = HashMap::<i64, String>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut ledger_backed_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut logical_types_by_table = HashMap::<String, HashMap<String, FieldType>>::new();
@@ -226,6 +237,7 @@ pub async fn get_table_structure(
         let table_name: String = row
             .try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
+        table_names_by_id.insert(table_definition_id, table_name.clone());
         if let Some(storage) =
             crate::catalog::shared::table_source::load(db_pool, table_definition_id)
                 .await?
@@ -408,7 +420,7 @@ pub async fn get_table_structure(
             table_name.clone(),
             mappings
                 .iter()
-                .map(|mapping| (mapping.display_name.clone(), mapping.ordinal))
+                .map(|mapping| (mapping.display_name.clone(), (false, mapping.ordinal)))
                 .collect(),
         );
         let display_names = physical_to_display_map(&mappings);
@@ -641,6 +653,49 @@ pub async fn get_table_structure(
                 currency_column: row_currency.currency_column,
                 currency_fill: row_currency.currency_fill,
                 currency_source_link: row_currency.currency_source_link,
+                child_reference: None,
+            });
+    }
+
+    // Child reference columns have no PostgreSQL column: they come from the
+    // catalog, beside the children the caller may see.
+    let semantics = column_semantics(&FieldType::ChildReference, None);
+    for reference in crate::table_definition::child_references::load_in_scope(
+        db_pool,
+        &table_definition_ids,
+        schema_id,
+    )
+    .await?
+    {
+        if let Some(role) = role
+            && !crate::auth::rbac::may_see_table_definition(db_pool, role, reference.child_table_id)
+                .await?
+        {
+            continue;
+        }
+        let Some(table_name) = table_names_by_id.get(&reference.parent_table_id) else {
+            continue;
+        };
+        column_order_by_table
+            .entry(table_name.clone())
+            .or_default()
+            .insert(reference.display_name.clone(), reference.order_key());
+        columns_by_table
+            .entry(table_name.clone())
+            .or_default()
+            .push(TableColumn {
+                name: reference.display_name.clone(),
+                data_type: "BIGINT".to_string(),
+                is_nullable: true,
+                generated: semantics.generated,
+                read_only: semantics.read_only,
+                generated_from: semantics.generated_from.clone(),
+                renameable: semantics.renameable,
+                column_id: reference.column_id,
+                field_type: FieldType::ChildReference.to_string(),
+                cell_kind: CellKind::Unspecified as i32,
+                child_reference: Some(reference.definition(&profile_name)),
+                ..Default::default()
             });
     }
 
@@ -660,23 +715,26 @@ pub async fn get_table_structure(
 
     for (table_name, columns) in &mut columns_by_table {
         let presentation_order = column_order_by_table.get(table_name);
+        // Leading system columns, the table's columns and its unscoped child
+        // reference columns by position, the profile's own child reference
+        // columns by position, then trailing system columns.
         columns.sort_by_key(|column| {
             common::system_column::LEADING_SYSTEM_COLUMNS
                 .iter()
                 .position(|system| system.name == column.name)
-                .map(|position| position as i64)
+                .map(|position| (0, false, position as i64))
                 .or_else(|| {
                     presentation_order
                         .and_then(|order| order.get(&column.name))
-                        .map(|position| 10_000_i64 + i64::from(*position))
+                        .map(|(scoped, position)| (1, *scoped, i64::from(*position)))
                 })
                 .or_else(|| {
                     common::system_column::TRAILING_SYSTEM_COLUMNS
                         .iter()
                         .position(|system| system.name == column.name)
-                        .map(|position| 20_000_i64 + position as i64)
+                        .map(|position| (2, false, position as i64))
                 })
-                .unwrap_or(30_000)
+                .unwrap_or((3, false, 0))
         });
     }
 

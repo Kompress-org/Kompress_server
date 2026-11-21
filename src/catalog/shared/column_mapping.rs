@@ -119,7 +119,7 @@ pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
                currency_column, currency_fill, currency_source_link, currency_source_column,
                generated_from_physical_column, generated_role
         FROM table_definition_columns
-        WHERE table_definition_id = $1
+        WHERE table_definition_id = $1 AND child_link_column_id IS NULL
         ORDER BY ordinal
         "#,
     )

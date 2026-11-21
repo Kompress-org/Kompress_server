@@ -42,7 +42,7 @@ impl SalesService {
                 "SELECT c.id, c.display_name, c.field_type, c.currency, l.linked_table_id,
                         EXISTS (SELECT 1 FROM table_scripts script WHERE script.table_definitions_id = c.table_definition_id AND script.target_column = c.physical_name) AS calculated
                  FROM table_definition_columns c LEFT JOIN table_definition_links l ON l.column_id = c.id
-                 WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
+                 WHERE c.table_definition_id = $1 AND c.child_link_column_id IS NULL ORDER BY c.ordinal")
                 .bind(id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?
                 .into_iter().map(|row| Ok(api::Column {
                     id: row.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),

@@ -149,7 +149,8 @@ pub(crate) async fn store_table_indexes(
                       WHERE link.column_id = column_definition.id
                   ) AS is_link
            FROM table_definition_columns column_definition
-           WHERE column_definition.table_definition_id = $1"#,
+           WHERE column_definition.table_definition_id = $1
+             AND column_definition.child_link_column_id IS NULL"#,
     )
     .bind(table.id)
     .fetch_all(&mut **tx)

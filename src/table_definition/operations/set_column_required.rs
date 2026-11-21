@@ -122,7 +122,7 @@ pub(crate) async fn execute_set_column_required(
                   column_definition.field_type
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
-             AND column_definition.id = $2"#,
+             AND column_definition.id = $2 AND column_definition.child_link_column_id IS NULL"#,
     )
     .bind(table.id)
     .bind(request.column_id)

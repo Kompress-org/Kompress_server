@@ -469,7 +469,7 @@ async fn remove_columns(
     let columns = sqlx::query_as::<_, StoredColumn>(
         r#"SELECT id, physical_name, display_name, field_type, generated_from_physical_column
            FROM table_definition_columns
-           WHERE table_definition_id = $1
+           WHERE table_definition_id = $1 AND child_link_column_id IS NULL
            ORDER BY ordinal"#,
     )
     .bind(table.id)

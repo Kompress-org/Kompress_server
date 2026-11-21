@@ -57,6 +57,8 @@ struct ColumnMapping {
 
 struct Link {
     mode: common::proto::komp_ac::table_definition::LinkMode,
+    /// The link column in the source profile.
+    column_id: i64,
     source_table_id: i64,
     source_table_name: String,
     linked_table_id: i64,
@@ -316,6 +318,16 @@ async fn execute_copy_profile(
             &link.physical_name,
             linked_id,
             link.mode,
+        )
+        .await?;
+        // The parent shows the copied child as the source showed it.
+        let presentation =
+            crate::table_definition::child_references::presentation_of_link(&mut **tx, link.column_id)
+                .await?;
+        crate::table_definition::child_references::ensure_for_link(
+            tx,
+            column_id,
+            presentation.as_ref(),
         )
         .await?;
 
@@ -736,7 +748,7 @@ async fn load_column_mappings(
                generated_from_physical_column, generated_role, hidden_from_forms,
                invoice_template_managed
         FROM table_definition_columns
-        WHERE table_definition_id = $1
+        WHERE table_definition_id = $1 AND child_link_column_id IS NULL
         ORDER BY ordinal
         "#,
     )
@@ -820,7 +832,7 @@ async fn load_links(
     let rows = sqlx::query(
         r#"
         SELECT
-            tdl.source_table_id, tdl.mode,
+            tdl.column_id, tdl.source_table_id, tdl.mode,
             source.table_name AS source_table_name,
             tdl.linked_table_id,
             tdc.physical_name,
@@ -844,6 +856,7 @@ async fn load_links(
         .into_iter()
         .map(|row| Ok(Link {
             mode: crate::table_definition::models::read_link_mode(&row)?,
+            column_id: row.get("column_id"),
             source_table_id: row.get("source_table_id"),
             source_table_name: row.get("source_table_name"),
             linked_table_id: row.get("linked_table_id"),

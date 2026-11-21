@@ -1,6 +1,6 @@
 // src/table_structure/grpc.rs
 use crate::auth::rbac;
-use crate::table_structure::{get_table_import_descriptor, get_table_structure};
+use crate::table_structure::{get_table_import_descriptor, get_table_structure_seen_by};
 use common::proto::komp_ac::table_structure::table_structure_service_server::TableStructureService;
 use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
@@ -35,6 +35,7 @@ impl TableStructureService for TableStructureHandler {
         // Only a plain denial falls through to the per-table check; anything
         // else (an uninitialized policy, a poisoned lock) is a real fault and
         // must not be reported as a permission problem.
+        let mut limited_role = None;
         if let Err(error) = rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await {
             if error.code() != tonic::Code::PermissionDenied {
                 return Err(error);
@@ -55,9 +56,11 @@ impl TableStructureService for TableStructureHandler {
                 )
                 .await?;
             }
+            limited_role = Some(role);
         }
         let req_payload = request.into_inner();
-        let response = get_table_structure(&self.db_pool, req_payload).await?;
+        let response =
+            get_table_structure_seen_by(&self.db_pool, req_payload, limited_role.as_deref()).await?;
         Ok(Response::new(response))
     }
 

@@ -9,6 +9,7 @@ use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::digest::sha256_hex;
 use crate::script_support::naming::ScriptNaming;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::table_definition::child_references;
 use crate::table_definition::models;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
@@ -411,6 +412,78 @@ fn find_declaration<'a>(
     }
 }
 
+/// A child reference column the blueprint's links make on a table.
+struct ImpliedChild {
+    /// The name the blueprint knows the column by.
+    key: String,
+    /// The name the column starts with when it is free.
+    plain: String,
+}
+
+/// One child reference column for every link a blueprint table has to `parent`.
+fn implied_children(tables: &[TableDeclaration], parent: &TableDeclaration) -> Vec<ImpliedChild> {
+    let parent_key = table_key(parent);
+    let parent_key = &parent_key;
+    tables
+        .iter()
+        .flat_map(|child| {
+            child.columns.iter().filter_map(move |column| {
+                let target = column.field_type.as_ref()?.link_target()?;
+                let reached = find_declaration(tables, child.global, target)?;
+                (&table_key(reached) == parent_key).then(|| ImpliedChild {
+                    key: child_references::blueprint_name(&child.name, &column.name),
+                    plain: child_references::plain_name(&child.name),
+                })
+            })
+        })
+        .collect()
+}
+
+/// Every name a table's declaration may call its child reference columns.
+fn child_presentation_names(table: &TableDeclaration, implied: &[ImpliedChild]) -> HashSet<String> {
+    implied
+        .iter()
+        .flat_map(|child| {
+            let alias = table
+                .generated_aliases
+                .iter()
+                .find(|(generated, _)| canonical_alias(generated) == canonical_alias(&child.key))
+                .map(|(_, alias)| canonical_alias(alias));
+            [canonical_alias(&child.key), canonical_alias(&child.plain)]
+                .into_iter()
+                .chain(alias)
+        })
+        .collect()
+}
+
+/// A table's declaration without what it says about its child reference
+/// columns, which exist only once every table linking to it does.
+fn without_child_presentation(
+    table: &TableDeclaration,
+    tables: &[TableDeclaration],
+) -> TableDeclaration {
+    let implied = implied_children(tables, table);
+    let keys = implied
+        .iter()
+        .map(|child| canonical_alias(&child.key))
+        .collect::<HashSet<_>>();
+    let names = child_presentation_names(table, &implied);
+    let own = table
+        .columns
+        .iter()
+        .map(|column| canonical_alias(&column.name))
+        .collect::<HashSet<_>>();
+    let mut stripped = table.clone();
+    stripped
+        .generated_aliases
+        .retain(|generated, _| !keys.contains(&canonical_alias(generated)));
+    stripped.hidden_from_forms.retain(|name| {
+        let name = canonical_alias(name);
+        own.contains(&name) || !names.contains(&name)
+    });
+    stripped
+}
+
 /// What can be checked about a declaration's own columns before expanding it.
 fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> {
     if let Some(currency) = &table.default_currency {
@@ -454,6 +527,7 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
 /// expands into.
 fn validate_declaration_references(
     table: &TableDeclaration,
+    tables: &[TableDeclaration],
     created: &CreatedTables,
 ) -> Result<(), Status> {
     let unknown = |list: &str, name: &str| {
@@ -478,9 +552,12 @@ fn validate_declaration_references(
             &[("v0", format!("{}", table.name))],
         ));
     }
+    let child_names = child_presentation_names(table, &implied_children(tables, table));
     let mut hidden = HashSet::new();
     for name in &table.hidden_from_forms {
-        if created.column(table, name).is_none() || !hidden.insert(canonical_alias(name)) {
+        let known = created.column(table, name).is_some()
+            || child_names.contains(&canonical_alias(name));
+        if !known || !hidden.insert(canonical_alias(name)) {
             return Err(unknown("hidden_from_forms", name));
         }
     }
@@ -1027,14 +1104,27 @@ async fn build_blueprint(
         .collect::<Vec<_>>();
     local_ids.sort_unstable();
     for id in local_ids {
-        tables.push(declare_table(tx, id, create_ids.contains(&id)).await?);
+        tables.push((id, declare_table(tx, id, create_ids.contains(&id)).await?));
     }
     let mut global_ids = globals.into_iter().collect::<Vec<_>>();
     global_ids.sort_unstable();
     for id in global_ids {
-        tables.push(declare_table(tx, id, false).await?);
+        tables.push((id, declare_table(tx, id, false).await?));
     }
-    tables.sort_by(|left, right| (left.global, &left.name).cmp(&(right.global, &right.name)));
+    tables.sort_by(|(_, left), (_, right)| {
+        (left.global, &left.name).cmp(&(right.global, &right.name))
+    });
+    let declarations = tables
+        .iter()
+        .map(|(_, table)| table.clone())
+        .collect::<Vec<_>>();
+    for (id, table) in &mut tables {
+        declare_child_presentation(tx, schema_id, *id, table, &declarations).await?;
+    }
+    let mut tables = tables
+        .into_iter()
+        .map(|(_, table)| table)
+        .collect::<Vec<_>>();
     // A child rule opens a record in a table of its own; when the blueprint
     // leaves that table out, the rule has nothing to open and stays behind.
     let names = tables
@@ -1574,7 +1664,11 @@ async fn plan_in_tx(
             let (completion, detail, differences) = match declare_table(tx, id, table.create).await
             {
                 Ok(actual) => {
-                    let expected = with_resolved_currencies(table, &actual);
+                    let actual = without_child_presentation(&actual, &blueprint.tables);
+                    let expected = with_resolved_currencies(
+                        &without_child_presentation(table, &blueprint.tables),
+                        &actual,
+                    );
                     match reuse_completion(&expected, &actual) {
                         Some(completion) => (Some(completion), String::new(), None),
                         None => (
@@ -2263,7 +2357,8 @@ async fn apply_blueprint(
             id,
             &TableRecipe {
                 columns: table.columns.clone(),
-                generated_aliases: table.generated_aliases.clone(),
+                generated_aliases: without_child_presentation(table, &blueprint.tables)
+                    .generated_aliases,
             },
         )
         .await?;
@@ -2280,7 +2375,7 @@ async fn apply_blueprint(
         }
     }
     for table in &created {
-        validate_declaration_references(table, &columns)?;
+        validate_declaration_references(table, &blueprint.tables, &columns)?;
     }
     crate::capabilities::registry().validate_blueprint_tables(
         &blueprint.profile.settings,
@@ -2304,7 +2399,18 @@ async fn apply_blueprint(
 
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
-        restore_declared_settings(tx, target, id, table).await?;
+        restore_declared_settings(tx, target, id, &without_child_presentation(table, &blueprint.tables))
+            .await?;
+    }
+    // Child reference columns exist once every table linking to theirs does.
+    for (table, kept) in blueprint.tables.iter().zip(&plan.kept_tables) {
+        if *kept {
+            continue;
+        }
+        if let Some(id) = ids.get(&table_key(table)) {
+            restore_child_presentation(tx, target, target_schema_id, *id, table, &blueprint.tables)
+                .await?;
+        }
     }
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
@@ -2427,8 +2533,12 @@ async fn verify_applied_tables(
             )
         })?;
         crate::column_types::row_currency::validate_table(&mut **tx, actual_id).await?;
-        let actual = declare_table(tx, actual_id, false).await?;
-        let mut expected = with_resolved_currencies(expected, &actual);
+        let actual = without_child_presentation(
+            &declare_table(tx, actual_id, false).await?,
+            &blueprint.tables,
+        );
+        let mut expected =
+            with_resolved_currencies(&without_child_presentation(expected, &blueprint.tables), &actual);
         expected.create = false;
         if actual != expected {
             return Err(crate::i18n::status_args(
@@ -2674,9 +2784,13 @@ async fn restore_column_order(
             .unwrap_or(usize::MAX)
     };
     let stored = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        r#"SELECT id, display_name FROM table_definition_columns
+           WHERE table_definition_id = $1
+             AND (scope_schema_id IS NULL OR scope_schema_id = (SELECT id FROM schemas WHERE name = $2))
+           ORDER BY scope_schema_id IS NOT NULL, ordinal"#,
     )
     .bind(id)
+    .bind(scope_name(table, target))
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("Failed to load imported columns"))?;
@@ -2758,7 +2872,7 @@ async fn physical_column(
 ) -> Result<(i64, String), Status> {
     let name = canonical_alias(name);
     sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)
@@ -2817,6 +2931,167 @@ async fn restore_declared_settings(
         .await?;
     }
     Ok(())
+}
+
+/// Adds to a table's declaration how the profile sees the child reference
+/// columns the blueprint's links make on it: their names when they were
+/// renamed, and which are hidden from forms.
+async fn declare_child_presentation(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_id: i64,
+    table: &mut TableDeclaration,
+    tables: &[TableDeclaration],
+) -> Result<(), Status> {
+    let keys = implied_children(tables, table)
+        .into_iter()
+        .map(|child| canonical_alias(&child.key))
+        .collect::<HashSet<_>>();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    for column in child_references::load_in_scope(&mut **tx, &[table_id], schema_id).await? {
+        let key =
+            child_references::blueprint_name(&column.child_table_name, &column.child_link_column);
+        if !keys.contains(&canonical_alias(&key)) {
+            continue;
+        }
+        let renamed = column.display_name != child_references::plain_name(&column.child_table_name)
+            && column.display_name != key;
+        if renamed {
+            table
+                .generated_aliases
+                .insert(key.clone(), column.display_name.clone());
+        }
+        if column.hidden_from_forms {
+            table
+                .hidden_from_forms
+                .push(if renamed { column.display_name } else { key });
+        }
+    }
+    Ok(())
+}
+
+/// Names and hides the child reference columns a table's declaration speaks
+/// of, as the destination profile sees them.
+async fn restore_child_presentation(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+    target_schema_id: i64,
+    table_id: i64,
+    table: &TableDeclaration,
+    tables: &[TableDeclaration],
+) -> Result<(), Status> {
+    let implied = implied_children(tables, table);
+    if implied.is_empty() {
+        return Ok(());
+    }
+    let keys = implied
+        .iter()
+        .map(|child| canonical_alias(&child.key))
+        .collect::<HashSet<_>>();
+    let key_of = |column: &child_references::ChildReferenceColumn| {
+        child_references::blueprint_name(&column.child_table_name, &column.child_link_column)
+    };
+    let columns = child_references::load_in_scope(&mut **tx, &[table_id], target_schema_id)
+        .await?
+        .into_iter()
+        .filter(|column| keys.contains(&canonical_alias(&key_of(column))))
+        .collect::<Vec<_>>();
+    let renames = columns
+        .iter()
+        .filter_map(|column| {
+            let key = canonical_alias(&key_of(column));
+            table
+                .generated_aliases
+                .iter()
+                .find(|(generated, _)| canonical_alias(generated) == key)
+                .filter(|(_, alias)| **alias != column.display_name)
+                .map(|(_, alias)| (column.column_id, alias.clone()))
+        })
+        .collect::<HashMap<_, _>>();
+    if !renames.is_empty() {
+        let stored = sqlx::query_as::<_, (i64, String)>(
+            r#"SELECT id, display_name FROM table_definition_columns
+               WHERE table_definition_id = $1
+                 AND (scope_schema_id IS NULL OR scope_schema_id = $2)
+               ORDER BY scope_schema_id IS NOT NULL, ordinal"#,
+        )
+        .bind(table_id)
+        .bind(target_schema_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(internal("Failed to load imported columns"))?;
+        let expected_row_version = row_revision(tx, table_id).await?;
+        crate::table_definition::operations::set_column_presentation::execute_set_column_presentation(
+            tx,
+            target,
+            &table.name,
+            expected_row_version,
+            stored
+                .into_iter()
+                .map(|(column_id, alias)| {
+                    common::proto::komp_ac::table_definition::ColumnPresentation {
+                        column_id,
+                        alias: renames.get(&column_id).cloned().unwrap_or(alias),
+                    }
+                })
+                .collect(),
+            None,
+        )
+        .await?;
+    }
+
+    let own = table
+        .columns
+        .iter()
+        .map(|column| canonical_alias(&column.name))
+        .collect::<HashSet<_>>();
+    let names = child_presentation_names(table, &implied);
+    for name in &table.hidden_from_forms {
+        let name = canonical_alias(name);
+        if own.contains(&name) || !names.contains(&name) {
+            continue;
+        }
+        let column = columns
+            .iter()
+            .find(|column| {
+                let shown = renames.get(&column.column_id).unwrap_or(&column.display_name);
+                canonical_alias(shown) == name || canonical_alias(&key_of(column)) == name
+            })
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-extra-3c5e0a91b7d2",
+                    &[
+                        ("v0", table.name.clone()),
+                        ("v1", name.clone()),
+                        ("v2", "hidden_from_forms".to_string()),
+                    ],
+                )
+            })?;
+        let expected_row_version = row_revision(tx, table_id).await?;
+        crate::table_definition::operations::set_column_form_visibility::execute_set_column_form_visibility(
+            tx,
+            SetColumnFormVisibilityRequest {
+                profile_name: target.to_owned(),
+                table_name: table.name.clone(),
+                column_id: column.column_id,
+                expected_row_version,
+                hidden_from_forms: true,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal("Failed to read table revision"))
 }
 
 /// Stores scripts written in a table's display names under the names the
