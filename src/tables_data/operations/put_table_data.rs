@@ -1043,6 +1043,7 @@ async fn put_table_data_attempt_with_transaction(
         }
     };
 
+    let mut touched_ledger_targets = std::collections::BTreeSet::new();
     for (script_id, effects) in ledger_effects_by_script {
         let origin = crate::ledgers::ContributionOrigin::Script(script_id);
         crate::ledgers::numeric::reconcile_effects(
@@ -1054,6 +1055,7 @@ async fn put_table_data_attempt_with_transaction(
             origin,
             &final_context_data,
             &effects.quantity,
+            &mut touched_ledger_targets,
         )
         .await?;
         crate::ledgers::boolean::reconcile_effects(
@@ -1064,6 +1066,7 @@ async fn put_table_data_attempt_with_transaction(
             origin,
             &final_context_data,
             &effects.boolean,
+            &mut touched_ledger_targets,
         )
         .await?;
         crate::ledgers::enumeration::reconcile_effects(
@@ -1074,6 +1077,7 @@ async fn put_table_data_attempt_with_transaction(
             origin,
             &final_context_data,
             &effects.enumeration,
+            &mut touched_ledger_targets,
         )
         .await?;
     }
@@ -1085,8 +1089,11 @@ async fn put_table_data_attempt_with_transaction(
         source_row_revision,
         &final_context_data,
         &ledger_postings,
+        &mut touched_ledger_targets,
     )
     .await?;
+    crate::ledgers::refresh::recompute_targets(&mut tx, &profile_name, &touched_ledger_targets)
+        .await?;
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
         if let Some(raw_value) = raw_value {

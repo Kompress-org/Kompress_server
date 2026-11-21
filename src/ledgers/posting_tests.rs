@@ -1,9 +1,10 @@
 use common::proto::komp_ac::common::CellValue as Value;
 use common::proto::komp_ac::common::cell_value::Kind;
 use common::proto::komp_ac::table_definition::{
-    BooleanLedgerOperator, ColumnDefinition, LedgerPostingDefinition, PostTableDefinitionRequest,
-    SetColumnLedgerPostingsRequest,
+    BooleanLedgerOperator, ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection,
+    MoneyRounding, PostTableDefinitionRequest, SetColumnLedgerPostingsRequest,
 };
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest,
@@ -38,6 +39,7 @@ fn posting(name: &str, field_type: &str, target: &str, date: &str) -> ColumnDefi
             link_column: "goods".to_string(),
             target_column: target.to_string(),
             date_column: date.to_string(),
+            direction: LedgerPostingDirection::Add.into(),
         }],
         ..column(name, field_type)
     }
@@ -426,6 +428,7 @@ async fn one_column_posts_into_several_ledgers(pool: sqlx::PgPool) {
         link_column: "goods".to_string(),
         target_column: target.to_string(),
         date_column: String::new(),
+        direction: LedgerPostingDirection::Add.into(),
     };
     let quantity = |targets: Vec<LedgerPostingDefinition>| ColumnDefinition {
         ledger_postings: targets,
@@ -568,9 +571,266 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
         ("an enum push without a date", vec![link(), posting("stage", "text", "state", "")]),
         ("an optional date", vec![link(), date(false), posting("stage", "text", "state", "moved_on")]),
         ("a date into a quantity", vec![link(), posting("moved_on", "date", "stock", "")]),
+        (
+            "subtract on an enum ledger",
+            vec![
+                link(),
+                date(true),
+                ColumnDefinition {
+                    ledger_postings: vec![LedgerPostingDefinition {
+                        link_column: "goods".to_string(),
+                        target_column: "state".to_string(),
+                        date_column: "moved_on".to_string(),
+                        direction: LedgerPostingDirection::Subtract.into(),
+                    }],
+                    ..column("stage", "text")
+                },
+            ],
+        ),
+        (
+            "unknown posting direction",
+            vec![
+                link(),
+                ColumnDefinition {
+                    ledger_postings: vec![LedgerPostingDefinition {
+                        link_column: "goods".to_string(),
+                        target_column: "stock".to_string(),
+                        date_column: String::new(),
+                        direction: 99,
+                    }],
+                    ..column("quantity", "int")
+                },
+            ],
+        ),
     ];
     for (case, columns) in cases {
         let error = define(&pool, "moves", columns).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument, "{case}: {error:?}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let raw_pool = pool.clone();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+
+    define(
+        &pool,
+        "card",
+        vec![
+            column("code", "text"),
+            ColumnDefinition {
+                currency: "EUR".to_string(),
+                ..column("unit_cost", "money")
+            },
+            ColumnDefinition {
+                quantity_ledger: true,
+                ..column("qty", "numeric")
+            },
+            ColumnDefinition {
+                currency: "EUR".to_string(),
+                quantity_ledger: true,
+                ..column("value", "money")
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let card_table_id: i64 = sqlx::query_scalar(
+        "SELECT td.id FROM table_definitions td JOIN schemas s ON s.id = td.schema_id
+         WHERE s.name = $1 AND td.table_name = 'card'",
+    )
+    .bind(PROFILE)
+    .fetch_one(&raw_pool)
+    .await
+    .unwrap();
+    crate::table_script::post_table_script(
+        &raw_pool,
+        PostTableScriptRequest {
+            table_definition_id: card_table_id,
+            target_column: "unit_cost".to_string(),
+            description: "value / qty".to_string(),
+            script: r#"(if (decimal-eq (steel_get_column "card" "qty") 0) (money-new "EUR" 0) (money-div (steel_get_column "card" "value") (steel_get_column "card" "qty")))"#.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let card_link = || column("card", "link(card)");
+    let posting_to = |target: &str, direction: LedgerPostingDirection| LedgerPostingDefinition {
+        link_column: "card".to_string(),
+        target_column: target.to_string(),
+        date_column: String::new(),
+        direction: direction.into(),
+    };
+    define(
+        &pool,
+        "prijem",
+        vec![
+            card_link(),
+            ColumnDefinition {
+                ledger_postings: vec![posting_to("qty", LedgerPostingDirection::Add)],
+                ..column("qty", "numeric")
+            },
+            ColumnDefinition {
+                currency: "EUR".to_string(),
+                rounding: MoneyRounding::HalfUp.into(),
+                ledger_postings: vec![posting_to("value", LedgerPostingDirection::Add)],
+                ..column("total", "money")
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    define(
+        &pool,
+        "vydaj",
+        vec![
+            card_link(),
+            ColumnDefinition {
+                ledger_postings: vec![posting_to("qty", LedgerPostingDirection::Subtract)],
+                ..column("qty", "numeric")
+            },
+            ColumnDefinition {
+                currency: "EUR".to_string(),
+                rounding: MoneyRounding::HalfUp.into(),
+                ledger_postings: vec![posting_to("value", LedgerPostingDirection::Subtract)],
+                ..column("total", "money")
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let decimal = |value: &str| Value {
+        kind: Some(Kind::Decimal(value.to_string())),
+    };
+    let eur = |amount: &str| Value {
+        kind: Some(Kind::Money(common::proto::komp_ac::common::Money {
+            amount: amount.to_string(),
+            currency: "EUR".to_string(),
+        })),
+    };
+    let card_id = post_table_data(
+        &raw_pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "card".to_string(),
+            data: HashMap::from([
+                ("code".to_string(), text("K1")),
+                ("unit_cost".to_string(), Value { kind: None }),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap()
+    .inserted_id;
+    let read_card = |column: &str| {
+        let pool = pool.clone();
+        let column = column.to_string();
+        async move {
+            get_table_data(
+                &pool,
+                GetTableDataRequest {
+                    profile_name: PROFILE.to_string(),
+                    table_name: "card".to_string(),
+                    id: card_id,
+                },
+            )
+            .await
+            .unwrap()
+            .data
+            .get(&column)
+            .cloned()
+            .unwrap_or_default()
+        }
+    };
+    let post_in = |table: &str, qty: &str, total: &str| {
+        let raw_pool = raw_pool.clone();
+        let indexer_tx = indexer_tx.clone();
+        let table = table.to_string();
+        let qty = qty.to_string();
+        let total = total.to_string();
+        async move {
+            post_table_data(
+                &raw_pool,
+                PostTableDataRequest {
+                    profile_name: PROFILE.to_string(),
+                    table_name: table,
+                    data: HashMap::from([
+                        ("card".to_string(), link(card_id)),
+                        ("qty".to_string(), decimal(&qty)),
+                        ("total".to_string(), eur(&total)),
+                    ]),
+                },
+                &indexer_tx,
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // Prijem +10 @ 2.00 = 20.00 -> qty=10, value=20.00, unit_cost=2.00
+    post_in("prijem", "10", "20.00").await;
+    assert_eq!(read_card("qty").await, "10");
+    assert_eq!(read_card("value").await, "20.00");
+    assert_eq!(read_card("unit_cost").await, "2.00");
+
+    // Prijem +10 @ 4.00 = 40.00 -> qty=20, value=60.00, unit_cost=3.00
+    post_in("prijem", "10", "40.00").await;
+    assert_eq!(read_card("qty").await, "20");
+    assert_eq!(read_card("value").await, "60.00");
+    assert_eq!(read_card("unit_cost").await, "3.00");
+
+    // Vydaj +15 @ 3.00 = 45.00 (subtract) -> qty=5, value=15.00, unit_cost=3.00
+    let issue = post_in("vydaj", "15", "45.00").await;
+    assert_eq!(read_card("qty").await, "5");
+    assert_eq!(read_card("value").await, "15.00");
+    assert_eq!(read_card("unit_cost").await, "3.00");
+
+    // Vydaj -5 / -15.00 (sign flipped -> adds +5 / +15.00) -> qty=10, value=30.00, unit_cost=3.00
+    let negative_issue = post_in("vydaj", "-5", "-15.00").await;
+    assert_eq!(read_card("qty").await, "10");
+    assert_eq!(read_card("value").await, "30.00");
+    assert_eq!(read_card("unit_cost").await, "3.00");
+
+    // Deleting the negative issue restores qty=5, value=15.00; issuing the remaining 5 hits 0 safely.
+    delete_table_data(
+        &raw_pool,
+        DeleteTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "vydaj".to_string(),
+            record_id: negative_issue.inserted_id,
+            expected_revision: negative_issue.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let clear = post_in("vydaj", "5", "15.00").await;
+    assert_eq!(read_card("qty").await, "0");
+    assert_eq!(read_card("value").await, "0.00");
+    assert_eq!(read_card("unit_cost").await, "0.00");
+
+    // Deleting both issues restores qty=20, value=60.00, unit_cost=3.00.
+    for row in [clear, issue] {
+        delete_table_data(
+            &raw_pool,
+            DeleteTableDataRequest {
+                profile_name: PROFILE.to_string(),
+                table_name: "vydaj".to_string(),
+                record_id: row.inserted_id,
+                expected_revision: row.row_revision,
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(read_card("qty").await, "20");
+    assert_eq!(read_card("value").await, "60.00");
+    assert_eq!(read_card("unit_cost").await, "3.00");
 }

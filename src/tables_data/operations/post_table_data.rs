@@ -1071,6 +1071,7 @@ async fn post_table_data_attempt(
     };
 
     let quantity_reconciliation_started = Instant::now();
+    let mut touched_ledger_targets = std::collections::BTreeSet::new();
     for (script_id, effects) in ledger_effects_by_script {
         let origin = crate::ledgers::ContributionOrigin::Script(script_id);
         crate::ledgers::numeric::reconcile_effects(
@@ -1082,6 +1083,7 @@ async fn post_table_data_attempt(
             origin,
             &script_data,
             &effects.quantity,
+            &mut touched_ledger_targets,
         )
         .await?;
         crate::ledgers::boolean::reconcile_effects(
@@ -1092,6 +1094,7 @@ async fn post_table_data_attempt(
             origin,
             &script_data,
             &effects.boolean,
+            &mut touched_ledger_targets,
         )
         .await?;
         crate::ledgers::enumeration::reconcile_effects(
@@ -1102,6 +1105,7 @@ async fn post_table_data_attempt(
             origin,
             &script_data,
             &effects.enumeration,
+            &mut touched_ledger_targets,
         )
         .await?;
     }
@@ -1114,8 +1118,11 @@ async fn post_table_data_attempt(
         source_row_revision,
         &script_data,
         &ledger_postings,
+        &mut touched_ledger_targets,
     )
     .await?;
+    crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
+        .await?;
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_values {

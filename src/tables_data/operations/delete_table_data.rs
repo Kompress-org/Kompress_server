@@ -235,11 +235,13 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
 
+    let mut touched_ledger_targets = std::collections::BTreeSet::new();
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
+        &mut touched_ledger_targets,
     )
     .await?;
     crate::ledgers::enumeration::reverse_row_effects(
@@ -247,6 +249,7 @@ async fn delete_table_data_attempt_with_transaction(
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
+        &mut touched_ledger_targets,
     )
     .await?;
 
@@ -299,6 +302,13 @@ async fn delete_table_data_attempt_with_transaction(
             resolved.table_definition_id,
             request.record_id,
             source_row_revision,
+            &mut touched_ledger_targets,
+        )
+        .await?;
+        crate::ledgers::refresh::recompute_targets(
+            &mut tx,
+            &request.profile_name,
+            &touched_ledger_targets,
         )
         .await?;
 

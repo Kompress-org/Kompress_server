@@ -489,6 +489,7 @@ mod tests {
         });
         amount.ledger_postings.push(LedgerPostingDeclaration {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
+            direction: Default::default(),
         });
         let mut recipe = TableRecipe {
             columns: vec![ColumnDeclaration::new("Date", FieldType::Date), amount, linked("Value", "Date", "Date")],

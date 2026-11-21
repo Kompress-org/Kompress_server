@@ -21,7 +21,7 @@ pub(crate) enum ComputedValues {
 
 /// A script result as the value of a column of `storage`, by the rule
 /// clients preview it with: see [`ScriptValue::column_value`].
-pub(super) fn request_value(
+pub(crate) fn request_value(
     storage: Storage,
     mapping: &TableColumnMapping,
     value: ScriptValue,

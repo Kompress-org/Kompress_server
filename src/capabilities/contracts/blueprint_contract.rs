@@ -80,6 +80,7 @@ pub(crate) struct LedgerPostingContract {
     pub link_column: String,
     pub target_column: String,
     pub date_column: Option<String>,
+    pub direction: common::blueprint::LedgerPostingDirection,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

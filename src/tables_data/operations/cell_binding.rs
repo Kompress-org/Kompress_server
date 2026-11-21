@@ -10,7 +10,7 @@ use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::column_types::storage::Storage;
 use crate::column_types::temporal::{add_null_for_sqlx, parse_for_sqlx};
 
-pub(super) struct BoundColumn<'a> {
+pub(crate) struct BoundColumn<'a> {
     /// The public name, used in errors.
     pub label: &'a str,
     pub storage: Storage,
@@ -18,11 +18,11 @@ pub(super) struct BoundColumn<'a> {
 }
 
 /// The text a temporal value was written as, and the time zone it was read in.
-pub(super) type RawTemporal = (String, Option<String>);
+pub(crate) type RawTemporal = (String, Option<String>);
 
 /// Adds `cell` as the parameter for `column`. A value of the wrong kind for the
 /// column is rejected; a temporal value returns the text it was given as.
-pub(super) fn bind_cell(
+pub(crate) fn bind_cell(
     params: &mut PgArguments,
     cell: Cell,
     column: &BoundColumn<'_>,

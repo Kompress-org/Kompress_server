@@ -3,13 +3,13 @@ use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use super::ContributionOrigin;
+use super::{ContributionOrigin, TouchedTarget};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::BooleanLedgerEffect;
@@ -31,6 +31,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[BooleanLedgerEffect],
+    touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -167,6 +168,7 @@ pub(crate) async fn reconcile_effects(
 
     for target in touched {
         project_target(tx, profile_name, &target).await?;
+        touched_targets.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -176,6 +178,7 @@ pub(crate) async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
+    touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column
@@ -221,6 +224,7 @@ pub(crate) async fn reverse_row_effects(
     })?;
     for target in touched {
         project_target(tx, profile_name, &target).await?;
+        touched_targets.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }

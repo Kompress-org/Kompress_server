@@ -1,0 +1,264 @@
+//! Recomputes script-derived columns on rows whose ledger columns changed.
+//!
+//! Ledger postings and script ledger effects update target rows' ledger columns
+//! directly. Any `table_scripts` on a target table that read those ledger
+//! columns are evaluated once per touched target row after all ledger postings
+//! of the source write finish, inside the same transaction.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use common::field_type::FieldType;
+use common::steel::presence::DerivationDecision;
+use sqlx::{Arguments, Postgres, Transaction, postgres::PgArguments};
+use tonic::Status;
+
+use super::TouchedTarget;
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::column_mapping::load_table_column_mappings;
+use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::catalog::shared::table_source;
+use crate::column_types::storage::Storage;
+use crate::steel::execution;
+use crate::steel::snapshot::{LinkedInputs, prepare_script_context};
+use crate::table_script::derived::DerivedModel;
+use crate::tables_data::operations::cell_binding::{BoundColumn, bind_cell};
+use crate::tables_data::operations::computed_value::request_value;
+
+#[derive(sqlx::FromRow)]
+struct TargetScript {
+    id: i64,
+    target_column: String,
+    script: String,
+}
+
+/// Re-evaluates all script-computed columns on every target row in `touched`.
+/// Tables with no `table_scripts` are skipped in a single check.
+pub(crate) async fn recompute_targets(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    touched: &BTreeSet<TouchedTarget>,
+) -> Result<(), Status> {
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let mut by_table = BTreeMap::<i64, Vec<i64>>::new();
+    for &(table_id, row_id) in touched {
+        by_table.entry(table_id).or_default().push(row_id);
+    }
+    for (table_id, row_ids) in by_table {
+        recompute_table_rows(tx, profile_name, table_id, &row_ids).await?;
+    }
+    Ok(())
+}
+
+async fn recompute_table_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_id: i64,
+    row_ids: &[i64],
+) -> Result<(), Status> {
+    let mut scripts = sqlx::query_as::<_, TargetScript>(
+        r#"SELECT script.id, target_column.physical_name AS target_column, script.script
+           FROM table_scripts script
+           JOIN table_definition_columns target_column
+             ON target_column.table_definition_id = script.table_definitions_id
+            AND target_column.physical_name = script.target_column
+           WHERE script.table_definitions_id = $1"#,
+    )
+    .bind(table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to fetch target scripts: {error}")))?;
+    if scripts.is_empty() {
+        return Ok(());
+    }
+
+    let (table_name, storage_schema_name) = sqlx::query_as::<_, (String, String)>(
+        "SELECT td.table_name, s.name
+         FROM table_definitions td
+         JOIN schemas s ON s.id = td.schema_id
+         WHERE td.id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load target table metadata: {error}"))
+    })?;
+    let source = table_source::load(&mut **tx, table_id).await?;
+    let mut column_mappings = load_table_column_mappings(&mut **tx, table_id, &[])
+        .await
+        .map_err(crate::error::internal)?;
+    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
+    column_mappings.retain(|column| !virtual_columns.contains(&column.physical_name));
+
+    let derived_model = DerivedModel::load(tx, table_id).await?;
+    let order = derived_model.ordered_outputs()?;
+    scripts.sort_by_key(|script| {
+        order
+            .iter()
+            .position(|output| output == &script.target_column)
+    });
+
+    let logical_types: HashMap<String, FieldType> = column_mappings
+        .iter()
+        .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+        .collect();
+    let storage_types: HashMap<String, Storage> = column_mappings
+        .iter()
+        .filter_map(|column| {
+            Storage::of(&column.field_type)
+                .ok()
+                .map(|storage| (column.physical_name.clone(), storage))
+        })
+        .collect();
+    let mappings_by_physical: HashMap<String, _> = column_mappings
+        .iter()
+        .map(|column| (column.physical_name.clone(), column))
+        .collect();
+
+    let mut required_columns: HashSet<String> = HashSet::from(["id".to_owned()]);
+    for column in derived_model.row_columns() {
+        if logical_types.contains_key(column) {
+            required_columns.insert(column.to_owned());
+        }
+    }
+    for script in &scripts {
+        if logical_types.contains_key(&script.target_column) {
+            required_columns.insert(script.target_column.clone());
+        }
+    }
+
+    let (columns_clause, _) = stored_row_select(
+        &mut **tx,
+        table_id,
+        &required_columns,
+        &logical_types,
+        &column_mappings,
+        "current_source.",
+    )
+    .await?;
+    let qualified_table = source.physical_relation();
+    let scope = source.scope_predicate();
+    let select_sql = format!(
+        "SELECT {columns_clause} FROM {qualified_table} current_source
+         WHERE id = $1 AND deleted = FALSE AND {scope} FOR NO KEY UPDATE",
+    );
+
+    let mut linked_inputs = LinkedInputs::default();
+    let _ = profile_name;
+
+    for &row_id in row_ids {
+        let Some(stored_row) = sqlx::query(sqlx::AssertSqlSafe(select_sql.clone()))
+            .bind(row_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to load ledger target row: {error}"))
+            })?
+        else {
+            continue;
+        };
+
+        let mut row = read_stored_row(
+            &stored_row,
+            &required_columns,
+            &logical_types,
+            &column_mappings,
+        )?;
+        let mut updates = Vec::<(String, Cell)>::new();
+
+        for script in &scripts {
+            let target_column = &script.target_column;
+            let Some(&target_storage) = storage_types.get(target_column) else {
+                continue;
+            };
+            let Some(&target_mapping) = mappings_by_physical.get(target_column) else {
+                continue;
+            };
+            let decision = derived_model
+                .decision(tx, table_id, target_column, &row, &mut linked_inputs)
+                .await?;
+            let computed = if decision == DerivationDecision::Empty {
+                Cell::Empty
+            } else {
+                let script_context = prepare_script_context(
+                    tx,
+                    script.id,
+                    &storage_schema_name,
+                    &table_name,
+                    Some(row_id),
+                    &row,
+                    &mut linked_inputs,
+                )
+                .await?;
+                let script_result = execution::execute_script_with_reused_engine(
+                    script.script.clone(),
+                    script_context,
+                )
+                .await
+                .map_err(|error| {
+                    crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-bd3109af328e",
+                        &[
+                            ("v0", target_mapping.display_name.clone()),
+                            ("detail1", error.to_string()),
+                        ],
+                    )
+                })?;
+                let (mut script_output, _) = script_result.into_values_and_ledger_effects();
+                request_value(
+                    target_storage,
+                    target_mapping,
+                    script_output
+                        .pop()
+                        .ok_or_else(|| crate::error::internal("Script returned no values"))?,
+                )?
+            };
+            row.insert(target_column.clone(), computed.clone());
+            updates.push((target_column.clone(), computed));
+        }
+
+        if updates.is_empty() {
+            continue;
+        }
+
+        let mut params = PgArguments::default();
+        let mut set_clauses = Vec::with_capacity(updates.len());
+        for (index, (physical_column, cell)) in updates.into_iter().enumerate() {
+            let target_storage = storage_types[&physical_column];
+            let target_mapping = mappings_by_physical[&physical_column];
+            let bound = BoundColumn {
+                label: &target_mapping.display_name,
+                storage: target_storage,
+                mapping: Some(target_mapping),
+            };
+            bind_cell(&mut params, cell, &bound, "UTC")?;
+            set_clauses.push(format!(
+                "{} = ${}",
+                quote_identifier(&physical_column),
+                index + 1
+            ));
+        }
+        let id_placeholder = set_clauses.len() + 1;
+        params
+            .add(row_id)
+            .map_err(|error| crate::error::internal(format!("Failed to bind row id: {error}")))?;
+        let update_sql = format!(
+            "UPDATE {qualified_table} SET {} WHERE id = ${id_placeholder} AND {scope}",
+            set_clauses.join(", "),
+        );
+        sqlx::query_with(sqlx::AssertSqlSafe(update_sql), params)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to update derived columns on ledger target row: {error}"
+                ))
+            })?;
+    }
+
+    Ok(())
+}

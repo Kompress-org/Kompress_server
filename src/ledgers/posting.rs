@@ -9,16 +9,17 @@
 //! hands the value to the same reconciliation scripts use, so an unchanged
 //! value changes nothing and a changed one replaces what the row posted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use common::alias::canonical_alias;
+use common::blueprint::LedgerPostingDirection;
 use common::field_type::FieldType;
 use common::proto::komp_ac::table_definition::LedgerPostingDefinition;
 use common::steel::ScriptValue;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
-use super::ContributionOrigin;
+use super::{ContributionOrigin, TouchedTarget};
 use crate::capabilities::LedgerPostingContract;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
@@ -57,6 +58,7 @@ pub(crate) struct DeclaredPosting {
     source_column: String,
     source_type: FieldType,
     kind: PostingKind,
+    direction: LedgerPostingDirection,
     definition: LedgerPostingDefinition,
 }
 
@@ -85,10 +87,16 @@ pub(crate) fn declared(
                     [column.name.clone(), definition.link_column.clone(), definition.target_column.clone()],
                 ));
             }
+            let direction = LedgerPostingDirection::from_proto(definition.direction)
+                .map_err(|_| status("server-ledger-posting-direction", [column.name.clone()]))?;
+            if kind != PostingKind::Quantity && direction != LedgerPostingDirection::Add {
+                return Err(status("server-ledger-posting-no-direction", [column.name.clone()]));
+            }
             declared.push(DeclaredPosting {
                 source_column: column.name.clone(),
                 source_type: column.field_type.clone(),
                 kind,
+                direction,
                 definition: definition.clone(),
             });
         }
@@ -215,13 +223,14 @@ pub(crate) async fn record_declared(
 
         sqlx::query(
             "INSERT INTO table_definition_ledger_postings
-                 (source_column_id, link_column_id, target_column_id, date_column_id)
-             VALUES ($1, $2, $3, $4)",
+                 (source_column_id, link_column_id, target_column_id, date_column_id, direction)
+             VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(source_id)
         .bind(link_id)
         .bind(target_id)
         .bind(date_id)
+        .bind(posting.direction.as_str())
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -270,8 +279,8 @@ pub(crate) async fn copy_tables(
     let (originals, copies): (Vec<i64>, Vec<i64>) = tables.iter().copied().unzip();
     sqlx::query(
         "INSERT INTO table_definition_ledger_postings
-             (source_column_id, link_column_id, target_column_id, date_column_id)
-         SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id
+             (source_column_id, link_column_id, target_column_id, date_column_id, direction)
+         SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id, posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -332,9 +341,9 @@ pub(crate) async fn details(
     executor: impl sqlx::PgExecutor<'_>,
     table_ids: &[i64],
 ) -> Result<HashMap<(i64, String), Vec<LedgerPostingDefinition>>, Status> {
-    let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>, String)>(
         "SELECT source.table_definition_id, source.display_name, link.display_name,
-                target.display_name, date_column.display_name
+                target.display_name, date_column.display_name, posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -348,11 +357,15 @@ pub(crate) async fn details(
     .await
     .map_err(crate::error::internal)?;
     let mut postings = HashMap::<_, Vec<_>>::new();
-    for (table_id, source, link_column, target_column, date_column) in rows {
+    for (table_id, source, link_column, target_column, date_column, direction) in rows {
+        let direction = LedgerPostingDirection::parse_str(&direction)
+            .map_err(crate::error::internal)?
+            .to_proto();
         postings.entry((table_id, source)).or_default().push(LedgerPostingDefinition {
             link_column,
             target_column,
             date_column: date_column.unwrap_or_default(),
+            direction,
         });
     }
     Ok(postings)
@@ -364,9 +377,9 @@ pub(crate) async fn export(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPostingContract>, Status> {
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String)>(
         "SELECT source.display_name, link.display_name, target.display_name,
-                date_column.display_name
+                date_column.display_name, posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -379,15 +392,18 @@ pub(crate) async fn export(
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows
-        .into_iter()
-        .map(|(source_column, link_column, target_column, date_column)| LedgerPostingContract {
-            source_column,
-            link_column,
-            target_column,
-            date_column,
+    rows.into_iter()
+        .map(|(source_column, link_column, target_column, date_column, direction)| {
+            Ok(LedgerPostingContract {
+                source_column,
+                link_column,
+                target_column,
+                date_column,
+                direction: LedgerPostingDirection::parse_str(&direction)
+                    .map_err(crate::error::internal)?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// One posting of a table, with its columns named physically.
@@ -395,6 +411,7 @@ pub(crate) async fn export(
 pub(crate) struct LedgerPosting {
     origin: ContributionOrigin,
     kind: PostingKind,
+    direction: LedgerPostingDirection,
     source: String,
     source_type: FieldType,
     link: String,
@@ -417,9 +434,9 @@ pub(crate) async fn load(
     executor: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPosting>, Status> {
-    let rows = sqlx::query_as::<_, (i64, String, String, String, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (i64, String, String, String, String, Option<String>, String)>(
         "SELECT source.id, source.physical_name, source.field_type, link.physical_name,
-                target.physical_name, date_column.physical_name
+                target.physical_name, date_column.physical_name, posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -433,13 +450,16 @@ pub(crate) async fn load(
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|(id, source, field_type, link, target, date)| {
+        .map(|(id, source, field_type, link, target, date, direction)| {
             let source_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
             let kind = PostingKind::of(&source_type)
                 .ok_or_else(|| crate::error::internal("A ledger posting has a source it cannot post"))?;
+            let direction =
+                LedgerPostingDirection::parse_str(&direction).map_err(crate::error::internal)?;
             Ok(LedgerPosting {
                 origin: ContributionOrigin::Posting(id),
                 kind,
+                direction,
                 source,
                 source_type,
                 link,
@@ -462,6 +482,7 @@ pub(crate) async fn reconcile(
     row_revision: i64,
     row: &PhysicalRow<Cell>,
     postings: &[LedgerPosting],
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     for column_postings in postings.chunk_by(|left, right| left.origin == right.origin) {
         let (origin, kind) = (column_postings[0].origin, column_postings[0].kind);
@@ -475,6 +496,7 @@ pub(crate) async fn reconcile(
             origin,
             kind,
             column_postings,
+            touched,
         )
         .await?;
     }
@@ -491,6 +513,7 @@ async fn reconcile_column(
     origin: ContributionOrigin,
     kind: PostingKind,
     postings: &[LedgerPosting],
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let mut values = Vec::with_capacity(postings.len());
     for posting in postings {
@@ -516,6 +539,7 @@ async fn reconcile_column(
                 origin,
                 row,
                 &effects,
+                touched,
             )
             .await?;
         }
@@ -539,6 +563,7 @@ async fn reconcile_column(
                 origin,
                 row,
                 &effects,
+                touched,
             )
             .await?;
         }
@@ -564,6 +589,7 @@ async fn reconcile_column(
                 origin,
                 row,
                 &effects,
+                touched,
             )
             .await?;
         }
@@ -622,6 +648,7 @@ pub(crate) async fn repost_column(
         .map_err(crate::error::internal)?;
 
     let mut reposted_rows = 0;
+    let mut touched = BTreeSet::new();
     for stored_row in rows {
         let row = read_stored_row(&stored_row, &required_columns, &logical_types, &column_mappings)?;
         // Only types accepted by declared can have contributions to reconcile.
@@ -638,18 +665,21 @@ pub(crate) async fn repost_column(
                 origin,
                 kind,
                 &postings,
+                &mut touched,
             )
             .await?;
         }
         reposted_rows += 1;
     }
+    super::refresh::recompute_targets(tx, profile_name, &touched).await?;
     Ok(reposted_rows)
 }
 
-/// A non-zero amount as the quantity effect a script would ask for: a
-/// positive amount added, a negative one subtracted.
+/// A non-zero amount as the quantity effect a script would ask for. `Add`
+/// adds `x` (positive adds, negative subtracts); `Subtract` flips the sign
+/// and adds `-x` (positive subtracts, negative adds).
 fn quantity_effect(posting: &LedgerPosting, value: ScriptValue) -> Option<QuantityLedgerEffect> {
-    let (negative, amount) = match value {
+    let (mut negative, amount) = match value {
         ScriptValue::Decimal(amount) if !amount.is_zero() => (
             amount.is_sign_negative(),
             ScriptLedgerAmount::Quantity(amount.abs()),
@@ -660,6 +690,9 @@ fn quantity_effect(posting: &LedgerPosting, value: ScriptValue) -> Option<Quanti
         ),
         _ => return None,
     };
+    if posting.direction == LedgerPostingDirection::Subtract {
+        negative = !negative;
+    }
     Some(QuantityLedgerEffect {
         operation: if negative {
             QuantityLedgerOperation::Subtract

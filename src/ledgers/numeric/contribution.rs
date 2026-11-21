@@ -2,7 +2,7 @@ use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
@@ -16,7 +16,7 @@ use crate::steel::builtins::functions::{
     QuantityLedgerEffect, QuantityLedgerOperation, ScriptLedgerAmount,
 };
 
-use super::super::ContributionOrigin;
+use super::super::{ContributionOrigin, TouchedTarget};
 use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_transaction};
 use super::model::{LedgerSource, QuantityType};
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
@@ -102,6 +102,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[QuantityLedgerEffect],
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -168,12 +169,22 @@ pub(crate) async fn reconcile_effects(
                         previous.signed_amount.negate(),
                         Some(entry_id),
                         &source,
+                        touched,
                     )
                     .await?;
-                    apply_delta(tx, profile_name, &target, signed_amount.clone(), Some(entry_id), &source).await?;
+                    apply_delta(
+                        tx,
+                        profile_name,
+                        &target,
+                        signed_amount.clone(),
+                        Some(entry_id),
+                        &source,
+                        touched,
+                    )
+                    .await?;
                     Some(entry_id)
                 } else {
-                    apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source).await?
+                    apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source, touched).await?
                 }
             } else {
                 let previous_target = resolve_stored_target(
@@ -192,13 +203,14 @@ pub(crate) async fn reconcile_effects(
                         previous.signed_amount.negate(),
                         Some(entry_id),
                         &source,
+                        touched,
                     )
                     .await?;
                 }
-                apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source).await?
+                apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source, touched).await?
             }
         } else {
-            apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source).await?
+            apply_delta(tx, profile_name, &target, signed_amount.clone(), None, &source, touched).await?
         };
 
         sqlx::query(
@@ -262,6 +274,7 @@ pub(crate) async fn reconcile_effects(
                 previous.signed_amount.negate(),
                 Some(entry_id),
                 &source,
+                touched,
             )
             .await?;
         }
@@ -290,12 +303,13 @@ pub(crate) async fn reconcile_effects(
     Ok(())
 }
 
-pub async fn reverse_row_effects(
+pub(crate) async fn reverse_row_effects(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
     source_row_revision: i64,
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT script_id, effect_index, target_table_definition_id, target_row_id,
@@ -340,6 +354,7 @@ pub async fn reverse_row_effects(
                 contribution.signed_amount.negate(),
                 Some(entry_id),
                 &source,
+                touched,
             )
             .await?;
         }
@@ -638,11 +653,13 @@ async fn apply_delta(
     delta: Contribution,
     corrects_entry_id: Option<i64>,
     source: &LedgerSource,
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<Option<i64>, Status> {
     if delta.is_zero() {
         return Ok(None);
     }
     lock_target_row(tx, profile_name, target).await?;
+    touched.insert((target.table_definition_id, target.row_id));
     let name = format!(
         "column:{}:{}:{}",
         target.table_definition_id, target.row_id, target.physical_column
