@@ -112,8 +112,9 @@ async fn read_hits(
         let bindings = crate::capabilities::registry()
             .load_value_bindings(db_pool, resolved.table_definition_id)
             .await?;
+        let table_definition_id = resolved.table_definition_id;
         let plan = read_plans
-            .load(resolved.table_definition_id, || {
+            .load(table_definition_id, || {
                 crate::tables_data::operations::get_table_data::load_table_read_plan(db_pool, resolved)
             })
             .await?;
@@ -132,15 +133,12 @@ async fn read_hits(
             .iter()
             .filter_map(|&(id, version)| (version == 0).then_some(id))
             .collect();
-        let mut overrides = crate::tables_data::operations::script_overrides::warnings_for_rows(
+        let overrides = crate::tables_data::operations::script_overrides::warnings_for_rows(
             db_pool,
-            plan.resolved.table_definition_id,
+            table_definition_id,
             &current_ids,
         )
         .await?;
-        for warnings in overrides.values_mut() {
-            warnings.retain(|warning| plan.column_visibility.is_visible(&warning.column));
-        }
         let rows = loaded.into_iter().map(|(key, row)| (key, row.saved)).collect::<HashMap<_, _>>();
         tables.insert(table_name.to_string(), (rows, names, projections, bindings, overrides));
     }
@@ -182,7 +180,16 @@ async fn read_hits(
         let script_overrides = if row.archived {
             Vec::new()
         } else {
-            overrides.get(&row.id).cloned().unwrap_or_default()
+            overrides
+                .get(&row.id)
+                .map(|warnings| {
+                    warnings
+                        .iter()
+                        .filter(|warning| content.contains_key(&warning.column))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
         };
         hits.push(Hit {
             id: row.id,
