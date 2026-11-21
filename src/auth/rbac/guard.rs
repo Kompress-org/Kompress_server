@@ -196,6 +196,40 @@ pub async fn may_see_table_definition(
     may_see_object(role, &object)
 }
 
+/// Which of `table_definition_ids` a role may see: [`may_see_table_definition`]
+/// for many tables, resolved in one query.
+pub async fn visible_table_definitions(
+    pool: &PgPool,
+    role: &str,
+    table_definition_ids: &[i64],
+) -> Result<HashSet<i64>, Status> {
+    let resolved = sqlx::query_as::<_, (i64, String, String)>(
+        r#"
+        SELECT definition.id, schema.name, COALESCE(root.table_name, definition.table_name)
+        FROM table_definitions definition
+        JOIN schemas schema ON schema.id = definition.schema_id
+        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
+        WHERE definition.id = ANY($1) AND definition.deleted = FALSE
+        "#,
+    )
+    .bind(table_definition_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to resolve table permission object: {error}"
+        ))
+    })?;
+
+    let mut visible = HashSet::with_capacity(resolved.len());
+    for (table_definition_id, profile, root) in resolved {
+        if may_see_object(role, &table_object(&profile, &root))? {
+            visible.insert(table_definition_id);
+        }
+    }
+    Ok(visible)
+}
+
 /// The decision [`may_see_table_definition`] makes, for an already-resolved object.
 pub fn may_see_object(role: &str, object: &str) -> Result<bool, Status> {
     for act in [action::READ, action::EXPORT, action::IMPORT] {

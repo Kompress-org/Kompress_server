@@ -131,22 +131,55 @@ pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
         return Err(sqlx::Error::RowNotFound);
     }
 
-    rows.into_iter()
-        .map(|row| {
-            Ok(TableColumnMapping {
-                id: row.try_get("id")?,
-                ordinal: row.try_get("ordinal")?,
-                physical_name: row.try_get("physical_name")?,
-                display_name: row.try_get("display_name")?,
-                field_type: crate::table_definition::models::read_field_type(&row, "field_type")?,
-                rounding: crate::column_types::money::read_rounding(&row, "rounding")?,
-                currency: row.try_get("currency")?,
-                row_currency: crate::column_types::row_currency::read(&row)?,
-                generated_from_physical_column: row.try_get("generated_from_physical_column")?,
-                generated_role: row.try_get("generated_role")?,
-            })
-        })
-        .collect()
+    rows.iter().map(read_table_column_mapping).collect()
+}
+
+/// [`load_table_column_mappings`] for many tables in one query, keyed by table.
+/// A table without columns has no entry.
+pub async fn load_table_column_mappings_by_table<'e, E: PgExecutor<'e>>(
+    executor: E,
+    table_definition_ids: &[i64],
+) -> Result<HashMap<i64, Vec<TableColumnMapping>>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,
+               rounding, currency, currency_column, currency_fill, currency_source_link,
+               currency_source_column, generated_from_physical_column, generated_role
+        FROM table_definition_columns
+        WHERE table_definition_id = ANY($1)
+        ORDER BY table_definition_id, ordinal
+        "#,
+    )
+    .bind(table_definition_ids)
+    .fetch_all(executor)
+    .await?;
+
+    let mut mappings = HashMap::<i64, Vec<TableColumnMapping>>::new();
+    for row in &rows {
+        let table_definition_id: i64 = row.try_get("table_definition_id")?;
+        mappings
+            .entry(table_definition_id)
+            .or_default()
+            .push(read_table_column_mapping(row)?);
+    }
+    Ok(mappings)
+}
+
+fn read_table_column_mapping(
+    row: &sqlx::postgres::PgRow,
+) -> Result<TableColumnMapping, sqlx::Error> {
+    Ok(TableColumnMapping {
+        id: row.try_get("id")?,
+        ordinal: row.try_get("ordinal")?,
+        physical_name: row.try_get("physical_name")?,
+        display_name: row.try_get("display_name")?,
+        field_type: crate::table_definition::models::read_field_type(row, "field_type")?,
+        rounding: crate::column_types::money::read_rounding(row, "rounding")?,
+        currency: row.try_get("currency")?,
+        row_currency: crate::column_types::row_currency::read(row)?,
+        generated_from_physical_column: row.try_get("generated_from_physical_column")?,
+        generated_role: row.try_get("generated_role")?,
+    })
 }
 
 /// For each of `table_definition_ids`, which column was generated from which,

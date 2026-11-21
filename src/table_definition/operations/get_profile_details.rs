@@ -28,6 +28,9 @@ struct TableRecord {
     is_global: bool,
     owner_profile: String,
     storage: Option<serde_json::Value>,
+    /// Whether naming this table by its owner and name finds this very table,
+    /// so its rows can be counted without resolving it again.
+    names_itself: bool,
 }
 
 pub async fn get_profile_details(
@@ -66,7 +69,17 @@ pub async fn get_profile_details(
                definition.row_display_columns, definition.table_kind,
                definition.schema_id, definition.is_global,
                owner_schema.name AS owner_profile,
-               binding.storage
+               binding.storage,
+               definition.id IS NOT DISTINCT FROM (
+                   SELECT candidate.id
+                   FROM table_definitions candidate
+                   JOIN schemas candidate_schema ON candidate_schema.id = candidate.schema_id
+                   WHERE candidate.deleted = FALSE
+                     AND candidate.canonical_table_name = definition.canonical_table_name
+                     AND (candidate_schema.name = owner_schema.name OR candidate.is_global = TRUE)
+                   ORDER BY candidate.is_global ASC
+                   LIMIT 1
+               ) AS names_itself
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
@@ -84,14 +97,16 @@ pub async fn get_profile_details(
 
     // Same rule as the profile tree: a data role sees what it may read or bulk
     // transfer, and nothing else.
-    let mut visible_records = Vec::with_capacity(table_records.len());
-    for record in table_records {
-        if sees_every_table
-            || crate::auth::rbac::may_see_table_definition(db_pool, &role, record.id).await?
-        {
-            visible_records.push(record);
-        }
-    }
+    let visible_ids = if sees_every_table {
+        None
+    } else {
+        let table_ids = table_records.iter().map(|record| record.id).collect::<Vec<_>>();
+        Some(crate::auth::rbac::visible_table_definitions(db_pool, &role, &table_ids).await?)
+    };
+    let visible_records = table_records
+        .into_iter()
+        .filter(|record| visible_ids.as_ref().is_none_or(|ids| ids.contains(&record.id)))
+        .collect::<Vec<_>>();
     // Asking for one named profile and being able to read nothing in it is a
     // permission problem, and is reported as one. Silently returning an empty
     // profile would leave the caller guessing whether the tables are missing or
@@ -125,8 +140,23 @@ pub async fn get_profile_details(
         Some(&visible_table_ids),
     )
     .await?;
+    // A table its own name finds is counted from the metadata already loaded,
+    // all in one query; any other is resolved by name as before.
+    let mut own_sources = Vec::with_capacity(table_records.len());
     let mut has_data_by_table = HashMap::with_capacity(table_records.len());
     for record in &table_records {
+        if record.names_itself {
+            own_sources.push((
+                record.id,
+                crate::catalog::shared::table_source::from_metadata(
+                    record.schema_id,
+                    record.owner_profile.clone(),
+                    record.table_name.clone(),
+                    record.storage.clone(),
+                )?,
+            ));
+            continue;
+        }
         let has_data = crate::catalog::shared::table_data_state::table_has_rows(
             db_pool,
             &record.owner_profile,
@@ -135,6 +165,10 @@ pub async fn get_profile_details(
         .await?;
         has_data_by_table.insert(record.id, has_data);
     }
+    has_data_by_table.extend(
+        crate::catalog::shared::table_data_state::sources_have_rows(db_pool, &own_sources)
+            .await?,
+    );
 
     let script_records = sqlx::query!(
         r#"
@@ -162,14 +196,20 @@ pub async fn get_profile_details(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
     let mut scripts_by_table: HashMap<i64, Vec<ScriptInfo>> = HashMap::new();
+    let mut naming_by_table: HashMap<i64, ScriptNaming> = HashMap::new();
     for rec in script_records {
         let owner_schema_id = table_records
             .iter()
             .find(|record| record.id == rec.table_definitions_id)
             .map(|record| record.schema_id)
             .ok_or_else(|| crate::error::internal("Script owner table is missing"))?;
-        let naming =
-            ScriptNaming::load(&mut naming_tx, owner_schema_id, rec.table_definitions_id).await?;
+        if !naming_by_table.contains_key(&rec.table_definitions_id) {
+            let naming =
+                ScriptNaming::load(&mut naming_tx, owner_schema_id, rec.table_definitions_id)
+                    .await?;
+            naming_by_table.insert(rec.table_definitions_id, naming);
+        }
+        let naming = &naming_by_table[&rec.table_definitions_id];
         let script_info = ScriptInfo {
             script_id: rec.id,
             target_column: rec.target_column,
