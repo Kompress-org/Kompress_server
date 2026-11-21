@@ -156,6 +156,7 @@ pub(super) async fn starter_tables(
                     target_column: POSTED.into(),
                     script: movement_script(&table_name),
                     description: STOCK_SCRIPT_DESCRIPTION.into(),
+                    enforcement: Default::default(),
                 },
             )
             .await?;

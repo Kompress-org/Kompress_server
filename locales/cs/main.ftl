@@ -1394,6 +1394,7 @@ server-bank-matched-record-locked = Záznam má potvrzené bankovní párování
 server-bank-matched-source-locked = Bankovní zdroj má potvrzená párování; před změnou tabulky, částek, měny nebo směru nebo před jeho odstraněním je zrušte
 server-bank-allocation-currency-conflict = Záznam má bankovní přiřazení v jiné měně; nejprve tato párování zrušte
 server-script-dependency-warning = Upozornění: Skript má { $count } závislostí, což může ovlivnit výkon zpracování.
+server-script-enforcement-unknown = Neznámý způsob vynucování skriptu
 server-report-open-drafts = Pracovní náhled zahrnuje otevřené zápisy vybraného období; koncepty a čekající uzávěrkové úpravy mohou čísla změnit
 server-report-open-posted = Náhled otevřeného období zahrnuje pouze zaúčtované zápisy; čekající uzávěrkové úpravy včetně měnového přecenění mohou čísla změnit
 server-report-balance-side = Konečný zůstatek je na opačné straně než account_balance_side; částka se znaménkem zůstává zachována

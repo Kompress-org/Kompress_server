@@ -128,14 +128,27 @@ async fn read_hits(
             instants: InstantText::Canonical,
         };
         let names = labels.of_versions(&plan, &loaded, Labelled::Display).await?;
+        let current_ids: Vec<i64> = rows
+            .iter()
+            .filter_map(|&(id, version)| (version == 0).then_some(id))
+            .collect();
+        let mut overrides = crate::tables_data::operations::script_overrides::warnings_for_rows(
+            db_pool,
+            plan.resolved.table_definition_id,
+            &current_ids,
+        )
+        .await?;
+        for warnings in overrides.values_mut() {
+            warnings.retain(|warning| plan.column_visibility.is_visible(&warning.column));
+        }
         let rows = loaded.into_iter().map(|(key, row)| (key, row.saved)).collect::<HashMap<_, _>>();
-        tables.insert(table_name.to_string(), (rows, names, projections, bindings));
+        tables.insert(table_name.to_string(), (rows, names, projections, bindings, overrides));
     }
 
     let mut hits = Vec::with_capacity(found.len());
     for row in found {
         // A row changed or deleted since it was found has nothing to show.
-        let Some((rows, names, projections, bindings)) = tables.get(&row.table_name) else {
+        let Some((rows, names, projections, bindings, overrides)) = tables.get(&row.table_name) else {
             continue;
         };
         let Some(read) = rows.get(&read_key(&row)) else {
@@ -166,6 +179,11 @@ async fn read_hits(
                 display_value(names, column, value)
             })
             .collect();
+        let script_overrides = if row.archived {
+            Vec::new()
+        } else {
+            overrides.get(&row.id).cloned().unwrap_or_default()
+        };
         hits.push(Hit {
             id: row.id,
             score: row.score,
@@ -176,6 +194,7 @@ async fn read_hits(
             position: row.position,
             version_number: row.version,
             archived: row.archived,
+            script_overrides,
         });
     }
     Ok(hits)

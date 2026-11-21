@@ -1,4 +1,4 @@
-use common::blueprint::{BlueprintSettings, OptionAliasContract};
+use common::blueprint::{BlueprintSettings, OptionAliasContract, ScriptEnforcement};
 use common::field_type::FieldType;
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::LinkMode;
@@ -96,4 +96,5 @@ pub(crate) struct ScriptContract {
     pub target_column_type: FieldType,
     pub script: String,
     pub description: Option<String>,
+    pub enforcement: ScriptEnforcement,
 }

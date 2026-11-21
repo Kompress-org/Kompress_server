@@ -2,6 +2,7 @@ use common::field_type::FieldType;
 // src/tables_data/operations/put_table_data.rs
 
 use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
+use common::blueprint::ScriptEnforcement;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
@@ -11,7 +12,7 @@ use super::post_table_data::TransactionScope;
 use tonic::Status;
 use uuid::Uuid;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::{
@@ -48,6 +49,8 @@ struct ScriptValidationRecord {
     id: i64,
     target_column: String,
     script: String,
+    #[sqlx(try_from = "String")]
+    enforcement: ScriptEnforcement,
 }
 
 /// Updates table data with validation through associated scripts.
@@ -486,7 +489,8 @@ async fn put_table_data_attempt_with_transaction(
         .await
         .map_err(crate::error::internal)?;
     let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
-        r#"SELECT script.id, target_column.physical_name AS target_column, script.script
+        r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
+                  script.enforcement
            FROM table_scripts script
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = script.table_definitions_id
@@ -707,6 +711,17 @@ async fn put_table_data_attempt_with_transaction(
 
     // Execute and validate scripts for computed columns
     let mut ledger_effects_by_script = Vec::new();
+    let stored_overrides = if scripts
+        .iter()
+        .any(|script| script.enforcement == ScriptEnforcement::Overridable)
+    {
+        super::script_overrides::overridden_columns(&mut **tx, table_def.id, record_id).await?
+    } else {
+        Vec::new()
+    };
+    // Per overridable column: the override it now holds, or none.
+    let mut override_changes = Vec::new();
+    let mut changed_columns: HashSet<String> = data.keys().cloned().collect();
     for script_record in scripts {
         let script_id = script_record.id;
         let target_column = script_record.target_column;
@@ -778,6 +793,77 @@ async fn put_table_data_attempt_with_transaction(
             )?
         };
 
+        if script_record.enforcement == ScriptEnforcement::Overridable {
+            // Leave untouched overridable columns and their historical override
+            // records alone when neither the column nor its own-row inputs changed.
+            let touched = data.contains_key(&target_column)
+                || derived_model
+                    .own_row_inputs(&target_column)
+                    .iter()
+                    .any(|input| changed_columns.contains(*input));
+            if !touched {
+                let current = current_row_data.get(&target_column).cloned().ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Current value for '{}' is missing from fetched row data",
+                        target_column
+                    ))
+                })?;
+                final_context_data.insert(target_column.clone(), current);
+                continue;
+            }
+            // The row keeps the submitted value, or else the stored one; later
+            // scripts read whichever it keeps. A server writer refreshes a
+            // column nobody overrode, as it does for a strict script.
+            let kept = match data.get(&target_column) {
+                Some(value) => Some((value.clone(), ComparedValueSource::Request)),
+                None => {
+                    let current = current_row_data.get(&target_column).cloned().ok_or_else(|| {
+                        crate::error::internal(format!(
+                            "Current value for '{}' is missing from fetched row data",
+                            target_column
+                        ))
+                    })?;
+                    let refresh = computed == ComputedValues::Server
+                        && !stored_overrides.contains(&target_column)
+                        && !values_match(
+                            &current,
+                            &script_output,
+                            target_mapping,
+                            ComparedValueSource::StoredRow,
+                        )?;
+                    (!refresh).then_some((current, ComparedValueSource::StoredRow))
+                }
+            };
+            let effective = match kept {
+                Some((value, source))
+                    if !values_match(&value, &script_output, target_mapping, source)? =>
+                {
+                    override_changes.push((
+                        target_column.clone(),
+                        Some(super::script_overrides::ScriptOverride::new(
+                            &target_column,
+                            &script_output,
+                            &value,
+                        )),
+                    ));
+                    value
+                }
+                kept => {
+                    if kept.is_none() {
+                        data.insert(target_column.clone(), script_output.clone());
+                        changed_columns.insert(target_column.clone());
+                    }
+                    override_changes.push((target_column.clone(), None));
+                    script_output
+                }
+            };
+            final_context_data.insert(target_column.clone(), effective);
+            super::link_projections::refresh_calculated_link(
+                &mut tx, table_def.id, &derived_model, &target_column, &mut final_context_data,
+                Some(&current_row_data), &accepted_link_versions, &mut link_version_writes, &mut projection_writes,
+            ).await?;
+            continue;
+        }
         if let Some(user_value) = data.get(&target_column) {
             // Case A: Column is being updated - validate user input against script output
             if !values_match(
@@ -829,6 +915,7 @@ async fn put_table_data_attempt_with_transaction(
                 // The server computes for this writer: store the new result.
                 if computed == ComputedValues::Server {
                     data.insert(target_column.clone(), script_output.clone());
+                    changed_columns.insert(target_column.clone());
                     final_context_data.insert(target_column.clone(), script_output);
                     super::link_projections::refresh_calculated_link(
                         &mut tx, table_def.id, &derived_model, &target_column, &mut final_context_data,
@@ -984,6 +1071,12 @@ async fn put_table_data_attempt_with_transaction(
             updated_id: record_id,
             row_revision: current_revision,
             module_records: Vec::new(),
+            script_overrides: super::script_overrides::warnings(
+                &mut **tx,
+                table_def.id,
+                record_id,
+            )
+            .await?,
         });
     }
 
@@ -1092,8 +1185,22 @@ async fn put_table_data_attempt_with_transaction(
         &mut touched_ledger_targets,
     )
     .await?;
+    for (target_column, entry) in &override_changes {
+        match entry {
+            Some(entry) => {
+                super::script_overrides::upsert(&mut **tx, table_def.id, updated_id, entry)
+                    .await?
+            }
+            None => {
+                super::script_overrides::delete(&mut **tx, table_def.id, updated_id, target_column)
+                    .await?
+            }
+        }
+    }
     crate::ledgers::refresh::recompute_targets(&mut tx, &profile_name, &touched_ledger_targets)
         .await?;
+    let script_overrides =
+        super::script_overrides::warnings(&mut **tx, table_def.id, updated_id).await?;
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
         if let Some(raw_value) = raw_value {
@@ -1213,6 +1320,7 @@ async fn put_table_data_attempt_with_transaction(
         updated_id,
         row_revision,
         module_records: Vec::new(),
+        script_overrides,
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,

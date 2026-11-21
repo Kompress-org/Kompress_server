@@ -164,6 +164,7 @@ async fn setup_quantity_tables(
             script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
                 .to_string(),
             description: String::new(),
+            enforcement: Default::default(),
         },
     )
     .await

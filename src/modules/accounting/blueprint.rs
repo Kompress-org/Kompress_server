@@ -663,6 +663,7 @@ mod tests {
             column: "Text".into(),
             script: "(steel_get_column \"ledger_accounts\" \"id\")".into(),
             description: None,
+            enforcement: Default::default(),
         });
         assert!(declaration_requires_account_catalog(&source).unwrap());
         source.scripts[0].script = "; ledger_accounts\n1".into();

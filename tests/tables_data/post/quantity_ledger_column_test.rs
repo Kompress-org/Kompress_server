@@ -250,6 +250,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             target_column: "stock".to_string(),
             script: "1".to_string(),
             description: String::new(),
+            enforcement: Default::default(),
         },
     )
     .await
@@ -383,6 +384,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
                 .to_string(),
             description: String::new(),
+            enforcement: Default::default(),
         },
     )
     .await
@@ -647,6 +649,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
                 .to_string(),
             description: String::new(),
+            enforcement: Default::default(),
         },
     )
     .await

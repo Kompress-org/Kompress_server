@@ -1108,6 +1108,7 @@ async fn declare_table(
                 column: naming.own_column_to_alias(&script.target_column)?,
                 script: naming.to_alias(&script.script)?,
                 description: script.description.clone(),
+                enforcement: script.enforcement,
             });
         }
         // By the name people see: the stored order follows internal names,
@@ -1433,13 +1434,15 @@ async fn load_table_contract(
         .bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
         .into_iter().map(|row| ValidationContract { data_key: row.get("data_key"), config: row.get("config"), locked: row.get("locked") }).collect();
     let scripts = sqlx::query(
-        "SELECT target_column, target_column_type, script, description FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+        "SELECT target_column, target_column_type, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
     ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint scripts"))?
         .into_iter().map(|row| Ok(ScriptContract {
             target_column: row.get("target_column"),
             target_column_type: crate::table_definition::models::read_field_type(&row, "target_column_type")
                 .map_err(crate::error::internal)?,
             script: row.get("script"), description: row.get("description"),
+            enforcement: common::blueprint::ScriptEnforcement::try_from(row.get::<String, _>("enforcement"))
+                .map_err(crate::error::internal)?,
         })).collect::<Result<Vec<_>, Status>>()?;
     let settings = crate::capabilities::registry()
         .export_table_blueprint(tx, id)
@@ -2840,6 +2843,7 @@ async fn store_scripts(
                 target_column: naming.own_column_to_stored(&script.column)?,
                 script: naming.to_stored(&script.script)?,
                 description: script.description.clone(),
+                enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
         )
@@ -3075,6 +3079,7 @@ mod tests {
             column: "Note".into(),
             script: "\"imported\"".into(),
             description: None,
+            enforcement: Default::default(),
         });
         expected.validations.push(ValidationDeclaration {
             column: "Note".into(),
@@ -3156,6 +3161,7 @@ mod tests {
             column: "Total".into(),
             script: "(+ 1 1)".into(),
             description: None,
+            enforcement: Default::default(),
         });
         let detail = declaration_difference(&expected, &actual);
         assert!(detail.starts_with(
@@ -3213,6 +3219,7 @@ mod tests {
             column: "Count".into(),
             script: "(steel_related_count_rows \"end\" \"anchor\")".into(),
             description: None,
+            enforcement: Default::default(),
         });
         let bridge = declaration(serde_json::json!({
             "name": "bridge",

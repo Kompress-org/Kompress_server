@@ -264,6 +264,7 @@ async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
     server::table_script::post_table_script(&pool, PostTableScriptRequest {
         table_definition_id: table_id, target_column: "result".to_string(),
         script: "(decimal-add 1 2)".to_string(), description: String::new(),
+        enforcement: Default::default(),
     }).await.expect("unrelated per-row money must not block scripts");
     let table_id: i64 = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2",
@@ -271,6 +272,7 @@ async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
     let refused = server::table_script::post_table_script(&pool, PostTableScriptRequest {
         table_definition_id: table_id, target_column: "note".to_string(),
         script: "(steel_get_column \"invoices\" \"price\")".to_string(), description: String::new(),
+        enforcement: Default::default(),
     }).await.expect_err("per-row money cannot be read by scripts");
     assert!(refused.message().contains("price"), "{}", refused.message());
     assert!(refused.message().contains("per-row currency"), "{}", refused.message());

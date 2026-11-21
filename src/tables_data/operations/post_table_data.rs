@@ -1,6 +1,7 @@
 // src/tables_data/operations/post_table_data.rs
 
 use crate::table_definition::models::is_ledger_backed;
+use common::blueprint::ScriptEnforcement;
 use common::proto::komp_ac::common::cell_value::Kind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
@@ -68,6 +69,8 @@ struct ScriptValidationRecord {
     id: i64,
     target_column: String,
     script: String,
+    #[sqlx(try_from = "String")]
+    enforcement: ScriptEnforcement,
 }
 
 /// Inserts new record into a table with validation through associated scripts.
@@ -739,12 +742,19 @@ async fn post_table_data_attempt(
                 inserted_id,
                 row_revision,
                 module_records: Vec::new(),
+                script_overrides: super::script_overrides::warnings(
+                    &mut **tx,
+                    table_def.id,
+                    inserted_id,
+                )
+                .await?,
             });
         }
     }
     let phase_start = Instant::now();
     let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
-        r#"SELECT script.id, target_column.physical_name AS target_column, script.script
+        r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
+                  script.enforcement
            FROM table_scripts script
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = script.table_definitions_id
@@ -762,6 +772,7 @@ async fn post_table_data_attempt(
     let order = derived_model.ordered_outputs()?;
     scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
     let mut ledger_effects_by_script = Vec::new();
+    let mut script_overrides = Vec::new();
     let mut script_execution_ms = 0;
     let mut script_context_ms = 0;
     let mut script_engine_ms = 0;
@@ -785,6 +796,14 @@ async fn post_table_data_attempt(
         // Script target columns are required for INSERT, unless the server
         // supplies computed values for this writer.
         let user_value = match script_data.get(&target_column) {
+            // An overridable value left empty is filled like one left out.
+            Some(value)
+                if value.is_empty()
+                    && computed == ComputedValues::Server
+                    && !script_record.enforcement.is_strict() =>
+            {
+                None
+            }
             Some(value) => Some(value.clone()),
             None if computed == ComputedValues::Server => None,
             None => {
@@ -857,12 +876,28 @@ async fn post_table_data_attempt(
             ).await?;
             continue;
         };
-        if !values_match(
+        let matches = values_match(
             &user_value,
             &expected_value,
             target_mapping,
             ComparedValueSource::Request,
-        )? {
+        )?;
+        if !matches && script_record.enforcement == ScriptEnforcement::Overridable {
+            // The row keeps the submitted value, and later scripts read it.
+            script_overrides.push(super::script_overrides::ScriptOverride::new(
+                &target_column,
+                &expected_value,
+                &user_value,
+            ));
+            script_data.insert(target_column.clone(), user_value.clone());
+            data.insert(target_column.clone(), user_value);
+            super::link_projections::refresh_calculated_link(
+                &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
+                None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+            ).await?;
+            continue;
+        }
+        if !matches {
             let (script, script_inputs) = crate::steel::snapshot::import_script_details(
                 &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
                 &table_name, None, &script_data, decision, &mut linked_inputs,
@@ -1070,6 +1105,15 @@ async fn post_table_data_attempt(
         }
     };
 
+    for entry in &script_overrides {
+        super::script_overrides::upsert(&mut **tx, table_def.id, inserted_id, entry).await?;
+    }
+    let script_overrides = if script_overrides.is_empty() {
+        Vec::new()
+    } else {
+        super::script_overrides::warnings(&mut **tx, table_def.id, inserted_id).await?
+    };
+
     let quantity_reconciliation_started = Instant::now();
     let mut touched_ledger_targets = std::collections::BTreeSet::new();
     for (script_id, effects) in ledger_effects_by_script {
@@ -1265,6 +1309,7 @@ async fn post_table_data_attempt(
         inserted_id,
         row_revision,
         module_records: Vec::new(),
+        script_overrides,
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,

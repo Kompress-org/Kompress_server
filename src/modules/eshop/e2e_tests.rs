@@ -510,6 +510,7 @@ async fn exchange(pool: sqlx::PgPool) {
     crate::table_script::post_table_script(&pool, PostTableScriptRequest {
         table_definition_id: movements, target_column: "Posted".into(), description: String::new(),
         script: format!(r#"(if (>= {quantity} 0) (quantity-add "Variant" "Stock" {quantity}) (quantity-subtract "Variant" "Stock" (abs {quantity})))"#),
+        enforcement: Default::default(),
     }).await.unwrap();
     let field = |field: &str, column: String, conversion: Conversion| FieldBinding {
         field: field.into(),

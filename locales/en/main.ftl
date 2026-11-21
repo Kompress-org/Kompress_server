@@ -1394,6 +1394,7 @@ server-bank-matched-record-locked = This record has a confirmed bank match; reve
 server-bank-matched-source-locked = This bank source has confirmed matches; reverse them before changing its table, amounts, currency or flow or removing it
 server-bank-allocation-currency-conflict = This record has bank allocations in another currency; reverse those matches first
 server-script-dependency-warning = Warning: Script has { $count } dependencies, which may affect processing performance.
+server-script-enforcement-unknown = Unknown script enforcement
 server-report-open-drafts = Working preview includes open journals in the selected period; draft entries and pending closing adjustments may change these figures
 server-report-open-posted = Open-period preview includes posted journals only; pending closing adjustments, including currency revaluation, may change these figures
 server-report-balance-side = Closing balance is on the opposite side from account_balance_side; its signed amount is preserved

@@ -603,6 +603,7 @@ pub(crate) async fn load_link_rows_batch(
             row_version: if saved_version == 0 { current_version } else { saved_version },
             module_records: Vec::new(),
             navigation: None,
+            script_overrides: Vec::new(),
         };
         let current = if !include_full_data || current_deleted || saved_version == 0 || current_version == saved_version {
             None
@@ -630,6 +631,7 @@ pub(crate) async fn load_link_rows_batch(
                 row_version: current_version,
                 module_records: Vec::new(),
                 navigation: None,
+                script_overrides: Vec::new(),
             })
         };
         loaded.insert(
@@ -971,6 +973,15 @@ async fn load_table_data_payload_with_plan(
         }
     }
 
+    // Overrides describe the row as it is now, not an archived version.
+    let mut script_overrides = if archived {
+        Vec::new()
+    } else {
+        super::script_overrides::warnings(db_pool, plan.resolved.table_definition_id, record_id)
+            .await?
+    };
+    script_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
+
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {
             data,
@@ -980,6 +991,7 @@ async fn load_table_data_payload_with_plan(
             row_version: selected_version,
             module_records: Vec::new(),
             navigation: None,
+            script_overrides,
         },
         links,
     })
@@ -1050,6 +1062,7 @@ mod tests {
             row_version: 3,
             module_records: Vec::new(),
             navigation: None,
+            script_overrides: Vec::new(),
         };
 
         let restricted = restricted_link_version(2, response);

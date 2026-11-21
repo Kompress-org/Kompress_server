@@ -265,6 +265,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
                     target_column: "Total".into(),
                     script: format!("(money-new \"EUR\" (decimal \"{amount}\"))"),
                     description: String::new(),
+                    enforcement: Default::default(),
                 },
             )
             .await

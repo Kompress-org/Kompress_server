@@ -1394,6 +1394,7 @@ server-bank-matched-record-locked = A rekordhoz megerősített banki párosítá
 server-bank-matched-source-locked = A banki forráshoz megerősített párosítások tartoznak; a tábla, az összegek, a pénznem vagy az irány módosítása vagy az eltávolítás előtt vonja vissza őket
 server-bank-allocation-currency-conflict = A rekordhoz más pénznemű banki hozzárendelések tartoznak; előbb vonja vissza ezeket a párosításokat
 server-script-dependency-warning = Figyelmeztetés: A szkriptnek { $count } függősége van, ami befolyásolhatja a feldolgozás teljesítményét.
+server-script-enforcement-unknown = Ismeretlen szkript-kényszerítési mód
 server-report-open-drafts = A munkaelőnézet tartalmazza a kiválasztott időszak nyitott könyveléseit; a piszkozatok és a függő zárókorrekciók módosíthatják ezeket az értékeket
 server-report-open-posted = A nyitott időszak előnézete csak könyvelt tételeket tartalmaz; a függő zárókorrekciók, köztük a devizaátértékelés, módosíthatják ezeket az értékeket
 server-report-balance-side = A záróegyenleg az account_balance_side értékével ellentétes oldalon van; az előjeles összege megmarad

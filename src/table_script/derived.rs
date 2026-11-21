@@ -320,6 +320,24 @@ impl DerivedModel {
         })
     }
 
+    /// Physical columns on the same row that `output` reads (directly or as a link).
+    pub fn own_row_inputs(&self, output: &str) -> Vec<&str> {
+        self.columns
+            .iter()
+            .find(|column| column.output == output)
+            .map(|column| {
+                column
+                    .inputs
+                    .iter()
+                    .map(|input| match input {
+                        Input::SameRow(column) => column.as_str(),
+                        Input::LinkedRow { link_column, .. } => link_column.as_str(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn display(&self, table_id: i64, column: &str) -> Result<&str, Status> {
         self.metadata
             .iter()

@@ -986,8 +986,8 @@ pub(crate) async fn export_customizations(
                     });
                 }
             }
-            let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
-                "SELECT target_column, script, description FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+            let rows = sqlx::query_as::<_, (String, String, Option<String>, String)>(
+                "SELECT target_column, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
             ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
             if !rows.is_empty() {
                 // The columns of the profile's own tables get new physical
@@ -995,11 +995,13 @@ pub(crate) async fn export_customizations(
                 let naming =
                     crate::script_support::naming::ScriptNaming::load(tx, schema_id, table_id)
                         .await?;
-                for (column, script, description) in rows {
+                for (column, script, description, enforcement) in rows {
                     scripts.push(ScriptDeclaration {
                         column,
                         script: naming.to_alias(&script)?,
                         description,
+                        enforcement: common::blueprint::ScriptEnforcement::try_from(enforcement)
+                            .map_err(crate::error::internal)?,
                     });
                 }
             }
@@ -1181,6 +1183,7 @@ pub(crate) async fn store_customization_scripts(
                 target_column: script.column.clone(),
                 script: naming.to_stored(&script.script)?,
                 description: script.description.clone(),
+                enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
         )

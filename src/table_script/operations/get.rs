@@ -117,6 +117,7 @@ pub async fn get_table_scripts(
             script: naming.to_alias(&script.script)?,
             description: script.description.unwrap_or_default(),
             dependencies: response_dependencies,
+            enforcement: script.enforcement.to_proto(),
         });
     }
 

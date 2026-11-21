@@ -11,6 +11,7 @@ pub mod post_table_data;
 pub mod put_table_data;
 pub(crate) mod row_batch;
 pub mod row_versioning;
+pub(crate) mod script_overrides;
 
 use super::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,

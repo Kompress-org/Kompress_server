@@ -33,14 +33,14 @@ pub(crate) fn request_value(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ComparedValueSource {
+pub(crate) enum ComparedValueSource {
     Request,
     StoredRow,
 }
 
 /// Whether a column's value equals what its script computed. `computed` comes
 /// from [`request_value`], so it fits the column; `value` may not.
-pub(super) fn values_match(
+pub(crate) fn values_match(
     value: &Cell,
     computed: &Cell,
     mapping: &TableColumnMapping,
@@ -293,6 +293,7 @@ mod server_computed_tests {
                 target_column: "double".into(),
                 description: String::new(),
                 script: r#"(decimal-mul (steel_get_column "items" "quantity") 2)"#.into(),
+                enforcement: Default::default(),
             },
         )
         .await

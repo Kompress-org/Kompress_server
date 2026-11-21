@@ -150,6 +150,7 @@ impl TableScriptTestHelper {
             target_column: target_column.to_string(),
             script: script.to_string(),
             description: "Test script".to_string(),
+            enforcement: Default::default(),
         };
 
         post_table_script(&self.pool, request).await

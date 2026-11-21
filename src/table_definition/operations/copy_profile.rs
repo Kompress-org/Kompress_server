@@ -1096,7 +1096,8 @@ async fn copy_scripts(
             target_column,
             target_column_type,
             script,
-            description
+            description,
+            enforcement
         FROM table_scripts
         WHERE schema_id = $1
         ORDER BY id
@@ -1120,6 +1121,10 @@ async fn copy_scripts(
                 target_column: row.get("target_column"),
                 script: row.get("script"),
                 description: row.get("description"),
+                enforcement: common::blueprint::ScriptEnforcement::try_from(
+                    row.get::<String, _>("enforcement"),
+                )
+                .map_err(crate::error::internal)?,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
         )

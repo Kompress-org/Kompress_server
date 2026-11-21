@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use common::blueprint::ScriptEnforcement;
 use common::field_type::FieldType;
 use common::steel::presence::DerivationDecision;
 use sqlx::{Arguments, Postgres, Transaction, postgres::PgArguments};
@@ -23,13 +24,18 @@ use crate::steel::execution;
 use crate::steel::snapshot::{LinkedInputs, prepare_script_context};
 use crate::table_script::derived::DerivedModel;
 use crate::tables_data::operations::cell_binding::{BoundColumn, bind_cell};
-use crate::tables_data::operations::computed_value::request_value;
+use crate::tables_data::operations::computed_value::{
+    ComparedValueSource, request_value, values_match,
+};
+use crate::tables_data::operations::script_overrides;
 
 #[derive(sqlx::FromRow)]
 struct TargetScript {
     id: i64,
     target_column: String,
     script: String,
+    #[sqlx(try_from = "String")]
+    enforcement: ScriptEnforcement,
 }
 
 /// Re-evaluates all script-computed columns on every target row in `touched`.
@@ -59,7 +65,8 @@ async fn recompute_table_rows(
     row_ids: &[i64],
 ) -> Result<(), Status> {
     let mut scripts = sqlx::query_as::<_, TargetScript>(
-        r#"SELECT script.id, target_column.physical_name AS target_column, script.script
+        r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
+                  script.enforcement
            FROM table_scripts script
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = script.table_definitions_id
@@ -109,7 +116,6 @@ async fn recompute_table_rows(
         .iter()
         .filter_map(|column| {
             Storage::of(&column.field_type)
-                .ok()
                 .map(|storage| (column.physical_name.clone(), storage))
         })
         .collect();
@@ -148,6 +154,9 @@ async fn recompute_table_rows(
 
     let mut linked_inputs = LinkedInputs::default();
     let _ = profile_name;
+    let has_overridable = scripts
+        .iter()
+        .any(|script| script.enforcement == ScriptEnforcement::Overridable);
 
     for &row_id in row_ids {
         let Some(stored_row) = sqlx::query(sqlx::AssertSqlSafe(select_sql.clone()))
@@ -168,6 +177,11 @@ async fn recompute_table_rows(
             &column_mappings,
         )?;
         let mut updates = Vec::<(String, Cell)>::new();
+        let overridden = if has_overridable {
+            script_overrides::overridden_columns(&mut **tx, table_id, row_id).await?
+        } else {
+            Vec::new()
+        };
 
         for script in &scripts {
             let target_column = &script.target_column;
@@ -217,6 +231,23 @@ async fn recompute_table_rows(
                         .ok_or_else(|| crate::error::internal("Script returned no values"))?,
                 )?
             };
+            // An overridden value stays; only what the script expects changes.
+            if script.enforcement == ScriptEnforcement::Overridable
+                && overridden.contains(target_column)
+            {
+                let kept = row.get(target_column).cloned().ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Current value for '{target_column}' is missing from ledger target row"
+                    ))
+                })?;
+                if values_match(&kept, &computed, target_mapping, ComparedValueSource::StoredRow)? {
+                    script_overrides::delete(&mut **tx, table_id, row_id, target_column).await?;
+                } else {
+                    let entry = script_overrides::ScriptOverride::new(target_column, &computed, &kept);
+                    script_overrides::upsert(&mut **tx, table_id, row_id, &entry).await?;
+                }
+                continue;
+            }
             row.insert(target_column.clone(), computed.clone());
             updates.push((target_column.clone(), computed));
         }

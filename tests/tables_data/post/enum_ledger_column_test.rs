@@ -143,6 +143,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
             script: r#"(enum-push "goods" "state" (steel_get_column "moves" "stage") (steel_get_column "moves" "moved_on"))"#
                 .to_string(),
             description: String::new(),
+            enforcement: Default::default(),
         },
     )
     .await

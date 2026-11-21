@@ -288,6 +288,12 @@ async fn delete_table_data_attempt_with_transaction(
     let success = rows_affected > 0;
 
     if success {
+        super::script_overrides::delete_row(
+            &mut **tx,
+            resolved.table_definition_id,
+            request.record_id,
+        )
+        .await?;
         let source_row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT row_revision FROM {} WHERE id = $1 AND {scope}",
             qualified_table
