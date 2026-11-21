@@ -61,17 +61,11 @@ pub(crate) async fn get_last_table_data_with_resolved(
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
 
     let profile_name = request.profile_name;
-    let qualified_table =
-        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id)
-            .await?
-            .read_sql();
+    let source =
+        crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved).await?;
 
-    let (last_id, visible_count) = crate::tables_data::navigation_index::last_id_and_total(
-        db_pool,
-        &qualified_table,
-        resolved.table_definition_id,
-    )
-    .await?;
+    let (last_id, visible_count) =
+        crate::tables_data::navigation_index::last_id_and_total(db_pool, &source).await?;
 
     let navigation = match last_id {
         Some(id) => RowNavigation {
@@ -172,18 +166,15 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     let direction = validate_adjacent_request(&request)?;
 
     let profile_name = request.profile_name;
-    let qualified_table =
-        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id)
-            .await?
-            .read_sql();
+    let source =
+        crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved).await?;
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
     let next = direction == RowIdDirection::Next;
     let (adjacent_id, last_id, visible_count) =
         crate::tables_data::navigation_index::adjacent_id_and_total(
             db_pool,
-            &qualified_table,
-            resolved.table_definition_id,
+            &source,
             request.anchor_id,
             next,
         )
