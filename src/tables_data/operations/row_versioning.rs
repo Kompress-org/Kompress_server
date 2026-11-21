@@ -307,7 +307,7 @@ pub(crate) async fn update_impact(
     let changed = match changed {
         Some(changed) => changed,
         None => sqlx::query_scalar::<_, String>(
-            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
         )
         .bind(table_definition_id)
         .fetch_all(&mut **tx)

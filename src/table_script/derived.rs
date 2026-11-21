@@ -206,7 +206,7 @@ impl DependencyGraph {
             .flat_map(|projection| [projection.output_column_id, projection.link_column_id, projection.source_column_id])
             .collect::<Vec<_>>();
         let metadata = sqlx::query_as::<_, Column>(
-            "SELECT id, table_definition_id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = ANY($1) OR id = ANY($2)",
+            "SELECT id, table_definition_id, physical_name, display_name FROM table_definition_columns WHERE (table_definition_id = ANY($1) AND child_link_column_id IS NULL) OR id = ANY($2)",
         ).bind(&owners).bind(&projection_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         owners.extend(metadata.iter().map(|column| column.table_definition_id));
         let tables = sqlx::query_as(

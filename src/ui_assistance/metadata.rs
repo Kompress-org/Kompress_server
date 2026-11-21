@@ -15,7 +15,8 @@ async fn columns(pool: &PgPool, id: i64) -> Result<Vec<Column>, Status> {
     let requirements = crate::table_script::derived::display_requirements(pool, &[id]).await?.remove(&id).unwrap_or_default();
     let rows = sqlx::query_as::<_, (String, String, bool)>(
         "SELECT display_name, field_type, hidden_from_forms
-         FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+         FROM table_definition_columns
+         WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
     )
     .bind(id)
     .fetch_all(pool)
@@ -146,7 +147,7 @@ pub(super) async fn schema(
             .map_err(internal)?;
     let indexes: Vec<String> = serde_json::from_value(indexes).map_err(internal)?;
     // Stored as display names, the way `generate_index_sql` reads them.
-    let names = sqlx::query_scalar::<_, String>("SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1")
+    let names = sqlx::query_scalar::<_, String>("SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL")
         .bind(table.id).fetch_all(pool).await.map_err(internal)?;
     for index in indexes {
         if names.contains(&index) {

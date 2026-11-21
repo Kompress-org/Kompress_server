@@ -359,7 +359,7 @@ async fn target_columns(
     table_definition_id: i64,
 ) -> Result<Vec<(String, DisplayColumn)>, Status> {
     let rows = sqlx::query(
-        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     ).bind(table_definition_id).fetch_all(db_pool).await.map_err(crate::error::internal)?;
     let mut columns = Vec::with_capacity(rows.len());
     for row in rows {

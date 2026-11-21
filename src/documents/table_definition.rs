@@ -598,7 +598,7 @@ async fn persist_approved_bindings(
                 .ok_or_else(|| crate::error::internal("Validated column binding is missing"))?;
             let column_id = sqlx::query_scalar::<_, i64>(
                 r#"SELECT id FROM table_definition_columns
-                   WHERE table_definition_id = $1 AND canonical_display_name = $2"#,
+                   WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2"#,
             )
             .bind(table_definition_id)
             .bind(canonical_alias(column_name))
@@ -846,6 +846,7 @@ mod tests {
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),
+            child_reference: None,
         }
     }
 

@@ -280,15 +280,17 @@ pub async fn get_profile_details(
             ))
         })?;
     let column_id_rows = sqlx::query(
-        r#"SELECT table_definition_id, id, physical_name, display_name, field_type, hidden_from_forms
+        r#"SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,
+                  hidden_from_forms
            FROM table_definition_columns
-           WHERE table_definition_id = ANY($1)"#,
+           WHERE table_definition_id = ANY($1) AND child_link_column_id IS NULL"#,
     )
     .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
     let mut column_behaviors_by_table = HashMap::<i64, HashMap<String, (i64, bool)>>::new();
+    let mut column_ordinals = HashMap::<(i64, String), i32>::new();
     let mut column_public_names = HashMap::new();
     let selected_modules = crate::capabilities::for_profile(db_pool, &profile_name).await?;
     let mut column_visibility_by_table =
@@ -310,6 +312,10 @@ pub async fn get_profile_details(
         let hidden_from_forms: bool = row.try_get("hidden_from_forms").map_err(|error| {
             crate::error::internal(format!("Invalid column visibility: {error}"))
         })?;
+        let ordinal: i32 = row
+            .try_get("ordinal")
+            .map_err(|error| crate::error::internal(format!("Invalid column position: {error}")))?;
+        column_ordinals.insert((table_id, display_name.clone()), ordinal);
         let physical_name: String = row.try_get("physical_name").map_err(|error| {
             crate::error::internal(format!("Invalid physical column name: {error}"))
         })?;
@@ -342,7 +348,8 @@ pub async fn get_profile_details(
            LEFT JOIN table_validation_rules validation
              ON validation.table_def_id = column_definition.table_definition_id
             AND validation.data_key = column_definition.physical_name
-           WHERE column_definition.table_definition_id = ANY($1)"#,
+           WHERE column_definition.table_definition_id = ANY($1)
+             AND column_definition.child_link_column_id IS NULL"#,
     )
     .bind(&visible_table_ids)
     .fetch_all(db_pool)
@@ -460,6 +467,21 @@ pub async fn get_profile_details(
         crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
 
     let requirements_by_table = crate::table_script::derived::display_requirements(db_pool, &visible_table_ids).await?;
+
+    // A child reference column is shown only beside a child the caller sees.
+    let mut child_references_by_table =
+        HashMap::<i64, Vec<crate::table_definition::child_references::ChildReferenceColumn>>::new();
+    for reference in
+        crate::table_definition::child_references::load_in_scope(db_pool, &visible_table_ids, schema_id)
+            .await?
+    {
+        if visible_table_ids.contains(&reference.child_table_id) {
+            child_references_by_table
+                .entry(reference.parent_table_id)
+                .or_default()
+                .push(reference);
+        }
+    }
 
     let tables = table_records
         .into_iter()
@@ -612,13 +634,46 @@ pub async fn get_profile_details(
                 .into_iter()
                 .filter(|name| visibility.is_visible(name))
                 .collect();
+            // The table's own columns and its child reference columns, in the
+            // order the table presents them.
+            let mut ordered_columns = columns
+                .iter()
+                .map(|column| {
+                    let ordinal = column_ordinals
+                        .get(&(rec.id, column.name.clone()))
+                        .copied()
+                        .unwrap_or(i32::MAX);
+                    ((false, ordinal), column.to_request())
+                })
+                .collect::<Vec<_>>();
+            for reference in child_references_by_table.remove(&rec.id).unwrap_or_default() {
+                let semantics = column_semantics(&common::field_type::FieldType::ChildReference, None);
+                column_behaviors.insert(
+                    reference.display_name.clone(),
+                    ColumnBehavior {
+                        generated: semantics.generated,
+                        read_only: semantics.read_only,
+                        generated_from: semantics.generated_from,
+                        renameable: semantics.renameable,
+                        column_id: reference.column_id,
+                        hidden_from_forms: reference.hidden_from_forms,
+                        ..Default::default()
+                    },
+                );
+                let mut definition = crate::table_definition::models::ColumnDeclaration::new(
+                    reference.display_name.clone(),
+                    common::field_type::FieldType::ChildReference,
+                )
+                .to_request();
+                definition.child_reference = Some(reference.definition(&profile_name));
+                ordered_columns.push((reference.order_key(), definition));
+            }
+            ordered_columns.sort_by_key(|(key, _)| *key);
             Ok(TableDetail {
                 name: table_name,
                 id: rec.id,
                 row_version: rec.row_revision,
-                columns: columns.iter()
-                    .map(crate::table_definition::models::ColumnDeclaration::to_request)
-                    .collect(),
+                columns: ordered_columns.into_iter().map(|(_, column)| column).collect(),
                 scripts,
                 row_display_columns,
                 column_behaviors,

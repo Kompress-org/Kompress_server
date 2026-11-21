@@ -130,7 +130,7 @@ async fn current_names(
          FROM table_definition_columns column_meta
          JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
          WHERE definition.schema_id = $1 AND definition.deleted = FALSE
-           AND definition.table_name = ANY($2)",
+           AND definition.table_name = ANY($2) AND column_meta.child_link_column_id IS NULL",
     )
     .bind(schema_id)
     .bind(&RESERVED[1..])

@@ -208,7 +208,7 @@ async fn catalog_names(
     table_id: i64,
 ) -> Result<Vec<String>, Status> {
     sqlx::query_scalar(
-        "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)

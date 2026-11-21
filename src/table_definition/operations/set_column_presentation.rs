@@ -26,6 +26,8 @@ struct PresentationTable {
 struct StoredColumn {
     id: i64,
     display_name: String,
+    child_reference: bool,
+    scoped: bool,
 }
 
 pub async fn set_column_presentation(
@@ -128,13 +130,22 @@ pub(crate) async fn execute_set_column_presentation(
         .column_restrictions(&mut **tx, table.id)
         .await?;
 
+    // The caller arranges the columns of its own view: every unscoped column
+    // and the child reference columns scoped to its profile.
+    let caller_schema_id =
+        crate::table_definition::child_references::profile_schema_id(&mut **tx, profile_name)
+            .await?;
     let rows = sqlx::query(
-        r#"SELECT column_definition.id, column_definition.display_name
+        r#"SELECT column_definition.id, column_definition.display_name,
+                  column_definition.child_link_column_id IS NOT NULL AS child_reference,
+                  column_definition.scope_schema_id IS NOT NULL AS scoped
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
+             AND (column_definition.scope_schema_id IS NULL OR column_definition.scope_schema_id = $2)
            ORDER BY column_definition.ordinal"#,
     )
     .bind(table.id)
+    .bind(caller_schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
@@ -143,6 +154,8 @@ pub(crate) async fn execute_set_column_presentation(
         Ok(StoredColumn {
             id: row.try_get("id")?,
             display_name: row.try_get("display_name")?,
+            child_reference: row.try_get("child_reference")?,
+            scoped: row.try_get("scoped")?,
         })
     })
     .collect::<Result<Vec<_>, sqlx::Error>>()
@@ -202,8 +215,33 @@ pub(crate) async fn execute_set_column_presentation(
         });
     }
 
+    // An unscoped name is seen from every profile, so it must not take the name
+    // of a child reference column another profile sees.
+    let other_scope_names = sqlx::query_scalar::<_, String>(
+        r#"SELECT canonical_display_name FROM table_definition_columns
+           WHERE table_definition_id = $1 AND scope_schema_id IS NOT NULL AND scope_schema_id <> $2"#,
+    )
+    .bind(table.id)
+    .bind(caller_schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .into_iter()
+    .collect::<HashSet<_>>();
+    if let Some(column) = normalized.iter().find(|column| {
+        !stored_by_id[&column.column_id].scoped
+            && other_scope_names.contains(&canonical_alias(&column.alias))
+    }) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::AlreadyExists,
+            "server-template-289dd398a1ab",
+            &[("v0", format!("{}", column.alias))],
+        ));
+    }
+
     let aliases_by_old_name = normalized
         .iter()
+        .filter(|column| !stored_by_id[&column.column_id].child_reference)
         .map(|column| {
             let old_name = &stored_by_id[&column.column_id].display_name;
             (old_name.clone(), column.alias.clone())
@@ -216,6 +254,9 @@ pub(crate) async fn execute_set_column_presentation(
         .collect::<HashMap<_, _>>();
     let mut ordered_definitions = Vec::with_capacity(normalized.len());
     for column in &normalized {
+        if stored_by_id[&column.column_id].child_reference {
+            continue;
+        }
         let old_name = &stored_by_id[&column.column_id].display_name;
         let mut definition = definitions.remove(old_name).ok_or_else(|| {
             crate::error::internal(format!("Column metadata for '{old_name}' is missing"))
@@ -230,9 +271,32 @@ pub(crate) async fn execute_set_column_presentation(
     }
 
     crate::catalog::shared::aliasing::stage_column_presentation(tx, table.id).await?;
+    sqlx::query(
+        r#"UPDATE table_definition_columns
+           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
+               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text
+           WHERE table_definition_id = $1 AND child_link_column_id IS NOT NULL
+             AND (scope_schema_id IS NULL OR scope_schema_id = $2)"#,
+    )
+    .bind(table.id)
+    .bind(caller_schema_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to stage column presentation: {error}"))
+    })?;
 
-    for (index, column) in normalized.iter().enumerate() {
-        let ordinal = i32::try_from(index + 1).map_err(|_| {
+    // Unscoped and scoped columns count their positions separately.
+    let mut unscoped_position = 0usize;
+    let mut scoped_position = 0usize;
+    for column in &normalized {
+        let position = if stored_by_id[&column.column_id].scoped {
+            &mut scoped_position
+        } else {
+            &mut unscoped_position
+        };
+        *position += 1;
+        let ordinal = i32::try_from(*position).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-202d1fa010be")
         })?;
         sqlx::query(
@@ -248,10 +312,12 @@ pub(crate) async fn execute_set_column_presentation(
             crate::error::internal(format!("Failed to update column presentation: {error}"))
         })?;
     }
+    crate::table_definition::child_references::place_staged_after_columns(tx, table.id).await?;
 
     let recipe = crate::table_definition::recipe::load(tx, table.id).await?;
     let mut renames = normalized
         .iter()
+        .filter(|column| !stored_by_id[&column.column_id].child_reference)
         .filter_map(|column| {
             let old = &stored_by_id[&column.column_id].display_name;
             (old != &column.alias).then(|| (column.column_id, old.clone(), column.alias.clone()))

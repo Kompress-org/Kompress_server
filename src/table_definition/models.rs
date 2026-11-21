@@ -162,6 +162,11 @@ impl ColumnDeclaration {
     }
 
     pub fn from_request(column: ColumnDefinition) -> Result<Self, Status> {
+        if column.child_reference.is_some() {
+            return Err(Status::invalid_argument(
+                "Child reference columns are managed by the server",
+            ));
+        }
         let field_type = parse_field_type(&column.field_type)?;
         let link_mode = LinkMode::try_from(column.link_mode)
             .map_err(|_| Status::invalid_argument("Unknown link mode"))?;
@@ -201,6 +206,7 @@ impl ColumnDeclaration {
             row_currency: self.row_currency.clone(),
             conversion: self.conversion.clone(),
             ledger_postings: self.ledger_postings.clone(),
+            child_reference: None,
         }
     }
 }
@@ -368,7 +374,7 @@ pub struct ColumnSemantics {
 
 pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) -> ColumnSemantics {
     let generated = field_type.is_generated_phone() || field_type.is_generated_iban()
-        || matches!(field_type, FieldType::CompanySource);
+        || matches!(field_type, FieldType::CompanySource | FieldType::ChildReference);
     // A phone extension is typed by the user; every other companion is
     // derived from its parent's value.
     let read_only = generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);

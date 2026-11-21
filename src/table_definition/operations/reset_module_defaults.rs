@@ -132,7 +132,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
         .ok_or_else(|| crate::error::internal("Module storage binding is missing"))?;
     let columns = sqlx::query_as::<_, ResetColumn>(
         "SELECT id, physical_name, display_name, module_required_override
-         FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+         FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
     )
     .bind(table_id)
     .fetch_all(&mut *tx)

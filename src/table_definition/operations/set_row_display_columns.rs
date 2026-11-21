@@ -109,7 +109,7 @@ pub async fn set_row_display_columns(
     let columns = sqlx::query_as::<_, DisplayColumn>(
         r#"SELECT display_name, physical_name, hidden_from_forms
            FROM table_definition_columns
-           WHERE table_definition_id = $1"#,
+           WHERE table_definition_id = $1 AND child_link_column_id IS NULL"#,
     )
     .bind(table.id)
     .fetch_all(&mut *tx)
@@ -145,7 +145,7 @@ pub(crate) async fn store_row_display_columns(
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     let columns = sqlx::query_as::<_, DisplayColumn>(
         "SELECT display_name, physical_name, hidden_from_forms
-         FROM table_definition_columns WHERE table_definition_id = $1",
+         FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)

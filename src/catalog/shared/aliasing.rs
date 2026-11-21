@@ -56,11 +56,16 @@ pub(crate) async fn stage_column_presentation(
     table_id: i64,
 ) -> Result<(), Status> {
     // Move both unique values out of the public namespaces before assigning
-    // the requested aliases and positions, so swaps are safe.
+    // the requested aliases and positions, so swaps are safe. A child reference
+    // column keeps its name and only steps out of the way of the positions;
+    // `child_references::place_staged_after_columns` puts back what the caller
+    // does not place itself.
     sqlx::query(
         r#"UPDATE table_definition_columns
-           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
-               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
+           SET display_name = CASE WHEN child_link_column_id IS NULL
+                   THEN CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text ELSE display_name END,
+               canonical_display_name = CASE WHEN child_link_column_id IS NULL
+                   THEN CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text ELSE canonical_display_name END,
                ordinal = -ordinal
            WHERE table_definition_id = $1"#,
     )

@@ -56,7 +56,7 @@ impl ScriptNaming {
             r#"SELECT owner.table_name, column_meta.display_name, column_meta.physical_name
                FROM table_definition_columns column_meta
                JOIN table_definitions owner ON owner.id = column_meta.table_definition_id
-               WHERE owner.schema_id = $1"#,
+               WHERE owner.schema_id = $1 AND column_meta.child_link_column_id IS NULL"#,
         )
         .bind(schema_id)
         .fetch_all(&mut **tx)

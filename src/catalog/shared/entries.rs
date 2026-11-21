@@ -64,6 +64,8 @@ pub(crate) async fn create_catalog_entry(
     }
 
     attach_catalog_links(tx, table_definition_id, definition, &column_ids).await?;
+    crate::table_definition::child_references::sync_for_child_table(tx, table_definition_id)
+        .await?;
     Ok(table_definition_id)
 }
 

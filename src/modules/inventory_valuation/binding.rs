@@ -198,7 +198,7 @@ impl Binding {
                     column_meta.field_type, column_meta.currency, link.linked_table_id
              FROM table_definition_columns column_meta
              LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-             WHERE column_meta.table_definition_id = ANY($1) ORDER BY column_meta.id",
+             WHERE column_meta.table_definition_id = ANY($1) AND column_meta.child_link_column_id IS NULL ORDER BY column_meta.id",
         )
         .bind(&tables)
         .fetch_all(&mut *connection)

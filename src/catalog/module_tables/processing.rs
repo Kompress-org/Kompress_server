@@ -471,7 +471,7 @@ pub(super) async fn load_column_settings(
 ) -> Result<Vec<ColumnSettings>, Status> {
     sqlx::query_as(
         "SELECT physical_name, display_name, module_required_override
-         FROM table_definition_columns WHERE table_definition_id = $1",
+         FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)
@@ -648,7 +648,7 @@ pub(super) async fn register(
     configuration: &TableConfiguration,
 ) -> Result<(), Status> {
     let columns = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+        "SELECT id, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)
@@ -706,7 +706,7 @@ pub(super) async fn register(
             "SELECT column_meta.id, column_meta.field_type, link.linked_table_id
              FROM table_definition_columns column_meta
              LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-             WHERE column_meta.table_definition_id = $1 AND column_meta.physical_name = $2",
+             WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2",
         )
         .bind(target_id)
         .bind(&projection.source_column)
@@ -790,6 +790,7 @@ pub(super) async fn register(
             .collect::<Vec<_>>();
         sqlx::query("DELETE FROM table_definition_links WHERE source_table_id = $1 AND NOT (column_id = ANY($2))")
             .bind(table_id).bind(desired_columns).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        crate::table_definition::child_references::sync_for_child_table(tx, table_id).await?;
         for (output, link, source) in &desired_projections {
             // Module links are COPIED, so their linked values are too.
             sqlx::query("INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id, mode) VALUES ($1, $2, $3, $4)")
@@ -911,7 +912,8 @@ pub(crate) async fn export_customizations(
         let mut field_types = std::collections::HashMap::new();
         let rows = sqlx::query(
             "SELECT id, physical_name, field_type, display_name, module_required_override, hidden_from_forms
-             FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+             FROM table_definition_columns
+             WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for row in rows {
             let physical: String = row.try_get("physical_name").map_err(crate::error::internal)?;
@@ -1041,7 +1043,7 @@ pub(crate) async fn apply_customization(
     validate_customization(customization)?;
     let table_id = customization_table(tx, schema_id, customization).await?;
     let columns = sqlx::query_as::<_, (String, i64, String)>(
-        "SELECT physical_name, id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        "SELECT physical_name, id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
     )
     .bind(table_id)
     .fetch_all(&mut **tx)
@@ -1225,7 +1227,7 @@ pub(crate) async fn restore_validation_changes(
         "SELECT column_meta.field_type, rule.config
          FROM table_definition_columns column_meta
          LEFT JOIN table_validation_rules rule ON rule.table_def_id = column_meta.table_definition_id AND rule.data_key = column_meta.physical_name
-         WHERE column_meta.table_definition_id = $1 AND column_meta.physical_name = $2",
+         WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2",
     )
     .bind(table_id)
     .bind(physical)

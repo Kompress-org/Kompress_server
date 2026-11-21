@@ -45,7 +45,7 @@ async fn columns(
         r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
                   column_meta.generated_from_physical_column
            FROM table_definition_columns column_meta
-           WHERE column_meta.table_definition_id = $1
+           WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL
            ORDER BY column_meta.ordinal"#,
     )
     .bind(table_id)
@@ -184,6 +184,7 @@ pub(super) async fn apply_order(
             .await
             .map_err(crate::error::internal)?;
     }
+    crate::table_definition::child_references::place_staged_after_columns(tx, table_id).await?;
     if !by_alias.is_empty() {
         return Err(crate::error::internal(
             "Stored definition contains unexpected columns",

@@ -17,6 +17,13 @@ CREATE TABLE table_definition_columns (
     module_required_override BOOLEAN,
     generated_from_physical_column TEXT,
     generated_role TEXT,
+    -- Set only on a `child_reference` column a profile-local child keeps on a
+    -- global parent: the child's profile, which alone sees the column. NULL
+    -- for every other column, which every profile seeing the table sees.
+    scope_schema_id BIGINT REFERENCES schemas(id) ON DELETE CASCADE,
+    -- The LINK column of the child table behind a `child_reference` column.
+    -- Its foreign key is added below, after table_definition_links exists.
+    child_link_column_id BIGINT UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT table_definition_columns_generated_provenance_complete CHECK (
         (generated_from_physical_column IS NULL AND generated_role IS NULL)
@@ -25,11 +32,21 @@ CREATE TABLE table_definition_columns (
     CONSTRAINT table_definition_columns_generated_from_is_another_column CHECK (
         generated_from_physical_column IS DISTINCT FROM physical_name
     ),
+    CONSTRAINT table_definition_columns_child_reference_has_link CHECK (
+        (field_type = 'child_reference' AND child_link_column_id IS NOT NULL)
+        OR (field_type <> 'child_reference' AND child_link_column_id IS NULL)
+    ),
+    CONSTRAINT table_definition_columns_scope_only_on_child_reference CHECK (
+        scope_schema_id IS NULL OR child_link_column_id IS NOT NULL
+    ),
+    CONSTRAINT table_definition_columns_child_reference_not_generated CHECK (
+        child_link_column_id IS NULL OR generated_from_physical_column IS NULL
+    ),
     CONSTRAINT table_definition_columns_id_definition_unique
         UNIQUE (id, table_definition_id),
-    UNIQUE (table_definition_id, ordinal),
-    UNIQUE (table_definition_id, physical_name),
-    UNIQUE (table_definition_id, canonical_display_name)
+    UNIQUE NULLS NOT DISTINCT (table_definition_id, scope_schema_id, ordinal),
+    UNIQUE NULLS NOT DISTINCT (table_definition_id, scope_schema_id, physical_name),
+    UNIQUE NULLS NOT DISTINCT (table_definition_id, scope_schema_id, canonical_display_name)
 );
 
 CREATE INDEX idx_table_definition_columns_table_definition_id
@@ -64,6 +81,16 @@ CREATE TABLE table_definition_links (
 
 CREATE INDEX idx_links_source ON table_definition_links (source_table_id);
 CREATE INDEX idx_links_target ON table_definition_links (linked_table_id);
+
+-- A `child_reference` column lives exactly as long as the link behind it.
+ALTER TABLE table_definition_columns
+    ADD CONSTRAINT table_definition_columns_child_link_column_fkey
+    FOREIGN KEY (child_link_column_id)
+    REFERENCES table_definition_links(column_id) ON DELETE CASCADE;
+
+CREATE INDEX idx_table_definition_columns_scope_schema
+    ON table_definition_columns (scope_schema_id)
+    WHERE scope_schema_id IS NOT NULL;
 
 CREATE TABLE table_row_archives (
     id BIGSERIAL PRIMARY KEY,
