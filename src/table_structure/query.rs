@@ -1,6 +1,8 @@
 use crate::table_definition::managed_table::ManagedTableKind;
 // src/table_structure/handlers/table_structure.rs
-use crate::catalog::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
+use crate::catalog::shared::column_mapping::{
+    load_table_column_mappings_by_table, physical_to_display_map,
+};
 use crate::catalog::shared::features::CatalogFeatures;
 use crate::table_definition::models::column_semantics;
 use crate::table_definition::models::ColumnDeclaration;
@@ -143,8 +145,10 @@ pub async fn get_table_structure_seen_by(
         .iter()
         .map(|name| common::alias::canonical_table_name(name))
         .collect::<Vec<_>>();
-    let found_table_names = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT definition.canonical_table_name, definition.table_name FROM table_definitions definition
+    let definition_rows = sqlx::query(
+        r#"SELECT definition.id, definition.canonical_table_name, definition.table_name,
+                  definition.columns, definition.table_kind
+           FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
              AND definition.deleted = FALSE
@@ -154,9 +158,14 @@ pub async fn get_table_structure_seen_by(
     .bind(&requested_canonical_names)
     .fetch_all(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?
-    .into_iter()
-    .collect::<HashMap<_, _>>();
+    .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
+    let found_table_names = definition_rows
+        .iter()
+        .map(|row| -> Result<(String, String), sqlx::Error> {
+            Ok((row.try_get("canonical_table_name")?, row.try_get("table_name")?))
+        })
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
 
     let missing_tables = requested_table_names
         .iter()
@@ -181,21 +190,15 @@ pub async fn get_table_structure_seen_by(
         .map(|name| found_table_names[name].clone())
         .collect::<Vec<_>>();
 
-    let mapping_rows = sqlx::query(
-        r#"
-        SELECT definition.id, definition.table_name, definition.columns, definition.table_kind
-        FROM table_definitions definition
-        JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-        WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
-          AND definition.deleted = FALSE
-          AND definition.table_name = ANY($2)
-        "#,
-    )
-    .bind(schema_id)
-    .bind(&table_names)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to load table mappings: {}", e)))?;
+    // A profile table and a global one may share a canonical name; keep only
+    // the definitions whose name each requested table resolved to.
+    let mapping_rows = definition_rows
+        .into_iter()
+        .filter(|row| {
+            row.try_get::<String, _>("table_name")
+                .is_ok_and(|table_name| table_names.contains(&table_name))
+        })
+        .collect::<Vec<_>>();
 
     // Which column was generated from which, as recorded when they were
     // created. A companion's name need not contain its parent's any more, so
@@ -213,6 +216,38 @@ pub async fn get_table_structure_seen_by(
         .map_err(|e| {
             crate::error::internal(format!("Failed to load generated column provenance: {e}"))
         })?;
+    let mut storage_by_table =
+        crate::catalog::shared::table_source::load_storage_by_table(db_pool, &table_definition_ids)
+            .await?;
+    let mut projections_by_table = HashMap::<i64, Vec<sqlx::postgres::PgRow>>::new();
+    for projection in sqlx::query(
+        r#"SELECT output.table_definition_id, output.display_name, output.physical_name, output.field_type,
+                  link_column.display_name AS link_name, source_column.display_name AS source_name
+           FROM table_definition_link_projections projection
+           JOIN table_definition_columns output ON output.id = projection.output_column_id
+           JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
+           JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
+           WHERE output.table_definition_id = ANY($1)"#,
+    )
+    .bind(&table_definition_ids)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?
+    {
+        let table_definition_id: i64 = projection.try_get("table_definition_id").map_err(|error| {
+            crate::error::internal(format!("Failed to load projection behavior: {error}"))
+        })?;
+        projections_by_table.entry(table_definition_id).or_default().push(projection);
+    }
+    let mut metadata_by_table = crate::capabilities::registry()
+        .column_metadata_for_tables(db_pool, &table_definition_ids)
+        .await?;
+    let mut mappings_by_table =
+        load_table_column_mappings_by_table(db_pool, &table_definition_ids)
+            .await
+            .map_err(|e| {
+                crate::error::internal(format!("Failed to load column mappings: {}", e))
+            })?;
 
     let mut virtual_columns = Vec::new();
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
@@ -238,11 +273,7 @@ pub async fn get_table_structure_seen_by(
             .try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
         table_names_by_id.insert(table_definition_id, table_name.clone());
-        if let Some(storage) =
-            crate::catalog::shared::table_source::load(db_pool, table_definition_id)
-                .await?
-                .storage
-        {
+        if let Some(storage) = storage_by_table.remove(&table_definition_id) {
             declared_storage.insert(table_name.clone(), storage);
         }
         let table_kind: ManagedTableKind = row
@@ -321,19 +352,9 @@ pub async fn get_table_structure_seen_by(
                 )
             })
             .collect::<HashMap<_, _>>();
-        let projection_rows = sqlx::query(
-            r#"SELECT output.display_name, output.physical_name, output.field_type,
-                      link_column.display_name AS link_name, source_column.display_name AS source_name
-               FROM table_definition_link_projections projection
-               JOIN table_definition_columns output ON output.id = projection.output_column_id
-               JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
-               JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
-               WHERE output.table_definition_id = $1"#,
-        )
-        .bind(table_definition_id)
-        .fetch_all(db_pool)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
+        let projection_rows = projections_by_table
+            .remove(&table_definition_id)
+            .unwrap_or_default();
         for projection in projection_rows {
             if !declared_storage.contains_key(&table_name) {
                 let field_type = crate::table_definition::models::read_field_type(&projection, "field_type")
@@ -365,14 +386,9 @@ pub async fn get_table_structure_seen_by(
                 behavior.renameable = true;
             }
         }
-        let mut metadata = crate::capabilities::registry()
-            .column_metadata(db_pool, table_definition_id)
-            .await?;
-        let mappings = load_table_column_mappings(db_pool, table_definition_id, &[])
-            .await
-            .map_err(|e| {
-                crate::error::internal(format!("Failed to load column mappings: {}", e))
-            })?;
+        let mappings = mappings_by_table
+            .remove(&table_definition_id)
+            .unwrap_or_default();
         for mapping in &mappings {
             if matches!(mapping.generated_role.as_deref(), Some("rate_mode" | "rate_date" | "rate")) {
                 if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
@@ -399,7 +415,9 @@ pub async fn get_table_structure_seen_by(
             return Err(crate::error::internal(sqlx::Error::RowNotFound));
         }
         for mapping in &mappings {
-            if let Some(semantics) = metadata.remove(&mapping.physical_name) {
+            if let Some(semantics) =
+                metadata_by_table.remove(&(table_definition_id, mapping.physical_name.clone()))
+            {
                 if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
                     *behavior = semantics;
                 }
@@ -436,42 +454,41 @@ pub async fn get_table_structure_seen_by(
         display_names_by_table.insert(table_name, display_names);
     }
 
+    // Read pg_catalog directly: information_schema.columns and its key views
+    // are slow. A type modifier of -1 means none; otherwise varchar/bpchar
+    // store length + 4 and numeric stores ((precision << 16) | scale) + 4.
     let query_str = r#"
         SELECT
-            c.table_name,
-            c.column_name,
+            c.relname::TEXT AS table_name,
+            a.attname::TEXT AS column_name,
             CASE
-                WHEN c.udt_name = 'varchar' AND c.character_maximum_length IS NOT NULL THEN
-                    'VARCHAR(' || c.character_maximum_length || ')'
-                WHEN c.udt_name = 'bpchar' AND c.character_maximum_length IS NOT NULL THEN
-                    'CHAR(' || c.character_maximum_length || ')'
-                WHEN c.udt_name = 'numeric' AND c.numeric_precision IS NOT NULL AND c.numeric_scale IS NOT NULL THEN
-                    'NUMERIC(' || c.numeric_precision || ',' || c.numeric_scale || ')'
-                WHEN c.udt_name = 'numeric' AND c.numeric_precision IS NOT NULL THEN
-                    'NUMERIC(' || c.numeric_precision || ')'
-                WHEN STARTS_WITH(c.udt_name, '_') THEN
-                    UPPER(SUBSTRING(c.udt_name FROM 2)) || '[]'
+                WHEN t.typname = 'varchar' AND a.atttypmod <> -1 THEN
+                    'VARCHAR(' || (a.atttypmod - 4) || ')'
+                WHEN t.typname = 'bpchar' AND a.atttypmod <> -1 THEN
+                    'CHAR(' || (a.atttypmod - 4) || ')'
+                WHEN t.typname = 'numeric' AND a.atttypmod <> -1 THEN
+                    'NUMERIC(' || (((a.atttypmod - 4) >> 16) & 65535) || ',' || ((a.atttypmod - 4) & 65535) || ')'
+                WHEN STARTS_WITH(t.typname, '_') THEN
+                    UPPER(SUBSTRING(t.typname FROM 2)) || '[]'
                 ELSE
-                    UPPER(c.udt_name)
+                    UPPER(t.typname)
             END AS formatted_data_type,
-            c.is_nullable = 'YES' AS is_nullable,
+            NOT a.attnotnull AS is_nullable,
             EXISTS (
-                SELECT 1
-                FROM information_schema.key_column_usage kcu
-                JOIN information_schema.table_constraints tc
-                ON kcu.constraint_name = tc.constraint_name
-                AND kcu.table_schema = tc.table_schema
-                AND kcu.table_name = tc.table_name
-                WHERE tc.table_schema = c.table_schema
-                  AND tc.table_name = c.table_name
-                  AND tc.constraint_type = 'PRIMARY KEY'
-                  AND kcu.column_name = c.column_name
+                SELECT 1 FROM pg_constraint pk
+                WHERE pk.conrelid = c.oid AND pk.contype = 'p' AND a.attnum = ANY(pk.conkey)
             ) AS is_primary_key
         FROM
-            information_schema.columns c
+            pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_type t ON t.oid = a.atttypid
         WHERE
-            c.table_schema = ANY($1)
-            AND c.table_name = ANY($2)
+            n.nspname = ANY($1)
+            AND c.relname = ANY($2)
+            AND c.relkind IN ('r', 'v', 'f', 'p')
+            AND a.attnum > 0
+            AND NOT a.attisdropped
             AND NOT EXISTS (
                 SELECT 1
                 FROM table_definition_links internal_link
@@ -479,13 +496,13 @@ pub async fn get_table_structure_seen_by(
                   ON source_definition.id = internal_link.source_table_id
                 JOIN schemas source_schema
                   ON source_schema.id = source_definition.schema_id
-                WHERE source_schema.name = c.table_schema
-                  AND source_definition.table_name = c.table_name
-                  AND internal_link.version_column_name = c.column_name
+                WHERE source_schema.name = n.nspname
+                  AND source_definition.table_name = c.relname
+                  AND internal_link.version_column_name = a.attname
             )
         ORDER BY
-            c.table_name,
-            c.ordinal_position;
+            c.relname,
+            a.attnum;
     "#;
 
     let mut db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)

@@ -58,7 +58,7 @@ pub use guard::{
     authorize_journal_for_role, authorize_table, authorize_table_for_role,
     authorize_table_for_role_any, claims, configuration_tables, may_lookup_internal_error, may_lookup_internal_errors, may_read_any_in_profile,
     may_read_table, may_read_table_definition, may_see_object, may_see_table_definition, resolve_table_object,
-    role_of,
+    role_of, visible_table_definitions,
 };
 pub use objects::{
     ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, DENY_ACTIONS, EXCHANGE_RATE_ACTIONS,

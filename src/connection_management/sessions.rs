@@ -221,17 +221,60 @@ pub(crate) async fn authenticated_on(
     Ok(())
 }
 
-pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(), Status> {
-    let mut connection = pool.acquire().await.map_err(internal)?;
-    let policy = Policy::load_for(&mut connection, claims.claims.sub).await?;
-    let row: Option<Session> = sqlx::query_as(
-        "SELECT s.user_id, s.epoch, s.refresh_hash, s.created_at, s.last_refresh_at, s.last_activity_at,
-             s.expires_at, s.revoked_at, s.server_id, s.persistent
-         FROM connection_sessions s JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id
-         WHERE s.id = $1 AND s.user_id = $2 AND s.server_id = $3 AND s.epoch = $4")
+/// A token's user row and, when one matches the token, its session.
+struct Current {
+    token_epoch: i32,
+    role: String,
+    session: Option<Session>,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Current {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> sqlx::Result<Self> {
+        use sqlx::{FromRow, Row};
+        // The session columns come from a LEFT JOIN and `user_id` is NOT NULL on
+        // a stored session, so NULL there means no session matched the token.
+        let session = match row.try_get::<Option<Uuid>, _>("user_id")? {
+            Some(_) => Some(Session::from_row(row)?),
+            None => None,
+        };
+        Ok(Self {
+            token_epoch: row.try_get("token_epoch")?,
+            role: row.try_get("role")?,
+            session,
+        })
+    }
+}
+
+/// Rejects a token whose user is gone, whose epoch a revocation has left behind,
+/// or whose session is no longer live, and returns the user's current role.
+///
+/// Every authenticated request runs this, so the user's row and the session are
+/// read in one round trip.
+pub async fn ensure_live<'c>(
+    db: impl sqlx::Acquire<'c, Database = sqlx::Postgres>,
+    claims: &jwt::SessionClaims,
+) -> Result<String, Status> {
+    let mut connection = db.acquire().await.map_err(internal)?;
+    let current: Option<Current> = sqlx::query_as(
+        "SELECT u.token_epoch, u.role, s.user_id, s.epoch, s.refresh_hash, s.created_at, s.last_refresh_at,
+             s.last_activity_at, s.expires_at, s.revoked_at, s.server_id, s.persistent
+         FROM users u
+         LEFT JOIN (connection_sessions s JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id)
+             ON s.id = $1 AND s.user_id = u.id AND s.server_id = $3 AND s.epoch = $4
+         WHERE u.id = $2")
         .bind(claims.sid).bind(claims.claims.sub).bind(claims.aud).bind(claims.claims.epoch)
         .fetch_optional(&mut *connection).await.map_err(internal)?;
-    if !row
+    let current = current
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))?;
+    if current.token_epoch != claims.claims.epoch {
+        return Err(crate::i18n::status(
+            tonic::Code::Unauthenticated,
+            "server-7a0eb9e34707",
+        ));
+    }
+    let policy = Policy::load_for(&mut *connection, claims.claims.sub).await?;
+    if !current
+        .session
         .map(|session| session.live(policy))
         .transpose()?
         .unwrap_or(false)
@@ -241,7 +284,7 @@ pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(
             "server-51db2eb9009e",
         ));
     }
-    Ok(())
+    Ok(current.role)
 }
 
 pub async fn refresh(

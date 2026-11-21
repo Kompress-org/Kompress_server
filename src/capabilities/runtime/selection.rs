@@ -52,6 +52,55 @@ pub(crate) async fn for_profile(
     Ok(selected)
 }
 
+/// [`for_profile`] for many profiles in one transaction, in the order given.
+pub(crate) async fn for_profiles(
+    pool: &PgPool,
+    profile_names: &[&str],
+) -> Result<Vec<CapabilityRegistry>, Status> {
+    let mut tx = pool.begin().await.map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to start module selection transaction: {error}"
+        ))
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(SELECTION_LOCK)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock module selection: {error}"))
+        })?;
+    let rows = sqlx::query_as::<_, (String, Vec<String>)>(
+        r#"
+        SELECT selection.scope_name,
+               ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
+        FROM profile_modules selection
+        WHERE selection.scope_name = ANY($1) AND selection.module_id IS NOT NULL
+        GROUP BY selection.scope_name
+        "#,
+    )
+    .bind(profile_names)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to finish module selection transaction: {error}"
+        ))
+    })?;
+    let ids_by_profile = rows.into_iter().collect::<std::collections::HashMap<_, _>>();
+    profile_names
+        .iter()
+        .map(|profile_name| {
+            registry().selected(
+                ids_by_profile
+                    .get(*profile_name)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            )
+        })
+        .collect()
+}
+
 pub(crate) async fn for_schema_on(
     connection: &mut PgConnection,
     schema_id: i64,

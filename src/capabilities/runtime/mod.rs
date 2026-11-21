@@ -27,7 +27,7 @@ pub(crate) use inventory_accounting::{InventoryAccountingRule, InventoryDocument
 pub(crate) use projections::{ModuleIndexProjection, ModulePublicProjection};
 pub(crate) use registry::{CapabilityRegistry, TableOwner};
 pub(crate) use selection::{
-    for_profile, for_profile_on, for_schema, for_schema_on, for_table, for_table_on,
+    for_profile, for_profile_on, for_profiles, for_schema, for_schema_on, for_table, for_table_on,
 };
 pub(crate) use state::{
     ModuleDefinition, ModuleRowOptions, ModuleWriteOutput, ModuleWriteState, RowOptions,

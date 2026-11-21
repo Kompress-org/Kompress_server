@@ -84,32 +84,23 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
     let requested_id = request.record_id;
     let profile_name = request.profile_name;
 
-    let qualified_table =
-        crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id)
-            .await?
-            .read_sql();
+    let source =
+        crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved).await?;
 
     let (id, current, total) = if requested_position > 0 {
         let position = u64::try_from(requested_position).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-3519b9f4b88f")
         })?;
-        let (id, total) = crate::tables_data::navigation_index::id_at_position(
-            db_pool,
-            &qualified_table,
-            resolved.table_definition_id,
-            position,
-        )
-        .await?;
+        let (id, total) =
+            crate::tables_data::navigation_index::id_at_position(db_pool, &source, position)
+                .await?;
         (id, position, total)
     } else {
         match navigation_mode {
             RowNavigationMode::Id => {
-                let (last_id, _) = crate::tables_data::navigation_index::last_id_and_total(
-                    db_pool,
-                    &qualified_table,
-                    resolved.table_definition_id,
-                )
-                .await?;
+                let (last_id, _) =
+                    crate::tables_data::navigation_index::last_id_and_total(db_pool, &source)
+                        .await?;
                 let total = u64::try_from(last_id.unwrap_or(0))
                     .map_err(|_| crate::error::internal("Last visible id is negative"))?;
                 let current = u64::try_from(requested_id).map_err(|_| {
@@ -120,8 +111,7 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
             RowNavigationMode::Position => {
                 let (current, total) = crate::tables_data::navigation_index::position_of_id(
                     db_pool,
-                    &qualified_table,
-                    resolved.table_definition_id,
+                    &source,
                     requested_id,
                 )
                 .await?;

@@ -6,9 +6,14 @@ use common::proto::komp_ac::table_definition::{
     GetTableCatalogRequest, GetTableCatalogResponse,
     profile_tree_response::{Dependency, Table},
 };
+use crate::catalog::shared::column_mapping::{
+    TableColumnMapping, load_table_column_mappings_by_table,
+};
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
+#[derive(Clone)]
 pub(super) struct CatalogTable {
     pub id: i64,
     pub name: String,
@@ -118,12 +123,19 @@ pub async fn get_table_catalog(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to fetch table catalog: {error}")))?;
 
+    let table_ids = records
+        .iter()
+        .map(|record| record.try_get::<i64, _>("table_id"))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| crate::error::internal(format!("Failed to read table id: {error}")))?;
+    let visible_ids = if sees_every_table {
+        None
+    } else {
+        Some(rbac::visible_table_definitions(db_pool, &role, &table_ids).await?)
+    };
     let mut tables = Vec::with_capacity(records.len());
-    for record in records {
-        let table_id: i64 = record
-            .try_get("table_id")
-            .map_err(|error| crate::error::internal(format!("Failed to read table id: {error}")))?;
-        if !sees_every_table && !rbac::may_see_table_definition(db_pool, &role, table_id).await? {
+    for (record, table_id) in records.into_iter().zip(table_ids) {
+        if visible_ids.as_ref().is_some_and(|ids| !ids.contains(&table_id)) {
             continue;
         }
 
@@ -170,12 +182,13 @@ pub async fn get_table_catalog(
         });
     }
 
-    filter_column_visibility(
+    let selected = crate::capabilities::for_profile(
         db_pool,
         requested_profile.as_deref().unwrap_or(GLOBAL_SCHEMA_NAME),
-        &mut tables,
     )
     .await?;
+    let mappings = load_column_mappings(db_pool, &tables).await?;
+    filter_column_visibility(&selected, &mappings, &mut tables)?;
     order_tables(&mut tables);
 
     Ok(Response::new(GetTableCatalogResponse {
@@ -183,16 +196,32 @@ pub async fn get_table_catalog(
     }))
 }
 
-pub(super) async fn filter_column_visibility(
+/// The column mappings of every table in `tables`, loaded in one query.
+pub(super) async fn load_column_mappings(
     pool: &PgPool,
-    profile_name: &str,
+    tables: &[CatalogTable],
+) -> Result<HashMap<i64, Vec<TableColumnMapping>>, Status> {
+    if tables.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let table_ids = tables.iter().map(|table| table.id).collect::<Vec<_>>();
+    load_table_column_mappings_by_table(pool, &table_ids)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load column visibility: {error}"))
+        })
+}
+
+pub(super) fn filter_column_visibility(
+    selected: &crate::capabilities::CapabilityRegistry,
+    mappings: &HashMap<i64, Vec<TableColumnMapping>>,
     tables: &mut [CatalogTable],
 ) -> Result<(), Status> {
-    let selected = crate::capabilities::for_profile(pool, profile_name).await?;
     for table in tables {
-        let visibility = selected
-            .load_column_visibility(pool, table.id, &table.name)
-            .await?;
+        let visibility = selected.column_visibility(
+            &table.name,
+            mappings.get(&table.id).map(Vec::as_slice).unwrap_or_default(),
+        )?;
         table
             .row_display_columns
             .retain(|name| visibility.is_visible(name));

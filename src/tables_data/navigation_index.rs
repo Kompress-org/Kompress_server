@@ -3,19 +3,49 @@ use tonic::Status;
 
 pub const NAVIGATION_BLOCK_SIZE: i64 = 65_536;
 
-async fn direct_source(pool: &PgPool, table_id: i64) -> Result<Option<String>, Status> {
-    let source = crate::catalog::shared::table_source::load(pool, table_id).await?;
-    Ok(
-        (source.navigation()
-            == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct)
-            .then(|| source.read_sql()),
-    )
+/// The rows navigation counts and orders. Navigation reads only `id` and
+/// `deleted`, so the declared storage is enough and link paths stay uncompiled.
+pub(crate) struct NavigationSource {
+    table_definition_id: i64,
+    direct: bool,
+    read_sql: String,
+    physical_relation: String,
 }
 
-pub async fn visible_total(db_pool: &PgPool, table_definition_id: i64) -> Result<u64, Status> {
-    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
-        return Ok(super::direct_navigation::last(db_pool, &source).await?.1);
+impl NavigationSource {
+    pub(crate) async fn load(
+        pool: &PgPool,
+        table: &crate::catalog::shared::table_resolution::ResolvedTable,
+    ) -> Result<Self, Status> {
+        let id = table.table_definition_id;
+        let source = crate::catalog::shared::table_source::TableSource {
+            schema_id: table.schema_id,
+            schema: table.schema_name.clone(),
+            relation: table.table_name.clone(),
+            storage: crate::catalog::shared::table_source::load_storage_by_table(pool, &[id])
+                .await?
+                .remove(&id),
+            link_paths: None,
+        };
+        Ok(Self {
+            table_definition_id: id,
+            direct: source.navigation()
+                == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct,
+            read_sql: source.read_sql(),
+            physical_relation: source.physical_relation(),
+        })
     }
+
+    pub(crate) fn physical_relation(&self) -> &str {
+        &self.physical_relation
+    }
+}
+
+pub async fn visible_total(db_pool: &PgPool, source: &NavigationSource) -> Result<u64, Status> {
+    if source.direct {
+        return Ok(super::direct_navigation::last(db_pool, &source.read_sql).await?.1);
+    }
+    let table_definition_id = source.table_definition_id;
     let total = sqlx::query_scalar::<_, i64>(
         r#"SELECT COALESCE(SUM(visible_count), 0)::BIGINT
            FROM public.table_navigation_blocks
@@ -30,12 +60,12 @@ pub async fn visible_total(db_pool: &PgPool, table_definition_id: i64) -> Result
 
 pub async fn last_id_and_total(
     db_pool: &PgPool,
-    qualified_table: &str,
-    table_definition_id: i64,
+    source: &NavigationSource,
 ) -> Result<(Option<i64>, u64), Status> {
-    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
-        return super::direct_navigation::last(db_pool, &source).await;
+    if source.direct {
+        return super::direct_navigation::last(db_pool, &source.read_sql).await;
     }
+    let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT candidate.id, totals.visible_count
            FROM (
@@ -68,14 +98,14 @@ pub async fn last_id_and_total(
 
 pub async fn adjacent_id_and_total(
     db_pool: &PgPool,
-    qualified_table: &str,
-    table_definition_id: i64,
+    source: &NavigationSource,
     anchor_id: i64,
     next: bool,
 ) -> Result<(Option<i64>, Option<i64>, u64), Status> {
-    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
-        return super::direct_navigation::adjacent(db_pool, &source, anchor_id, next).await;
+    if source.direct {
+        return super::direct_navigation::adjacent(db_pool, &source.read_sql, anchor_id, next).await;
     }
+    let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let comparison = if next { ">" } else { "<" };
     let order = if next { "ASC" } else { "DESC" };
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -118,13 +148,13 @@ pub async fn adjacent_id_and_total(
 
 pub async fn id_at_position(
     db_pool: &PgPool,
-    qualified_table: &str,
-    table_definition_id: i64,
+    source: &NavigationSource,
     position: u64,
 ) -> Result<(i64, u64), Status> {
-    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
-        return super::direct_navigation::at_position(db_pool, &source, position).await;
+    if source.direct {
+        return super::direct_navigation::at_position(db_pool, &source.read_sql, position).await;
     }
+    let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     if position == 0 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -203,13 +233,13 @@ pub async fn id_at_position(
 
 pub async fn position_of_id(
     db_pool: &PgPool,
-    qualified_table: &str,
-    table_definition_id: i64,
+    source: &NavigationSource,
     id: i64,
 ) -> Result<(u64, u64), Status> {
-    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
-        return super::direct_navigation::position(db_pool, &source, id).await;
+    if source.direct {
+        return super::direct_navigation::position(db_pool, &source.read_sql, id).await;
     }
+    let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     if id < 0 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
