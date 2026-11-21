@@ -90,7 +90,8 @@ fn run_script(
             ExecutionError::RuntimeError(error_value.to_string())
         })
         .and_then(|results| {
-            let precision = Precision::of(vm).map_err(ExecutionError::RuntimeError)?;
+            let precision = Precision::of(vm)
+                .map_err(|error| ExecutionError::RuntimeError(error.to_string()))?;
             let results = results
                 .into_iter()
                 .map(|result| common::steel::round_result(precision, result))

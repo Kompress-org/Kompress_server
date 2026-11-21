@@ -979,7 +979,7 @@ fn infer_call_type(
     match function.as_str() {
         "decimal" => {
             let value = literal(1)?;
-            steel_decimal::ScriptDecimal::parse(&value)?;
+            steel_decimal::ScriptDecimal::parse(&value).map_err(|error| error.to_string())?;
             Ok(ScriptValueType::Decimal)
         }
         function if DECIMAL_CONSTANTS.contains(&function) => Ok(ScriptValueType::Decimal),
