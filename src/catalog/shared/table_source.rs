@@ -1,5 +1,6 @@
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use sqlx::PgExecutor;
+use std::collections::HashMap;
 use tonic::Status;
 
 use super::schema_qualifier::qualified_table_name;
@@ -18,6 +19,28 @@ pub struct TableSource {
 
 pub async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result<TableSource, Status> {
     super::link_paths::load(executor, table_id, false, None).await
+}
+
+/// Each table's declared storage in one query, without compiling the link
+/// paths [`load`] builds. A table without declared storage has no entry.
+pub(crate) async fn load_storage_by_table(
+    executor: impl PgExecutor<'_>,
+    table_ids: &[i64],
+) -> Result<HashMap<i64, StorageSpec>, Status> {
+    let rows = sqlx::query_as::<_, (i64, serde_json::Value)>(
+        "SELECT table_definition_id, storage FROM table_storage_bindings WHERE table_definition_id = ANY($1)",
+    )
+    .bind(table_ids)
+    .fetch_all(executor)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.into_iter()
+        .map(|(table_id, storage)| {
+            serde_json::from_value::<StorageSpec>(storage)
+                .map(|storage| (table_id, storage))
+                .map_err(crate::error::internal)
+        })
+        .collect()
 }
 
 pub(crate) fn from_metadata(
