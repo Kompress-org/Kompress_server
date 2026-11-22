@@ -117,9 +117,12 @@ where
         let mut ready = std::mem::replace(&mut self.inner, next);
         let pool = self.pool.clone();
 
+        let parsed = parse_session_token(request.headers());
+
         Box::pin(async move {
             let checked = async {
-                let (verified, mut connection) = verify(&pool, request.headers()).await?;
+                let session = parsed?;
+                let (verified, mut connection) = verify_session(&pool, session).await?;
                 require_enrollment(
                     &mut connection,
                     crate::ssh_auth::flows::Binding {
@@ -171,7 +174,8 @@ async fn authenticate_on<T>(
     pool: &PgPool,
     request: &mut tonic::Request<T>,
 ) -> Result<PoolConnection<Postgres>, Status> {
-    let (verified, connection) = verify(pool, headers(request)).await?;
+    let session = parse_session_token(headers(request))?;
+    let (verified, connection) = verify_session(pool, session).await?;
     request.extensions_mut().insert(VerifiedRole {
         user_id: verified.claims.sub,
         role: verified.role,
@@ -199,25 +203,27 @@ fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {
     request.metadata().as_ref()
 }
 
-/// Verifies the token and checks that its session is still current, returning
-/// the pooled connection the check ran on for the caller's remaining checks.
-async fn verify(
-    pool: &PgPool,
-    headers: &http::HeaderMap,
-) -> Result<(VerifiedUser, PoolConnection<Postgres>), Status> {
+fn parse_session_token(headers: &http::HeaderMap) -> Result<jwt::SessionClaims, Status> {
     let token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-455685cec4e2"))?;
 
-    let session = jwt::validate_session_token(token)
-        .map_err(|error| Status::unauthenticated(error.to_string()))?;
+    jwt::validate_session_token(token).map_err(|error| Status::unauthenticated(error.to_string()))
+}
+
+/// Checks that the parsed token's session is still current, returning
+/// the pooled connection the check ran on for the caller's remaining checks.
+async fn verify_session(
+    pool: &PgPool,
+    session: jwt::SessionClaims,
+) -> Result<(VerifiedUser, PoolConnection<Postgres>), Status> {
     // Acquired only after the token parses, so a request without a valid token
     // is refused without touching the pool.
     let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
     let role =
-        crate::connection_management::sessions::ensure_live(&mut *connection, &session).await?;
+        crate::connection_management::sessions::ensure_live_on(&mut connection, &session).await?;
     let verified = VerifiedUser {
         session_id: crate::connection_management::SessionId(session.sid),
         claims: session.claims,

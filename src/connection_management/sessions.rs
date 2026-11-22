@@ -250,11 +250,18 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Current {
 ///
 /// Every authenticated request runs this, so the user's row and the session are
 /// read in one round trip.
-pub async fn ensure_live<'c>(
-    db: impl sqlx::Acquire<'c, Database = sqlx::Postgres>,
+pub async fn ensure_live(
+    pool: &PgPool,
     claims: &jwt::SessionClaims,
 ) -> Result<String, Status> {
-    let mut connection = db.acquire().await.map_err(internal)?;
+    let mut connection = pool.acquire().await.map_err(internal)?;
+    ensure_live_on(&mut connection, claims).await
+}
+
+pub(crate) async fn ensure_live_on(
+    connection: &mut sqlx::PgConnection,
+    claims: &jwt::SessionClaims,
+) -> Result<String, Status> {
     let current: Option<Current> = sqlx::query_as(
         "SELECT u.token_epoch, u.role, s.user_id, s.epoch, s.refresh_hash, s.created_at, s.last_refresh_at,
              s.last_activity_at, s.expires_at, s.revoked_at, s.server_id, s.persistent
@@ -272,7 +279,7 @@ pub async fn ensure_live<'c>(
             "server-7a0eb9e34707",
         ));
     }
-    let policy = Policy::load_for(&mut *connection, claims.claims.sub).await?;
+    let policy = Policy::load_for(connection, claims.claims.sub).await?;
     if !current
         .session
         .map(|session| session.live(policy))
