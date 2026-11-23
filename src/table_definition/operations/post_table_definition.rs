@@ -757,9 +757,7 @@ pub(crate) async fn execute_table_definition(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
 
-    let existing_schema = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&profile_name)
-        .fetch_optional(&mut **tx)
+    let existing_schema = crate::catalog::repo::profiles::id_by_name(&mut **tx, &profile_name)
         .await
         .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
 

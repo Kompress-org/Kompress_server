@@ -44,12 +44,8 @@ pub async fn preview_direct_conversion(
         .begin()
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT accounting_currency FROM schemas WHERE name = $1",
-    )
-    .bind(&request.profile_name)
-    .fetch_optional(&mut *tx)
-    .await
+    let accounting_currency = crate::catalog::repo::profiles::accounting_currency_by_name(&mut *tx, &request.profile_name)
+        .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-62867ef06f8c"))?;

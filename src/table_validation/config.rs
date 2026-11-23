@@ -940,14 +940,10 @@ async fn load_table_column_names(
     db_pool: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
 ) -> Result<HashSet<String>, Status> {
-    let table_columns = sqlx::query_scalar::<_, serde_json::Value>(
-        "SELECT columns FROM active_table_definitions WHERE id = $1",
-    )
-    .bind(table_def_id)
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to load table definition: {}", e)))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
+    let table_columns = crate::catalog::repo::tables::columns_by_id(db_pool, table_def_id)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to load table definition: {}", e)))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
 
     let columns: Vec<ColumnDeclaration> = serde_json::from_value(table_columns)
         .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;

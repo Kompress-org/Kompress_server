@@ -749,16 +749,15 @@ impl TablesData for TablesDataService {
                 resolved.table_definition_id,
                 &source.link_column,
             ).await?;
-            let (profile, table) = sqlx::query_as::<_, (String, String)>(
-                "SELECT profile.name, definition.table_name FROM active_table_definitions definition
-                 JOIN schemas profile ON profile.id = definition.schema_id WHERE definition.id = $1",
+            let source_name = crate::catalog::repo::tables::qualified_name_by_id(
+                &self.db_pool,
+                source_table,
             )
-            .bind(source_table)
-            .fetch_one(&self.db_pool)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(crate::error::internal)?;
             rbac::guard::authorize_table_read_for_role(
-                &self.db_pool, &role, &profile, &table,
+                &self.db_pool, &role, &source_name.schema_name, &source_name.table_name,
             ).await?;
         }
 

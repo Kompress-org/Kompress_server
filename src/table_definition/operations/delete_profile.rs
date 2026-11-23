@@ -36,19 +36,19 @@ pub async fn delete_profile(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut transaction).await?;
-    let schema_id =
-        sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
-            .bind(&profile_name)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::NotFound,
-                    "server-template-0193c743366f",
-                    &[("v0", format!("{}", profile_name))],
-                )
-            })?;
+    let schema_id = crate::catalog::repo::profiles::id_by_name_for_update(
+        &mut *transaction,
+        &profile_name,
+    )
+    .await
+    .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-0193c743366f",
+            &[("v0", format!("{}", profile_name))],
+        )
+    })?;
 
     let profile_tables = sqlx::query_as::<_, ProfileTable>(
         r#"SELECT definition.id, definition.table_name, definition.table_kind, binding.owner_module

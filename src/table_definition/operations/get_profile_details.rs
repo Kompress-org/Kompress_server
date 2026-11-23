@@ -58,9 +58,7 @@ pub async fn get_profile_details(
     let request = request.into_inner();
     let profile_name = validate_profile_scope(&request.profile_name)?;
 
-    let schema = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&profile_name)
-        .fetch_optional(db_pool)
+    let schema = crate::catalog::repo::profiles::id_by_name(db_pool, &profile_name)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;
 

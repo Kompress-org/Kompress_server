@@ -193,13 +193,11 @@ pub(crate) async fn record_declared(
     if declared.is_empty() {
         return Ok(());
     }
-    let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT accounting_currency FROM schemas WHERE id = $1",
-    )
-    .bind(schema_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
+    let accounting_currency =
+        crate::catalog::repo::profiles::accounting_currency_by_id(&mut **tx, schema_id)
+            .await
+            .and_then(crate::catalog::repo::required)
+            .map_err(crate::error::internal)?;
     for conversion in declared {
         validate_declared(conversion, columns, accounting_currency.as_deref())?;
         let recorded = sqlx::query(

@@ -306,10 +306,9 @@ pub(crate) async fn guard_config_edit(
             let id = old
                 .link_id()
                 .ok_or_else(|| crate::error::internal("Invalid stored adjustment account link"))?;
-            let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-                .bind(schema_id)
-                .fetch_one(&mut **tx)
+            let profile = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
                 .await
+                .and_then(crate::catalog::repo::required)
                 .map_err(db)?;
             let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
             let paths = load_account_numbers(&mut **tx, &tracking).await?;
@@ -378,10 +377,9 @@ async fn ensure_adjustment_empty(
     schema_id: i64,
     account: &str,
 ) -> Result<(), Status> {
-    let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema_id)
-        .fetch_one(&mut **tx)
+    let profile = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(db)?;
     let relations =
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
@@ -1004,10 +1002,9 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
             .map_err(|error| crate::error::internal(error.to_string()));
     }
     let schema_id: i64 = row.try_get("schema_id").map_err(db)?;
-    let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema_id)
-        .fetch_one(&mut *tx)
+    let profile = crate::catalog::repo::profiles::name_by_id(&mut *tx, schema_id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(db)?;
     let relations =
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(

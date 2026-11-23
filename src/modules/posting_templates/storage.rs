@@ -54,12 +54,12 @@ pub(super) async fn target_table(
         })?;
     // A template writes in the books' currency. A row it writes on an account
     // kept in another currency is refused when the row's currency is settled.
-    let currency = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT accounting_currency FROM schemas WHERE id = $1",
+    let currency = crate::catalog::repo::profiles::accounting_currency_by_id(
+        &mut *connection,
+        schema_id,
     )
-    .bind(schema_id)
-    .fetch_one(&mut *connection)
     .await
+    .and_then(crate::catalog::repo::required)
     .map_err(crate::error::internal)?
     .ok_or_else(|| {
         crate::i18n::status_args(

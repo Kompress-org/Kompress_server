@@ -354,11 +354,9 @@ pub async fn get_table_def_id(
 }
 
 pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
-    let rec = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
-        .fetch_one(db)
-        .await?;
-
-    Ok(rec.id)
+    Ok(crate::catalog::repo::profiles::id_by_name(db, profile_name)
+        .await
+        .and_then(crate::catalog::repo::required)?)
 }
 
 pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {

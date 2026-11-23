@@ -104,20 +104,12 @@ async fn definition_id(
     connection: &mut PgConnection,
     profile_name: &str,
 ) -> Result<i64, ExchangeRateError> {
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(&mut *connection)
+    let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *connection, profile_name)
         .await?
         .ok_or_else(|| ExchangeRateError::UnknownProfile {
             profile: profile_name.to_string(),
         })?;
-    sqlx::query_scalar::<_, i64>(
-        r#"SELECT id FROM active_table_definitions WHERE schema_id = $1
-        AND table_name = $2"#,
-    )
-    .bind(schema_id)
-    .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-    .fetch_optional(connection)
+    crate::catalog::repo::tables::id_in_schema(connection, schema_id, CUSTOM_EXCHANGE_RATES_TABLE_NAME)
     .await?
     .ok_or_else(|| ExchangeRateError::CustomRateTableMissing {
         profile: profile_name.to_string(),

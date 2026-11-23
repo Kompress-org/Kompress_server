@@ -255,10 +255,9 @@ impl Capability for SingleEntryAccountingCapability {
             ));
         }
         let currency: Option<String> =
-            sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1")
-                .bind(context.schema_id)
-                .fetch_one(&mut **tx)
+            crate::catalog::repo::profiles::accounting_currency_by_id(&mut **tx, context.schema_id)
                 .await
+                .and_then(crate::catalog::repo::required)
                 .map_err(crate::error::internal)?;
         // Books are kept in the profile accounting currency, as in double-entry;
         // the profile cannot change it once set.

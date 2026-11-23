@@ -56,9 +56,7 @@ pub(super) async fn profile_id(pool: &PgPool, profile: &str) -> Result<i64, Stat
             "server-71e5bc0b405d",
         ));
     }
-    sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile)
-        .fetch_optional(pool)
+    crate::catalog::repo::profiles::id_by_name(pool, profile)
         .await
         .map_err(database_error)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))

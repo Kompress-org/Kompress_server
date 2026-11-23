@@ -2286,9 +2286,14 @@ async fn post_allocations(
     ).await?;
     let paths = crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &tracking).await?;
     let accounts: BTreeMap<_, _> = paths.into_iter().map(|(id, path)| (path, id)).collect();
-    let evidence_table: i64 = sqlx::query_scalar(
-        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
-    ).bind(year.schema_id).bind(LINES).fetch_one(&mut **tx).await.map_err(read_error)?;
+    let evidence_table: i64 = crate::catalog::repo::tables::id_in_schema(
+        &mut **tx,
+        year.schema_id,
+        LINES,
+    )
+    .await
+    .and_then(crate::catalog::repo::required)
+    .map_err(read_error)?;
     for (line_id, allocations) in groups {
         let description = match line_id {
             Some(id) => {

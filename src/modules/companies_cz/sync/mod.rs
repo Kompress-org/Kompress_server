@@ -98,11 +98,8 @@ pub(crate) fn spawn(accounting: PgPool, data: PgPool) -> tokio::task::JoinHandle
 /// Returns whether a synchronization ran: false while no profile enables the module or
 /// another server holds the lock.
 async fn run(accounting: &PgPool, pool: &PgPool, client: &Client) -> Result<bool> {
-    if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'companies_cz')",
-    )
-    .fetch_one(accounting)
-    .await?
+    if !crate::catalog::repo::profile_modules::any_profile_selects(accounting, "companies_cz")
+        .await?
     {
         return Ok(false);
     }

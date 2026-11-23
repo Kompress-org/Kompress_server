@@ -147,13 +147,10 @@ pub(super) async fn apply_order(
             "Replacement order does not cover every stored column",
         ));
     }
-    let stored = sqlx::query_scalar::<_, serde_json::Value>(
-        "SELECT columns FROM active_table_definitions WHERE id = $1",
-    )
-    .bind(table_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
+    let stored = crate::catalog::repo::tables::columns_by_id(&mut **tx, table_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(crate::error::internal)?;
     let definitions: Vec<crate::table_definition::models::ColumnDeclaration> =
         serde_json::from_value(stored).map_err(crate::error::internal)?;
     let mut by_alias = definitions

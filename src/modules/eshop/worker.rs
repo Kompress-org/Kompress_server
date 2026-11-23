@@ -151,12 +151,12 @@ async fn run(
                     worker.set_retry(schema, None);
                     // A retry series that found nothing left still clears the "retrying" notice.
                     if attempts > 0 {
-                        if let Ok(profile) = sqlx::query_scalar::<_, String>(
-                            "SELECT name FROM schemas WHERE id = $1",
+                        if let Ok(profile) = crate::catalog::repo::profiles::name_by_id(
+                            db.pool(),
+                            schema,
                         )
-                        .bind(schema)
-                        .fetch_one(db.pool())
                         .await
+                        .and_then(crate::catalog::repo::required)
                         {
                             worker.emit(api::SyncStatus {
                                 profile_name: profile,
@@ -224,9 +224,7 @@ async fn attempt(
     indexer: &mpsc::Sender<IndexCommand>,
     schema: i64,
 ) -> Result<Option<api::SyncStatus>, (String, tonic::Status)> {
-    let profile: Option<String> = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema)
-        .fetch_optional(db.pool())
+    let profile: Option<String> = crate::catalog::repo::profiles::name_by_id(db.pool(), schema)
         .await
         .map_err(|e| (String::new(), crate::error::internal(e)))?;
     let Some(profile) = profile else {

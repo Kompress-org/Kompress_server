@@ -118,11 +118,10 @@ pub async fn resolve_external_account_id(
     let number = path.to_string();
     let not_found = async |existing_prefix: &str| -> Result<i64, Status> {
         // What the client offers when it proposes creating this account.
-        let currency = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT accounting_currency FROM schemas WHERE name = $1",
+        let currency = crate::catalog::repo::profiles::accounting_currency_by_name(
+            db_pool,
+            profile_name,
         )
-        .bind(profile_name)
-        .fetch_optional(db_pool)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to resolve accounting currency: {error}"))

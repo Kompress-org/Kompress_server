@@ -78,9 +78,7 @@ pub async fn load_profile_catalog(
 ) -> Result<Vec<AnalyticsTableMetadata>, AnalyticsError> {
     let profile_name = validate_exact_identifier(profile_name, "Profile name")
         .map_err(|status| AnalyticsError::InvalidArgument(status.message().to_string()))?;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&profile_name)
-        .fetch_optional(db_pool)
+    let schema_id = crate::catalog::repo::profiles::id_by_name(db_pool, &profile_name)
         .await
         .map_err(|error| AnalyticsError::Internal(format!("Profile lookup failed: {}", error)))?
         .ok_or_else(|| {

@@ -61,11 +61,10 @@ pub async fn set_table_indexes(
         &table_name,
     )
     .await?;
-    let row_revision = sqlx::query_scalar::<_, i64>(
-        "SELECT row_revision FROM active_table_definitions WHERE id = $1 FOR UPDATE",
+    let row_revision = crate::catalog::repo::tables::row_revision_by_id_for_update(
+        &mut *tx,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
-    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;

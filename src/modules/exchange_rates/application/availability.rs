@@ -17,10 +17,7 @@ pub(in crate::modules::exchange_rates) async fn require_enabled_anywhere(
 pub(in crate::modules::exchange_rates) async fn require_operation_enabled(
     pool: &sqlx::PgPool,
 ) -> Result<(), ExchangeRateError> {
-    let enabled = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'exchange_rates')",
-    )
-    .fetch_one(pool)
+    let enabled = crate::catalog::repo::profile_modules::any_profile_selects(pool, "exchange_rates")
     .await?;
     if !enabled {
         return Err(ExchangeRateError::ModuleDisabled);

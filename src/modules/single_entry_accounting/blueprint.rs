@@ -471,12 +471,12 @@ impl ProfileBlueprint for SingleEntryBlueprint {
         let contract = decode(settings)?;
         let mut steps = Vec::new();
         let target_currency = match context.target_schema_id {
-            Some(schema) => sqlx::query_scalar::<_, Option<String>>(
-                "SELECT accounting_currency FROM schemas WHERE id = $1",
+            Some(schema) => crate::catalog::repo::profiles::accounting_currency_by_id(
+                &mut **tx,
+                schema,
             )
-            .bind(schema)
-            .fetch_one(&mut **tx)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(crate::error::internal)?,
             None => None,
         };

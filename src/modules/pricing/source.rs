@@ -165,13 +165,9 @@ impl PriceSource {
             valid_from: optional("valid_from_column_id")?,
             valid_until: optional("valid_until_column_id")?,
         };
-        let list_table = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2",
-        )
-        .bind(schema_id)
-        .bind(super::tables::LISTS)
-        .fetch_one(&mut *connection)
-        .await
+        let list_table = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema_id, super::tables::LISTS)
+            .await
+            .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)?;
         if source.list.require_link()? != list_table {
             return Err(crate::i18n::status(

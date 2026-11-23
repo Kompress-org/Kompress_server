@@ -1098,15 +1098,12 @@ pub(crate) async fn validate_ledger_effect_targets(
             ));
         }
         let target_table = resolved.target_table;
-        let columns = sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT columns FROM active_table_definitions WHERE id = $1",
-        )
-        .bind(resolved.target_table_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to validate ledger effect target: {error}"))
-        })?;
+        let columns = crate::catalog::repo::tables::columns_by_id(&mut **tx, resolved.target_table_id)
+            .await
+            .and_then(crate::catalog::repo::required)
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to validate ledger effect target: {error}"))
+            })?;
         let columns = physical_validation_columns(
             &mut **tx, resolved.target_table_id, columns,
         )

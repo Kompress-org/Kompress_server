@@ -454,13 +454,10 @@ impl DerivedModel {
                     column,
                 } => {
                     let target = self.linked_table(table_id, link_column)?;
-                    let table: String = sqlx::query_scalar(
-                        "SELECT table_name FROM active_table_definitions WHERE id = $1",
-                    )
-                    .bind(target)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(crate::error::internal)?;
+                    let table: String = crate::catalog::repo::tables::name_by_id(&mut **tx, target)
+                        .await
+                        .and_then(crate::catalog::repo::required)
+                        .map_err(crate::error::internal)?;
                     let label = self.display(table_id, link_column)?.to_owned();
                     let output = outputs.iter().next().ok_or_else(|| {
                         crate::error::internal("Inherited requirement has no output")

@@ -6,6 +6,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::{ModuleContext, registry};
+use crate::catalog::repo::{profile_modules, profiles};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 
@@ -63,21 +64,15 @@ async fn configuration(
         .collect::<Vec<_>>();
     let accounting_currency = match scope {
         ModuleScope::Defaults => String::new(),
-        ModuleScope::Profile(name) => sqlx::query_scalar::<_, Option<String>>(
-            "SELECT accounting_currency FROM schemas WHERE name = $1",
-        )
-        .bind(name)
-        .fetch_optional(&mut *executor)
-        .await
-        .map_err(crate::error::internal)?
-        .flatten()
-        .unwrap_or_default(),
+        ModuleScope::Profile(name) => profiles::accounting_currency_by_name(&mut *executor, name)
+            .await
+            .map_err(crate::error::internal)?
+            .flatten()
+            .unwrap_or_default(),
     };
     let schema_id = match scope {
         ModuleScope::Defaults => None,
-        ModuleScope::Profile(name) => sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-            .bind(name)
-            .fetch_optional(&mut *executor)
+        ModuleScope::Profile(name) => profiles::id_by_name(&mut *executor, name)
             .await
             .map_err(crate::error::internal)?,
     };
@@ -270,38 +265,25 @@ pub(crate) async fn set_configuration(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module configuration: {error}"))
         })?;
-    let schema_id =
-        sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
-            .bind(profile_name)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?
-            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
+    let schema_id = profiles::id_by_name_for_update(&mut *tx, profile_name)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     if let Some(currency) = currency {
         set_accounting_currency(&mut tx, schema_id, &currency).await?;
     }
     let previous = for_profile_on(&mut tx, profile_name).await?;
-    sqlx::query("DELETE FROM profile_modules WHERE scope_name = $1")
-        .bind(profile_name)
-        .execute(&mut *tx)
+    profile_modules::clear_scope(&mut *tx, profile_name)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to replace module selection: {error}"))
         })?;
     for module in &request.enabled_modules {
-        sqlx::query(
-            r#"
-            INSERT INTO profile_modules (scope_name, module_id)
-            VALUES ($1, $2)
-            "#,
-        )
-        .bind(profile_name)
-        .bind(module)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to store module selection: {error}"))
-        })?;
+        profile_modules::insert(&mut *tx, profile_name, module)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to store module selection: {error}"))
+            })?;
     }
     let current = for_profile_on(&mut tx, profile_name).await?;
     super::data_access::apply_updates(&mut tx, schema_id, &current, &access_updates).await?;
@@ -406,12 +388,9 @@ pub(crate) async fn selection_for_creation_on(
     profile_name: &str,
 ) -> Result<super::CapabilityRegistry, Status> {
     let selected = for_profile_on(connection, profile_name).await?;
-    let exists =
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
-            .bind(profile_name)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(crate::error::internal)?;
+    let exists = profiles::exists_by_name(&mut *connection, profile_name)
+        .await
+        .map_err(crate::error::internal)?;
     if exists || profile_name == GLOBAL_SCHEMA_NAME {
         Ok(selected)
     } else {
@@ -521,39 +500,25 @@ pub(crate) async fn copy_selection(
     source_profile: &str,
     target_profile: &str,
 ) -> Result<(), Status> {
-    let source = sqlx::query_scalar::<_, String>(
-        "SELECT module_id FROM profile_modules WHERE scope_name = $1 ORDER BY module_id",
-    )
-    .bind(source_profile)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load copied module selection: {error}"))
-    })?;
+    let source = profile_modules::module_ids(&mut **tx, source_profile)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load copied module selection: {error}"))
+        })?;
     registry().selected(&source)?;
     let target = for_profile_on(&mut **tx, target_profile).await?;
     for module in source {
-        sqlx::query(
-            r#"
-            INSERT INTO profile_modules (scope_name, module_id)
-            VALUES ($1, $2)
-            ON CONFLICT (scope_name, module_id) DO NOTHING
-            "#,
-        )
-        .bind(target_profile)
-        .bind(module)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to copy profile module selection: {error}"))
-        })?;
+        profile_modules::insert_if_missing(&mut **tx, target_profile, &module)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to copy profile module selection: {error}"))
+            })?;
     }
     let current = for_profile_on(&mut **tx, target_profile).await?;
     current.validate_data_dependencies()?;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(target_profile)
-        .fetch_one(&mut **tx)
+    let schema_id = profiles::id_by_name(&mut **tx, target_profile)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(|error| {
             crate::error::internal(format!("Failed to find copied module scope: {error}"))
         })?;
@@ -580,9 +545,7 @@ pub(crate) async fn delete_selection(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<(), Status> {
-    sqlx::query("DELETE FROM profile_modules WHERE scope_name = $1")
-        .bind(profile_name)
-        .execute(&mut **tx)
+    profile_modules::clear_scope(&mut **tx, profile_name)
         .await
         .map_err(|error| {
             crate::error::internal(format!(

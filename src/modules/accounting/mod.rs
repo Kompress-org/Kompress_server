@@ -60,12 +60,9 @@ pub use provisioning::provision_journal_system_table;
 pub use relations::{JOURNAL_BOOKS_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
 
 pub(super) async fn require_enabled_anywhere(pool: &sqlx::PgPool) -> Result<(), tonic::Status> {
-    let enabled = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'accounting')",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(crate::error::internal)?;
+    let enabled = crate::catalog::repo::profile_modules::any_profile_selects(pool, "accounting")
+        .await
+        .map_err(crate::error::internal)?;
     if !enabled {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,

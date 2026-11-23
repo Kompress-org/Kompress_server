@@ -26,14 +26,10 @@ pub(super) async fn authorize(
     table: &str,
     operation: &str,
 ) -> Result<(), Status> {
-    let id: i64 = sqlx::query_scalar(
-        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2",
-    )
-    .bind(schema)
-    .bind(table)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
+    let id: i64 = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema, table)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(crate::error::internal)?;
     rbac::authorize_catalogue_on(connection, role, id, operation).await
 }
 

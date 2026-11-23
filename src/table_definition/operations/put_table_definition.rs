@@ -291,10 +291,9 @@ async fn execute_put(
     crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, new_table_name).await
         .map_err(crate::error::internal)?;
     let row_version =
-        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
-            .bind(table.id)
-            .fetch_one(&mut **tx)
+        crate::catalog::repo::tables::row_revision_by_id(&mut **tx, table.id)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(|error| {
                 crate::error::internal(format!("Failed to read new row version: {error}"))
             })?;
@@ -717,13 +716,10 @@ async fn reject_managed_or_scripted_columns(
         }
     }
 
-    let table_name = sqlx::query_scalar::<_, String>(
-        "SELECT table_name FROM active_table_definitions WHERE id = $1",
-    )
-    .bind(table_definition_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Script table lookup failed: {error}")))?;
+    let table_name = crate::catalog::repo::tables::name_by_id(&mut **tx, table_definition_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(|error| crate::error::internal(format!("Script table lookup failed: {error}")))?;
     let columns = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE id = ANY($1)",
     )

@@ -182,14 +182,12 @@ impl ProfileBlueprint for AccountingBlueprint {
         schema_id: i64,
         _table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
-        let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT accounting_currency
-                FROM schemas
-                WHERE id = $1",
+        let accounting_currency = crate::catalog::repo::profiles::accounting_currency_by_id(
+            &mut **tx,
+            schema_id,
         )
-        .bind(schema_id)
-        .fetch_one(&mut **tx)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(internal("Failed to load profile currency"))?;
         encode(CurrencySettings {
             accounting_currency,
@@ -311,14 +309,12 @@ async fn plan(
         });
     }
     if let Some(schema_id) = context.target_schema_id {
-        let target: Option<String> = sqlx::query_scalar(
-            "SELECT accounting_currency
-            FROM schemas
-            WHERE id = $1",
+        let target: Option<String> = crate::catalog::repo::profiles::accounting_currency_by_id(
+            &mut **tx,
+            schema_id,
         )
-        .bind(schema_id)
-        .fetch_one(&mut **tx)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(internal("Failed to inspect destination profile"))?;
         if target.is_none() {
             operations.push(BlueprintStep::Execute(AccountingOperation::SetCurrency {
@@ -434,12 +430,14 @@ impl BlueprintOperation for AccountingOperation {
                     context.target_profile_name,
                 )
                 .await?;
-                let id = sqlx::query_scalar::<_, i64>(
-                    "SELECT id FROM active_table_definitions
-                     WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE",
-                ).bind(context.target_schema_id).bind(common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME))
-                    .fetch_optional(&mut **tx).await.map_err(internal("Failed to find provisioned ledger accounts table"))?
-                    .ok_or_else(|| crate::error::internal("Provisioned ledger accounts table is missing"))?;
+                let id = crate::catalog::repo::tables::local_id_in_schema(
+                    &mut **tx,
+                    context.target_schema_id,
+                    super::LEDGER_ACCOUNTS_TABLE_NAME,
+                )
+                .await
+                .map_err(internal("Failed to find provisioned ledger accounts table"))?
+                .ok_or_else(|| crate::error::internal("Provisioned ledger accounts table is missing"))?;
                 provisioned.insert(
                     (
                         false,

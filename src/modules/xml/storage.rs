@@ -51,13 +51,11 @@ impl Catalog {
         connection: &mut PgConnection,
         name: &str,
     ) -> Result<&TableInfo, Status> {
-        let id: i64 = sqlx::query_scalar(
-            "SELECT id FROM active_table_definitions
-             WHERE schema_id = $1 AND canonical_table_name = lower($2)",
+        let id: i64 = crate::catalog::repo::tables::id_in_schema(
+            &mut *connection,
+            self.schema_id,
+            name.trim(),
         )
-        .bind(self.schema_id)
-        .bind(name.trim())
-        .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| invalid_mapping(format!("table '{name}' does not exist")))?;

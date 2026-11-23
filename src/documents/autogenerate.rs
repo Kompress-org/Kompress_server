@@ -325,9 +325,12 @@ async fn source_record(
     seen: &mut HashSet<(i64, i64)>,
 ) -> Result<()> {
     if seen.insert((table, record)) {
-        let (profile_name, table_name): (String, String) = sqlx::query_as(
-            "SELECT schema.name, definition.table_name FROM active_table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id WHERE definition.id = $1",
-        ).bind(table).fetch_one(&mut **tx).await?;
+        let crate::catalog::repo::tables::QualifiedName {
+            schema_name: profile_name,
+            table_name,
+        } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table)
+            .await
+            .and_then(crate::catalog::repo::required)?;
         sources.push(SourceRecord {
             profile_name,
             table_name,

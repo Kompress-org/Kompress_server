@@ -119,10 +119,7 @@ async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
 }
 
 async fn module_enabled(pool: &PgPool) -> bool {
-    match sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'exchange_rates')",
-    )
-    .fetch_one(pool)
+    match crate::catalog::repo::profile_modules::any_profile_selects(pool, "exchange_rates")
     .await
     {
         Ok(enabled) => enabled,

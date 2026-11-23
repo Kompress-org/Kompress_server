@@ -287,10 +287,9 @@ impl Companies for CompaniesService {
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
             .require_modules(required_modules(directory))?;
-        let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-            .bind(&input.profile_name)
-            .fetch_one(&mut *tx)
+        let schema_id: i64 = crate::catalog::repo::profiles::id_by_name(&mut *tx, &input.profile_name)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(db)?;
         let company = if let Some(record) = &remote {
             record.details.clone()

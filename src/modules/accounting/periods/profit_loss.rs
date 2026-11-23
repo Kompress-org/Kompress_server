@@ -209,10 +209,9 @@ pub(crate) async fn validate_configuration(
         "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3)) OR EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
     ).bind(table_id).bind(super::profit_loss_setup::TABLE).bind(CLOSING_ACCOUNTS).fetch_one(&mut **tx).await.map_err(db)?;
     if relevant {
-        let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-            .bind(profile)
-            .fetch_one(&mut **tx)
+        let schema_id: i64 = crate::catalog::repo::profiles::id_by_name(&mut **tx, profile)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(db)?;
         let policy = transfer_policy::load(tx, schema_id).await?;
         let accounts = catalogue_accounts(tx, profile).await?;
@@ -516,8 +515,14 @@ async fn post_transfer(
         .bind(&transfer.currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
     // Foreign quantities close at their recorded book values, without a new FX conversion.
     // The transfer run is the evidence for both dimensions and their exact reversal.
-    let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'pl_transfers'")
-        .bind(relations.schema_id()).fetch_one(&mut **tx).await.map_err(db)?;
+    let evidence_table: i64 = crate::catalog::repo::tables::id_in_schema(
+        &mut **tx,
+        relations.schema_id(),
+        "pl_transfers",
+    )
+    .await
+    .and_then(crate::catalog::repo::required)
+    .map_err(db)?;
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
         let original = transfer
             .sources

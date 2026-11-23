@@ -527,10 +527,9 @@ async fn resolve_stored_target(
     contribution: Contribution,
 ) -> Result<ResolvedTarget, Status> {
     let table_name =
-        sqlx::query_scalar::<_, String>("SELECT table_name FROM active_table_definitions WHERE id = $1")
-            .bind(table_definition_id)
-            .fetch_one(&mut **tx)
+        crate::catalog::repo::tables::name_by_id(&mut **tx, table_definition_id)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(|error| {
                 crate::error::internal(format!(
                     "Failed to resolve stored quantity ledger target: {error}"

@@ -154,10 +154,9 @@ pub async fn apply_invoice_template_table(
             "Failed to resolve enabled template root table: {error}"
         ))
     })?;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&profile_name)
-        .fetch_one(&mut *tx)
+    let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, &profile_name)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?;
 
     persist_approved_bindings(

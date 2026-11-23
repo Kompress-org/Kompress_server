@@ -27,16 +27,13 @@ pub(crate) async fn load_storage_by_table(
     executor: impl PgExecutor<'_>,
     table_ids: &[i64],
 ) -> Result<HashMap<i64, StorageSpec>, Status> {
-    let rows = sqlx::query_as::<_, (i64, serde_json::Value)>(
-        "SELECT table_definition_id, storage FROM table_storage_bindings WHERE table_definition_id = ANY($1)",
-    )
-    .bind(table_ids)
-    .fetch_all(executor)
-    .await
-    .map_err(crate::error::internal)?;
+    let rows = crate::catalog::repo::storage_bindings::storage_by_tables(executor, table_ids)
+        .await
+        .map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|(table_id, storage)| {
-            serde_json::from_value::<StorageSpec>(storage)
+        .map(|row| {
+            let table_id = row.table_definition_id;
+            serde_json::from_value::<StorageSpec>(row.storage)
                 .map(|storage| (table_id, storage))
                 .map_err(crate::error::internal)
         })

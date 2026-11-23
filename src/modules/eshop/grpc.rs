@@ -123,8 +123,14 @@ pub(super) async fn starter_tables(
             ..Default::default()
         };
         create_table_definition(db, definition).await?;
-        let table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2")
-                .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
+        let table: i64 = crate::catalog::repo::tables::id_in_schema(
+            db.pool(),
+            connection.schema,
+            &table_name,
+        )
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(crate::error::internal)?;
         let columns =
             crate::catalog::shared::column_mapping::load_table_column_mappings(db, table, &[])
                 .await
@@ -193,10 +199,11 @@ impl EshopService {
         if !enabled {
             return Ok(result);
         }
-        let rows = sqlx::query("SELECT id, table_name FROM active_table_definitions WHERE schema_id = $1 ORDER BY table_name")
-            .bind(schema).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?;
+        let rows = crate::catalog::repo::tables::list_in_schema(self.db_pool.pool(), schema)
+            .await
+            .map_err(crate::error::internal)?;
         for row in rows {
-            let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+            let id = row.id;
             let mut connection = self
                 .db_pool
                 .acquire()
@@ -220,7 +227,7 @@ impl EshopService {
                 })).collect::<Result<Vec<_>, Status>>()?;
             result.tables.push(api::Table {
                 id: id.to_string(),
-                name: row.try_get("table_name").map_err(crate::error::internal)?,
+                name: row.table_name,
                 columns,
             });
         }

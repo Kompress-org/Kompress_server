@@ -1209,10 +1209,9 @@ async fn customization_table(
 }
 
 async fn table_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
-        .bind(table_id)
-        .fetch_one(&mut **tx)
+    crate::catalog::repo::tables::row_revision_by_id(&mut **tx, table_id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)
 }
 

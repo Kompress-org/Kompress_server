@@ -73,9 +73,7 @@ pub(crate) async fn profile_schema_id<'e, E: PgExecutor<'e>>(
     executor: E,
     profile_name: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(executor)
+    crate::catalog::repo::profiles::id_by_name(executor, profile_name)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| {

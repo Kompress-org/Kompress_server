@@ -364,9 +364,7 @@ async fn resolve_target_column(
     projection: ProjectionDefinition,
     target_table: &str,
 ) -> Result<ResolvedProjection, Status> {
-    let profile_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(&mut **tx)
+    let profile_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, profile_name)
         .await
         .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?;
     let row = sqlx::query(

@@ -434,8 +434,8 @@ async fn explanation(
             table: Some(table),
             row_id: rule.entry_id,
         });
-    let list_table: Option<i64> = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2")
-        .bind(schema).bind(tables::LISTS).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    let list_table: Option<i64> = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema, tables::LISTS)
+        .await.map_err(crate::error::internal)?;
     let list = match list_table {
         Some(id) => readable_reference(&mut *connection, role, id)
             .await?

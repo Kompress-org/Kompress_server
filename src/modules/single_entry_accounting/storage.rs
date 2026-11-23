@@ -31,10 +31,9 @@ pub(super) async fn accounting_currency(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<String, Status> {
-    sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
-        .bind(schema)
-        .fetch_one(connection)
+    crate::catalog::repo::profiles::accounting_currency_by_id(connection, schema)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)?
         .ok_or_else(|| {
             Status::failed_precondition(

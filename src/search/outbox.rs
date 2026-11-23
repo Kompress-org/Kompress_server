@@ -195,8 +195,7 @@ pub async fn enqueue_table_search_reindex(
             "SELECT id FROM {} indexed_rows", source.read_sql(),
         ))).fetch_all(&mut **tx).await?;
         let profiles = if global {
-            sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE name <> $1")
-                .bind(GLOBAL_SCHEMA_NAME).fetch_all(&mut **tx).await?
+            crate::catalog::repo::profiles::data_profile_names(&mut **tx).await?
         } else { vec![owner] };
         for profile in profiles {
             enqueue_search_index_rows_for_profile(tx, &profile, &table, &row_ids).await?;

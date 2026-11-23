@@ -17,12 +17,9 @@ pub async fn create_profile(
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
-    let exists =
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
-            .bind(&profile_name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?;
+    let exists = crate::catalog::repo::profiles::exists_by_name(&mut *tx, &profile_name)
+        .await
+        .map_err(crate::error::internal)?;
     if exists {
         return Err(crate::i18n::status_args(
             tonic::Code::AlreadyExists,

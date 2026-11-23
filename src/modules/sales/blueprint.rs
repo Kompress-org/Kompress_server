@@ -351,10 +351,9 @@ impl ProfileBlueprint for SalesBlueprint {
         if table.global {
             return Ok(Vec::new());
         }
-        let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-            .bind(schema)
-            .fetch_one(&mut **tx)
+        let profile: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(crate::error::internal)?;
         let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut **tx,
@@ -391,12 +390,8 @@ impl ProfileBlueprint for SalesBlueprint {
     ) -> Result<Vec<BlueprintStep<SalesOperation>>, Status> {
         let values = decode(settings)?;
         let current = if let Some(schema) = context.target_schema_id {
-            let ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT id FROM active_table_definitions WHERE schema_id = $1",
-            )
-            .bind(schema)
-            .fetch_all(&mut **tx)
-            .await
+            let ids: Vec<i64> = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema)
+                .await
             .map_err(crate::error::internal)?;
             capture(tx, schema, &ids).await?
         } else {

@@ -196,10 +196,9 @@ pub(super) async fn revalue(
             rule.map(|rule| rule.reason.as_str()).unwrap_or_default(),
         )));
     }
-    let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema)
-        .fetch_one(&mut **tx)
+    let profile: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)?;
     let (value, rate, evidence, conversion) = closing_rate(
         tx,

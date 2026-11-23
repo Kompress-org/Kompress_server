@@ -78,10 +78,9 @@ impl ProfileBlueprint for DocumentBlueprint {
         schema_id: i64,
         table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
-        let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-            .bind(schema_id)
-            .fetch_one(&mut **tx)
+        let profile: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(internal("Failed to resolve exported document profile"))?;
         self.0.require_on(&mut **tx, &profile).await?;
         let (templates, enabled_templates, invoice_bindings) =
@@ -870,16 +869,13 @@ async fn plan_document_configuration(
         false
     };
     let existing_bindings = if has_table {
-        let table_ids = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM active_table_definitions WHERE schema_id = $1",
-        )
-        .bind(schema_id)
-        .fetch_all(&mut **tx)
-        .await
+        let schema_id = schema_id.expect("existing profile");
+        let table_ids = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema_id)
+            .await
         .map_err(crate::error::internal)?;
         load_template_contracts(
             tx,
-            schema_id.expect("existing profile"),
+            schema_id,
             &table_ids.into_iter().collect(),
             format,
         )
@@ -1266,8 +1262,8 @@ async fn copied_table_id(
     schema_id: i64,
     name: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2")
-        .bind(schema_id).bind(common::alias::canonical_table_name(name)).fetch_optional(&mut **tx).await
+    crate::catalog::repo::tables::id_in_schema(&mut **tx, schema_id, name)
+    .await
         .map_err(internal("Failed to resolve copied document table"))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-31871f2ef07c", &[("v0", format!("{}", name))]))
 }

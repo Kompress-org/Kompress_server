@@ -364,12 +364,9 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
         return Ok(());
     };
 
-    let profile_exists =
-        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM schemas WHERE name = $1)")
-            .bind(profile)
-            .fetch_one(pool)
-            .await
-            .map_err(database_error)?;
+    let profile_exists = crate::catalog::repo::profiles::exists_by_name(pool, profile)
+        .await
+        .map_err(database_error)?;
 
     if !profile_exists {
         return Err(crate::i18n::status_args(

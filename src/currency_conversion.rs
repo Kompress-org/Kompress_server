@@ -226,9 +226,7 @@ async fn convert_with_provider(
     module_id: &'static str,
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionReceipt, Status> {
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&request.profile_name)
-        .fetch_optional(&mut **tx)
+    let schema_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &request.profile_name)
         .await
         .map_err(db)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-47ad1b62bddf"))?;

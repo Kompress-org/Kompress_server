@@ -73,8 +73,12 @@ pub(crate) async fn capture_document_posting(
     table: i64,
     row: i64,
 ) -> Result<Option<DocumentPosting>, Status> {
-    let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation')")
-        .bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let enabled: bool = crate::catalog::repo::profile_modules::profile_selects_any(
+        &mut **tx,
+        profile,
+        &["inventory_valuation"],
+    )
+        .await.map_err(crate::error::internal)?;
     if !enabled {
         return Ok(None);
     }

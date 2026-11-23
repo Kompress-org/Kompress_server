@@ -63,12 +63,12 @@ pub(crate) async fn execute_set_column_option_aliases(
         &table_name,
     )
     .await?;
-    let row_version = sqlx::query_scalar::<_, i64>(
-        "SELECT row_revision FROM active_table_definitions WHERE id = $1 FOR UPDATE",
+    let row_version = crate::catalog::repo::tables::row_revision_by_id_for_update(
+        &mut **tx,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
-    .fetch_one(&mut **tx)
     .await
+    .and_then(crate::catalog::repo::required)
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
     crate::catalog::shared::features::require(
         &mut **tx,

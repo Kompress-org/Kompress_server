@@ -110,13 +110,10 @@ impl LinkResolver {
         tx: &mut Transaction<'_, Postgres>,
         source_table_id: i64,
     ) -> Result<Self, LinkResolutionError> {
-        let source_table = sqlx::query_scalar::<_, String>(
-            "SELECT table_name FROM active_table_definitions WHERE id = $1",
-        )
-        .bind(source_table_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
+        let source_table = crate::catalog::repo::tables::name_by_id(&mut **tx, source_table_id)
+            .await
+            .and_then(crate::catalog::repo::required)
+            .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
 
         let rows = sqlx::query(
             r#"SELECT link_column.id AS column_id,

@@ -488,9 +488,7 @@ async fn put_table_data_attempt_with_transaction(
             })?;
     }
     // Keep ledger postings stable for the entire row write.
-    sqlx::query("SELECT 1 FROM active_table_definitions WHERE id = $1 FOR SHARE")
-        .bind(table_def.id)
-        .execute(&mut **tx)
+    crate::catalog::repo::tables::lock_for_share(&mut **tx, table_def.id)
         .await
         .map_err(crate::error::internal)?;
     let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(

@@ -50,10 +50,8 @@ pub(crate) async fn require_available(
     // Hold the selection lock until the operation's transaction completes.
     crate::capabilities::for_profile_on(connection, "global").await?;
     let enabled: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
-            .bind(format.module_id())
-            .fetch_one(connection)
-            .await?;
+        crate::catalog::repo::profile_modules::any_profile_selects(connection, format.module_id())
+        .await?;
     if !enabled {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385").into(),

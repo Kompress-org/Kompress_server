@@ -18,26 +18,15 @@ pub async fn qualify_table_name<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let resolved = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT schema_meta.name, definition.table_name
-           FROM active_table_definitions definition
-           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-           WHERE definition.canonical_table_name = $2
-             AND (schema_meta.name = $1 OR definition.is_global = TRUE)
-           ORDER BY definition.is_global ASC
-           LIMIT 1"#,
-    )
-    .bind(profile_name)
-    .bind(common::alias::canonical_table_name(table_name))
-    .fetch_optional(executor)
-    .await
-    .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
+    let resolved = crate::catalog::repo::tables::find_visible(executor, profile_name, table_name)
+        .await
+        .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
 
     Ok(match resolved {
-        Some((schema_name, stored_table_name)) => format!(
+        Some(table) => format!(
             "{}.{}",
-            quote_identifier(&schema_name),
-            quote_identifier(&stored_table_name)
+            quote_identifier(&table.schema_name),
+            quote_identifier(&table.table_name)
         ),
         None => quote_identifier(table_name),
     })

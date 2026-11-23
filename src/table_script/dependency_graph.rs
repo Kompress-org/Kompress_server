@@ -155,12 +155,7 @@ pub async fn get_table_processing_order(
     db_pool: &PgPool,
     schema_id: i64,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let all_tables = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, table_name FROM active_table_definitions WHERE schema_id = $1 ORDER BY table_name",
-    )
-    .bind(schema_id)
-    .fetch_all(db_pool)
-    .await?;
+    let all_tables = crate::catalog::repo::tables::list_in_schema(db_pool, schema_id).await?;
 
     let dependencies = sqlx::query_as::<_, (i64, i64)>(
         r#"SELECT source_table_id, target_table_id
@@ -178,10 +173,10 @@ pub async fn get_table_processing_order(
     let mut table_names: HashMap<i64, String> = HashMap::new();
 
     // Initialize all tables
-    for (table_id, table_name) in &all_tables {
-        in_degree.insert(*table_id, 0);
-        table_names.insert(*table_id, table_name.clone());
-        graph.insert(*table_id, Vec::new());
+    for table in &all_tables {
+        in_degree.insert(table.id, 0);
+        table_names.insert(table.id, table.table_name.clone());
+        graph.insert(table.id, Vec::new());
     }
 
     // Build graph and calculate in-degrees

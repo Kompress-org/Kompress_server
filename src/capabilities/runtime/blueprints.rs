@@ -708,10 +708,9 @@ impl CapabilityRegistry {
     ) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
         if let Some(schema_id) = target_schema_id {
             let stored: Option<String> =
-                sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1")
-                    .bind(schema_id)
-                    .fetch_one(&mut **tx)
+                crate::catalog::repo::profiles::accounting_currency_by_id(&mut **tx, schema_id)
                     .await
+                    .and_then(crate::catalog::repo::required)
                     .map_err(crate::error::internal)?;
             if let Some(code) = stored {
                 return crate::column_types::money::require_iso_currency_code(&code)

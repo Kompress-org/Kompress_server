@@ -41,8 +41,13 @@ pub async fn copy_closing_rules(
     let revision: i64 = row
         .try_get("row_revision")
         .map_err(crate::error::internal)?;
-    let selected: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id IN ('carry_basic', 'carry_exact'))")
-        .bind(&profile).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
+    let selected: bool = crate::catalog::repo::profile_modules::profile_selects_any(
+        batch.connection(),
+        &profile,
+        &["carry_basic", "carry_exact"],
+    )
+    .await
+    .map_err(crate::error::internal)?;
     if !selected {
         return Err(Status::failed_precondition(
             "Select carry_basic or carry_exact in the target profile",

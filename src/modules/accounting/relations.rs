@@ -84,11 +84,7 @@ pub(crate) async fn accounting_currency(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
 ) -> Result<String, Status> {
-    sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT accounting_currency FROM schemas WHERE id = $1"#,
-    )
-    .bind(relations.schema_id())
-    .fetch_optional(&mut **tx)
+    crate::catalog::repo::profiles::accounting_currency_by_id(&mut **tx, relations.schema_id())
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to resolve accounting currency: {error}"))

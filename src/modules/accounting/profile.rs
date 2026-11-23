@@ -11,12 +11,12 @@ pub(super) async fn copy(
     match phase {
         ProfileCopyPhase::AfterScripts => {}
         ProfileCopyPhase::ProfileCreated => {
-            let currency = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT accounting_currency FROM schemas WHERE id = $1",
+            let currency = crate::catalog::repo::profiles::accounting_currency_by_id(
+                &mut **tx,
+                context.source_schema_id,
             )
-            .bind(context.source_schema_id)
-            .fetch_one(&mut **tx)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(|error| {
                 crate::error::internal(format!("Failed to copy accounting currency: {error}"))
             })?;
@@ -60,12 +60,12 @@ pub(super) async fn copy(
                 ))
             })?;
             if copies_catalog {
-                let currency = sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT accounting_currency FROM schemas WHERE id = $1",
+                let currency = crate::catalog::repo::profiles::accounting_currency_by_id(
+                    &mut **tx,
+                    context.target_schema_id,
                 )
-                .bind(context.target_schema_id)
-                .fetch_one(&mut **tx)
                 .await
+                .and_then(crate::catalog::repo::required)
                 .map_err(|error| {
                     crate::error::internal(format!(
                         "Failed to read target accounting currency: {error}"

@@ -1218,9 +1218,7 @@ async fn resolve_accounting_relations_for_schema(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
-    let profile_name = sqlx::query_scalar::<_, String>(r#"SELECT name FROM schemas WHERE id = $1"#)
-        .bind(schema_id)
-        .fetch_optional(&mut **tx)
+    let profile_name = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to resolve period profile: {error}"))

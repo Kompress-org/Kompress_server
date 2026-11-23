@@ -81,18 +81,15 @@ async fn recompute_table_rows(
         return Ok(());
     }
 
-    let (table_name, storage_schema_name) = sqlx::query_as::<_, (String, String)>(
-        "SELECT td.table_name, s.name
-         FROM active_table_definitions td
-         JOIN schemas s ON s.id = td.schema_id
-         WHERE td.id = $1",
-    )
-    .bind(table_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load target table metadata: {error}"))
-    })?;
+    let crate::catalog::repo::tables::QualifiedName {
+        table_name,
+        schema_name: storage_schema_name,
+    } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load target table metadata: {error}"))
+        })?;
     let source = table_source::load(&mut **tx, table_id).await?;
     let mut column_mappings = load_table_column_mappings(&mut **tx, table_id, &[])
         .await

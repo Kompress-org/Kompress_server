@@ -260,24 +260,12 @@ pub async fn resolve_table_object(
     profile: &str,
     table: &str,
 ) -> Result<Option<String>, Status> {
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT definition.id
-        FROM active_table_definitions definition
-        JOIN schemas schema ON schema.id = definition.schema_id
-        WHERE (schema.name = $1 OR definition.is_global = TRUE)
-          AND definition.canonical_table_name = $2
-        ORDER BY definition.is_global ASC
-        LIMIT 1
-        "#,
-    )
-    .bind(profile)
-    .bind(common::alias::canonical_table_name(table))
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        crate::error::internal(format!("Failed to resolve table permission object: {e}"))
-    })?;
+    let table_definition_id = crate::catalog::repo::tables::find_visible(pool, profile, table)
+        .await
+        .map_err(|e| {
+            crate::error::internal(format!("Failed to resolve table permission object: {e}"))
+        })?
+        .map(|table| table.table_definition_id);
 
     let Some(table_definition_id) = table_definition_id else {
         return Ok(None);

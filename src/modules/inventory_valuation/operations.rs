@@ -340,10 +340,9 @@ async fn authorize_preview(
             super::movement_corrections::source(tx, schema_id, correction.before.id, role).await?;
         }
         if !plan.accounting.is_empty() {
-            let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-                .bind(schema_id)
-                .fetch_one(&mut **tx)
+            let profile: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
                 .await
+                .and_then(crate::catalog::repo::required)
                 .map_err(crate::error::internal)?;
             crate::capabilities::for_schema_on(&mut **tx, schema_id)
                 .await?

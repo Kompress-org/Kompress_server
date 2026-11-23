@@ -343,11 +343,15 @@ async fn register_storage(
         };
         create_catalog_entry(tx, &definition, ValidationPolicy::None).await?
     };
-    sqlx::query(
-        "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage, defaults) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (table_definition_id) DO UPDATE SET owner_module = EXCLUDED.owner_module, storage = EXCLUDED.storage, defaults = EXCLUDED.defaults",
-    ).bind(table_id).bind(owner_module).bind(storage_json).bind(defaults_json)
-        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    crate::catalog::repo::storage_bindings::upsert(
+        &mut **tx,
+        table_id,
+        owner_module,
+        &storage_json,
+        &defaults_json,
+    )
+    .await
+    .map_err(crate::error::internal)?;
     super::processing::register(tx, table_id, spec, &link_targets, &configuration).await?;
     super::storage_contract::validate_navigation(&mut **tx, spec, table_id).await?;
     crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)

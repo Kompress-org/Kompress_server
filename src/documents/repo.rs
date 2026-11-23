@@ -108,9 +108,7 @@ pub(crate) async fn profile_context(
     let format = selected.document_format()?.ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb")
     })?;
-    let id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&name)
-        .fetch_optional(&mut **tx)
+    let id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &name)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5fc2b18cb67e"))?;
     Ok(ProfileContext {

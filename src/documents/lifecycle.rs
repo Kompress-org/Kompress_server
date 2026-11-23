@@ -98,10 +98,9 @@ pub(crate) async fn delete_profile(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<(), Status> {
-    let name: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema_id)
-        .fetch_one(&mut **tx)
+    let name: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)?;
     validate_deactivation(
         tx,

@@ -802,8 +802,10 @@ pub async fn reverse_source_lines(
 ) -> Result<(), Status> {
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT schema_id FROM table_definitions WHERE id = $1")
         .bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1").bind(schema_id)
-        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let profile = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(crate::error::internal)?;
     let Some(relations) = crate::modules::accounting::relations::find_accounting_relations_in_transaction(tx, &profile)
         .await? else { return Ok(()); };
     let lines = effective_source_lines(tx, &relations, table, record).await?;

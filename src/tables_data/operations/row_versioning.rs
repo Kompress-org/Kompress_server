@@ -377,9 +377,7 @@ fn walk_impact<'a, 'c: 'a>(
             if copied || !copied_values.is_empty() {
                 if link.source_is_global {
                     impact.profiles.extend(
-                        sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE name <> $1")
-                            .bind(GLOBAL_SCHEMA_NAME)
-                            .fetch_all(&mut **tx)
+                        crate::catalog::repo::profiles::data_profile_names(&mut **tx)
                             .await
                             .map_err(internal("load profiles"))?,
                     );

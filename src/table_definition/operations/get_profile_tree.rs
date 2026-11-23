@@ -34,14 +34,10 @@ pub async fn get_profile_tree(
     let mut profiles = Vec::new();
     let mut enabled_modules = HashMap::new();
 
-    let schema_records = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, name FROM schemas WHERE name <> $1 ORDER BY name",
-    )
-    .bind(GLOBAL_SCHEMA_NAME)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;
-    let schema_ids = schema_records.iter().map(|schema| schema.0).collect::<Vec<_>>();
+    let schema_records = crate::catalog::repo::profiles::data_profiles(db_pool)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;
+    let schema_ids = schema_records.iter().map(|schema| schema.id).collect::<Vec<_>>();
 
     // Every table any profile below lists: its own and the global ones.
     let tables = sqlx::query(
@@ -153,7 +149,7 @@ pub async fn get_profile_tree(
     for schema in schema_records {
         let proto_tables = visible_tables
             .iter()
-            .filter(|(schema_id, table)| *schema_id == schema.0 || table.global)
+            .filter(|(schema_id, table)| *schema_id == schema.id || table.global)
             .map(|(_, table)| table.clone())
             .collect::<Vec<_>>();
 
@@ -161,7 +157,7 @@ pub async fn get_profile_tree(
         if proto_tables.is_empty() && !sees_every_table {
             continue;
         }
-        listed_profiles.push((schema.1, proto_tables));
+        listed_profiles.push((schema.name, proto_tables));
     }
 
     let mut profile_names = listed_profiles

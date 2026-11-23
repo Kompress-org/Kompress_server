@@ -34,10 +34,8 @@ pub async fn create_custom_exchange_rates_table(
     )
     .await?;
     let schema_id =
-        sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
-            .bind(&profile_name)
-            .fetch_optional(&mut *tx)
-            .await
+        crate::catalog::repo::profiles::id_by_name_for_update(&mut *tx, &profile_name)
+        .await
             .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
             .ok_or_else(|| {
                 crate::i18n::status_args(

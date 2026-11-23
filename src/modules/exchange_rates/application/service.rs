@@ -15,10 +15,9 @@ impl CurrencyConversion for ExchangeRatesCapability {
         context: &ConversionContext,
         result: &ConversionResult,
     ) -> Result<ConversionRecord, Status> {
-        let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-            .bind(&request.profile_name)
-            .fetch_one(&mut **tx)
+        let schema_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &request.profile_name)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(|error| crate::error::internal(error.to_string()))?;
         super::storage::insert(tx, schema_id, request, context, result).await
     }

@@ -82,8 +82,9 @@ impl EnableModuleOperation {
         tx: &mut Transaction<'_, Postgres>,
         target: &str,
     ) -> Result<(), Status> {
-        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-            .bind(target).bind(&self.module).execute(&mut **tx).await.map_err(internal("Failed to import module selection"))?;
+        crate::catalog::repo::profile_modules::insert_if_missing(&mut **tx, target, &self.module)
+            .await
+            .map_err(internal("Failed to import module selection"))?;
         Ok(())
     }
 }
@@ -1173,10 +1174,9 @@ async fn declare_table(
     create: bool,
 ) -> Result<TableDeclaration, Status> {
     let contract = load_table_contract(tx, id, create).await?;
-    let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM active_table_definitions WHERE id = $1")
-        .bind(id)
-        .fetch_one(&mut **tx)
+    let schema_id: i64 = crate::catalog::repo::tables::schema_id_by_id(&mut **tx, id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(internal("Failed to read table scope"))?;
     let modules = if contract.global {
         crate::capabilities::for_profile_on(&mut **tx, GLOBAL_SCHEMA_NAME).await?
@@ -1967,9 +1967,7 @@ async fn lock_existing_destination_profile(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
 ) -> Result<(), Status> {
-    sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
-        .bind(target)
-        .fetch_optional(&mut **tx)
+    crate::catalog::repo::profiles::id_by_name_for_update(&mut **tx, target)
         .await
         .map_err(internal("Failed to lock destination profile"))?;
     Ok(())
@@ -2191,9 +2189,8 @@ async fn find_local_table(
     schema_id: i64,
     name: &str,
 ) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar(
-        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE",
-    ).bind(schema_id).bind(canonical_table_name(name)).fetch_optional(&mut **tx).await
+    crate::catalog::repo::tables::local_id_in_schema(&mut **tx, schema_id, name)
+        .await
         .map_err(internal("Failed to inspect destination profile table"))
 }
 
@@ -2800,10 +2797,9 @@ async fn restore_column_order(
         return Ok(());
     }
     let expected_row_version =
-        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
-            .bind(id)
-            .fetch_one(&mut **tx)
+        crate::catalog::repo::tables::row_revision_by_id(&mut **tx, id)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(internal("Failed to read table revision"))?;
     crate::table_definition::operations::set_column_presentation::execute_set_column_presentation(
         tx,
@@ -2899,10 +2895,9 @@ async fn restore_declared_settings(
     for name in &table.hidden_from_forms {
         let (column_id, _) = physical_column(tx, table_id, name).await?;
         let expected_row_version =
-            sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
-                .bind(table_id)
-                .fetch_one(&mut **tx)
+            crate::catalog::repo::tables::row_revision_by_id(&mut **tx, table_id)
                 .await
+                .and_then(crate::catalog::repo::required)
                 .map_err(internal("Failed to read table revision"))?;
         crate::table_definition::operations::set_column_form_visibility::execute_set_column_form_visibility(
             tx,
@@ -3087,10 +3082,9 @@ async fn restore_child_presentation(
 }
 
 async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
-        .bind(table_id)
-        .fetch_one(&mut **tx)
+    crate::catalog::repo::tables::row_revision_by_id(&mut **tx, table_id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(internal("Failed to read table revision"))
 }
 
@@ -3104,10 +3098,9 @@ async fn store_scripts(
     if scripts.is_empty() {
         return Ok(());
     }
-    let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM active_table_definitions WHERE id = $1")
-        .bind(table_id)
-        .fetch_one(&mut **tx)
+    let schema_id: i64 = crate::catalog::repo::tables::schema_id_by_id(&mut **tx, table_id)
         .await
+        .and_then(crate::catalog::repo::required)
         .map_err(internal("Failed to read table scope"))?;
     let naming = ScriptNaming::load(tx, schema_id, table_id).await?;
     for script in scripts {

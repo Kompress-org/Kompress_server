@@ -563,10 +563,9 @@ async fn get_or_create_target_schema(
     .get::<i64, _>("id");
 
     let source_profile_name =
-        sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-            .bind(source_schema_id)
-            .fetch_one(&mut **tx)
+        crate::catalog::repo::profiles::name_by_id(&mut **tx, source_schema_id)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(|error| {
                 crate::error::internal(format!("Failed to resolve copied module scope: {error}"))
             })?;
@@ -610,11 +609,8 @@ async fn get_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<Option<i64>, Status> {
-    sqlx::query("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(&mut **tx)
+    crate::catalog::repo::profiles::id_by_name(&mut **tx, profile_name)
         .await
-        .map(|row| row.map(|row| row.get::<i64, _>("id")))
         .map_err(|e| crate::error::internal(format!("Profile lookup failed: {}", e)))
 }
 

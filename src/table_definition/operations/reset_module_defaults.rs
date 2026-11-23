@@ -116,13 +116,10 @@ pub(crate) async fn reset_module_defaults_for_actor(
     if request.reset_row_display_columns {
         policy.require(CatalogFeature::RowDisplayColumns)?;
     }
-    let defaults: serde_json::Value = sqlx::query_scalar(
-        "SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1",
-    )
-    .bind(table_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
+    let defaults = crate::catalog::repo::storage_bindings::defaults_by_table(&mut *tx, table_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(crate::error::internal)?;
     let defaults: TableDefaults =
         serde_json::from_value(defaults).map_err(crate::error::internal)?;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table_id).await?;

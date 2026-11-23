@@ -10,12 +10,12 @@ use std::sync::{
 };
 use std::time::Instant;
 
+use crate::catalog::repo::profiles::{self, ProfileRef};
 use crate::catalog::shared::column_mapping::{
     load_internal_column_names, load_table_column_mappings,
 };
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
-use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 pub use crate::search::commands::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
@@ -67,14 +67,9 @@ async fn initialize_search_indexes_with_writer(
     )
     .fetch_one(pool)
     .await?;
-    let profiles = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, name FROM schemas WHERE name <> $1 ORDER BY name",
-    )
-    .bind(GLOBAL_SCHEMA_NAME)
-    .fetch_all(pool)
-    .await?;
+    let profiles = profiles::data_profiles(pool).await?;
 
-    for (profile_id, profile_name) in profiles {
+    for ProfileRef { id: profile_id, name: profile_name } in profiles {
         let index_path =
             common::search::search_index_path(&common::search::search_index_root(), &profile_name);
         let ready_marker = index_path.join("postgresql_snapshot_complete");

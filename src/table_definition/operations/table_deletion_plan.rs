@@ -37,10 +37,9 @@ pub(crate) async fn build(
 ) -> Result<TableDeletionPlan, Status> {
     let id = table.table_definition_id;
     let table_revision =
-        sqlx::query_scalar("SELECT row_revision FROM active_table_definitions WHERE id = $1")
-            .bind(id)
-            .fetch_one(&mut **tx)
+        crate::catalog::repo::tables::row_revision_by_id(&mut **tx, id)
             .await
+            .and_then(crate::catalog::repo::required)
             .map_err(crate::error::internal)?;
     let mut plan = TableDeletionPlan {
         table_revision,

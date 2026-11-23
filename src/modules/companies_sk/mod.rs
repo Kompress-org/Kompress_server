@@ -117,8 +117,8 @@ pub(crate) async fn status(
     show_errors: bool,
 ) -> Result<Option<common::proto::komp_ac::backup::CompanySyncStatus>, sqlx::Error> {
     use common::proto::komp_ac::backup::{CompanySyncState, CompanySyncStatus};
-    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
-        .bind(MODULE).fetch_one(accounting).await?
+    if !crate::catalog::repo::profile_modules::any_profile_selects(accounting, MODULE)
+        .await?
     {
         return Ok(None);
     }

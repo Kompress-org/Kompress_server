@@ -443,12 +443,12 @@ async fn public_record<const N: usize>(
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         pool, profile, table,
     ).await?;
-    let columns: serde_json::Value = sqlx::query_scalar(
-        "SELECT columns FROM active_table_definitions WHERE id = $1",
+    let columns: serde_json::Value = crate::catalog::repo::tables::columns_by_id(
+        pool,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
-    .fetch_one(pool)
     .await
+    .and_then(crate::catalog::repo::required)
     .map_err(crate::error::internal)?;
     let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
         serde_json::from_value(columns).map_err(crate::error::internal)?;
