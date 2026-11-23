@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.side, line.amount AS \"amount: StoredDecimal\"\n           FROM journal_lines line\n           WHERE line.schema_id = $1\n             AND NOT line.deleted AND line.reverses_line_id IS NULL\n             AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)\n             AND line.journal_book_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "side",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "side"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "amount: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "amount"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e821d7ea384e08b354cd3e94b7594c9cc6b529fd281cee4c856f047c8b876322"
+}

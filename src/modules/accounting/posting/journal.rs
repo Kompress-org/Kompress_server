@@ -1,6 +1,7 @@
 //! Journal lifecycle and operations.
 
 use crate::modules::accounting::accounts::tracking::{record_journal_lines, record_removed_journal_lines};
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 
 use crate::currency_conversion::CurrencyConversionOptions;
@@ -162,17 +163,16 @@ async fn post_journal_changes(
             let period_id =
                 resolve_accounting_period(tx, relations.schema_id(), create_accounting_date)
                     .await?;
-            let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id)
-                   VALUES ({profile_id}, $1, $2, $3, $4)
+            let journal_id = sqlx::query_scalar!(
+                r#"INSERT INTO journal_books (schema_id, journal_name, currency, description, accounting_period_id)
+                   VALUES ($1, $2, $3, $4, $5)
                    RETURNING id"#,
-                relations.journal_books_storage(),
-                profile_id = relations.schema_id()
-            )))
-            .bind(&journal_name)
-            .bind(&accounting_currency)
-            .bind(&description)
-            .bind(period_id)
+                relations.schema_id(),
+                &journal_name,
+                &accounting_currency,
+                &description,
+                period_id,
+            )
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| create_journal_error(&journal_name, error))?;
@@ -232,7 +232,7 @@ async fn post_journal_changes(
 
         // A line arriving in another currency is converted into the profile accounting
         // currency and its direct-rate evidence is retained atomically.
-        let line_id = reserve_journal_line_id(tx, &relations).await?;
+        let line_id = reserve_journal_line_id(tx).await?;
         let prepared_amount = prepare_journal_amount(
             tx,
             &relations,
@@ -253,27 +253,26 @@ async fn post_journal_changes(
         )
         .await?;
 
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {}
+        sqlx::query!(
+            r#"INSERT INTO journal_lines
                (schema_id, id, journal_book_id, line_number, account_ref, side, amount, description,
                 original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id,
                 posting_date)
-               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
-            relations.journal_lines_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(line_id)
-        .bind(journal_id)
-        .bind(line_number)
-        .bind(account_id)
-        .bind(line.side().as_str())
-        .bind(*prepared_amount.amount.amount())
-        .bind(line.description())
-        .bind(prepared_amount.original.map(|money| *money.amount()))
-        .bind(prepared_amount.original.map(|money| money.currency().iso_alpha_code))
-        .bind(prepared_amount.conversion_evidence_id)
-        .bind(prepared_amount.conversion_table_definition_id)
-        .bind(transaction_date.to_sqlx())
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+            relations.schema_id(),
+            line_id,
+            journal_id,
+            line_number,
+            account_id,
+            line.side().as_str(),
+            *prepared_amount.amount.amount(),
+            line.description(),
+            prepared_amount.original.map(|money| *money.amount()),
+            prepared_amount.original.map(|money| money.currency().iso_alpha_code),
+            prepared_amount.conversion_evidence_id,
+            prepared_amount.conversion_table_definition_id,
+            transaction_date.to_sqlx() as _,
+        )
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
@@ -318,14 +317,14 @@ pub(crate) async fn close_journal_in_transaction(
 ) -> Result<(), Status> {
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations_in_transaction(tx, &request.profile_name).await?;
-    let state = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT closed_at IS NOT NULL AS closed
-           FROM {}
-           WHERE id = $1
+    let closed = sqlx::query_scalar!(
+        r#"SELECT closed_at IS NOT NULL AS "closed!"
+           FROM journal_books
+           WHERE schema_id = $1 AND id = $2
            FOR UPDATE"#,
-        relations.journal_books()
-    )))
-    .bind(request.journal_id)
+        relations.schema_id(),
+        request.journal_id,
+    )
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
@@ -338,15 +337,14 @@ pub(crate) async fn close_journal_in_transaction(
             &[("v0", format!("{}", request.journal_id))],
         )
     })?;
-    let closed: bool = state.try_get("closed").map_err(row_error)?;
     if !closed {
         ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
         refresh_journal_totals(tx, &relations, request.journal_id).await?;
-        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT balance = 0 FROM {} WHERE id = $1",
-            relations.journal_books()
-        )))
-        .bind(request.journal_id)
+        let balanced = sqlx::query_scalar!(
+            r#"SELECT COALESCE(balance = 0, FALSE) AS "balanced!" FROM journal_books WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            request.journal_id,
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
@@ -360,16 +358,15 @@ pub(crate) async fn close_journal_in_transaction(
             ));
         }
 
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE {}
+        sqlx::query!(
+            r#"UPDATE journal_books
                SET closed_at = CURRENT_TIMESTAMP,
-                   closed_by = $2
-               WHERE schema_id = {profile_id} AND id = $1"#,
-            relations.journal_books_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(request.journal_id)
-        .bind(closed_by_user_id)
+                   closed_by = $3
+               WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            request.journal_id,
+            closed_by_user_id,
+        )
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
@@ -410,14 +407,14 @@ pub(crate) async fn reopen_journal_in_transaction(
 ) -> Result<(), Status> {
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations_in_transaction(tx, &request.profile_name).await?;
-    let closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT closed_at IS NOT NULL
-           FROM {}
-           WHERE id = $1
+    let closed = sqlx::query_scalar!(
+        r#"SELECT closed_at IS NOT NULL AS "closed!"
+           FROM journal_books
+           WHERE schema_id = $1 AND id = $2
            FOR UPDATE"#,
-        relations.journal_books()
-    )))
-    .bind(request.journal_id)
+        relations.schema_id(),
+        request.journal_id,
+    )
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal state: {error}")))?
@@ -431,15 +428,14 @@ pub(crate) async fn reopen_journal_in_transaction(
 
     if closed {
         ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE {}
+        sqlx::query!(
+            r#"UPDATE journal_books
                SET closed_at = NULL,
                    closed_by = NULL
-               WHERE schema_id = {profile_id} AND id = $1"#,
-            relations.journal_books_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(request.journal_id)
+               WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            request.journal_id,
+        )
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
@@ -477,16 +473,19 @@ pub(crate) async fn journal_id_for_source(
     source_record_id: i64,
 ) -> Result<Option<i64>, Status> {
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
-    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT journal_book_id
-           FROM {} line
-           WHERE source_table_definition_id = $1
-             AND source_record_id = $2
-             AND source_component = 'primary'"#,
-        relations.effective_journal_lines()
-    )))
-    .bind(table_definition_id)
-    .bind(source_record_id)
+    sqlx::query_scalar!(
+        r#"SELECT line.journal_book_id
+           FROM journal_lines line
+           WHERE line.schema_id = $1
+             AND NOT line.deleted AND line.reverses_line_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)
+             AND line.source_table_definition_id = $2
+             AND line.source_record_id = $3
+             AND line.source_component = 'primary'"#,
+        relations.schema_id(),
+        table_definition_id,
+        source_record_id,
+    )
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
@@ -524,18 +523,21 @@ pub async fn search_journals(
                 OR ($2 = 1 AND journal.closed_at IS NULL)
                 OR ($2 = 2 AND journal.closed_at IS NOT NULL)
                 OR ($2 = 3 AND journal.balance <> 0))
-           AND ($3::DATE IS NULL OR journal.period_end >= $3)
-           AND ($4::DATE IS NULL OR journal.period_start <= $4)
+           AND ($3::DATE IS NULL OR period.period_end >= $3)
+           AND ($4::DATE IS NULL OR period.period_start <= $4)
            AND ($5::TEXT IS NULL OR EXISTS (
-                SELECT 1 FROM {lines} line JOIN {accounts} account ON account.id = line.account_ref
-                WHERE line.journal_book_id = journal.id AND line.deleted = FALSE
+                SELECT 1 FROM journal_lines line JOIN {accounts} account ON account.id = line.account_ref
+                WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
+                  AND {effective}
                   AND LEFT(account.number, LENGTH($5)) = $5))"#,
-        lines = relations.effective_journal_lines(),
+        schema = relations.schema_id(),
+        effective = effective_line_predicate(relations.schema_id()),
         accounts = accounts.table(),
     );
+    let journals = "journal_books journal JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id";
     let total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*)::BIGINT FROM {} journal WHERE {filters}",
-        relations.journal_books()
+        "SELECT COUNT(*)::BIGINT FROM {journals} WHERE journal.schema_id = {} AND {filters}",
+        relations.schema_id()
     )))
     .bind(name_query)
     .bind(status_code)
@@ -565,20 +567,23 @@ pub async fn search_journals(
                   journal.active_line_count,
                   journal.closed_at IS NOT NULL AS closed,
                   journal.created_at,
-                  journal.accounting_period_id, journal.period_start, journal.period_end,
-                  (SELECT MIN(line.posting_date) FROM {lines} line
-                    WHERE line.journal_book_id = journal.id AND line.deleted = FALSE) AS first_posting_date,
-                  (SELECT MAX(line.posting_date) FROM {lines} line
-                    WHERE line.journal_book_id = journal.id AND line.deleted = FALSE) AS last_posting_date
-           FROM {} journal
-           WHERE {filters}
+                  journal.accounting_period_id, period.period_start, period.period_end,
+                  (SELECT MIN(line.posting_date) FROM journal_lines line
+                    WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
+                      AND {effective}) AS first_posting_date,
+                  (SELECT MAX(line.posting_date) FROM journal_lines line
+                    WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
+                      AND {effective}) AS last_posting_date
+           FROM {journals}
+           WHERE journal.schema_id = {schema}
+             AND {filters}
              AND {}
            ORDER BY journal.id {}
            LIMIT $7"#,
-        relations.journal_books(),
         order.0,
         order.1,
-        lines = relations.effective_journal_lines(),
+        schema = relations.schema_id(),
+        effective = effective_line_predicate(relations.schema_id()),
     )))
     .bind(name_query)
     .bind(status_code)
@@ -626,35 +631,29 @@ pub async fn get_accounting_status(
     request: GetAccountingStatusRequest,
 ) -> Result<AccountingStatus, Status> {
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT AS journal_count,
+    let row = sqlx::query!(
+        r#"SELECT COUNT(*)::BIGINT AS "journal_count!",
                   COUNT(*) FILTER (WHERE balance = 0)::BIGINT
-                      AS balanced_journal_count,
+                      AS "balanced_journal_count!",
                   COUNT(*) FILTER (WHERE balance <> 0)::BIGINT
-                      AS unbalanced_journal_count,
-                  CURRENT_TIMESTAMP AS calculated_at
-           FROM {}"#,
-        relations.journal_books()
-    )))
+                      AS "unbalanced_journal_count!",
+                  CURRENT_TIMESTAMP AS "calculated_at!: jiff_sqlx::Timestamp"
+           FROM journal_books
+           WHERE schema_id = $1"#,
+        relations.schema_id(),
+    )
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to calculate accounting status: {}", error))
     })?;
 
-    let unbalanced_journal_count: i64 = row
-        .try_get("unbalanced_journal_count")
-        .map_err(accounting_status_row_error)?;
     Ok(AccountingStatus {
-        all_journals_balanced: unbalanced_journal_count == 0,
-        journal_count: row
-            .try_get("journal_count")
-            .map_err(accounting_status_row_error)?,
-        balanced_journal_count: row
-            .try_get("balanced_journal_count")
-            .map_err(accounting_status_row_error)?,
-        unbalanced_journal_count,
-        calculated_at: timestamp_text(&row, "calculated_at", accounting_status_row_error)?,
+        all_journals_balanced: row.unbalanced_journal_count == 0,
+        journal_count: row.journal_count,
+        balanced_journal_count: row.balanced_journal_count,
+        unbalanced_journal_count: row.unbalanced_journal_count,
+        calculated_at: row.calculated_at.to_jiff().to_string(),
     })
 }
 
@@ -672,43 +671,49 @@ pub async fn list_unbalanced_journals(
     };
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
-    let total_unbalanced_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT
-           FROM {}
-           WHERE balance <> 0
-             AND ($1::TEXT IS NULL OR currency = $1)"#,
-        relations.journal_books()
-    )))
-    .bind(currency.as_deref())
+    let total_unbalanced_count = sqlx::query_scalar!(
+        r#"SELECT COUNT(*)::BIGINT AS "count!"
+           FROM journal_books
+           WHERE schema_id = $1
+             AND balance <> 0
+             AND ($2::TEXT IS NULL OR currency = $2)"#,
+        relations.schema_id(),
+        currency.as_deref(),
+    )
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to count unbalanced journals: {}", error))
     })?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id AS journal_id,
-                  journal_name,
-                  description,
-                  currency,
-                  total_debit,
-                  total_credit,
-                  balance,
-                  CASE WHEN balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
-                  ABS(balance) AS missing_amount,
-                  active_line_count,
-                  created_at,
-                  accounting_period_id, period_start, period_end
-           FROM {}
-           WHERE balance <> 0
-             AND ($1::TEXT IS NULL OR currency = $1)
-             AND id > $2
-           ORDER BY id
-           LIMIT $3"#,
-        relations.journal_books()
-    )))
-    .bind(currency.as_deref())
-    .bind(after_journal_id)
-    .bind(fetch_limit)
+    let rows = sqlx::query_as!(
+        UnbalancedJournalRow,
+        r#"SELECT journal.id AS journal_id,
+                  journal.journal_name,
+                  journal.description,
+                  journal.currency,
+                  journal.total_debit AS "total_debit: StoredDecimal",
+                  journal.total_credit AS "total_credit: StoredDecimal",
+                  journal.balance AS "balance: StoredDecimal",
+                  CASE WHEN journal.balance > 0 THEN 'debit' ELSE 'credit' END AS "missing_side!",
+                  ABS(journal.balance) AS "missing_amount: StoredDecimal",
+                  journal.active_line_count,
+                  journal.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  journal.accounting_period_id,
+                  period.period_start AS "period_start: jiff_sqlx::Date",
+                  period.period_end AS "period_end: jiff_sqlx::Date"
+           FROM journal_books journal
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE journal.schema_id = $1
+             AND journal.balance <> 0
+             AND ($2::TEXT IS NULL OR journal.currency = $2)
+             AND journal.id > $3
+           ORDER BY journal.id
+           LIMIT $4"#,
+        relations.schema_id(),
+        currency.as_deref(),
+        after_journal_id,
+        fetch_limit,
+    )
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -756,17 +761,16 @@ pub async fn soft_delete_journal_line(
         resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
     lock_mutable_journal(&mut tx, &relations, request.journal_id).await?;
     ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
-    let deleted_line = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE {}
+    let deleted_line = sqlx::query_scalar!(
+        r#"UPDATE journal_lines
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
-           WHERE schema_id = {profile_id} AND id = $1 AND journal_book_id = $2 AND deleted = FALSE
+           WHERE schema_id = $1 AND id = $2 AND journal_book_id = $3 AND deleted = FALSE
            RETURNING id"#,
-        relations.journal_lines_storage(),
-        profile_id = relations.schema_id()
-    )))
-    .bind(request.journal_line_id)
-    .bind(request.journal_id)
+        relations.schema_id(),
+        request.journal_line_id,
+        request.journal_id,
+    )
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| journal_mutation_error("soft-delete journal line", error))?;
@@ -886,14 +890,14 @@ pub async fn correct_journal(
         crate::error::internal(format!("Failed to start journal correction: {error}"))
     })?;
     let relations = resolve_accounting_relations_in_transaction(&mut tx, &profile_name).await?;
-    let journal = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT currency, accounting_period_id, closed_at IS NOT NULL AS closed
-           FROM {}
-           WHERE id = $1
+    let journal = sqlx::query!(
+        r#"SELECT currency, accounting_period_id, closed_at IS NOT NULL AS "closed!"
+           FROM journal_books
+           WHERE schema_id = $1 AND id = $2
            FOR UPDATE"#,
-        relations.journal_books()
-    )))
-    .bind(journal_id)
+        relations.schema_id(),
+        journal_id,
+    )
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
@@ -904,7 +908,7 @@ pub async fn correct_journal(
             &[("v0", format!("{}", journal_id))],
         )
     })?;
-    let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
+    let accounting_currency = journal.currency;
     let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
     if resolve_accounting_period(&mut tx, relations.schema_id(), correction_date).await?
         != period_id
@@ -915,16 +919,15 @@ pub async fn correct_journal(
         ));
     }
 
-    let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
+    let was_closed = journal.closed;
     if was_closed {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE {}
+        sqlx::query!(
+            r#"UPDATE journal_books
                SET closed_at = NULL, closed_by = NULL
-               WHERE schema_id = {profile_id} AND id = $1"#,
-            relations.journal_books_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(journal_id)
+               WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            journal_id,
+        )
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal for correction", error))?;
@@ -933,15 +936,15 @@ pub async fn correct_journal(
     let mut sorted_original_ids = original_line_ids.into_iter().collect::<Vec<_>>();
     sorted_original_ids.sort_unstable();
     for original_line_id in &sorted_original_ids {
-        let original = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let source_table_definition_id = sqlx::query_scalar!(
             r#"SELECT source_table_definition_id
-               FROM {}
-               WHERE id = $1 AND journal_book_id = $2 AND deleted = FALSE
+               FROM journal_lines
+               WHERE schema_id = $1 AND id = $2 AND journal_book_id = $3 AND deleted = FALSE
                FOR UPDATE"#,
-            relations.journal_lines()
-        )))
-        .bind(original_line_id)
-        .bind(journal_id)
+            relations.schema_id(),
+            *original_line_id,
+            journal_id,
+        )
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock original line: {error}")))?
@@ -955,11 +958,7 @@ pub async fn correct_journal(
                 ],
             )
         })?;
-        if original
-            .try_get::<Option<i64>, _>("source_table_definition_id")
-            .map_err(row_error)?
-            .is_some()
-        {
+        if source_table_definition_id.is_some() {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-9fdb4fea3375",
@@ -985,7 +984,7 @@ pub async fn correct_journal(
             replacement.currency_code(),
         )
         .await?;
-        let replacement_line_id = reserve_journal_line_id(&mut tx, &relations).await?;
+        let replacement_line_id = reserve_journal_line_id(&mut tx).await?;
         let prepared = prepare_journal_amount(
             &mut tx,
             &relations,
@@ -999,39 +998,37 @@ pub async fn correct_journal(
         )
         .await?;
 
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE {}
+        sqlx::query!(
+            r#"UPDATE journal_lines
                SET deleted = TRUE, deleted_at = CURRENT_TIMESTAMP
-               WHERE schema_id = {profile_id} AND id = $1"#,
-            relations.journal_lines_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(original_line_id)
+               WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            original_line_id,
+        )
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("supersede journal line", error))?;
         record_removed_journal_lines(&mut tx, &relations, &[original_line_id]).await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {}
+        sqlx::query!(
+            r#"INSERT INTO journal_lines
                (schema_id, id, journal_book_id, line_number, account_ref, side, amount, description,
                 original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id,
                 posting_date)
-               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
-            relations.journal_lines_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(replacement_line_id)
-        .bind(journal_id)
-        .bind(line_number)
-        .bind(account_id)
-        .bind(replacement.side().as_str())
-        .bind(*prepared.amount.amount())
-        .bind(replacement.description())
-        .bind(prepared.original.map(|money| *money.amount()))
-        .bind(prepared.original.map(|money| money.currency().iso_alpha_code))
-        .bind(prepared.conversion_evidence_id)
-        .bind(prepared.conversion_table_definition_id)
-        .bind(correction_date.to_sqlx())
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+            relations.schema_id(),
+            replacement_line_id,
+            journal_id,
+            line_number,
+            account_id,
+            replacement.side().as_str(),
+            *prepared.amount.amount(),
+            replacement.description(),
+            prepared.original.map(|money| *money.amount()),
+            prepared.original.map(|money| money.currency().iso_alpha_code),
+            prepared.conversion_evidence_id,
+            prepared.conversion_table_definition_id,
+            correction_date.to_sqlx() as _,
+        )
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
@@ -1055,11 +1052,11 @@ pub async fn correct_journal(
 
     refresh_journal_totals(&mut tx, &relations, journal_id).await?;
     if was_closed {
-        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT balance = 0 FROM {} WHERE id = $1",
-            relations.journal_books()
-        )))
-        .bind(journal_id)
+        let balanced = sqlx::query_scalar!(
+            r#"SELECT COALESCE(balance = 0, FALSE) AS "balanced!" FROM journal_books WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            journal_id,
+        )
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
@@ -1073,15 +1070,14 @@ pub async fn correct_journal(
                 "server-d1c8a8e226d8",
             ));
         }
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE {}
-               SET closed_at = CURRENT_TIMESTAMP, closed_by = $2
-               WHERE schema_id = {profile_id} AND id = $1"#,
-            relations.journal_books_storage(),
-            profile_id = relations.schema_id()
-        )))
-        .bind(journal_id)
-        .bind(corrected_by_user_id)
+        sqlx::query!(
+            r#"UPDATE journal_books
+               SET closed_at = CURRENT_TIMESTAMP, closed_by = $3
+               WHERE schema_id = $1 AND id = $2"#,
+            relations.schema_id(),
+            journal_id,
+            corrected_by_user_id,
+        )
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("close corrected journal", error))?;
@@ -1108,11 +1104,11 @@ pub(crate) async fn refresh_journal_totals(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<(), Status> {
-    let currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        "SELECT currency FROM {} WHERE id = $1",
-        relations.journal_books()
-    )))
-    .bind(journal_id)
+    let currency = sqlx::query_scalar!(
+        "SELECT currency FROM journal_books WHERE schema_id = $1 AND id = $2",
+        relations.schema_id(),
+        journal_id,
+    )
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("load journal currency", error))?
@@ -1129,23 +1125,24 @@ pub(crate) async fn refresh_journal_totals(
         crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
     let mut total_credit =
         crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
-    let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT side, amount FROM {} line WHERE line.journal_book_id = $1",
-        relations.effective_journal_lines()
-    )))
-    .bind(journal_id)
+    let lines = sqlx::query!(
+        r#"SELECT line.side, line.amount AS "amount: StoredDecimal"
+           FROM journal_lines line
+           WHERE line.schema_id = $1
+             AND NOT line.deleted AND line.reverses_line_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)
+             AND line.journal_book_id = $2"#,
+        relations.schema_id(),
+        journal_id,
+    )
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("load journal totals", error))?;
     let active_line_count = i64::try_from(lines.len())
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-0b247da317fc"))?;
     for line in lines {
-        let side: AccountSide = line
-            .try_get::<String, _>("side")
-            .map_err(row_error)?
-            .parse()
-            .map_err(crate::error::internal)?;
-        let money = read_money(&line, "amount", &currency)?;
+        let side: AccountSide = line.side.parse().map_err(crate::error::internal)?;
+        let money = stored_money(line.amount, &currency)?;
         match side {
             AccountSide::Debit => {
                 total_debit = total_debit.add(money).map_err(crate::error::money)?
@@ -1156,19 +1153,18 @@ pub(crate) async fn refresh_journal_totals(
         }
     }
 
-    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE {} journal
-           SET total_debit = $2,
-               total_credit = $3,
-               active_line_count = $4
-           WHERE journal.schema_id = {profile_id} AND journal.id = $1"#,
-        relations.journal_books_storage(),
-        profile_id = relations.schema_id()
-    )))
-    .bind(journal_id)
-    .bind(*total_debit.amount())
-    .bind(*total_credit.amount())
-    .bind(active_line_count)
+    let updated = sqlx::query!(
+        r#"UPDATE journal_books journal
+           SET total_debit = $3,
+               total_credit = $4,
+               active_line_count = $5
+           WHERE journal.schema_id = $1 AND journal.id = $2"#,
+        relations.schema_id(),
+        journal_id,
+        *total_debit.amount(),
+        *total_credit.amount(),
+        active_line_count,
+    )
     .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("refresh journal totals", error))?;
@@ -1299,15 +1295,15 @@ async fn lock_mutable_journal(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<String, Status> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let row = sqlx::query!(
         r#"SELECT journal.currency,
-                  journal.closed_at IS NOT NULL AS closed
-           FROM {} journal
-           WHERE journal.id = $1
+                  journal.closed_at IS NOT NULL AS "closed!"
+           FROM journal_books journal
+           WHERE journal.schema_id = $1 AND journal.id = $2
            FOR UPDATE OF journal"#,
-        relations.journal_books()
-    )))
-    .bind(journal_id)
+        relations.schema_id(),
+        journal_id,
+    )
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {}", error)))?
@@ -1318,15 +1314,14 @@ async fn lock_mutable_journal(
             &[("v0", format!("{}", journal_id))],
         )
     })?;
-    let closed: bool = row.try_get("closed").map_err(row_error)?;
-    if closed {
+    if row.closed {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-518d8a691276",
             &[("v0", format!("{}", journal_id))],
         ));
     }
-    row.try_get("currency").map_err(row_error)
+    Ok(row.currency)
 }
 
 async fn next_line_number(
@@ -1334,13 +1329,13 @@ async fn next_line_number(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<i32, Status> {
-    sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
-           FROM {}
-           WHERE journal_book_id = $1"#,
-        relations.journal_lines()
-    )))
-    .bind(journal_id)
+    sqlx::query_scalar!(
+        r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1 AS "line_number!"
+           FROM journal_lines
+           WHERE schema_id = $1 AND journal_book_id = $2"#,
+        relations.schema_id(),
+        journal_id,
+    )
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to number journal line: {}", error)))
@@ -1353,21 +1348,24 @@ async fn load_journal(
     include_deleted: bool,
 ) -> Result<Journal, Status> {
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
-    let header = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let header = sqlx::query!(
         r#"SELECT journal.journal_name, journal.currency, journal.description,
-                  journal.created_at,
-                  journal.accounting_period_id, journal.period_start, journal.period_end,
-                  journal.total_debit,
-                  journal.total_credit,
-                  journal.balance,
-                  journal.closed_at IS NOT NULL AS closed,
-                  journal.closed_at,
-                  COALESCE(journal.closed_by::TEXT, '') AS closed_by_user_id
-           FROM {} journal
-           WHERE journal.id = $1"#,
-        relations.journal_books()
-    )))
-    .bind(journal_id)
+                  journal.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  journal.accounting_period_id,
+                  period.period_start AS "period_start: jiff_sqlx::Date",
+                  period.period_end AS "period_end: jiff_sqlx::Date",
+                  journal.total_debit AS "total_debit: StoredDecimal",
+                  journal.total_credit AS "total_credit: StoredDecimal",
+                  journal.balance AS "balance: StoredDecimal",
+                  journal.closed_at IS NOT NULL AS "closed!",
+                  journal.closed_at AS "closed_at: jiff_sqlx::Timestamp",
+                  COALESCE(journal.closed_by::TEXT, '') AS "closed_by_user_id!"
+           FROM journal_books journal
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE journal.schema_id = $1 AND journal.id = $2"#,
+        relations.schema_id(),
+        journal_id,
+    )
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal: {}", error)))?
@@ -1378,7 +1376,7 @@ async fn load_journal(
             &[("v0", format!("{}", journal_id))],
         )
     })?;
-    let currency: String = header.try_get("currency").map_err(row_error)?;
+    let currency = header.currency;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1394,17 +1392,17 @@ async fn load_journal(
                   correction.original_line_id AS supersedes_line_id,
                   correction.reason AS correction_reason,
                   correction.corrected_by_user_id::TEXT AS corrected_by_user_id
-           FROM {} line
+           FROM journal_lines line
            JOIN {} account ON account.id = line.account_ref
            LEFT JOIN table_definitions source_table
              ON source_table.id = line.source_table_definition_id
            LEFT JOIN journal_line_corrections correction
              ON correction.schema_id = $3
             AND correction.replacement_line_id = line.id
-           WHERE line.journal_book_id = $1
+           WHERE line.schema_id = $3
+             AND line.journal_book_id = $1
              AND ($2 OR line.deleted = FALSE)
            ORDER BY line.line_number"#,
-        relations.journal_lines(),
         accounts.table()
     )))
     .bind(journal_id)
@@ -1487,20 +1485,23 @@ async fn load_journal(
     Ok(Journal {
         id: journal_id,
         profile_name: profile_name.to_string(),
-        journal_name: header.try_get("journal_name").map_err(row_error)?,
+        journal_name: header.journal_name,
         currency: currency.clone(),
-        description: header.try_get("description").map_err(row_error)?,
-        created_at: timestamp_text(&header, "created_at", row_error)?,
+        description: header.description,
+        created_at: header.created_at.to_jiff().to_string(),
         lines,
-        total_debit: journal_money(&header, "total_debit", &currency)?,
-        total_credit: journal_money(&header, "total_credit", &currency)?,
-        balance: journal_money(&header, "balance", &currency)?,
-        closed: header.try_get("closed").map_err(row_error)?,
-        closed_at: optional_timestamp_text(&header, "closed_at", row_error)?,
-        closed_by_user_id: header.try_get("closed_by_user_id").map_err(row_error)?,
-        accounting_period_id: header.try_get("accounting_period_id").map_err(row_error)?,
-        period_start: date_text(&header, "period_start", row_error)?,
-        period_end: date_text(&header, "period_end", row_error)?,
+        total_debit: stored_journal_money(header.total_debit, &currency)?,
+        total_credit: stored_journal_money(header.total_credit, &currency)?,
+        balance: computed_journal_money(header.balance, &currency)?,
+        closed: header.closed,
+        closed_at: header
+            .closed_at
+            .map(|timestamp| timestamp.to_jiff().to_string())
+            .unwrap_or_default(),
+        closed_by_user_id: header.closed_by_user_id,
+        accounting_period_id: header.accounting_period_id,
+        period_start: header.period_start.to_jiff().to_string(),
+        period_end: header.period_end.to_jiff().to_string(),
     })
 }
 
@@ -1528,16 +1529,25 @@ fn decode_page_token(page_token: &str) -> Result<i64, Status> {
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-25e03c45c4b1"))
 }
 
-fn unbalanced_journal_from_row(
-    row: sqlx::postgres::PgRow,
-) -> Result<UnbalancedJournalSummary, Status> {
-    let journal_id = row
-        .try_get("journal_id")
-        .map_err(unbalanced_journal_row_error)?;
-    let missing_side: String = row
-        .try_get("missing_side")
-        .map_err(unbalanced_journal_row_error)?;
-    let missing_side = match missing_side.as_str() {
+struct UnbalancedJournalRow {
+    journal_id: i64,
+    journal_name: String,
+    description: String,
+    currency: String,
+    total_debit: StoredDecimal,
+    total_credit: StoredDecimal,
+    balance: Option<StoredDecimal>,
+    missing_side: String,
+    missing_amount: Option<StoredDecimal>,
+    active_line_count: i64,
+    created_at: jiff_sqlx::Timestamp,
+    accounting_period_id: i64,
+    period_start: jiff_sqlx::Date,
+    period_end: jiff_sqlx::Date,
+}
+
+fn unbalanced_journal_from_row(row: UnbalancedJournalRow) -> Result<UnbalancedJournalSummary, Status> {
+    let missing_side = match row.missing_side.as_str() {
         "debit" => JournalSide::Debit,
         "credit" => JournalSide::Credit,
         _ => {
@@ -1546,33 +1556,23 @@ fn unbalanced_journal_from_row(
             ));
         }
     };
-    let currency: String = row
-        .try_get("currency")
-        .map_err(unbalanced_journal_row_error)?;
+    let currency = row.currency;
 
     Ok(UnbalancedJournalSummary {
-        journal_id,
-        journal_name: row
-            .try_get("journal_name")
-            .map_err(unbalanced_journal_row_error)?,
-        description: row
-            .try_get("description")
-            .map_err(unbalanced_journal_row_error)?,
+        journal_id: row.journal_id,
+        journal_name: row.journal_name,
+        description: row.description,
         currency: currency.clone(),
-        total_debit: journal_money(&row, "total_debit", &currency)?,
-        total_credit: journal_money(&row, "total_credit", &currency)?,
-        balance: journal_money(&row, "balance", &currency)?,
+        total_debit: stored_journal_money(row.total_debit, &currency)?,
+        total_credit: stored_journal_money(row.total_credit, &currency)?,
+        balance: computed_journal_money(row.balance, &currency)?,
         missing_side: missing_side.into(),
-        missing_amount: journal_money(&row, "missing_amount", &currency)?,
-        active_line_count: row
-            .try_get("active_line_count")
-            .map_err(unbalanced_journal_row_error)?,
-        created_at: timestamp_text(&row, "created_at", unbalanced_journal_row_error)?,
-        accounting_period_id: row
-            .try_get("accounting_period_id")
-            .map_err(unbalanced_journal_row_error)?,
-        period_start: date_text(&row, "period_start", unbalanced_journal_row_error)?,
-        period_end: date_text(&row, "period_end", unbalanced_journal_row_error)?,
+        missing_amount: computed_journal_money(row.missing_amount, &currency)?,
+        active_line_count: row.active_line_count,
+        created_at: row.created_at.to_jiff().to_string(),
+        accounting_period_id: row.accounting_period_id,
+        period_start: row.period_start.to_jiff().to_string(),
+        period_end: row.period_end.to_jiff().to_string(),
     })
 }
 
@@ -1755,12 +1755,8 @@ fn rate_selection_required(currency: &str) -> Status {
 /// can be written first and the stored row is complete at revision 1.
 pub(super) async fn reserve_journal_line_id(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    relations: &AccountingRelations,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT nextval(pg_get_serial_sequence('{}', 'id'))",
-        relations.journal_lines_storage().replace('\'', "''")
-    )))
+    sqlx::query_scalar!(r#"SELECT nextval(pg_get_serial_sequence('journal_lines', 'id')) AS "id!""#)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to reserve journal line: {error}")))
@@ -1772,6 +1768,34 @@ fn journal_money(
     currency: &str,
 ) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
     read_money(row, column, currency).map(|money| Some(money_to_proto(&money)))
+}
+
+fn stored_money(amount: StoredDecimal, currency: &str) -> Result<IsoMoney, Status> {
+    amounts::money_from_decimal(amount.0, currency).map_err(crate::error::internal)
+}
+
+fn stored_journal_money(
+    amount: StoredDecimal,
+    currency: &str,
+) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+    stored_money(amount, currency).map(|money| Some(money_to_proto(&money)))
+}
+
+/// Generated and derived journal amounts carry no NOT NULL metadata, but are never null.
+fn computed_journal_money(
+    amount: Option<StoredDecimal>,
+    currency: &str,
+) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+    let amount = amount.ok_or_else(|| crate::error::internal("Computed journal amount is missing"))?;
+    stored_journal_money(amount, currency)
+}
+
+/// Effective-line predicate for the journal queries that must stay dynamic.
+fn effective_line_predicate(schema_id: i64) -> String {
+    format!(
+        "NOT line.deleted AND line.reverses_line_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = {schema_id} AND reversal.reverses_line_id = line.id)"
+    )
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {
@@ -1804,14 +1828,6 @@ fn create_journal_error(journal_name: &str, error: sqlx::Error) -> Status {
     } else {
         crate::error::internal(format!("Failed to create journal: {}", error))
     }
-}
-
-fn accounting_status_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read accounting status: {}", error))
-}
-
-fn unbalanced_journal_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read unbalanced journal: {}", error))
 }
 
 fn journal_search_row_error(error: sqlx::Error) -> Status {

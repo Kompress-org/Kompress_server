@@ -1,0 +1,163 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT journal.journal_name, journal.currency, journal.description,\n                  journal.created_at AS \"created_at: jiff_sqlx::Timestamp\",\n                  journal.accounting_period_id,\n                  period.period_start AS \"period_start: jiff_sqlx::Date\",\n                  period.period_end AS \"period_end: jiff_sqlx::Date\",\n                  journal.total_debit AS \"total_debit: StoredDecimal\",\n                  journal.total_credit AS \"total_credit: StoredDecimal\",\n                  journal.balance AS \"balance: StoredDecimal\",\n                  journal.closed_at IS NOT NULL AS \"closed!\",\n                  journal.closed_at AS \"closed_at: jiff_sqlx::Timestamp\",\n                  COALESCE(journal.closed_by::TEXT, '') AS \"closed_by_user_id!\"\n           FROM journal_books journal\n           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id\n           WHERE journal.schema_id = $1 AND journal.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "journal_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "journal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "accounting_period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "accounting_period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "period_start: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_start"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "period_end: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_end"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "total_debit: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "total_debit"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "total_credit: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "total_credit"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "balance: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "balance"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "closed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "closed_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "closed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "closed_by_user_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "55426327ea605849cc25e1c759756fe8681391760e2e94e455da612e38e7744a"
+}

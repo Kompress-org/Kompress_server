@@ -13,7 +13,9 @@ pub(crate) use carry_forward_rules::ensure_not_generated;
 pub(super) use carry_forward_rules::store_after_close as store_carry_forward_after_close;
 
 use super::PeriodStatus;
+use super::balances::ensure_stored_currency;
 use crate::column_types::money::{IsoMoney, money_from_decimal};
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
 use carry_forward_rules::YearOpenings;
 use jiff::civil::Date;
@@ -239,27 +241,33 @@ async fn calculate_open_period_denomination_balances(
         }
     }
 
-    let closing_predicate = crate::modules::carry_accounts::closing_predicate(tx, period.schema_id).await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let closing_accounts = crate::modules::carry_accounts::touches_source(tx, period.schema_id).await?;
+    let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id,
-                  COALESCE(line.original_currency, journal.currency) AS currency,
+                  COALESCE(line.original_currency, journal.currency) AS "currency!",
                   COALESCE(SUM(CASE line.side
                       WHEN 'debit' THEN COALESCE(line.original_amount, line.amount)
                       WHEN 'credit' THEN -COALESCE(line.original_amount, line.amount)
-                  END), 0) AS balance
-           FROM {} line
-           JOIN {} journal ON journal.id = line.journal_book_id
-           WHERE journal.period_start >= $1 AND journal.period_end <= $2
+                  END), 0) AS "balance!: StoredDecimal"
+           FROM journal_lines line
+           JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE line.schema_id = $1 AND period.period_start >= $2 AND period.period_end <= $3
              AND journal.closed_at IS NOT NULL
-             AND {closing_predicate}
+             AND (NOT $4 OR NOT EXISTS (
+                 SELECT 1 FROM carry_account_rows row
+                 JOIN carry_account_runs run ON run.id = row.run_id
+                 WHERE run.source_schema_id = journal.schema_id
+                   AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
+             ))
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
-        relations.journal_lines(),
-        relations.journal_books(),
-    )))
-    .bind(period.start.to_sqlx())
-    .bind(period.end.to_sqlx())
+        relations.schema_id(),
+        period.start.to_sqlx() as _,
+        period.end.to_sqlx() as _,
+        closing_accounts,
+    )
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -268,8 +276,8 @@ async fn calculate_open_period_denomination_balances(
         ))
     })?;
     for row in rows {
-        let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-        let balance = read_money_pair(&row, "balance", "currency")?;
+        let account_id = row.account_id;
+        let balance = money_from_decimal(row.balance.0, &row.currency).map_err(crate::error::internal)?;
         let currency = balance.currency().iso_alpha_code.to_string();
         if currency == period.currency {
             continue;
@@ -285,25 +293,31 @@ async fn calculate_open_period_denomination_balances(
         add_denomination_balance(&mut balances, &(segments.clone(), currency), balance)?;
     }
     if root_period {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query!(
             r#"SELECT line.account_ref AS account_id,
-                      COALESCE(line.original_currency, journal.currency) AS currency,
+                      COALESCE(line.original_currency, journal.currency) AS "currency!",
                       COALESCE(SUM(CASE line.side
                           WHEN 'debit' THEN COALESCE(line.original_amount, line.amount)
                           WHEN 'credit' THEN -COALESCE(line.original_amount, line.amount)
-                      END), 0) AS balance
-               FROM {} line
-               JOIN {} journal ON journal.id = line.journal_book_id
-               WHERE journal.period_end < $1
+                      END), 0) AS "balance!: StoredDecimal"
+               FROM journal_lines line
+               JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1
+               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+               WHERE line.schema_id = $1 AND period.period_end < $2
                  AND journal.closed_at IS NOT NULL
-                 AND {closing_predicate}
+                 AND (NOT $3 OR NOT EXISTS (
+                     SELECT 1 FROM carry_account_rows row
+                     JOIN carry_account_runs run ON run.id = row.run_id
+                     WHERE run.source_schema_id = journal.schema_id
+                       AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
+                 ))
                  AND line.deleted = FALSE
                GROUP BY line.account_ref,
                         COALESCE(line.original_currency, journal.currency)"#,
-            relations.journal_lines(),
-            relations.journal_books(),
-        )))
-        .bind(period.start.to_sqlx())
+            relations.schema_id(),
+            period.start.to_sqlx() as _,
+            closing_accounts,
+        )
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
@@ -312,8 +326,8 @@ async fn calculate_open_period_denomination_balances(
             ))
         })?;
         for row in rows {
-            let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-            let balance = read_money_pair(&row, "balance", "currency")?;
+            let account_id = row.account_id;
+            let balance = money_from_decimal(row.balance.0, &row.currency).map_err(crate::error::internal)?;
             let currency = balance.currency().iso_alpha_code.to_string();
             if currency == period.currency {
                 continue;
@@ -533,23 +547,32 @@ async fn calculate_open_period_balances(
         .collect::<BTreeMap<_, _>>();
     let root_period = matches!(&carry, OpeningCarry::None);
 
-    let closing_predicate = crate::modules::carry_accounts::closing_predicate(tx, period.schema_id).await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let closing_accounts = crate::modules::carry_accounts::touches_source(tx, period.schema_id).await?;
+    let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id, journal.currency,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
-                  - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
-           FROM {} line
-           JOIN {} journal ON journal.id = line.journal_book_id
-           WHERE journal.period_start >= $1 AND journal.period_end <= $2
+                  COALESCE(
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
+                      - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0),
+                      0
+                  ) AS "balance!: StoredDecimal"
+           FROM journal_lines line
+           JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE line.schema_id = $1 AND period.period_start >= $2 AND period.period_end <= $3
              AND journal.closed_at IS NOT NULL
-             AND {closing_predicate}
+             AND (NOT $4 OR NOT EXISTS (
+                 SELECT 1 FROM carry_account_rows row
+                 JOIN carry_account_runs run ON run.id = row.run_id
+                 WHERE run.source_schema_id = journal.schema_id
+                   AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
+             ))
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
-        relations.journal_lines(),
-        relations.journal_books(),
-    )))
-    .bind(period.start.to_sqlx())
-    .bind(period.end.to_sqlx())
+        relations.schema_id(),
+        period.start.to_sqlx() as _,
+        period.end.to_sqlx() as _,
+        closing_accounts,
+    )
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -558,8 +581,9 @@ async fn calculate_open_period_balances(
         ))
     })?;
     for row in rows {
-        let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-        let balance = read_money_in_currency(&row, "balance", "currency", &period.currency)?;
+        let account_id = row.account_id;
+        let balance = money_from_decimal(row.balance.0, &row.currency).map_err(crate::error::internal)?;
+        ensure_stored_currency(&balance, &period.currency)?;
         let segments = account_paths.get(&account_id).ok_or_else(|| {
             crate::error::internal(format!(
                 "Account {account_id} from source period activity is missing from the account hierarchy"
@@ -568,21 +592,30 @@ async fn calculate_open_period_balances(
         add_money_balance(&mut direct_balances, segments, balance)?;
     }
     if root_period {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query!(
             r#"SELECT line.account_ref AS account_id, journal.currency,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
-                      - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
-               FROM {} line
-               JOIN {} journal ON journal.id = line.journal_book_id
-               WHERE journal.period_end < $1
+                      COALESCE(
+                          COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
+                          - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0),
+                          0
+                      ) AS "balance!: StoredDecimal"
+               FROM journal_lines line
+               JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1
+               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+               WHERE line.schema_id = $1 AND period.period_end < $2
                  AND journal.closed_at IS NOT NULL
-                 AND {closing_predicate}
+                 AND (NOT $3 OR NOT EXISTS (
+                     SELECT 1 FROM carry_account_rows row
+                     JOIN carry_account_runs run ON run.id = row.run_id
+                     WHERE run.source_schema_id = journal.schema_id
+                       AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
+                 ))
                  AND line.deleted = FALSE
                GROUP BY line.account_ref, journal.currency"#,
-            relations.journal_lines(),
-            relations.journal_books(),
-        )))
-        .bind(period.start.to_sqlx())
+            relations.schema_id(),
+            period.start.to_sqlx() as _,
+            closing_accounts,
+        )
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
@@ -591,8 +624,9 @@ async fn calculate_open_period_balances(
             ))
         })?;
         for row in rows {
-            let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-            let balance = read_money_in_currency(&row, "balance", "currency", &period.currency)?;
+            let account_id = row.account_id;
+            let balance = money_from_decimal(row.balance.0, &row.currency).map_err(crate::error::internal)?;
+            ensure_stored_currency(&balance, &period.currency)?;
             let segments = account_paths.get(&account_id).ok_or_else(|| {
                 crate::error::internal(format!(
                     "Account {account_id} from opening activity is missing from the account hierarchy"
@@ -642,11 +676,16 @@ async fn ensure_no_legacy_opening_activity(
     target: &PeriodContext,
 ) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
-    let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_book_id = journal.id WHERE journal.period_end < $1 AND line.deleted = FALSE)",
-        relations.journal_books(), relations.journal_lines()
-    )))
-    .bind(target.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(row_error)?;
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM journal_books journal
+               JOIN journal_lines line ON line.journal_book_id = journal.id AND line.schema_id = $1
+               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+               WHERE journal.schema_id = $1 AND period.period_end < $2 AND line.deleted = FALSE
+           ) AS "exists!""#,
+        relations.schema_id(),
+        target.start.to_sqlx() as _,
+    ).fetch_one(&mut **tx).await.map_err(row_error)?;
     if exists {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,

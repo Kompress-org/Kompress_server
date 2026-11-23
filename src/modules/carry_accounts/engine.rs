@@ -385,8 +385,11 @@ async fn post(
     } else {
         spec.description.clone()
     };
-    let journal: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.journal_books_storage())))
-        .bind(spec.schema).bind(format!("C{}", &Uuid::new_v4().simple().to_string()[..9])).bind(currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
+    let journal: i64 = sqlx::query_scalar!(
+        "INSERT INTO journal_books (schema_id, journal_name, currency, description, accounting_period_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        relations.schema_id(), format!("C{}", &Uuid::new_v4().simple().to_string()[..9]), currency, description, period,
+    ).fetch_one(&mut **tx).await.map_err(db)?;
     let table: i64 = sqlx::query_scalar!(
         r#"SELECT definition.id AS "id!" FROM active_table_definitions definition
          JOIN carry_account_runs run ON run.schema_id = definition.schema_id
@@ -402,18 +405,24 @@ async fn post(
         };
         let foreign = !line.quantity.is_zero();
         let side = if reverse { side.opposite() } else { side };
-        let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage())))
-            .bind(spec.schema).bind(journal).bind(i32::try_from(index + 1).map_err(crate::error::internal)?).bind(line.account).bind(side.code()).bind(*line.amount.abs().amount()).bind(&description)
-            .bind(foreign.then_some(quantity.currency().iso_alpha_code)).bind(foreign.then_some(*quantity.amount())).bind(foreign.then_some(run)).bind(foreign.then_some(table)).bind(date.to_sqlx()).fetch_one(&mut **tx).await.map_err(db)?;
+        let amount = line.amount.abs();
+        let id: i64 = sqlx::query_scalar!(
+            "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount,
+                                        description, original_currency, original_amount, conversion_evidence_id,
+                                        conversion_table_definition_id, posting_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+            relations.schema_id(), journal, i32::try_from(index + 1).map_err(crate::error::internal)?,
+            line.account, side.code(), *amount.amount(), description,
+            foreign.then_some(quantity.currency().iso_alpha_code), foreign.then_some(*quantity.amount()),
+            foreign.then_some(run), foreign.then_some(table), date.to_sqlx() as _,
+        ).fetch_one(&mut **tx).await.map_err(db)?;
         record_journal_lines(tx, &relations, &[id]).await?;
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, &relations, journal).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1",
-        relations.journal_books_storage()
-    )))
-    .bind(journal)
-    .bind(actor)
+    sqlx::query!(
+        "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
+        journal, actor, relations.schema_id(),
+    )
     .execute(&mut **tx)
     .await
     .map_err(db)?;

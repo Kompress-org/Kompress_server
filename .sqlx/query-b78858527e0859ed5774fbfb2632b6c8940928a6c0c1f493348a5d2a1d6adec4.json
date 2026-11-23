@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE journal_books\n               SET closed_at = CURRENT_TIMESTAMP,\n                   closed_by = $3\n               WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b78858527e0859ed5774fbfb2632b6c8940928a6c0c1f493348a5d2a1d6adec4"
+}

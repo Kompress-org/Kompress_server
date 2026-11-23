@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.account_ref AS account_id,\n                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)\n                  - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)\n                      AS \"balance!: StoredValue<stored_decimal::StoredDecimal>\"\n           FROM pl_transfers run\n           JOIN journal_lines line ON line.journal_book_id = run.journal_id\n                                  AND line.schema_id = $2 AND line.deleted = FALSE\n           WHERE run.period_id = $1 AND run.reversed_at IS NULL\n           GROUP BY line.account_ref",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "account_ref"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "balance!: StoredValue<stored_decimal::StoredDecimal>",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "bfe69f791afbaa1096544342f7dd8f4c44cf8a3eeff41a5f1cc8a351765c5450"
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.conversion_evidence_id FROM journal_lines line\n         WHERE line.schema_id = $1 AND NOT line.deleted AND line.reverses_line_id IS NULL\n           AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)\n           AND line.source_table_definition_id = $2 AND line.source_record_id = $3 AND line.source_component = $4 AND line.conversion_evidence_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "conversion_evidence_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "conversion_evidence_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "96816f0566d33a46a0983881653b1468538a6930d5b93d6a8bc29bbb96efb546"
+}

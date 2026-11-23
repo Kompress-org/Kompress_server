@@ -11,8 +11,8 @@ use tonic::Status;
 use common::field_type::{AccountingField, FieldType};
 
 use crate::capabilities::runtime::{Module, data_access};
-use crate::column_types::money::IsoMoney;
-use crate::column_types::stored_money::read_money;
+use crate::column_types::money::{IsoMoney, money_from_decimal};
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
 use crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation;
@@ -267,47 +267,54 @@ async fn generated_transfers(
 ) -> Result<Vec<ClosingJournal>, Status> {
     let relations =
         resolve_accounting_relations_in_transaction(tx, &snapshot.period.profile_name).await?;
-    let tracking =
-        resolve_account_tracking_relation(&mut **tx, &snapshot.period.profile_name).await?;
     let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
     let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
-    let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query!(
         "SELECT journal.id, account.number FROM pl_transfers run
-         JOIN {} journal ON journal.id = run.journal_id OR journal.id = run.reversal_journal_id
-         JOIN {} account ON account.id = (run.evidence->>'result_account')::bigint
+         JOIN journal_books journal ON journal.schema_id = $1
+           AND (journal.id = run.journal_id OR journal.id = run.reversal_journal_id)
+         JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+         JOIN ledger_accounts account ON account.schema_id = $1 AND account.id = (run.evidence->>'result_account')::bigint
          WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL
-           AND journal.period_start >= $2 AND journal.period_end <= $3 ORDER BY journal.id",
-        relations.journal_books(),
-        tracking.table(),
-    )))
-    .bind(relations.schema_id())
-    .bind(start.to_sqlx())
-    .bind(end.to_sqlx())
+           AND period.period_start >= $2 AND period.period_end <= $3 ORDER BY journal.id",
+        relations.schema_id(),
+        start.to_sqlx() as _,
+        end.to_sqlx() as _,
+    )
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     let mut journals: Vec<ClosingJournal> = rows.into_iter()
-        .map(|(id, path)| {
+        .map(|row| {
             Ok(ClosingJournal {
-                id,
+                id: row.id,
                 kind: TechnicalClosingKind::IncomeTransfer,
-                account: AccountNumber::parse(&path)
+                account: AccountNumber::parse(&row.number)
                     .map_err(crate::error::internal)?,
             })
         })
         .collect::<Result<_, Status>>()?;
     if crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await? {
-        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT journal.id, run.settings_snapshot->>'closing_number' FROM carry_account_rows row
+        let rows = sqlx::query!(
+            "SELECT journal.id, run.settings_snapshot->>'closing_number' AS closing_number FROM carry_account_rows row
              JOIN carry_account_runs run ON run.id = row.run_id
-             JOIN {} journal ON journal.id = row.closing_journal_id OR journal.id = row.closing_reversal_id
+             JOIN journal_books journal ON journal.schema_id = $1
+               AND (journal.id = row.closing_journal_id OR journal.id = row.closing_reversal_id)
+             JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
              WHERE run.source_schema_id = $1 AND journal.closed_at IS NOT NULL
-               AND journal.period_start >= $2 AND journal.period_end <= $3 ORDER BY journal.id",
-            relations.journal_books(),
-        ))).bind(relations.schema_id()).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        for (id, number) in rows {
+               AND period.period_start >= $2 AND period.period_end <= $3 ORDER BY journal.id",
+            relations.schema_id(),
+            start.to_sqlx() as _,
+            end.to_sqlx() as _,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        for row in rows {
+            let number = row.closing_number
+                .ok_or_else(|| crate::error::internal("Missing carry-account closing number"))?;
             journals.push(ClosingJournal {
-                id,
+                id: row.id,
                 kind: TechnicalClosingKind::BalanceTransfer,
                 account: AccountNumber::parse(&number).map_err(crate::error::internal)?,
             });
@@ -377,16 +384,18 @@ async fn load_closing_activity(
     let relations = resolve_accounting_relations_in_transaction(tx, profile).await?;
     let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
     let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
-    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM {} journal
-           WHERE journal.id = ANY($1) AND journal.period_start >= $2 AND journal.period_end <= $3
-             AND journal.closed_at IS NOT NULL AND ($4 OR journal.period_end = $3)"#,
-        relations.journal_books(),
-    )))
-    .bind(&ids)
-    .bind(start.to_sqlx())
-    .bind(end.to_sqlx())
-    .bind(generated)
+    let count = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM journal_books journal
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE journal.id = ANY($1) AND period.period_start >= $2 AND period.period_end <= $3
+             AND journal.closed_at IS NOT NULL AND ($4 OR period.period_end = $3)
+             AND journal.schema_id = $5"#,
+        &ids,
+        start.to_sqlx() as _,
+        end.to_sqlx() as _,
+        generated,
+        relations.schema_id(),
+    )
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -415,43 +424,37 @@ async fn load_closing_activity(
             "server-5e4e34dbf0ad",
         ));
     }
-    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query!(
         r#"SELECT journal.id, account.number, journal.currency,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
-           FROM {} line
-           JOIN {} journal ON journal.id = line.journal_book_id
-           JOIN {} account ON account.id = line.account_ref
-           WHERE journal.id = ANY($1) AND line.deleted = FALSE
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS "debit!: StoredDecimal",
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS "credit!: StoredDecimal"
+           FROM journal_lines line
+           JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = line.schema_id
+           JOIN ledger_accounts account ON account.id = line.account_ref AND account.schema_id = line.schema_id
+           WHERE journal.id = ANY($1) AND line.schema_id = $2 AND line.deleted = FALSE
            GROUP BY journal.id, account.number, journal.currency"#,
-        relations.journal_lines(),
-        relations.journal_books(),
-        tracking.table(),
-    )))
-    .bind(&ids)
+        &ids,
+        relations.schema_id(),
+    )
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     let mut journals: BTreeMap<i64, BTreeMap<AccountNumber, (IsoMoney, IsoMoney)>> = BTreeMap::new();
     for row in rows {
-        let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
-        if currency != snapshot.currency {
+        if row.currency != snapshot.currency {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-8b6e67cdf8fc",
             ));
         }
-        let path: String = row.try_get("number").map_err(crate::error::internal)?;
-        let segments = AccountNumber::parse(&path)
+        let segments = AccountNumber::parse(&row.number)
             .map_err(crate::error::internal)?;
         let amounts = (
-            read_money(&row, "debit", &currency)?,
-            read_money(&row, "credit", &currency)?,
+            money_from_decimal(row.debit.0, &row.currency).map_err(crate::error::internal)?,
+            money_from_decimal(row.credit.0, &row.currency).map_err(crate::error::internal)?,
         );
-        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
         if journals
-            .entry(id)
+            .entry(row.id)
             .or_default()
             .insert(segments, amounts)
             .is_some()

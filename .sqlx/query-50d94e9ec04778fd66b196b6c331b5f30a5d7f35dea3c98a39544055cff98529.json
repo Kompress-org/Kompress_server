@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*)::BIGINT AS \"journal_count!\",\n                  COUNT(*) FILTER (WHERE balance = 0)::BIGINT\n                      AS \"balanced_journal_count!\",\n                  COUNT(*) FILTER (WHERE balance <> 0)::BIGINT\n                      AS \"unbalanced_journal_count!\",\n                  CURRENT_TIMESTAMP AS \"calculated_at!: jiff_sqlx::Timestamp\"\n           FROM journal_books\n           WHERE schema_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "journal_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "balanced_journal_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "unbalanced_journal_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "calculated_at!: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "50d94e9ec04778fd66b196b6c331b5f30a5d7f35dea3c98a39544055cff98529"
+}

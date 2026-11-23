@@ -1157,49 +1157,35 @@ async fn post_adjustments(
     );
     let period_id =
         super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
-    let journal = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ({profile_id}, $1, $2, $3, $4) RETURNING id",
-        relations.journal_books_storage(),
-        profile_id = relations.schema_id(),
-    )))
-    .bind(journal_name)
-    .bind(currency)
-    .bind(format!(
+    let description = format!(
         "{}currency revaluation, run {run_id}",
         if reverse { "Reversal of " } else { "Closing " }
-    ))
-    .bind(period_id)
+    );
+    let journal = sqlx::query_scalar!(
+        "INSERT INTO journal_books (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        relations.schema_id(), journal_name, currency, description, period_id,
+    )
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
     for (index, (account, side, amount, description)) in lines.into_iter().enumerate() {
         let line_number = i32::try_from(index + 1)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-00ac059b461d"))?;
-        let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7) RETURNING id",
-            relations.journal_lines_storage(),
-            profile_id = relations.schema_id(),
-        )))
-        .bind(journal)
-        .bind(line_number)
-        .bind(account)
-        .bind(side)
-        .bind(*amount.amount())
-        .bind(description)
-        .bind(date.to_sqlx())
+        let line_id = sqlx::query_scalar!(
+            "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+            relations.schema_id(), journal, line_number, account, side, *amount.amount(), description, date.to_sqlx() as _,
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
         record_journal_lines(tx, relations, &[line_id]).await?;
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE schema_id = {profile_id} AND id = $1",
-        relations.journal_books_storage(),
-        profile_id = relations.schema_id()
-    )))
-    .bind(journal)
-    .bind(actor)
+    sqlx::query!(
+        "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
+        journal, actor, relations.schema_id(),
+    )
     .execute(&mut **tx)
     .await
     .map_err(db)?;

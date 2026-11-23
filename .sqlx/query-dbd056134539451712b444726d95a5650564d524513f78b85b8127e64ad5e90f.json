@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE journal_lines\n               SET deleted = TRUE, deleted_at = CURRENT_TIMESTAMP\n               WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dbd056134539451712b444726d95a5650564d524513f78b85b8127e64ad5e90f"
+}

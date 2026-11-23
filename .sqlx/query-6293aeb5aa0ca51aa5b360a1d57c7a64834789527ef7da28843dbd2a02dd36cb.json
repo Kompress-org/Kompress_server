@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE journal_books\n               SET closed_at = NULL,\n                   closed_by = NULL\n               WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6293aeb5aa0ca51aa5b360a1d57c7a64834789527ef7da28843dbd2a02dd36cb"
+}

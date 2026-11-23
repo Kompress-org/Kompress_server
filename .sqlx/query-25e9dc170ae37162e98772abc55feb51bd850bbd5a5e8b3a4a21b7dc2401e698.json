@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT NOT EXISTS (SELECT 1 FROM journal_lines WHERE account_ref = $1 AND schema_id = $2) AS \"removable!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "removable!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "25e9dc170ae37162e98772abc55feb51bd850bbd5a5e8b3a4a21b7dc2401e698"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM journal_books journal\n               JOIN journal_lines line ON line.journal_book_id = journal.id AND line.schema_id = $1\n               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id\n               WHERE journal.schema_id = $1 AND period.period_end < $2 AND line.deleted = FALSE\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6cc0f764622c08b07410efcd55c22320970c7c835e82d3fb83eb41ed0bfccc2e"
+}

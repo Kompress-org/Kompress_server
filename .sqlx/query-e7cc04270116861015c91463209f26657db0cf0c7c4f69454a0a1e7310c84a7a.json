@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT journal.id, account.number FROM pl_transfers run\n         JOIN journal_books journal ON journal.schema_id = $1\n           AND (journal.id = run.journal_id OR journal.id = run.reversal_journal_id)\n         JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id\n         JOIN ledger_accounts account ON account.schema_id = $1 AND account.id = (run.evidence->>'result_account')::bigint\n         WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL\n           AND period.period_start >= $2 AND period.period_end <= $3 ORDER BY journal.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ledger_accounts",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e7cc04270116861015c91463209f26657db0cf0c7c4f69454a0a1e7310c84a7a"
+}

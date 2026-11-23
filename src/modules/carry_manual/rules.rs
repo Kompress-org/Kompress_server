@@ -21,7 +21,7 @@ use common::proto::komp_ac::accounting::{
     OpeningBalanceStatus,
 };
 use rust_decimal::Decimal;
-use sqlx::{Decode, PgPool, Postgres, Row, Transaction};
+use sqlx::{Decode, PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 use jiff_sqlx::ToSqlx;
@@ -40,7 +40,7 @@ use crate::column_types::money::{
     IsoMoney, format_decimal, money_from_decimal, money_share, money_to_proto, quantity_share,
     round_money,
 };
-use crate::column_types::{stored_decimal, stored_money};
+use crate::column_types::stored_decimal;
 use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 use common::proto::komp_ac::table_definition::MoneyRounding;
@@ -1156,23 +1156,25 @@ async fn undo_income_transfer(
     let account_paths =
         crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &accounts)
             .await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
-                  - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
+                  - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
+                      AS "balance!: StoredValue<stored_decimal::StoredDecimal>"
            FROM pl_transfers run
-           JOIN {} line ON line.journal_book_id = run.journal_id AND line.deleted = FALSE
+           JOIN journal_lines line ON line.journal_book_id = run.journal_id
+                                  AND line.schema_id = $2 AND line.deleted = FALSE
            WHERE run.period_id = $1 AND run.reversed_at IS NULL
            GROUP BY line.account_ref"#,
-        relations.journal_lines(),
-    )))
-    .bind(source.id)
+        source.id, relations.schema_id(),
+    )
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
     for row in rows {
-        let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-        let moved = stored_money::read_money(&row, "balance", &source.currency)?;
+        let account_id = row.account_id;
+        let amount = row.balance.read("balance").map_err(stored_amount_read_error)?;
+        let moved = money_from_decimal(amount.0, &source.currency).map_err(crate::error::internal)?;
         let segments = account_paths.get(&account_id).ok_or_else(|| {
             crate::error::internal(format!(
                 "Account {account_id} of the income transfer is missing from the account hierarchy"
@@ -2341,18 +2343,20 @@ async fn post_allocations(
             let original = allocation.quantity.map(|quantity| {
                 if side == Side::Debit { quantity } else { -quantity }
             });
-            let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
-                relations.journal_lines_storage(),
-            )))
-                .bind(year.schema_id).bind(journal)
-                .bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
-                .bind(account).bind(match side { Side::Debit => "debit", Side::Credit => "credit" })
-                .bind(*allocation.amount.abs().amount()).bind(&description)
-                .bind(original.map(|money| money.currency().iso_alpha_code))
-                .bind(original.map(|money| *money.amount()))
-                .bind(original.map(|_| allocation.line_id)).bind(original.map(|_| evidence_table))
-                .bind(year.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(write_error)?;
+            let amount = allocation.amount.abs();
+            let id: i64 = sqlx::query_scalar!(
+                "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount,
+                                            description, original_currency, original_amount, conversion_evidence_id,
+                                            conversion_table_definition_id, posting_date)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+                relations.schema_id(), journal, i32::try_from(index + 1).map_err(crate::error::internal)?,
+                *account, match side { Side::Debit => "debit", Side::Credit => "credit" },
+                *amount.amount(), description,
+                original.map(|money| money.currency().iso_alpha_code),
+                original.map(|money| *money.amount()),
+                original.map(|_| allocation.line_id), original.map(|_| evidence_table),
+                year.start.to_sqlx() as _,
+            ).fetch_one(&mut **tx).await.map_err(write_error)?;
             ids.push(id);
         }
         finish_opening_journal(tx, &relations, journal, &ids, actor).await?;
@@ -2370,13 +2374,11 @@ async fn create_opening_journal(
     description: &str,
 ) -> Result<i64, Status> {
     let period = crate::modules::accounting::periods::lifecycle::lookup_accounting_period(tx, year.schema_id, year.start).await?;
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-        relations.journal_books_storage(),
-    )))
-        .bind(year.schema_id).bind(format!("O{}", &Uuid::new_v4().simple().to_string()[..9]))
-        .bind(&year.currency).bind(description).bind(period)
-        .fetch_one(&mut **tx).await.map_err(write_error)
+    sqlx::query_scalar!(
+        "INSERT INTO journal_books (schema_id, journal_name, currency, description, accounting_period_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        relations.schema_id(), format!("O{}", &Uuid::new_v4().simple().to_string()[..9]), year.currency, description, period,
+    ).fetch_one(&mut **tx).await.map_err(write_error)
 }
 
 async fn finish_opening_journal(
@@ -2388,10 +2390,10 @@ async fn finish_opening_journal(
 ) -> Result<(), Status> {
     crate::modules::accounting::accounts::tracking::record_journal_lines(tx, relations, lines).await?;
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
-        relations.journal_books_storage(),
-    ))).bind(journal).bind(actor).bind(relations.schema_id()).execute(&mut **tx).await.map_err(write_error)?;
+    sqlx::query!(
+        "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
+        journal, actor, relations.schema_id(),
+    ).execute(&mut **tx).await.map_err(write_error)?;
     crate::search::enqueue_search_index_job(
         tx, relations.profile_name(), common::search::JOURNAL_TABLE_NAME,
         journal, crate::search::SearchIndexOperation::Upsert,
@@ -2417,15 +2419,16 @@ async fn reverse_postings(
         let original = posting.journal_id;
         let description = format!("Reversal of opening: carry-forward journal {original}");
         let journal = create_opening_journal(tx, &relations, year, &description).await?;
-        let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date)
+        let ids: Vec<i64> = sqlx::query_scalar!(
+            "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount,
+                                        description, original_currency, original_amount, conversion_evidence_id,
+                                        conversion_table_definition_id, posting_date)
              SELECT schema_id, $2, line_number, account_ref,
                     CASE side WHEN 'debit' THEN 'credit' ELSE 'debit' END,
                     amount, $3, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date
-             FROM {} WHERE journal_book_id = $1 AND schema_id = $4 AND NOT deleted RETURNING id",
-            relations.journal_lines_storage(), relations.journal_lines_storage(),
-        ))).bind(original).bind(journal).bind(&description).bind(year.schema_id)
-            .fetch_all(&mut **tx).await.map_err(write_error)?;
+             FROM journal_lines WHERE journal_book_id = $1 AND schema_id = $4 AND NOT deleted RETURNING id",
+            original, journal, description, relations.schema_id(),
+        ).fetch_all(&mut **tx).await.map_err(write_error)?;
         finish_opening_journal(tx, &relations, journal, &ids, actor).await?;
         sqlx::query!("UPDATE carryover_postings SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1",
             posting.id, journal, actor).execute(&mut **tx).await.map_err(write_error)?;

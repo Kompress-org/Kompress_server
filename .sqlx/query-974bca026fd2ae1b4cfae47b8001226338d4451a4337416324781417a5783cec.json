@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount, description,\n                                        original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Text",
+        "Numeric",
+        "Text",
+        "Text",
+        "Numeric",
+        "Int8",
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "974bca026fd2ae1b4cfae47b8001226338d4451a4337416324781417a5783cec"
+}

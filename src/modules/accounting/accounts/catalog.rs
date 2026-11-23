@@ -313,15 +313,14 @@ pub(crate) async fn guard_account_edit(
         relations.schema_id(),
     )
     .await?;
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM {} WHERE account_ref = $1)",
-        relations.journal_lines(),
-    );
-    let posted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-        .bind(account_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(row_error)?;
+    let posted = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM journal_lines WHERE account_ref = $1 AND schema_id = $2) AS "posted!""#,
+        account_id,
+        relations.schema_id(),
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(row_error)?;
     if posted {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -402,19 +401,18 @@ pub(crate) async fn remove_account_row(
             profile_name,
         )
         .await?;
-    let sql = format!(
-        "SELECT NOT EXISTS (SELECT 1 FROM {journal_lines} line WHERE line.account_ref = $1)",
-        journal_lines = accounting.journal_lines(),
-    );
-    let removable = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-        .bind(account_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to validate ledger account removal: {error}"
-            ))
-        })?;
+    let removable = sqlx::query_scalar!(
+        r#"SELECT NOT EXISTS (SELECT 1 FROM journal_lines WHERE account_ref = $1 AND schema_id = $2) AS "removable!""#,
+        account_id,
+        accounting.schema_id(),
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to validate ledger account removal: {error}"
+        ))
+    })?;
     if !removable {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,

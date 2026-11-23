@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.account_ref, line.side, line.corrects_line_id, line.row_revision,\n                      line.amount AS \"amount: StoredDecimal\", journal.currency,\n                      line.original_amount AS \"original_amount: StoredDecimal\", line.original_currency\n               FROM journal_lines line\n               JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = line.schema_id\n               WHERE line.id = $1 AND line.schema_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_ref",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "account_ref"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "side",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "side"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "corrects_line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "corrects_line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "amount: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "original_amount: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "original_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "original_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "original_currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "b91bd4b2225b71baaaf08537d2a23727d230abea7a7d32342a661464d36ce869"
+}

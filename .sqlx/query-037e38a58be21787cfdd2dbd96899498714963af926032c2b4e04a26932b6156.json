@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.journal_book_id\n           FROM journal_lines line\n           WHERE line.schema_id = $1\n             AND NOT line.deleted AND line.reverses_line_id IS NULL\n             AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)\n             AND line.source_table_definition_id = $2\n             AND line.source_record_id = $3\n             AND line.source_component = 'primary'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "journal_book_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "journal_book_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "037e38a58be21787cfdd2dbd96899498714963af926032c2b4e04a26932b6156"
+}

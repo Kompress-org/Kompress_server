@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1 AS \"line_number!\"\n           FROM journal_lines\n           WHERE schema_id = $1 AND journal_book_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "line_number!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9a8dc0b94f6eab36dcb925c8df68d29780df1a02b950e0d8ea21797a34201df2"
+}

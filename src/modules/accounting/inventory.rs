@@ -156,11 +156,13 @@ pub(crate) async fn source_posting(
         super::relations::resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
     let posting = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT line.id, line.account_ref, line.side, line.amount, source.{date} AS business_date FROM {lines} line
+        "SELECT line.id, line.account_ref, line.side, line.amount, source.{date} AS business_date FROM journal_lines line
          JOIN {source} source ON source.id = line.source_record_id
-         WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND line.source_component = 'primary'",
-        date = crate::catalog::shared::table_source::quote(&date_column), lines = relations.effective_journal_lines(), source = source.read_sql(),
-    ))).bind(table).bind(row).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+         WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND line.source_component = 'primary'
+           AND line.schema_id = $3 AND NOT line.deleted AND line.reverses_line_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $3 AND reversal.reverses_line_id = line.id)",
+        date = crate::catalog::shared::table_source::quote(&date_column), source = source.read_sql(),
+    ))).bind(table).bind(row).bind(relations.schema_id()).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let Some(posting) = posting else {
         return Ok(None);
     };
@@ -203,11 +205,12 @@ pub(crate) async fn posting_revisions(
 ) -> Result<Vec<(i64, i64, bool)>, Status> {
     let relations =
         super::relations::resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT id, row_revision, deleted FROM {} lines ORDER BY id",
-        relations.journal_lines(),
-    )))
+    sqlx::query!(
+        "SELECT id, row_revision, deleted FROM journal_lines WHERE schema_id = $1 ORDER BY id",
+        relations.schema_id(),
+    )
     .fetch_all(&mut **tx)
     .await
+    .map(|rows| rows.into_iter().map(|row| (row.id, row.row_revision, row.deleted)).collect())
     .map_err(crate::error::internal)
 }

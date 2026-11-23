@@ -1,0 +1,177 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT journal.id AS journal_id,\n                  journal.journal_name,\n                  journal.description,\n                  journal.currency,\n                  journal.total_debit AS \"total_debit: StoredDecimal\",\n                  journal.total_credit AS \"total_credit: StoredDecimal\",\n                  journal.balance AS \"balance: StoredDecimal\",\n                  CASE WHEN journal.balance > 0 THEN 'debit' ELSE 'credit' END AS \"missing_side!\",\n                  ABS(journal.balance) AS \"missing_amount: StoredDecimal\",\n                  journal.active_line_count,\n                  journal.created_at AS \"created_at: jiff_sqlx::Timestamp\",\n                  journal.accounting_period_id,\n                  period.period_start AS \"period_start: jiff_sqlx::Date\",\n                  period.period_end AS \"period_end: jiff_sqlx::Date\"\n           FROM journal_books journal\n           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id\n           WHERE journal.schema_id = $1\n             AND journal.balance <> 0\n             AND ($2::TEXT IS NULL OR journal.currency = $2)\n             AND journal.id > $3\n           ORDER BY journal.id\n           LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "journal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "journal_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "journal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "total_debit: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "total_debit"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "total_credit: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "total_credit"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "balance: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "balance"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "missing_side!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "missing_amount: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "active_line_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "active_line_count"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "accounting_period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "accounting_period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "period_start: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_start"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "period_end: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_end"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "35ef79e560821d8abf2bb08cb7809e261d97b50b22ec37d4a5158e6ec0c821da"
+}

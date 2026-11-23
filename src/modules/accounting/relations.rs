@@ -1,6 +1,5 @@
-//! PostgreSQL relations used by accounting.
+//! Profile accounting context resolved for static `journal_books` and `journal_lines` tables.
 
-use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -8,48 +7,19 @@ pub const JOURNAL_BOOKS_TABLE_NAME: &str = "journal_books";
 pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
 pub(crate) const JOURNAL_ACCOUNT_COLUMN: &str = "account_ref";
 
-/// Hand-entered exchange rates that take precedence over the official observation for the
-/// same publication date. Users maintain it through the ordinary data API, which is why
-/// it is provisioned as an ordinary managed table rather than a control-schema one.
-
+/// Verified profile context proving accounting is enabled and provisioned.
 #[derive(Clone, Debug)]
 pub(crate) struct AccountingRelations {
     schema_id: i64,
     profile_name: String,
-    journal_books: String,
-    journal_lines: String,
-    journal_books_storage: String,
-    journal_lines_storage: String,
 }
 
 impl AccountingRelations {
-    fn new(schema_id: i64, profile_name: String, control_schema: String) -> Self {
-        let schema = quote_identifier(&control_schema);
-        let journal_books_storage =
-            format!("{schema}.{}", quote_identifier(JOURNAL_BOOKS_TABLE_NAME));
-        let journal_lines_storage =
-            format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
+    fn new(schema_id: i64, profile_name: String) -> Self {
         Self {
             schema_id,
             profile_name,
-            journal_books: format!(
-                "(SELECT ledger.*,
-                         (SELECT period_start FROM {schema}.periods WHERE id = ledger.accounting_period_id) AS period_start,
-                         (SELECT period_end FROM {schema}.periods WHERE id = ledger.accounting_period_id) AS period_end
-                  FROM {journal_books_storage} ledger WHERE ledger.schema_id = {schema_id})"
-            ),
-            journal_lines: format!("(SELECT * FROM {journal_lines_storage} WHERE schema_id = {schema_id})"),
-            journal_books_storage,
-            journal_lines_storage,
         }
-    }
-
-    pub(crate) fn journal_books_storage(&self) -> &str {
-        &self.journal_books_storage
-    }
-
-    pub(crate) fn journal_lines_storage(&self) -> &str {
-        &self.journal_lines_storage
     }
 
     pub(crate) fn schema_id(&self) -> i64 {
@@ -58,22 +28,6 @@ impl AccountingRelations {
 
     pub(crate) fn profile_name(&self) -> &str {
         &self.profile_name
-    }
-
-    pub(crate) fn journal_books(&self) -> &str {
-        &self.journal_books
-    }
-
-    pub(crate) fn journal_lines(&self) -> &str {
-        &self.journal_lines
-    }
-
-    pub(crate) fn effective_journal_lines(&self) -> String {
-        format!(
-            "(SELECT line.* FROM {} line WHERE NOT line.deleted AND line.reverses_line_id IS NULL
-              AND NOT EXISTS (SELECT 1 FROM {} reversal WHERE reversal.reverses_line_id = line.id))",
-            self.journal_lines(), self.journal_lines(),
-        )
     }
 }
 
@@ -135,16 +89,14 @@ pub(super) async fn resolve_accounting_relations(
     crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "accounting")
         .await?;
     let profile = sqlx::query!(
-        r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
+        r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
-           JOIN pg_class relation ON relation.oid = schema_meta.tableoid
-           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            JOIN active_table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
              AND definition.table_kind <> 'dynamic'
-           GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
+           GROUP BY schema_meta.id, schema_meta.name
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
         profile_name,
         JOURNAL_BOOKS_TABLE_NAME,
@@ -160,7 +112,7 @@ pub(super) async fn resolve_accounting_relations(
             &[("v0", format!("{}", profile_name))],
         )
     })?;
-    Ok(AccountingRelations::new(profile.id, profile.name, profile.nspname))
+    Ok(AccountingRelations::new(profile.id, profile.name))
 }
 
 pub(crate) async fn resolve_accounting_relations_in_transaction(
@@ -189,16 +141,14 @@ pub(crate) async fn find_accounting_relations_in_transaction(
         return Ok(None);
     }
     let profile = sqlx::query!(
-        r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
+        r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
-           JOIN pg_class relation ON relation.oid = schema_meta.tableoid
-           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            JOIN active_table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
              AND definition.table_kind <> 'dynamic'
-           GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
+           GROUP BY schema_meta.id, schema_meta.name
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
         profile_name,
         JOURNAL_BOOKS_TABLE_NAME,
@@ -207,9 +157,7 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?;
-    Ok(profile.map(|profile| {
-        AccountingRelations::new(profile.id, profile.name, profile.nspname)
-    }))
+    Ok(profile.map(|profile| AccountingRelations::new(profile.id, profile.name)))
 }
 
 pub(crate) async fn resolve_accounting_relations_for_schema_id(
@@ -217,16 +165,14 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
     let profile = sqlx::query!(
-        r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
+        r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
-           JOIN pg_class relation ON relation.oid = schema_meta.tableoid
-           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            JOIN active_table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.id = $1
              AND definition.table_name IN ($2, $3)
              AND definition.table_kind <> 'dynamic'
-           GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
+           GROUP BY schema_meta.id, schema_meta.name
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
         schema_id,
         JOURNAL_BOOKS_TABLE_NAME,
@@ -242,5 +188,5 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
         "accounting",
     )
     .await?;
-    Ok(AccountingRelations::new(profile.id, profile.name, profile.nspname))
+    Ok(AccountingRelations::new(profile.id, profile.name))
 }

@@ -1,7 +1,8 @@
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::column_types::stored_money::{read_money_in_currency, read_optional_money_pair};
+use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::modules::accounting::AccountSide;
 use crate::modules::accounting::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
@@ -47,37 +48,47 @@ async fn record_lines(
     let ledger =
         resolve_quantity_ledger_relation_in_transaction(tx, relations.profile_name()).await?;
     for id in line_ids {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT line.*, journal.currency AS journal_currency
-               FROM {} line
-               JOIN {} journal ON journal.id = line.journal_book_id
-               WHERE line.id = $1"#,
-            relations.journal_lines(),
-            relations.journal_books()
-        )))
-        .bind(id)
+        let row = sqlx::query!(
+            r#"SELECT line.account_ref, line.side, line.corrects_line_id, line.row_revision,
+                      line.amount AS "amount: StoredDecimal", journal.currency,
+                      line.original_amount AS "original_amount: StoredDecimal", line.original_currency
+               FROM journal_lines line
+               JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = line.schema_id
+               WHERE line.id = $1 AND line.schema_id = $2"#,
+            *id,
+            relations.schema_id(),
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let account: i64 = row.try_get("account_ref").map_err(crate::error::internal)?;
-        let side: AccountSide = row
-            .try_get::<String, _>("side")
-            .map_err(crate::error::internal)?
-            .parse()
-            .map_err(crate::error::internal)?;
-        let root: Option<i64> = row
-            .try_get("corrects_line_id")
-            .map_err(crate::error::internal)?;
-        let root = root.or_else(|| matches!(mutation, LineMutation::Remove).then_some(*id));
-        let amount = read_money_in_currency(&row, "amount", "journal_currency", &currency)?;
+        let account = row.account_ref;
+        let side: AccountSide = row.side.parse().map_err(crate::error::internal)?;
+        let root = row.corrects_line_id
+            .or_else(|| matches!(mutation, LineMutation::Remove).then_some(*id));
+        let amount = money_from_decimal(row.amount.0, &row.currency).map_err(crate::error::internal)?;
+        let expected = require_iso_currency_code(&currency).map_err(crate::error::internal)?;
+        if amount.currency() != expected {
+            return Err(crate::error::data_loss(format!(
+                "Stored money uses {}, but expected {}",
+                amount.currency().iso_alpha_code,
+                expected.iso_alpha_code
+            )));
+        }
         let mut streams = vec![(format!("accounts:{account}"), amount)];
-        if let Some(original) =
-            read_optional_money_pair(&row, "original_amount", "original_currency")?
-        {
-            streams.push((
-                format!("accounts:{account}:{}", original.currency().iso_alpha_code),
-                original,
-            ));
+        match (row.original_amount, row.original_currency.as_deref()) {
+            (Some(amount), Some(currency)) => {
+                let original = money_from_decimal(amount.0, currency).map_err(crate::error::internal)?;
+                streams.push((
+                    format!("accounts:{account}:{}", original.currency().iso_alpha_code),
+                    original,
+                ));
+            }
+            (None, None) => {}
+            _ => {
+                return Err(crate::error::data_loss(
+                    "Stored money has an incomplete amount/currency pair",
+                ));
+            }
         }
         for (name, amount) in streams {
             if amount.is_zero() {
@@ -112,9 +123,7 @@ async fn record_lines(
                     source: Some(LedgerSource {
                         table_definition_id: definition_id,
                         row_id: *id,
-                        row_revision: row
-                            .try_get("row_revision")
-                            .map_err(crate::error::internal)?,
+                        row_revision: row.row_revision,
                         script_id: None,
                         effect_index: None,
                     }),

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount,\n                                        description, original_currency, original_amount, conversion_evidence_id,\n                                        conversion_table_definition_id, posting_date)\n             SELECT schema_id, $2, line_number, account_ref,\n                    CASE side WHEN 'debit' THEN 'credit' ELSE 'debit' END,\n                    amount, $3, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date\n             FROM journal_lines WHERE journal_book_id = $1 AND schema_id = $4 AND NOT deleted RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "76fba05113a36113157665e5aaf9f142f14ce99c20b70d91911d7c94e671a1e0"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM journal_lines WHERE account_ref = $1 AND schema_id = $2) AS \"posted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "posted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ed59176d9734f70f8af1513ebfc22854ef0865a636515c8f8636d33fbe8fb217"
+}

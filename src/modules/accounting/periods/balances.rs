@@ -1,31 +1,22 @@
 //! Shared accounting-period balance calculation and frozen snapshot persistence.
 
 use crate::modules::accounting::AccountNumber;
-use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
+use crate::column_types::stored_decimal::StoredDecimal;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{Postgres, QueryBuilder, Transaction};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, money_from_decimal};
+use crate::column_types::money::{IsoMoney, money_from_decimal, require_iso_currency_code};
 use crate::modules::accounting::relations::AccountingRelations;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JournalScope {
     Posted,
     IncludeOpen,
-}
-
-impl JournalScope {
-    fn predicate(self) -> &'static str {
-        match self {
-            Self::Posted => "journal.closed_at IS NOT NULL",
-            Self::IncludeOpen => "TRUE",
-        }
-    }
 }
 
 type BalanceKey = (AccountNumber, String);
@@ -343,23 +334,6 @@ enum ActivityRange {
 }
 
 impl ActivityRange {
-    fn predicate(&self, carry_manual: bool) -> &'static str {
-        if !carry_manual {
-            return match self {
-                Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2",
-                Self::CarryForward { .. } => "FALSE AND journal.period_start >= $1 AND journal.period_end <= $2",
-                Self::Before(_) => "journal.period_end < $1",
-            };
-        }
-        match self {
-            Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2
-                AND NOT EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id))",
-            Self::CarryForward { .. } => "journal.period_start >= $1 AND journal.period_end <= $2
-                AND EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id))",
-            Self::Before(_) => "journal.period_end < $1",
-        }
-    }
-
     fn context(&self) -> &'static str {
         match self {
             Self::Period { .. } => "period activity",
@@ -376,53 +350,7 @@ async fn load_activity(
     currency: &str,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
-    let predicate = range.predicate(carry_manual);
-    let carry_accounts = crate::modules::carry_accounts::mode(tx, relations.schema_id()).await?.is_some();
-    let closing_accounts = crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await?;
-    let predicate = if carry_accounts {
-        let opening = "EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.schema_id = journal.schema_id AND (row.opening_journal_id = journal.id OR row.opening_reversal_id = journal.id))";
-        match range {
-            ActivityRange::Period { .. } => format!("({predicate}) AND NOT {opening}"),
-            ActivityRange::CarryForward { .. } => format!("journal.period_start >= $1 AND journal.period_end <= $2 AND {opening}"),
-            ActivityRange::Before(_) => predicate.to_string(),
-        }
-    } else { predicate.to_string() };
-    let predicate = if closing_accounts {
-        format!("({predicate}) AND NOT EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.source_schema_id = journal.schema_id AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id))")
-    } else { predicate };
-
-    let journal_predicate = journal_scope.predicate();
-    let query = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_ref AS account_id, journal.currency,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
-           FROM {} line
-           JOIN {} journal ON journal.id = line.journal_book_id
-           WHERE {predicate}
-             AND {journal_predicate}
-             AND line.deleted = FALSE
-           GROUP BY line.account_ref, journal.currency"#,
-        relations.journal_lines(),
-        relations.journal_books(),
-    )));
-    let query = match range {
-        ActivityRange::Period { start, end } | ActivityRange::CarryForward { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
-        ActivityRange::Before(start) => query.bind(start.to_sqlx()),
-    };
-    let rows = query.fetch_all(&mut **tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to aggregate {}: {error}", range.context()))
-    })?;
-    rows.into_iter()
-        .map(|row| {
-            let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
-            Ok((
-                account_id,
-                read_money_in_currency(&row, "debit", "currency", currency)?,
-                read_money_in_currency(&row, "credit", "currency", currency)?,
-            ))
-        })
-        .collect()
+    load_journal_activity(tx, relations, range, Some(currency), journal_scope).await
 }
 
 async fn load_account_currencies(
@@ -444,62 +372,103 @@ async fn load_denomination_activity(
     range: ActivityRange,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
+    load_journal_activity(tx, relations, range, None, journal_scope).await
+}
+
+async fn load_journal_activity(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    range: ActivityRange,
+    expected_currency: Option<&str>,
+    journal_scope: JournalScope,
+) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
-    let predicate = range.predicate(carry_manual);
     let carry_accounts = crate::modules::carry_accounts::mode(tx, relations.schema_id()).await?.is_some();
     let closing_accounts = crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await?;
-    let predicate = if carry_accounts {
-        let opening = "EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.schema_id = journal.schema_id AND (row.opening_journal_id = journal.id OR row.opening_reversal_id = journal.id))";
-        match range {
-            ActivityRange::Period { .. } => format!("({predicate}) AND NOT {opening}"),
-            ActivityRange::CarryForward { .. } => format!("journal.period_start >= $1 AND journal.period_end <= $2 AND {opening}"),
-            ActivityRange::Before(_) => predicate.to_string(),
+    let (start, end, manual_opening, account_opening) = match range {
+        ActivityRange::Period { start, end } => (
+            start,
+            Some(end.to_sqlx()),
+            carry_manual.then_some(false),
+            carry_accounts.then_some(false),
+        ),
+        ActivityRange::CarryForward { start, end } if carry_accounts => {
+            (start, Some(end.to_sqlx()), None, Some(true))
         }
-    } else { predicate.to_string() };
-    let predicate = if closing_accounts {
-        format!("({predicate}) AND NOT EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE run.source_schema_id = journal.schema_id AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id))")
-    } else { predicate };
-
-    let journal_predicate = journal_scope.predicate();
-    let query = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_ref AS account_id,
-                  COALESCE(line.original_currency, journal.currency) AS currency,
-                  COALESCE(SUM(COALESCE(line.original_amount, line.amount))
-                      FILTER (WHERE line.side = 'debit'), 0) AS debit,
-                  COALESCE(SUM(COALESCE(line.original_amount, line.amount))
-                      FILTER (WHERE line.side = 'credit'), 0) AS credit
-           FROM {} line
-           JOIN {} journal ON journal.id = line.journal_book_id
-           WHERE {predicate}
-             AND {journal_predicate}
-             AND line.deleted = FALSE
-           GROUP BY line.account_ref,
-                    COALESCE(line.original_currency, journal.currency)"#,
-        relations.journal_lines(),
-        relations.journal_books(),
-    )));
-    let query = match range {
-        ActivityRange::Period { start, end } | ActivityRange::CarryForward { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
-        ActivityRange::Before(start) => query.bind(start.to_sqlx()),
+        ActivityRange::CarryForward { start, end } if carry_manual => {
+            (start, Some(end.to_sqlx()), Some(true), None)
+        }
+        ActivityRange::CarryForward { .. } => return Ok(Vec::new()),
+        ActivityRange::Before(start) => (start, None, None, None),
     };
-    let rows = query.fetch_all(&mut **tx).await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to aggregate {} denomination quantities: {error}",
-            range.context()
-        ))
+    let denomination = expected_currency.is_none();
+    let rows = sqlx::query!(
+        r#"SELECT line.account_ref AS account_id,
+                  COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency) AS "currency!",
+                  COALESCE(SUM(COALESCE(CASE WHEN $4 THEN line.original_amount END, line.amount))
+                      FILTER (WHERE line.side = 'debit'), 0) AS "debit!: StoredDecimal",
+                  COALESCE(SUM(COALESCE(CASE WHEN $4 THEN line.original_amount END, line.amount))
+                      FILTER (WHERE line.side = 'credit'), 0) AS "credit!: StoredDecimal"
+           FROM journal_lines line
+           JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE line.schema_id = $1 AND line.deleted = FALSE
+             AND (NOT $5 OR journal.closed_at IS NOT NULL)
+             AND (
+                 ($3::DATE IS NULL AND period.period_end < $2)
+                 OR (period.period_start >= $2 AND period.period_end <= $3)
+             )
+             AND ($6::BOOLEAN IS NULL OR $6 = EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id)))
+             AND ($7::BOOLEAN IS NULL OR $7 = EXISTS (
+                 SELECT 1 FROM carry_account_rows row
+                 JOIN carry_account_runs run ON run.id = row.run_id
+                 WHERE run.schema_id = journal.schema_id
+                   AND (row.opening_journal_id = journal.id OR row.opening_reversal_id = journal.id)
+             ))
+             AND (NOT $8 OR NOT EXISTS (
+                 SELECT 1 FROM carry_account_rows row
+                 JOIN carry_account_runs run ON run.id = row.run_id
+                 WHERE run.source_schema_id = journal.schema_id
+                   AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
+             ))
+           GROUP BY line.account_ref, COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency)"#,
+        relations.schema_id(),
+        start.to_sqlx() as _,
+        end as _,
+        denomination,
+        journal_scope == JournalScope::Posted,
+        manual_opening,
+        account_opening,
+        closing_accounts,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        let suffix = if denomination { " denomination quantities" } else { "" };
+        crate::error::internal(format!("Failed to aggregate {}{suffix}: {error}", range.context()))
     })?;
     rows.into_iter()
         .map(|row| {
-            let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
-            let debit = read_money_pair(&row, "debit", "currency")?;
-            let credit = read_money_pair(&row, "credit", "currency")?;
-            Ok((account_id, debit, credit))
+            let debit = money_from_decimal(row.debit.0, &row.currency).map_err(crate::error::internal)?;
+            if let Some(currency) = expected_currency {
+                ensure_stored_currency(&debit, currency)?;
+            }
+            let credit = money_from_decimal(row.credit.0, &row.currency).map_err(crate::error::internal)?;
+            Ok((row.account_id, debit, credit))
         })
         .collect()
 }
 
-fn balance_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read period balance activity: {error}"))
+pub(super) fn ensure_stored_currency(money: &IsoMoney, expected_currency: &str) -> Result<(), Status> {
+    let expected = require_iso_currency_code(expected_currency).map_err(crate::error::internal)?;
+    if money.currency() != expected {
+        return Err(crate::error::data_loss(format!(
+            "Stored money uses {}, but expected {}",
+            money.currency().iso_alpha_code,
+            expected.iso_alpha_code
+        )));
+    }
+    Ok(())
 }
 
 fn ensure_account_denomination(

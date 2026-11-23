@@ -74,10 +74,10 @@ pub async fn configure_accounting_period(
             *id,
         )
         .fetch_one(&mut *tx).await.map_err(period_row_error)?;
-        let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {})",
-            relations.journal_books()
-        )))
+        let has_journals = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM journal_books WHERE schema_id = $1) AS "exists!""#,
+            relations.schema_id(),
+        )
         .fetch_one(&mut *tx)
         .await
         .map_err(period_row_error)?;
@@ -124,13 +124,18 @@ pub async fn configure_accounting_period(
     }
     // Existing first-profile opening activity is retained. Other out-of-range
     // journals must be resolved explicitly, never hidden by a new date range.
-    let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",
-        relations.journal_books()
-    )))
-    .bind(period_start.to_sqlx())
-    .bind(period_end.to_sqlx())
-    .bind(request.previous_period_id.is_some())
+    let outside = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM journal_books journal
+               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+               WHERE journal.schema_id = $1
+                 AND (period.period_end > $3 OR ($4 AND period.period_start < $2))
+           ) AS "exists!""#,
+        relations.schema_id(),
+        period_start.to_sqlx() as _,
+        period_end.to_sqlx() as _,
+        request.previous_period_id.is_some(),
+    )
     .fetch_one(&mut *tx)
     .await
     .map_err(period_row_error)?;
@@ -284,13 +289,18 @@ pub(super) async fn close_period_in_transaction(
     let accounting_currency = accounting_currency(tx, &relations).await?;
 
     if financial_year_id.is_none() {
-        let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",
-            relations.journal_books()
-        )))
-        .bind(period_start.to_sqlx())
-        .bind(period_end.to_sqlx())
-        .bind(previous_period_id.is_some())
+        let outside = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM journal_books journal
+                   JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+                   WHERE journal.schema_id = $1
+                     AND (period.period_end > $3 OR ($4 AND period.period_start < $2))
+               ) AS "exists!""#,
+            relations.schema_id(),
+            period_start.to_sqlx() as _,
+            period_end.to_sqlx() as _,
+            previous_period_id.is_some(),
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(period_row_error)?;
@@ -302,14 +312,15 @@ pub(super) async fn close_period_in_transaction(
         }
     }
 
-    let open_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT
-           FROM {}
-           WHERE period_start <= $1
-             AND closed_at IS NULL"#,
-        relations.journal_books()
-    )))
-    .bind(period_end.to_sqlx())
+    let open_journals = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!"
+           FROM journal_books journal
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE journal.schema_id = $1 AND period.period_start <= $2
+             AND journal.closed_at IS NULL"#,
+        relations.schema_id(),
+        period_end.to_sqlx() as _,
+    )
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect open journals: {error}")))?;
@@ -971,16 +982,15 @@ pub(crate) async fn ensure_journal_period_mutable(
     super::balance_carry_forward::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     lock_schema_periods_shared(tx, relations.schema_id()).await?;
     ensure_profile_unapproved(tx, relations.schema_id(), "changed").await?;
-    let (period_id, start, end, status) = sqlx::query_as::<
-        _,
-        (i64, jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus),
-    >(sqlx::AssertSqlSafe(format!(
-        "SELECT period.id, period.period_start, period.period_end, period.status
-         FROM {} journal JOIN periods period ON period.id = journal.accounting_period_id
-         WHERE journal.id = $1",
-        relations.journal_books()
-    )))
-    .bind(journal_id)
+    let period = sqlx::query!(
+        r#"SELECT period.id, period.period_start AS "period_start: jiff_sqlx::Date",
+                  period.period_end AS "period_end: jiff_sqlx::Date", period.status AS "status: PeriodStatus"
+           FROM journal_books journal
+           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+           WHERE journal.id = $1 AND journal.schema_id = $2"#,
+        journal_id,
+        relations.schema_id(),
+    )
     .fetch_optional(&mut **tx)
     .await
     .map_err(period_row_error)?
@@ -991,15 +1001,15 @@ pub(crate) async fn ensure_journal_period_mutable(
             &[("v0", format!("{}", journal_id))],
         )
     })?;
-    if status != PeriodStatus::Open {
+    if period.status != PeriodStatus::Open {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-bba6fefbd246",
         ));
     }
-    ensure_accounting_date_mutable(tx, relations.schema_id(), start.to_jiff()).await?;
-    ensure_accounting_date_mutable(tx, relations.schema_id(), end.to_jiff()).await?;
-    Ok(period_id)
+    ensure_accounting_date_mutable(tx, relations.schema_id(), period.period_start.to_jiff()).await?;
+    ensure_accounting_date_mutable(tx, relations.schema_id(), period.period_end.to_jiff()).await?;
+    Ok(period.id)
 }
 
 pub(super) fn resolve_period_type(period_type: i32) -> Result<AccountingPeriodType, Status> {

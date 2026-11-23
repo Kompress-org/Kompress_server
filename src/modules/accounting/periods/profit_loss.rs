@@ -511,10 +511,11 @@ async fn post_transfer(
         "{}profit/loss transfer, run {run}",
         if reverse { "Reversal of " } else { "Annual " }
     );
-    let journal: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.journal_books_storage(),
-    ))).bind(relations.schema_id()).bind(format!("{}{}", if reverse { "R" } else { "P" }, &Uuid::new_v4().simple().to_string()[..9]))
-        .bind(&transfer.currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
+    let journal_name = format!("{}{}", if reverse { "R" } else { "P" }, &Uuid::new_v4().simple().to_string()[..9]);
+    let journal = sqlx::query_scalar!(
+        "INSERT INTO journal_books (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        relations.schema_id(), journal_name, transfer.currency, description, period,
+    ).fetch_one(&mut **tx).await.map_err(db)?;
     // Foreign quantities close at their recorded book values, without a new FX conversion.
     // The transfer run is the evidence for both dimensions and their exact reversal.
     let evidence_table: i64 = crate::catalog::repo::tables::id_in_schema(
@@ -537,18 +538,23 @@ async fn post_transfer(
                     source.quantity
                 }
             });
-        let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, journal_book_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id", relations.journal_lines_storage(),
-        ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
-            .bind(account).bind(side).bind(*amount.amount()).bind(&description)
-            .bind(original.map(|money| money.currency().iso_alpha_code)).bind(original.map(|money| *money.amount()))
-            .bind(original.map(|_| run)).bind(original.map(|_| evidence_table)).bind(date.to_sqlx())
-            .fetch_one(&mut **tx).await.map_err(db)?;
+        let line_number = i32::try_from(index + 1)
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?;
+        let line_id = sqlx::query_scalar!(
+            "INSERT INTO journal_lines (schema_id, journal_book_id, line_number, account_ref, side, amount, description,
+                                        original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id, posting_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+            relations.schema_id(), journal, line_number, account, side, *amount.amount(), description,
+            original.map(|money| money.currency().iso_alpha_code), original.map(|money| *money.amount()),
+            original.map(|_| run), original.map(|_| evidence_table), date.to_sqlx() as _,
+        ).fetch_one(&mut **tx).await.map_err(db)?;
         record_journal_lines(tx, relations, &[line_id]).await?;
     }
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3", relations.journal_books_storage())))
-        .bind(journal).bind(actor).bind(relations.schema_id()).execute(&mut **tx).await.map_err(db)?;
+    sqlx::query!(
+        "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
+        journal, actor, relations.schema_id(),
+    ).execute(&mut **tx).await.map_err(db)?;
     crate::search::enqueue_search_index_job(
         tx,
         relations.profile_name(),
