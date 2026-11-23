@@ -100,7 +100,7 @@ pub(super) async fn create(
         "entry_table_id".into(),
         entry.table_definition_id.to_string(),
     );
-    let columns = source::columns(&mut tx, entry.table_definition_id).await?;
+    let columns = source::columns(&mut *tx, entry.table_definition_id).await?;
     for (field, name) in [
         ("list_column_id", "Price list"),
         ("item_column_id", "Item"),
@@ -110,7 +110,7 @@ pub(super) async fn create(
         ("valid_until_column_id", "Valid until"),
         ("customer_column_id", "Customer"),
     ] {
-        if let Some(column) = columns.iter().find(|column| column.alias == name) {
+        if let Some(column) = columns.iter().find(|column| column.display_name == name) {
             result
                 .source_values
                 .insert(field.into(), column.id.to_string());
@@ -142,7 +142,7 @@ pub(super) async fn create(
             "assignment_table_id".into(),
             assignment.table_definition_id.to_string(),
         );
-        let columns = source::columns(&mut tx, assignment.table_definition_id).await?;
+        let columns = source::columns(&mut *tx, assignment.table_definition_id).await?;
         for (field, name) in [
             ("assignment_customer_column_id", "Customer"),
             ("assignment_list_column_id", "Price list"),
@@ -151,7 +151,7 @@ pub(super) async fn create(
         ] {
             let column = columns
                 .iter()
-                .find(|column| column.alias == name)
+                .find(|column| column.display_name == name)
                 .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-ddd955e1ecc6"))?;
             result
                 .source_values
@@ -160,16 +160,16 @@ pub(super) async fn create(
     }
     let sources_table =
         table_resolution::resolve_visible_table(&mut *tx, &profile, tables::SOURCES).await?;
-    let source_columns = source::columns(&mut tx, sources_table.table_definition_id).await?;
+    let source_columns = source::columns(&mut *tx, sources_table.table_definition_id).await?;
     result.source_values = result
         .source_values
         .into_iter()
         .map(|(physical, value)| {
             let column = source_columns
                 .iter()
-                .find(|column| column.physical == physical)
+                .find(|column| column.physical_name == physical)
                 .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-2f54ff781406"))?;
-            Ok((column.alias.clone(), value))
+            Ok((column.display_name.clone(), value))
         })
         .collect::<Result<HashMap<_, _>, Status>>()?;
     schema_change

@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT physical_name FROM table_definition_columns\n         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3",
+  "query": "SELECT id FROM table_definition_columns\n         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "physical_name",
-        "type_info": "Text",
+        "name": "id",
+        "type_info": "Int8",
         "origin": {
           "Table": {
             "table": "table_definition_columns",
-            "name": "physical_name"
+            "name": "id"
           }
         }
       }
@@ -26,5 +26,5 @@
       false
     ]
   },
-  "hash": "524f0b930c39e9b0f0dbe9df7258324b5c7b01730385f5bb1ffbe142194fbd5b"
+  "hash": "aa69707f1158e90d2a4ea6ad2f194c5a0bf1ab15e2680c7fc40da8f995632e6f"
 }

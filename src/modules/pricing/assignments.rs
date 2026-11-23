@@ -1,20 +1,20 @@
-use common::field_type::FieldType;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
-use crate::catalog::shared::table_source::{self, TableSource, quote};
+use crate::catalog::shared::table_source::{self, TableSource};
+use crate::catalog::shared::typed_column::{DateColumn, LinkColumn};
 
 use super::model::{CustomerAssignment, RecordIdentity, Validity};
-use super::source::{self, PriceSource, SourceColumn, read_date};
+use super::source::{self, PriceSource, read_date, read_required};
 
 #[derive(Clone, Debug)]
 pub(super) struct AssignmentSource {
     pub table_id: i64,
     pub table: TableSource,
-    pub customer: SourceColumn,
-    pub list: SourceColumn,
-    pub valid_from: Option<SourceColumn>,
-    pub valid_until: Option<SourceColumn>,
+    pub customer: LinkColumn,
+    list: LinkColumn,
+    valid_from: Option<DateColumn>,
+    valid_until: Option<DateColumn>,
 }
 
 impl AssignmentSource {
@@ -64,42 +64,41 @@ impl AssignmentSource {
             ));
         }
         let columns = source::columns(&mut *connection, table_id).await?;
-        let customer = source::column(
+        let customer_meta = source::column(
             &columns,
             customer_id.ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-4260f3ca1f85")
             })?,
         )?;
-        let list = source::column(
+        let list_meta = source::column(
             &columns,
             list_id.ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-8a4706e8b2f7")
             })?,
         )?;
-        let customer_target = customer.require_link()?;
+        let customer = source::link(customer_meta, table_id)?;
+        let customer_target = customer.target_table_id();
         if source
             .customer
             .as_ref()
-            .is_some_and(|column| column.target_table != Some(customer_target))
+            .is_some_and(|column| column.target_table_id() != customer_target)
         {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-a4bcbe78da6d",
             ));
         }
-        if list.require_link()? != source.list.require_link()? || customer.id == list.id {
+        let list = source::link(list_meta, table_id)?;
+        if list.target_table_id() != source.list.target_table_id() || customer_meta.id == list_meta.id {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-d155aa757c02",
             ));
         }
-        let valid_from = from_id.map(|id| source::column(&columns, id)).transpose()?;
-        let valid_until = until_id
-            .map(|id| source::column(&columns, id))
-            .transpose()?;
-        for column in [&valid_from, &valid_until].into_iter().flatten() {
-            column.require_type(&[FieldType::Date])?;
-        }
+        let from_meta = from_id.map(|id| source::column(&columns, id)).transpose()?;
+        let until_meta = until_id.map(|id| source::column(&columns, id)).transpose()?;
+        let valid_from = from_meta.map(|column| source::date(column, table_id)).transpose()?;
+        let valid_until = until_meta.map(|column| source::date(column, table_id)).transpose()?;
         Ok(Some(Self {
             table_id,
             table,
@@ -116,19 +115,19 @@ impl AssignmentSource {
         schema_id: i64,
         source_id: i64,
     ) -> Result<Vec<CustomerAssignment>, Status> {
-        let date = |column: &Option<SourceColumn>| {
+        let date = |column: &Option<DateColumn>| {
             column.as_ref().map_or_else(
                 || "NULL::DATE".to_owned(),
-                |column| format!("assignment.{}", quote(&column.physical)),
+                |column| column.qualified("assignment"),
             )
         };
         let query = format!(
-            "SELECT assignment.id, assignment.{customer} AS customer_id, assignment.{list} AS list_id,
+            "SELECT assignment.id, {customer} AS customer_id, {list} AS list_id,
                     {valid_from} AS valid_from, {valid_until} AS valid_until, list.source_id
              FROM {source} assignment
-             LEFT JOIN price_lists list ON list.id = assignment.{list} AND list.schema_id = $1 AND list.deleted = FALSE
+             LEFT JOIN price_lists list ON list.id = {list} AND list.schema_id = $1 AND list.deleted = FALSE
              WHERE assignment.deleted = FALSE ORDER BY assignment.id",
-            customer = quote(&self.customer.physical), list = quote(&self.list.physical),
+            customer = self.customer.qualified("assignment"), list = self.list.qualified("assignment"),
             valid_from = date(&self.valid_from), valid_until = date(&self.valid_until), source = self.table.read_sql(),
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(query))
@@ -150,16 +149,16 @@ impl AssignmentSource {
                 ));
             }
             let customer = RecordIdentity::new(
-                self.customer.require_link()?,
-                row.try_get("customer_id").map_err(crate::error::internal)?,
+                self.customer.target_table_id(),
+                read_required(&self.customer, &row, "customer_id")?,
             )?;
             let assignment = CustomerAssignment {
                 id: row.try_get("id").map_err(crate::error::internal)?,
                 customer: super::identity::canonical(&mut *connection, customer).await?,
-                list_id: row.try_get("list_id").map_err(crate::error::internal)?,
+                list_id: read_required(&self.list, &row, "list_id")?,
                 validity: Validity {
-                    from: read_date(&row, "valid_from")?,
-                    until: read_date(&row, "valid_until")?,
+                    from: read_date(self.valid_from.as_ref(), &row, "valid_from")?,
+                    until: read_date(self.valid_until.as_ref(), &row, "valid_until")?,
                 },
             };
             assignment.validity.validate()?;

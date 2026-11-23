@@ -68,17 +68,17 @@ async fn guard_matched_record(
         .flatten()
         .collect();
     let columns = bindings::columns(&mut **tx, context.table.table_definition_id).await?;
-    let currency_links = columns.iter().filter(|column| ids.contains(&column.id))
+    let currency_links = columns.iter().filter(|column| ids.contains(&column.stored.id))
         .filter_map(|column| column.row_currency.amount_source().map(|source| source.link_column.as_str()))
         .collect::<HashSet<_>>();
-    for column in columns.iter().filter(|column| ids.contains(&column.id) || currency_links.contains(column.physical.as_str())) {
+    for column in columns.iter().filter(|column| ids.contains(&column.stored.id) || currency_links.contains(column.stored.physical_name.as_str())) {
         if let Some(value) = context
             .changes
-            .and_then(|changes| changes.get(&column.physical))
+            .and_then(|changes| changes.get(&column.stored.physical_name))
         {
             let prior = context
                 .previous
-                .and_then(|previous| previous.get(&column.physical));
+                .and_then(|previous| previous.get(&column.stored.physical_name));
             // Amounts compare as numbers, so `12.50` written over `12.5` is no change.
             if !prior.unwrap_or(&Cell::Empty).same_value(value) {
                 return Err(locked());
@@ -295,17 +295,17 @@ impl Capability for BankReconciliationCapability {
             }
             let columns = bindings::columns(&mut **tx, context.table.table_definition_id).await?;
             for column in columns.iter().filter(|column| {
-                column.id.to_string() == binding.iban_column_id
-                    || column.id.to_string() == binding.currency_column_id
-                    || column.id.to_string() == binding.account_link_column_id
+                column.stored.id.to_string() == binding.iban_column_id
+                    || column.stored.id.to_string() == binding.currency_column_id
+                    || column.stored.id.to_string() == binding.account_link_column_id
             }) {
                 if let Some(value) = context
                     .changes
-                    .and_then(|changes| changes.get(&column.physical))
+                    .and_then(|changes| changes.get(&column.stored.physical_name))
                 {
                     let prior = context
                         .previous
-                        .and_then(|previous| previous.get(&column.physical));
+                        .and_then(|previous| previous.get(&column.stored.physical_name));
                     let unchanged = prior.is_some_and(|prior| prior.same_value(value));
                     if !unchanged {
                         return Err(crate::i18n::status(

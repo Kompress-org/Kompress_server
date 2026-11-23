@@ -3,6 +3,7 @@ use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source;
+use crate::catalog::shared::typed_column::LinkColumn;
 
 pub(super) async fn read(
     connection: &mut PgConnection,
@@ -81,6 +82,23 @@ pub(super) async fn read(
         ));
     }
     Ok(values)
+}
+
+pub(super) async fn read_link_target(
+    connection: &mut PgConnection,
+    row: &PhysicalRow<String>,
+    link: &LinkColumn,
+) -> Result<Option<PhysicalRow<String>>, Status> {
+    let Some(row_id) = optional_id(row, link.physical())? else {
+        return Ok(None);
+    };
+    let version_column = link.version_column().ok_or_else(|| {
+        crate::i18n::status(tonic::Code::DataLoss, "server-f055af7a4c94")
+    })?;
+    let version = id(row, version_column)?;
+    read(connection, link.target_table_id(), row_id, Some(version))
+        .await
+        .map(Some)
 }
 
 pub(super) fn text<'a>(row: &'a PhysicalRow<String>, physical: &str) -> Result<&'a str, Status> {

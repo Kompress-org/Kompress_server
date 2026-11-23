@@ -3,8 +3,9 @@ use sqlx::{Decode, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::repo::columns::by_id;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::table_definition::managed_table::link_version_column_name;
+use crate::catalog::shared::typed_column::{LinkColumn, MoneyColumn, ResolvedTable};
 use crate::table_definition::models::companion_role;
 use crate::column_types::money::{IsoMoney, money_from_decimal, money_from_strings};
 use crate::column_types::stored_decimal::StoredDecimal;
@@ -151,7 +152,7 @@ pub(super) async fn row(
         });
         let previous = previous(tx, schema, table, record_id, binding.price.id).await?;
         let amount = saved
-            .get(&binding.price.physical)
+            .get(binding.price.handle.physical())
             .map(String::as_str)
             .unwrap_or_default();
         if amount.is_empty() {
@@ -172,9 +173,7 @@ pub(super) async fn row(
                 ));
             }
         };
-        let currency = binding.price.currency.as_deref().ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11")
-        })?;
+        let currency = binding.currency()?.iso_alpha_code;
         let money = money_from_strings(currency, amount)
             .map_err(Status::invalid_argument)?;
         if let Some(previous) = &previous {
@@ -253,7 +252,7 @@ pub(super) async fn row(
                     table_definition_id: table,
                     record_id,
                     row_revision: context.revision,
-                    column_physical_name: binding.price.physical.clone(),
+                    column_physical_name: binding.price.handle.physical().to_owned(),
                 })
             } else {
                 ConversionTarget::Operation {
@@ -286,7 +285,7 @@ pub(super) async fn row(
             } else {
                 None
             };
-            set_conversion_link(tx, table, record_id, &binding.price.physical, evidence_id).await?;
+            set_conversion_link(tx, table, record_id, &binding.price.handle, evidence_id).await?;
         }
         let list_revision = quote
             .evidence
@@ -315,27 +314,37 @@ async fn set_conversion_link(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
     record_id: i64,
-    price: &str,
+    price: &MoneyColumn,
     evidence_id: Option<i64>,
 ) -> Result<(), Status> {
-    let link: Option<String> = sqlx::query_scalar!(
-        "SELECT physical_name FROM table_definition_columns
-         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3", table, price, companion_role::CONVERSION,
+    let link_id: Option<i64> = sqlx::query_scalar!(
+        "SELECT id FROM table_definition_columns
+         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3", table, price.physical(), companion_role::CONVERSION,
     )
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let Some(link) = link else {
+    let Some(link_id) = link_id else {
         return Ok(());
     };
     let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-    let version = link_version_column_name(&link);
+    let target = ResolvedTable::from_source(table, &source);
+    let meta = by_id(&mut **tx, link_id)
+        .await?
+        .ok_or_else(|| crate::error::internal(sqlx::Error::RowNotFound))?;
+    let link = LinkColumn::resolve(&meta, table)
+        .map_err(|error| error.into_internal("pricing conversion link"))?;
+    let version = link.version_column().ok_or_else(|| {
+        crate::error::internal("Pricing conversion link has no version column")
+    })?;
+    let quoted_link = link.quoted();
+    let quoted_version = quote_identifier(version);
     let sql = format!(
         "UPDATE {} SET {} = $2, {} = $3 WHERE id = $1 AND ({}) AND ({} IS DISTINCT FROM $2 OR {} IS DISTINCT FROM $3)",
-        source.physical_relation(),
-        quote_identifier(&link),
-        quote_identifier(&version),
+        target.relation(),
+        quoted_link,
+        quoted_version,
         source.scope_predicate(),
-        quote_identifier(&link),
-        quote_identifier(&version),
+        quoted_link,
+        quoted_version,
     );
     sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record_id).bind(evidence_id).bind(evidence_id.map(|_| 1_i64))
         .execute(&mut **tx).await.map_err(crate::error::internal)?;

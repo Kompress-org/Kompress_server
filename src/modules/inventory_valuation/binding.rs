@@ -6,8 +6,10 @@ use serde::Serialize;
 use sqlx::PgConnection;
 use tonic::Status;
 
+use crate::catalog::repo::columns as column_repo;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::catalog::shared::table_source;
+use crate::catalog::shared::typed_column::LinkColumn;
 use crate::column_types::money::require_iso_currency_code;
 use crate::column_types::stored_decimal;
 
@@ -202,17 +204,8 @@ impl Binding {
                 ));
             }
         }
-        let rows = sqlx::query!(
-            r#"SELECT column_meta.id, column_meta.table_definition_id, column_meta.physical_name,
-                    column_meta.field_type, column_meta.currency, link.linked_table_id AS "linked_table_id?"
-             FROM table_definition_columns column_meta
-             LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-             WHERE column_meta.table_definition_id = ANY($1) AND column_meta.child_link_column_id IS NULL ORDER BY column_meta.id"#,
-            tables.as_slice(),
-        )
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
+        let mut rows = column_repo::by_tables(&mut *connection, &tables).await?;
+        rows.sort_unstable_by_key(|column| column.id);
         let ids = [
             row.header_link_column_id,
             Some(row.item_column_id),
@@ -238,19 +231,18 @@ impl Binding {
             if !ids.contains(&id) {
                 continue;
             }
-            let target_table_id: Option<i64> = row.linked_table_id;
-            let field_type = parse_stored_field_type(&row.field_type).map_err(crate::error::internal)?;
-            let declared_link = field_type.link_target().is_some();
-            if declared_link != target_table_id.is_some() {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-1c69d6c1f668",
-                ));
-            }
-            let kind = if target_table_id.is_some() {
-                ColumnKind::Link
+            let invalid_link = || {
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-1c69d6c1f668")
+            };
+            let (kind, target_table_id) = if row.field_type.link_target().is_some() {
+                let link = LinkColumn::resolve(&row, row.table_definition_id)
+                    .map_err(|_| invalid_link())?;
+                (ColumnKind::Link, Some(link.target_table_id()))
             } else {
-                match field_type {
+                if row.linked_table_id.is_some() {
+                    return Err(invalid_link());
+                }
+                let kind = match row.field_type {
                     FieldType::Text => ColumnKind::Text,
                     FieldType::Int | FieldType::BigInt => ColumnKind::Integer,
                     FieldType::Numeric => ColumnKind::Decimal,
@@ -265,7 +257,8 @@ impl Binding {
                             &[("v0", format!("{}", id))],
                         ));
                     }
-                }
+                };
+                (kind, None)
             };
             columns.insert(
                 id,

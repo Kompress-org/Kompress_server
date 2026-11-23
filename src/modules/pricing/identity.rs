@@ -1,6 +1,6 @@
 use common::company_registry::{DIRECTORY_TABLE, registry_table};
 use common::proto::komp_ac::companies::CompanySource;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 
 use crate::catalog::shared::{table_resolution, table_source};
@@ -38,15 +38,12 @@ pub(super) async fn canonical(
         "SELECT id FROM {} registry WHERE source = $1 AND source_id = $2",
         storage.read_sql()
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(query))
+    let row_id = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(source as i32)
         .bind(source_id)
         .fetch_optional(connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-7bb435de28e6"))?;
-    RecordIdentity::new(
-        target.table_definition_id,
-        row.try_get("id").map_err(crate::error::internal)?,
-    )
+    RecordIdentity::new(target.table_definition_id, row_id)
 }

@@ -40,7 +40,7 @@ pub(super) async fn run(
         let source = bindings::source(connection, schema, Some(role), &binding, mapping).await?;
         let sql = format!(
             "LOCK TABLE {} IN SHARE MODE",
-            source.table.physical_relation()
+            source.target.relation()
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&mut *connection)

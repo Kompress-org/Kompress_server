@@ -1,94 +1,67 @@
 use common::field_type::FieldType;
 use jiff::civil::Date;
-use sqlx::{PgConnection, Row};
+use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 
-use crate::catalog::shared::table_source::{self, TableSource, quote};
-use crate::column_types::{stored_decimal, stored_money};
+use crate::catalog::repo::columns::StoredColumn;
+use crate::catalog::shared::table_source::{self, TableSource};
+use crate::catalog::shared::typed_column::{
+    ColumnMismatch, DateColumn, LinkColumn, MoneyColumn, NumberColumn, RowReadable,
+};
 
 use super::model::{PriceEntry, RecordIdentity, Validity};
 
-#[derive(Clone, Debug)]
-pub(super) struct SourceColumn {
-    pub id: i64,
-    pub physical: String,
-    pub alias: String,
-    pub field_type: FieldType,
-    pub currency: Option<String>,
-    pub target_table: Option<i64>,
-    pub version_column: Option<String>,
-}
+pub(super) use crate::catalog::repo::columns::by_table as columns;
 
-impl SourceColumn {
-    pub(super) fn require_link(&self) -> Result<i64, Status> {
-        self.target_table.ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-ebd7ed9d6e82",
-                &[("v0", format!("{}", self.alias))],
-            )
-        })
-    }
-
-    pub(super) fn require_type(&self, expected: &[FieldType]) -> Result<(), Status> {
-        if expected
-            .iter()
-            .any(|kind| self.field_type == *kind)
-        {
-            Ok(())
-        } else {
-            Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-1baa03e84500",
-                &[
-                    ("v0", format!("{}", self.alias)),
-                    ("v1", format!("{}", expected.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or "))),
-                ],
-            ))
-        }
-    }
-}
-
-pub(super) async fn columns(
-    connection: &mut PgConnection,
-    table_id: i64,
-) -> Result<Vec<SourceColumn>, Status> {
-    sqlx::query!(
-        r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
-                column_meta.field_type, column_meta.currency, link.linked_table_id AS "linked_table_id?", link.version_column_name AS "version_column_name?"
-         FROM table_definition_columns column_meta
-         LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-         WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.ordinal"#,
-        table_id,
+fn type_error(column: &StoredColumn, expected: &[FieldType]) -> Status {
+    crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-1baa03e84500",
+        &[
+            ("v0", column.display_name.clone()),
+            ("v1", expected.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or ")),
+        ],
     )
-    .fetch_all(connection)
-    .await
-    .map_err(crate::error::internal)?
-    .into_iter()
-    .map(|row| {
-        Ok(SourceColumn {
-            id: row.id,
-            physical: row.physical_name,
-            alias: row.display_name,
-            field_type: FieldType::parse(&row.field_type).map_err(|error| {
-                crate::error::internal(sqlx::Error::ColumnDecode {
-                    index: "field_type".into(),
-                    source: Box::new(error),
-                })
-            })?,
-            currency: row.currency,
-            target_table: row.linked_table_id,
-            version_column: row.version_column_name,
-        })
-    })
-    .collect()
 }
 
-pub(super) fn column(columns: &[SourceColumn], id: i64) -> Result<SourceColumn, Status> {
+pub(super) fn link(column: &StoredColumn, table: i64) -> Result<LinkColumn, Status> {
+    LinkColumn::resolve(column, table).map_err(|_| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ebd7ed9d6e82",
+            &[("v0", column.display_name.clone())],
+        )
+    })
+}
+
+pub(super) fn number(column: &StoredColumn, table: i64) -> Result<NumberColumn, Status> {
+    NumberColumn::resolve(column, table)
+        .map_err(|_| type_error(column, &[FieldType::Numeric, FieldType::Int, FieldType::BigInt]))
+}
+
+pub(super) fn date(column: &StoredColumn, table: i64) -> Result<DateColumn, Status> {
+    DateColumn::resolve(column, table).map_err(|_| type_error(column, &[FieldType::Date]))
+}
+
+pub(super) fn money(
+    column: &StoredColumn,
+    table: i64,
+    missing_currency: impl FnOnce() -> Status,
+) -> Result<MoneyColumn, Status> {
+    if column.field_type != FieldType::Money {
+        return Err(type_error(column, &[FieldType::Money]));
+    }
+    MoneyColumn::resolve_fixed(column, table).map_err(|error| match error {
+        ColumnMismatch::MissingFixedCurrency => missing_currency(),
+        ColumnMismatch::InvalidCurrency(message) => Status::invalid_argument(message),
+        other => other.into_internal("pricing money"),
+    })
+}
+
+pub(super) fn column(columns: &[StoredColumn], id: i64) -> Result<&StoredColumn, Status> {
     columns
         .iter()
         .find(|column| column.id == id)
-        .cloned()
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-cf3e907b131a"))
 }
 
@@ -97,23 +70,24 @@ pub(super) struct PriceSource {
     pub id: i64,
     pub table_id: i64,
     pub table: TableSource,
-    pub list: SourceColumn,
-    pub item: SourceColumn,
-    pub customer: Option<SourceColumn>,
-    pub quantity: SourceColumn,
-    pub price: SourceColumn,
-    pub valid_from: Option<SourceColumn>,
-    pub valid_until: Option<SourceColumn>,
+    pub list: LinkColumn,
+    pub list_alias: String,
+    pub item: LinkColumn,
+    pub customer: Option<LinkColumn>,
+    quantity: NumberColumn,
+    price: MoneyColumn,
+    valid_from: Option<DateColumn>,
+    valid_until: Option<DateColumn>,
 }
 
 impl PriceSource {
     pub(super) fn currency(&self) -> Result<&str, Status> {
-        let currency = self.price.currency.as_deref().ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-154dfc3200ef")
-        })?;
-        crate::column_types::money::require_iso_currency_code(currency)
-            .map_err(Status::invalid_argument)?;
-        Ok(currency)
+        self.price
+            .fixed_currency()
+            .map(|currency| currency.iso_alpha_code)
+            .ok_or_else(|| {
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-154dfc3200ef")
+            })
     }
 
     pub(super) async fn load(
@@ -143,18 +117,13 @@ impl PriceSource {
         let columns = columns(&mut *connection, table_id).await?;
         let required = |id| column(&columns, id);
         let optional = |id: Option<i64>| id.map(required).transpose();
-        let source = Self {
-            id,
-            table_id,
-            table,
-            list: required(row.list_column_id)?,
-            item: required(row.item_column_id)?,
-            customer: optional(row.customer_column_id)?,
-            quantity: required(row.quantity_column_id)?,
-            price: required(row.price_column_id)?,
-            valid_from: optional(row.valid_from_column_id)?,
-            valid_until: optional(row.valid_until_column_id)?,
-        };
+        let list_meta = required(row.list_column_id)?;
+        let item_meta = required(row.item_column_id)?;
+        let customer_meta = optional(row.customer_column_id)?;
+        let quantity_meta = required(row.quantity_column_id)?;
+        let price_meta = required(row.price_column_id)?;
+        let from_meta = optional(row.valid_from_column_id)?;
+        let until_meta = optional(row.valid_until_column_id)?;
         let list_table = crate::catalog::repo::tables::id_in_schema(
             &mut *connection,
             schema_id,
@@ -163,50 +132,48 @@ impl PriceSource {
         .await
         .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)?;
-        if source.list.require_link()? != list_table {
+        let list = link(list_meta, table_id)?;
+        if list.target_table_id() != list_table {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-acea195499cc",
             ));
         }
-        source.item.require_link()?;
-        if let Some(customer) = &source.customer {
-            customer.require_link()?;
-        }
-        source
-            .quantity
-            .require_type(&[FieldType::Numeric, FieldType::Int, FieldType::BigInt])?;
-        source.price.require_type(&[FieldType::Money])?;
-        source.currency()?;
-        for date in [&source.valid_from, &source.valid_until]
-            .into_iter()
-            .flatten()
-        {
-            date.require_type(&[FieldType::Date])?;
-        }
-        let required_ids = [
-            source.list.id,
-            source.item.id,
-            source.quantity.id,
-            source.price.id,
-        ];
+        let item = link(item_meta, table_id)?;
+        let customer = customer_meta.map(|column| link(column, table_id)).transpose()?;
+        let quantity = number(quantity_meta, table_id)?;
+        let price = money(price_meta, table_id, || {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-154dfc3200ef")
+        })?;
+        let valid_from = from_meta.map(|column| date(column, table_id)).transpose()?;
+        let valid_until = until_meta.map(|column| date(column, table_id)).transpose()?;
+        let required_ids = [list_meta.id, item_meta.id, quantity_meta.id, price_meta.id];
         if required_ids
             .iter()
             .copied()
             .collect::<std::collections::HashSet<_>>()
             .len()
             != required_ids.len()
-            || source
-                .customer
-                .as_ref()
-                .is_some_and(|customer| required_ids.contains(&customer.id))
+            || customer_meta.is_some_and(|customer| required_ids.contains(&customer.id))
         {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-0823c66e591a",
             ));
         }
-        Ok(source)
+        Ok(Self {
+            id,
+            table_id,
+            table,
+            list,
+            list_alias: list_meta.display_name.clone(),
+            item,
+            customer,
+            quantity,
+            price,
+            valid_from,
+            valid_until,
+        })
     }
 
     pub(super) async fn entries(
@@ -214,47 +181,46 @@ impl PriceSource {
         connection: &mut PgConnection,
         list_id: i64,
     ) -> Result<Vec<PriceEntry>, Status> {
-        let optional = |column: &Option<SourceColumn>, cast: &str| {
+        let date = |column: &Option<DateColumn>| {
             column.as_ref().map_or_else(
-                || format!("NULL::{cast}"),
-                |column| format!("entry.{}::{cast}", quote(&column.physical)),
+                || "NULL::DATE".to_owned(),
+                |column| format!("{}::DATE", column.qualified("entry")),
             )
         };
         let query = format!(
-            "SELECT entry.id, entry.{item} AS item_id, {customer} AS customer_id,
-                    entry.{quantity}::NUMERIC AS minimum_quantity, entry.{price} AS unit_price,
+            "SELECT entry.id, {item} AS item_id, {customer} AS customer_id,
+                    {quantity} AS minimum_quantity, {price} AS unit_price,
                     {valid_from} AS valid_from, {valid_until} AS valid_until
-             FROM {source} entry WHERE entry.deleted = FALSE AND entry.{list} = $1 ORDER BY entry.id",
-            item = quote(&self.item.physical),
-            customer = optional(&self.customer, "BIGINT"),
-            quantity = quote(&self.quantity.physical),
-            price = quote(&self.price.physical),
-            valid_from = optional(&self.valid_from, "DATE"),
-            valid_until = optional(&self.valid_until, "DATE"),
+             FROM {source} entry WHERE entry.deleted = FALSE AND {list} = $1 ORDER BY entry.id",
+            item = self.item.qualified("entry"),
+            customer = self.customer.as_ref().map_or_else(
+                || "NULL::BIGINT".to_owned(),
+                |column| format!("{}::BIGINT", column.qualified("entry")),
+            ),
+            quantity = self.quantity.qualified("entry"),
+            price = self.price.qualified("entry"),
+            valid_from = date(&self.valid_from),
+            valid_until = date(&self.valid_until),
             source = self.table.read_sql(),
-            list = quote(&self.list.physical),
+            list = self.list.qualified("entry"),
         );
-        let currency = self.currency()?;
-        let item_table = self.item.require_link()?;
-        let customer_table = self
-            .customer
-            .as_ref()
-            .map(SourceColumn::require_link)
-            .transpose()?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(list_id)
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
+        let customer_table = self.customer.as_ref().map(LinkColumn::target_table_id);
         let mut entries = Vec::with_capacity(rows.len());
         for row in &rows {
-            let customer_id: Option<i64> =
-                row.try_get("customer_id").map_err(crate::error::internal)?;
+            let customer_id = match &self.customer {
+                Some(column) => column.read_from_row(row, "customer_id")?,
+                None => row.try_get("customer_id").map_err(crate::error::internal)?,
+            };
             let mut entry = PriceEntry {
                 id: row.try_get("id").map_err(crate::error::internal)?,
                 item: RecordIdentity::new(
-                    item_table,
-                    row.try_get("item_id").map_err(crate::error::internal)?,
+                    self.item.target_table_id(),
+                    read_required(&self.item, row, "item_id")?,
                 )?,
                 customer: customer_id
                     .map(|id| {
@@ -266,12 +232,11 @@ impl PriceSource {
                         )
                     })
                     .transpose()?,
-                minimum_quantity: stored_decimal::read(row, "minimum_quantity")
-                    .map_err(crate::error::internal)?,
-                unit_price: stored_money::read_money(row, "unit_price", currency)?,
+                minimum_quantity: read_required(&self.quantity, row, "minimum_quantity")?,
+                unit_price: read_required(&self.price, row, "unit_price")?,
                 validity: Validity {
-                    from: read_date(row, "valid_from")?,
-                    until: read_date(row, "valid_until")?,
+                    from: read_date(self.valid_from.as_ref(), row, "valid_from")?,
+                    until: read_date(self.valid_until.as_ref(), row, "valid_until")?,
                 },
             };
             if let Some(customer) = entry.customer {
@@ -284,8 +249,23 @@ impl PriceSource {
     }
 }
 
-pub(super) fn read_date(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Date>, Status> {
-    row.try_get::<Option<jiff_sqlx::Date>, _>(column)
-        .map(|value| value.map(|date| date.to_jiff()))
-        .map_err(crate::error::internal)
+pub(super) fn read_date(
+    column: Option<&DateColumn>,
+    row: &PgRow,
+    alias: &str,
+) -> Result<Option<Date>, Status> {
+    column
+        .map(|column| column.read_from_row(row, alias))
+        .transpose()
+        .map(Option::flatten)
+}
+
+pub(super) fn read_required<T>(
+    column: &impl RowReadable<Value = Option<T>>,
+    row: &PgRow,
+    alias: &str,
+) -> Result<T, Status> {
+    column.read_from_row(row, alias)?.ok_or_else(|| {
+        crate::error::internal(format!("Unexpected NULL in pricing column '{alias}'"))
+    })
 }

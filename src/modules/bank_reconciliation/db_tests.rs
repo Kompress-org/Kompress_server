@@ -195,7 +195,7 @@ impl Bank {
             .await
             .unwrap()
             .into_iter()
-            .map(|column| (column.name, column.id))
+            .map(|column| (column.stored.display_name, column.stored.id))
             .collect()
     }
 
@@ -205,9 +205,9 @@ impl Bank {
             .await
             .unwrap()
             .into_iter()
-            .find(|column| column.name == name)
+            .find(|column| column.stored.display_name == name)
             .unwrap()
-            .physical
+            .stored.physical_name
     }
 
     async fn insert(&self, table: &str, values: &[(&str, &str)]) -> i64 {

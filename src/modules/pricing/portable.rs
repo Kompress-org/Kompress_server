@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
+use crate::catalog::repo::columns::{by_id, by_table};
 use crate::catalog::shared::{table_resolution, table_source};
 
 use super::model::{Policy, Validity};
-use super::{binding, records, source, tables};
+use super::{binding, records, tables};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,13 +53,9 @@ pub(super) struct ColumnRef {
 
 impl ColumnRef {
     async fn capture(connection: &mut PgConnection, id: i64) -> Result<Self, Status> {
-        let row = sqlx::query!(
-            "SELECT table_definition_id, display_name FROM table_definition_columns WHERE id = $1",
-            id,
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
+        let row = by_id(&mut *connection, id)
+            .await?
+            .ok_or_else(|| crate::error::internal(sqlx::Error::RowNotFound))?;
         Ok(Self {
             table: TableRef::capture(connection, row.table_definition_id).await?,
             alias: row.display_name,
@@ -67,11 +64,11 @@ impl ColumnRef {
 
     async fn resolve(&self, connection: &mut PgConnection, profile: &str) -> Result<i64, Status> {
         let table = self.table.resolve(&mut *connection, profile).await?;
-        let columns = source::columns(connection, table).await?;
+        let columns = by_table(connection, table).await?;
         let key = common::alias::canonical_alias(&self.alias);
         columns
             .into_iter()
-            .find(|column| common::alias::canonical_alias(&column.alias) == key)
+            .find(|column| common::alias::canonical_alias(&column.display_name) == key)
             .map(|column| column.id)
             .ok_or_else(|| {
                 crate::i18n::status_args(
@@ -676,7 +673,7 @@ pub(super) async fn apply(
             columns.get(&SourceRole::AssignmentFrom), columns.get(&SourceRole::AssignmentUntil),
         )
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        let loaded = source::PriceSource::load(&mut **tx, schema, id).await?;
+        let loaded = super::source::PriceSource::load(&mut **tx, schema, id).await?;
         if let Some(assignments) =
             super::assignments::AssignmentSource::load(&mut **tx, schema, &loaded).await?
         {

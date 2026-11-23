@@ -2,7 +2,9 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::repo::{columns as column_repo, tables as table_repo};
 use crate::catalog::shared::table_source;
+use crate::catalog::shared::typed_column::{BooleanColumn, LinkColumn, ResolvedTable, RowReadable};
 
 pub(crate) use super::accounting::BusinessDate;
 pub(crate) use super::accounting_effects::EffectKind;
@@ -262,8 +264,6 @@ pub(super) struct InventoryResultBinding {
     source_table_id: i64,
     result_column_id: i64,
     posting_column_id: i64,
-    result_column: String,
-    posting_column: String,
 }
 
 impl InventoryResultBinding {
@@ -274,12 +274,8 @@ impl InventoryResultBinding {
     ) -> Result<Self, Status> {
         sqlx::query_as!(
             InventoryResultBinding,
-            "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,
-                    binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column
-             FROM result_outputs binding
-             JOIN table_definition_columns result ON result.id = binding.result_column_id
-             JOIN table_definition_columns posting ON posting.id = binding.posting_column_id
-             WHERE binding.schema_id = $1 AND binding.id = $2",
+            "SELECT id, schema_id, name, source_table_id, result_column_id, posting_column_id
+             FROM result_outputs WHERE schema_id = $1 AND id = $2",
             schema,
             id,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)
@@ -292,12 +288,8 @@ impl InventoryResultBinding {
     ) -> Result<Vec<Self>, Status> {
         sqlx::query_as!(
             InventoryResultBinding,
-            "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,
-                    binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column
-             FROM result_outputs binding
-             JOIN table_definition_columns result ON result.id = binding.result_column_id
-             JOIN table_definition_columns posting ON posting.id = binding.posting_column_id
-             WHERE binding.schema_id = $1 AND binding.source_table_id = $2 AND NOT binding.deleted",
+            "SELECT id, schema_id, name, source_table_id, result_column_id, posting_column_id
+             FROM result_outputs WHERE schema_id = $1 AND source_table_id = $2 AND NOT deleted",
             schema,
             table,
         ).fetch_all(&mut **tx).await.map_err(crate::error::internal)
@@ -317,6 +309,28 @@ impl InventoryResultBinding {
         Ok(())
     }
 
+    async fn columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(LinkColumn, BooleanColumn), Status> {
+        let invalid_mapping = || {
+            Status::invalid_argument(
+                "Select a link to inventory results and a Boolean posting column",
+            )
+        };
+        let result = column_repo::by_id(&mut **tx, self.result_column_id)
+            .await?
+            .ok_or_else(invalid_mapping)?;
+        let posting = column_repo::by_id(&mut **tx, self.posting_column_id)
+            .await?
+            .ok_or_else(invalid_mapping)?;
+        let result = LinkColumn::resolve(&result, self.source_table_id)
+            .map_err(|_| invalid_mapping())?;
+        let posting = BooleanColumn::resolve(&posting, self.source_table_id)
+            .map_err(|_| invalid_mapping())?;
+        Ok((result, posting))
+    }
+
     async fn validate(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
         if self.name.trim().is_empty()
             || self.name.len() > 2048
@@ -332,24 +346,11 @@ impl InventoryResultBinding {
                 "Inventory results must be mapped to a company table in this profile",
             ));
         }
-        let posting = sqlx::query_scalar!(
-            "SELECT posting.field_type FROM table_definition_columns result
-                 JOIN table_definition_links link ON link.column_id = result.id
-                 JOIN active_table_definitions target ON target.id = link.linked_table_id
-                 JOIN table_definition_columns posting ON posting.id = $4
-                 WHERE result.id = $3 AND result.table_definition_id = $2 AND posting.table_definition_id = $2
-                     AND target.schema_id = $1 AND target.canonical_table_name = 'stock_results'",
-            self.schema_id,
-            self.source_table_id,
-            self.result_column_id,
-            self.posting_column_id,
-        ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-        let posting_type = posting
-            .as_ref()
-            .map(|value| super::binding::parse_stored_field_type(value))
-            .transpose()
+        let (result, posting) = self.columns(tx).await?;
+        let target_id = table_repo::id_in_schema(&mut **tx, self.schema_id, super::tables::RESULTS)
+            .await
             .map_err(crate::error::internal)?;
-        if posting_type != Some(common::field_type::FieldType::Boolean) {
+        if target_id != Some(result.target_table_id()) {
             return Err(Status::invalid_argument(
                 "Select a link to inventory results and a Boolean posting column",
             ));
@@ -365,11 +366,12 @@ impl InventoryResultBinding {
                 "This company table already consumes inventory results",
             ));
         }
+        let target = ResolvedTable::from_source(self.source_table_id, &source);
         let posted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE {} AND NOT deleted AND {} = TRUE)",
-            source.physical_relation(),
+            target.relation(),
             source.scope_predicate(),
-            table_source::quote(&self.posting_column),
+            posting.quoted(),
         )))
         .fetch_one(&mut **tx)
         .await
@@ -402,18 +404,21 @@ impl InventoryResultBinding {
             return Ok(());
         }
         let source = table_source::load(&mut **tx, context.table.table_definition_id).await?;
-        let (result, posted): (Option<i64>, Option<bool>) =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT {}, {} FROM {} WHERE id = $1 AND {}",
-                table_source::quote(&self.result_column),
-                table_source::quote(&self.posting_column),
-                source.physical_relation(),
-                source.scope_predicate(),
-            )))
-            .bind(record)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
+        let target = ResolvedTable::from_source(context.table.table_definition_id, &source);
+        let (result_column, posting_column) = self.columns(tx).await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {} AS result, {} AS posted FROM {} WHERE id = $1 AND {}",
+            result_column.quoted(),
+            posting_column.quoted(),
+            target.relation(),
+            source.scope_predicate(),
+        )))
+        .bind(record)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        let result = result_column.read_from_row(&row, "result")?;
+        let posted = posting_column.read_from_row(&row, "posted")?;
         if let Some(original) = used {
             if result != Some(original) || posted != Some(true) {
                 return Err(Status::failed_precondition(

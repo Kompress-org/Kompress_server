@@ -549,21 +549,27 @@ fn corrupt_snapshots_are_rejected_instead_of_reconstructed_from_current_prices()
 
 #[test]
 fn source_column_mapping_uses_metadata_identity_after_alias_changes() {
-    use super::source::{SourceColumn, column};
-    let mut columns = vec![SourceColumn {
+    use crate::catalog::repo::columns::StoredColumn;
+    use super::source::{column, link, money};
+    let mut columns = vec![StoredColumn {
         id: 8,
-        physical: "3".into(),
-        alias: "Unit price".into(),
+        table_definition_id: 1,
+        physical_name: "3".into(),
+        display_name: "Unit price".into(),
         field_type: FieldType::Money,
         currency: Some("EUR".into()),
-        target_table: None,
-        version_column: None,
+        currency_column: None,
+        currency_fill: None,
+        currency_source_link: None,
+        currency_source_column: None,
+        linked_table_id: None,
+        link_version_column: None,
     }];
-    columns[0].alias = "3".into();
+    columns[0].display_name = "3".into();
     let price = column(&columns, 8).unwrap();
-    assert_eq!(price.physical, "3");
-    price.require_type(&[FieldType::Money]).unwrap();
-    assert!(price.require_link().is_err());
+    let typed_price = money(price, 1, || panic!("expected a fixed currency")).unwrap();
+    assert_eq!(typed_price.physical(), "3");
+    assert!(link(price, 1).is_err());
     assert!(column(&columns, 3).is_err());
     assert!(column(&columns, 9).is_err());
 }

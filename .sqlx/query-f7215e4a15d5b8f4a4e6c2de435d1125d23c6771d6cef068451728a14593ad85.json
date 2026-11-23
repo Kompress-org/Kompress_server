@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,\n                link.linked_table_id AS \"linked_table_id?\", target.table_name AS \"linked_table_name?\"\n         FROM table_definition_columns column_meta\n         LEFT JOIN table_definition_links link ON link.column_id = column_meta.id\n         LEFT JOIN table_definitions target ON target.id = link.linked_table_id\n         WHERE column_meta.table_definition_id = $1\n         ORDER BY column_meta.ordinal",
+  "query": "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,\n                link.linked_table_id AS \"linked_table_id?\", target.table_name AS \"linked_table_name?\"\n         FROM table_definition_columns column_meta\n         LEFT JOIN table_definition_links link ON link.column_id = column_meta.id\n         LEFT JOIN table_definitions target ON target.id = link.linked_table_id\n         WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NOT NULL\n         ORDER BY column_meta.ordinal",
   "describe": {
     "columns": [
       {
@@ -72,5 +72,5 @@
       false
     ]
   },
-  "hash": "ffafed9e6f39e7cf838e03f20366a1af089eb73a1120e86c250c8ac323179576"
+  "hash": "f7215e4a15d5b8f4a4e6c2de435d1125d23c6771d6cef068451728a14593ad85"
 }

@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
-    format_decimal, money_text, parse_decimal_exact, require_iso_currency_code, round_money,
+    format_decimal, money_text, parse_decimal_exact, round_money,
 };
 use crate::currency_conversion::{
     self, ConversionPurpose, ConversionRequest, ConversionResult, CurrencyConversionOptions,
@@ -30,11 +30,11 @@ pub(super) async fn input(
     row: &PhysicalRow<String>,
 ) -> Result<InputState, Status> {
     let item = row
-        .get(&binding.item.physical)
+        .get(binding.item.handle.physical())
         .map(String::as_str)
         .unwrap_or_default();
     let quantity = row
-        .get(&binding.quantity.physical)
+        .get(binding.quantity.handle.physical())
         .map(String::as_str)
         .unwrap_or_default();
     let date = binding.date.value(&mut *connection, row).await?;
@@ -66,7 +66,7 @@ pub(super) async fn input(
                 Some(
                     identity::canonical(
                         &mut *connection,
-                        RecordIdentity::new(path.column.require_link()?, id)?,
+                        RecordIdentity::new(path.column.handle.target_table_id(), id)?,
                     )
                     .await?,
                 )
@@ -75,8 +75,8 @@ pub(super) async fn input(
     };
     let input = PricingInput {
         item: RecordIdentity::new(
-            binding.item.require_link()?,
-            records::id(row, &binding.item.physical)?,
+            binding.item.handle.target_table_id(),
+            records::id(row, binding.item.handle.physical())?,
         )?,
         customer,
         quantity: parse_decimal_exact(quantity).map_err(Status::invalid_argument)?,
@@ -240,10 +240,8 @@ pub(super) async fn quote(
         Some(revision) => engine::select(&revision.prices, input, binding.policy.selection)?,
         None => PriceSelection::NoMatch,
     };
-    let currency = binding.price.currency.as_deref().ok_or_else(|| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11")
-    })?;
-    let target_currency = require_iso_currency_code(currency).map_err(Status::invalid_argument)?;
+    let target_currency = binding.currency()?;
+    let currency = target_currency.iso_alpha_code;
     let mut evidence = QuoteEvidence {
         version: 1,
         binding_id: binding.id,

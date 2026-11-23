@@ -197,11 +197,11 @@ impl BankReconciliation for BankReconciliationService {
                 .await?
                 .into_iter()
                 .map(|column| api::Column {
-                    id: column.id.to_string(),
-                    name: column.name,
-                    field_type: column.kind.to_string(),
-                    currency: column.currency.unwrap_or_default(),
-                    linked_table_id: column.linked.map(|id| id.to_string()).unwrap_or_default(),
+                    id: column.stored.id.to_string(),
+                    name: column.stored.display_name,
+                    field_type: column.stored.field_type.to_string(),
+                    currency: column.stored.currency.unwrap_or_default(),
+                    linked_table_id: column.stored.linked_table_id.map(|id| id.to_string()).unwrap_or_default(),
                 })
                 .collect();
             result.tables.push(api::Table {

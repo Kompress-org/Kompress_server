@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,\n                    binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column\n             FROM result_outputs binding\n             JOIN table_definition_columns result ON result.id = binding.result_column_id\n             JOIN table_definition_columns posting ON posting.id = binding.posting_column_id\n             WHERE binding.schema_id = $1 AND binding.source_table_id = $2 AND NOT binding.deleted",
+  "query": "SELECT id, schema_id, name, source_table_id, result_column_id, posting_column_id\n             FROM result_outputs WHERE schema_id = $1 AND id = $2",
   "describe": {
     "columns": [
       {
@@ -68,28 +68,6 @@
             "name": "posting_column_id"
           }
         }
-      },
-      {
-        "ordinal": 6,
-        "name": "result_column",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "table_definition_columns",
-            "name": "physical_name"
-          }
-        }
-      },
-      {
-        "ordinal": 7,
-        "name": "posting_column",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "table_definition_columns",
-            "name": "physical_name"
-          }
-        }
       }
     ],
     "parameters": {
@@ -104,10 +82,8 @@
       false,
       false,
       false,
-      false,
-      false,
       false
     ]
   },
-  "hash": "7dd27bc6b8dd01ec6f4f20c736b5f62c4675edc104e3d7c11b7bbba0adcf7a7d"
+  "hash": "ff369bb1911d4380b45654ff1271d6125dbb5bdea2fce560d249ef388aa68318"
 }

@@ -11,6 +11,7 @@ use super::{accounting, calculation, impact, operations, quantity_target, snapsh
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::{table_resolution, table_source};
+use crate::catalog::shared::typed_column::{self, ResolvedTable, RowVisibility};
 use crate::column_types::money::{format_decimal, money_text};
 use crate::ledgers::numeric::QuantityKind;
 use crate::table_definition::managed_table::ManagedTableKind;
@@ -1068,9 +1069,8 @@ pub(super) async fn warning_targets(
                 (false, 0)
             } else if name == tables::POOLS {
                 let source = table_source::load(&mut *read, identity.table_id).await?;
-                let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1 AND {})", source.physical_relation(), source.scope_predicate(),
-                ))).bind(identity.row_id).fetch_one(&mut *read).await.map_err(crate::error::internal)?;
+                let table = ResolvedTable::from_source(identity.table_id, &source);
+                let exists = typed_column::row_exists(&mut *read, &table, identity.row_id, RowVisibility::Any).await?;
                 if !exists { return Err(crate::i18n::status(tonic::Code::NotFound, "server-31b342f0a7b0")); }
                 (false, 0)
             } else {

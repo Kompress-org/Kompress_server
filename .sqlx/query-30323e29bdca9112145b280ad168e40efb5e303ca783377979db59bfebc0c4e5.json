@@ -1,0 +1,173 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT entry.id, entry.kind, entry.title, entry.media_type, entry.content_sha256,\n                entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata,\n                entry.archived_by, entry.archived_at AS \"archived_at: jiff_sqlx::Timestamp\",\n                source.table_name AS \"source_table_name?\", entry.content\n         FROM legal_archive entry\n         LEFT JOIN table_definitions source ON source.id = entry.source_table_id\n         WHERE entry.schema_id = $1 AND entry.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "media_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "media_type"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "content_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "content_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "byte_size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "byte_size"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "search_text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "search_text"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "source_record_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "source_record_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "archived_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "archived_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "archived_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "archived_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "source_table_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "content",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "legal_archive",
+            "name": "content"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "30323e29bdca9112145b280ad168e40efb5e303ca783377979db59bfebc0c4e5"
+}

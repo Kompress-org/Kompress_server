@@ -1,42 +1,75 @@
-use common::field_type::FieldType;
 use sqlx::PgConnection;
 use tonic::Status;
 
+use crate::catalog::repo::columns::StoredColumn;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source;
+use crate::catalog::shared::typed_column::{
+    DateKind, LinkMeta, MoneyMeta, NumberKind, TypedColumn,
+};
 
 use super::model::{ManualPricePolicy, MissingPricePolicy, Policy, SelectionStrategy};
-use super::source::{self, PriceSource, SourceColumn};
+use super::source::{self, PriceSource};
 use super::{records, tables};
 
 #[derive(Clone, Debug)]
-pub(super) struct FieldPath {
-    pub via: Option<SourceColumn>,
-    pub column: SourceColumn,
+pub(super) struct BoundColumn<K> {
+    pub id: i64,
+    pub alias: String,
+    pub handle: TypedColumn<K>,
 }
 
-impl FieldPath {
+impl<K> BoundColumn<K> {
+    fn new(meta: &StoredColumn, handle: TypedColumn<K>) -> Self {
+        Self {
+            id: meta.id,
+            alias: meta.display_name.clone(),
+            handle,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FieldPath<K> {
+    pub via: Option<BoundColumn<LinkMeta>>,
+    pub column: BoundColumn<K>,
+}
+
+impl<K> FieldPath<K> {
     async fn load(
         connection: &mut PgConnection,
-        own_columns: &[SourceColumn],
+        table: i64,
+        own_columns: &[StoredColumn],
         via: Option<i64>,
         column_id: i64,
+        resolve: impl FnOnce(&StoredColumn, i64) -> Result<TypedColumn<K>, Status>,
     ) -> Result<Self, Status> {
         match via {
-            None => Ok(Self {
-                via: None,
-                column: source::column(own_columns, column_id)?,
-            }),
+            None => {
+                let meta = source::column(own_columns, column_id)?;
+                Ok(Self {
+                    via: None,
+                    column: BoundColumn::new(meta, resolve(meta, table)?),
+                })
+            }
             Some(via) => {
                 let link = source::column(own_columns, via)?;
-                let target = link.require_link()?;
+                let handle = source::link(link, table)?;
+                let target = handle.target_table_id();
                 let columns = source::columns(connection, target).await?;
+                let meta = source::column(&columns, column_id)?;
                 Ok(Self {
-                    via: Some(link),
-                    column: source::column(&columns, column_id)?,
+                    via: Some(BoundColumn::new(link, handle)),
+                    column: BoundColumn::new(meta, resolve(meta, target)?),
                 })
             }
         }
+    }
+
+    pub(super) fn input_physical(&self) -> &str {
+        self.via
+            .as_ref()
+            .map_or(self.column.handle.physical(), |link| link.handle.physical())
     }
 
     pub(super) async fn value(
@@ -44,22 +77,14 @@ impl FieldPath {
         connection: &mut PgConnection,
         row: &PhysicalRow<String>,
     ) -> Result<String, Status> {
+        let physical = self.column.handle.physical();
         let Some(link) = &self.via else {
-            return Ok(row.get(&self.column.physical).cloned().unwrap_or_default());
+            return Ok(row.get(physical).cloned().unwrap_or_default());
         };
-        let Some(row_id) = records::optional_id(row, &link.physical)? else {
+        let Some(target) = records::read_link_target(connection, row, &link.handle).await? else {
             return Ok(String::new());
         };
-        let version_column = link
-            .version_column
-            .as_deref()
-            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-f055af7a4c94"))?;
-        let version = records::id(row, version_column)?;
-        let target = records::read(connection, link.require_link()?, row_id, Some(version)).await?;
-        Ok(target
-            .get(&self.column.physical)
-            .cloned()
-            .unwrap_or_default())
+        Ok(target.get(physical).cloned().unwrap_or_default())
     }
 }
 
@@ -74,14 +99,20 @@ pub(super) struct Binding {
     pub policy_version: i64,
     pub policy: Policy,
     pub default_list: Option<i64>,
-    pub item: SourceColumn,
-    pub customer: Option<FieldPath>,
-    pub quantity: SourceColumn,
-    pub date: FieldPath,
-    pub price: SourceColumn,
+    pub item: BoundColumn<LinkMeta>,
+    pub customer: Option<FieldPath<LinkMeta>>,
+    pub quantity: BoundColumn<NumberKind>,
+    pub date: FieldPath<DateKind>,
+    pub price: BoundColumn<MoneyMeta>,
 }
 
 impl Binding {
+    pub(super) fn currency(&self) -> Result<&'static rusty_money::iso::Currency, Status> {
+        self.price.handle.fixed_currency().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11")
+        })
+    }
+
     pub(super) async fn load(
         connection: &mut PgConnection,
         schema_id: i64,
@@ -121,28 +152,34 @@ impl Binding {
                 "server-2fdfe002b66e",
             ));
         }
-        let item = own_column(row.item_column_id)?;
-        if item.require_link()? != source.item.require_link()? {
+        let item_meta = own_column(row.item_column_id)?;
+        let item = source::link(item_meta, table_id)?;
+        if item.target_table_id() != source.item.target_table_id() {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-dba4ffc87cc4",
             ));
         }
-        let quantity = own_column(row.quantity_column_id)?;
-        quantity.require_type(&[FieldType::Numeric, FieldType::Int, FieldType::BigInt])?;
-        let price = own_column(row.price_column_id)?;
-        price.require_type(&[FieldType::Money])?;
-        let currency = price.currency.as_deref().ok_or_else(|| {
+        let quantity_meta = own_column(row.quantity_column_id)?;
+        let quantity = source::number(quantity_meta, table_id)?;
+        let price_meta = own_column(row.price_column_id)?;
+        let price = source::money(price_meta, table_id, || {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-d3e46e30c32d")
         })?;
-        crate::column_types::money::require_iso_currency_code(currency)
-            .map_err(Status::invalid_argument)?;
         let customer_id: Option<i64> = row.customer_column_id;
         let via_customer: Option<i64> = row.customer_link_column_id;
         let customer = match customer_id {
-            Some(column) => {
-                Some(FieldPath::load(&mut *connection, &columns, via_customer, column).await?)
-            }
+            Some(column) => Some(
+                FieldPath::load(
+                    &mut *connection,
+                    table_id,
+                    &columns,
+                    via_customer,
+                    column,
+                    source::link,
+                )
+                .await?,
+            ),
             None if via_customer.is_some() => {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -152,11 +189,11 @@ impl Binding {
             None => None,
         };
         if let Some(customer) = &customer {
-            let target = customer.column.require_link()?;
+            let target = customer.column.handle.target_table_id();
             if source
                 .customer
                 .as_ref()
-                .is_some_and(|column| column.target_table != Some(target))
+                .is_some_and(|column| column.target_table_id() != target)
             {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -172,8 +209,8 @@ impl Binding {
         if let Some(assignments) =
             super::assignments::AssignmentSource::load(&mut *connection, schema_id, &source).await?
         {
-            if customer.as_ref().map(|path| path.column.target_table)
-                != Some(assignments.customer.target_table)
+            if customer.as_ref().map(|path| path.column.handle.target_table_id())
+                != Some(assignments.customer.target_table_id())
             {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -183,12 +220,13 @@ impl Binding {
         }
         let date = FieldPath::load(
             &mut *connection,
+            table_id,
             &columns,
             row.date_link_column_id,
             row.date_column_id,
+            source::date,
         )
         .await?;
-        date.column.require_type(&[FieldType::Date])?;
         let policy_id = row.policy_id;
         let policy_version = row.policy_version;
         let policy =
@@ -206,7 +244,7 @@ impl Binding {
         }
         let calculated: bool = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2)
-                 OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $3) AS "exists!""#, table_id, &price.physical, price.id,
+                 OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $3) AS "exists!""#, table_id, price.physical(), price_meta.id,
         ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if calculated {
             return Err(crate::i18n::status(
@@ -224,11 +262,11 @@ impl Binding {
             policy_version,
             policy,
             default_list,
-            item,
+            item: BoundColumn::new(item_meta, item),
             customer,
-            quantity,
+            quantity: BoundColumn::new(quantity_meta, quantity),
             date,
-            price,
+            price: BoundColumn::new(price_meta, price),
         })
     }
 }

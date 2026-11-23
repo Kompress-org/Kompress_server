@@ -1,34 +1,34 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT table_definition_id, display_name FROM table_definition_columns WHERE id = $1",
+  "query": "SELECT id, table_name FROM table_definitions WHERE id = ANY($1)",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "table_definition_id",
+        "name": "id",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "table_definition_columns",
-            "name": "table_definition_id"
+            "table": "table_definitions",
+            "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "display_name",
+        "name": "table_name",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "table_definition_columns",
-            "name": "display_name"
+            "table": "table_definitions",
+            "name": "table_name"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8Array"
       ]
     },
     "nullable": [
@@ -36,5 +36,5 @@
       false
     ]
   },
-  "hash": "e85621b5bab6006519c9a50bb00291f8fdb765a6a2d21339ab71acda2db28590"
+  "hash": "52bdafccf0d8131b261b2ffc337206138b36e66da9c65fe4d8a9831d0be0326e"
 }

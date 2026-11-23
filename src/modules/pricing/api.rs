@@ -8,6 +8,7 @@ use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+use crate::catalog::shared::typed_column::LinkMeta;
 use crate::catalog::shared::{read_plan_cache, table_resolution, table_source};
 use crate::column_types::money::{format_decimal, money_from_strings, money_to_proto};
 use crate::db::DatabaseContext;
@@ -15,7 +16,7 @@ use crate::table_definition::models::ColumnDeclaration;
 use crate::tables_data::operations::link_projections;
 
 use super::assignments::AssignmentSource;
-use super::binding::Binding;
+use super::binding::{Binding, BoundColumn};
 use super::decisions::{DecisionEvidence, StoredDecisionAmount};
 use super::evaluation::{ConversionEvidence, InputState, QuoteEvidence};
 use super::{configuration, evaluation, model, records, source, tables};
@@ -62,28 +63,33 @@ async fn binding_ids(
         schema_id, table_id).fetch_all(connection).await.map_err(crate::error::internal)
 }
 
-fn binding_description(binding: &Binding) -> api::PricingBinding {
-    let field = |role: api::PricingFieldRole,
-                 column: &source::SourceColumn,
-                 via: Option<&source::SourceColumn>| api::PricingField {
+fn pricing_field<K>(
+    role: api::PricingFieldRole,
+    column: &BoundColumn<K>,
+    via: Option<&BoundColumn<LinkMeta>>,
+) -> api::PricingField {
+    api::PricingField {
         role: role as i32,
         column_id: column.id,
         column_name: column.alias.clone(),
         via_column_id: via.map(|column| column.id),
         via_column_name: via.map(|column| column.alias.clone()),
-    };
+    }
+}
+
+fn binding_description(binding: &Binding) -> api::PricingBinding {
     let mut fields = vec![
-        field(api::PricingFieldRole::Item, &binding.item, None),
-        field(api::PricingFieldRole::Quantity, &binding.quantity, None),
-        field(
+        pricing_field(api::PricingFieldRole::Item, &binding.item, None),
+        pricing_field(api::PricingFieldRole::Quantity, &binding.quantity, None),
+        pricing_field(
             api::PricingFieldRole::Date,
             &binding.date.column,
             binding.date.via.as_ref(),
         ),
-        field(api::PricingFieldRole::Price, &binding.price, None),
+        pricing_field(api::PricingFieldRole::Price, &binding.price, None),
     ];
     if let Some(customer) = &binding.customer {
-        fields.push(field(
+        fields.push(pricing_field(
             api::PricingFieldRole::Customer,
             &customer.column,
             customer.via.as_ref(),
@@ -94,7 +100,11 @@ fn binding_description(binding: &Binding) -> api::PricingBinding {
         revision: binding.revision,
         name: binding.name.clone(),
         fields,
-        currency: binding.price.currency.clone().unwrap_or_default(),
+        currency: binding
+            .price
+            .handle
+            .fixed_currency()
+            .map_or_else(String::new, |currency| currency.iso_alpha_code.to_owned()),
         manual_price: match binding.policy.manual {
             model::ManualPricePolicy::Allowed => api::ManualPricePolicy::Allowed,
             model::ManualPricePolicy::Forbidden => api::ManualPricePolicy::Forbidden,
@@ -164,7 +174,7 @@ pub(super) async fn setup(
                 id,
                 name: row.name,
                 entries,
-                list_column_name: source.list.alias,
+                list_column_name: source.list_alias,
                 assignments,
             });
         }
@@ -187,15 +197,15 @@ async fn authorize_inputs(
     role: &str,
     binding: &Binding,
 ) -> Result<(), Status> {
-    let mut targets = HashSet::from([binding.item.require_link()?]);
+    let mut targets = HashSet::from([binding.item.handle.target_table_id()]);
     if let Some(customer) = &binding.customer {
-        targets.insert(customer.column.require_link()?);
+        targets.insert(customer.column.handle.target_table_id());
         if let Some(via) = &customer.via {
-            targets.insert(via.require_link()?);
+            targets.insert(via.handle.target_table_id());
         }
     }
     if let Some(via) = &binding.date.via {
-        targets.insert(via.require_link()?);
+        targets.insert(via.handle.target_table_id());
     }
     for table in targets {
         rbac::authorize_catalogue_read_on(&mut *connection, role, table).await?;
@@ -279,27 +289,12 @@ pub(super) async fn preview(
         let binding = Binding::load(&mut tx, schema_id, id).await?;
         authorize_inputs(&mut tx, role, &binding).await?;
         relevant.extend([
-            binding.item.physical.clone(),
-            binding.quantity.physical.clone(),
+            binding.item.handle.physical().to_owned(),
+            binding.quantity.handle.physical().to_owned(),
         ]);
-        relevant.insert(
-            binding
-                .date
-                .via
-                .as_ref()
-                .unwrap_or(&binding.date.column)
-                .physical
-                .clone(),
-        );
+        relevant.insert(binding.date.input_physical().to_owned());
         if let Some(customer) = &binding.customer {
-            relevant.insert(
-                customer
-                    .via
-                    .as_ref()
-                    .unwrap_or(&customer.column)
-                    .physical
-                    .clone(),
-            );
+            relevant.insert(customer.input_physical().to_owned());
         }
         bindings.push(binding);
     }

@@ -12,6 +12,7 @@ use super::invalid_mapping;
 use super::mapping::{ColumnRef, Direction, Mapping, Node, Source, TableRef};
 use super::path::{Name, Path, Step};
 use super::template::Template;
+use crate::catalog::repo::columns;
 use crate::catalog::shared::row_data::ColumnNames;
 
 pub(crate) struct TableInfo {
@@ -78,14 +79,10 @@ impl Catalog {
         connection: &mut PgConnection,
         id: i64,
     ) -> Result<ColumnRef, Status> {
-        let table_id: i64 = sqlx::query_scalar!(
-            "SELECT table_definition_id FROM table_definition_columns WHERE id = $1",
-            id,
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-        let info = self.table(connection, table_id).await?;
+        let column = columns::by_id(&mut *connection, id)
+            .await?
+            .ok_or_else(|| crate::error::internal(sqlx::Error::RowNotFound))?;
+        let info = self.table(connection, column.table_definition_id).await?;
         info.columns
             .values()
             .find(|column| column.id == id)
@@ -99,39 +96,63 @@ async fn load_table(connection: &mut PgConnection, id: i64) -> Result<TableInfo,
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-    let rows = sqlx::query!(
+    let stored = columns::by_table(&mut *connection, id).await?;
+    let target_ids = stored
+        .iter()
+        .filter_map(|column| column.linked_table_id)
+        .collect::<Vec<_>>();
+    let targets = if target_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query!(
+            "SELECT id, table_name FROM table_definitions WHERE id = ANY($1)",
+            target_ids.as_slice(),
+        )
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?
+            .into_iter()
+            .map(|row| (row.id, row.table_name))
+            .collect::<HashMap<_, _>>()
+    };
+    let stored = stored.into_iter().map(|column| ColumnRef {
+        id: column.id,
+        table_id: id,
+        physical: column.physical_name,
+        name: column.display_name,
+        links_to: column
+            .linked_table_id
+            .and_then(|id| targets.get(&id).cloned().map(|name| TableRef { id, name })),
+    });
+    let virtual_columns = sqlx::query!(
         r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
                 link.linked_table_id AS "linked_table_id?", target.table_name AS "linked_table_name?"
          FROM table_definition_columns column_meta
          LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
          LEFT JOIN table_definitions target ON target.id = link.linked_table_id
-         WHERE column_meta.table_definition_id = $1
+         WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NOT NULL
          ORDER BY column_meta.ordinal"#,
         id,
     )
     .fetch_all(&mut *connection)
     .await
-    .map_err(crate::error::internal)?;
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|row| ColumnRef {
+        id: row.id,
+        table_id: id,
+        physical: row.physical_name,
+        name: row.display_name,
+        links_to: row
+            .linked_table_id
+            .zip(row.linked_table_name)
+            .map(|(id, name)| TableRef { id, name }),
+    });
     let mut names = ColumnNames::default();
     let mut columns = HashMap::new();
-    for row in rows {
-        let physical: String = row.physical_name;
-        let alias: String = row.display_name;
-        let linked: Option<i64> = row.linked_table_id;
-        let linked_name: Option<String> = row.linked_table_name;
-        names.insert(&alias, &physical)?;
-        columns.insert(
-            physical.clone(),
-            ColumnRef {
-                id: row.id,
-                table_id: id,
-                physical,
-                name: alias,
-                links_to: linked
-                    .zip(linked_name)
-                    .map(|(id, name)| TableRef { id, name }),
-            },
-        );
+    for column in stored.chain(virtual_columns) {
+        names.insert(&column.name, &column.physical)?;
+        columns.insert(column.physical.clone(), column);
     }
     Ok(TableInfo {
         table: TableRef { id, name },

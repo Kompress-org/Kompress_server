@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.id, c.table_definition_id, c.physical_name, c.display_name,\n                  c.field_type, c.currency, c.currency_column,\n                  c.currency_source_link, c.currency_source_column,\n                  l.linked_table_id AS \"linked_table_id?\"\n           FROM table_definition_columns c\n           LEFT JOIN table_definition_links l ON l.column_id = c.id\n           WHERE c.table_definition_id = $1\n             AND c.child_link_column_id IS NULL\n           ORDER BY c.ordinal, c.id",
+  "query": "SELECT c.id, c.table_definition_id, c.physical_name, c.display_name,\n                  c.field_type, c.currency, c.currency_column, c.currency_fill,\n                  c.currency_source_link, c.currency_source_column,\n                  l.linked_table_id AS \"linked_table_id?\",\n                  l.version_column_name AS \"link_version_column?\"\n           FROM table_definition_columns c\n           LEFT JOIN table_definition_links l ON l.column_id = c.id\n           WHERE c.table_definition_id = ANY($1)\n             AND c.child_link_column_id IS NULL\n           ORDER BY c.table_definition_id, c.ordinal, c.id",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,17 @@
       },
       {
         "ordinal": 7,
+        "name": "currency_fill",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_fill"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "currency_source_link",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "currency_source_column",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "linked_table_id?",
         "type_info": "Int8",
         "origin": {
@@ -112,11 +123,22 @@
             "name": "linked_table_id"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "link_version_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8Array"
       ]
     },
     "nullable": [
@@ -129,8 +151,10 @@
       true,
       true,
       true,
+      true,
+      false,
       false
     ]
   },
-  "hash": "9836b0eb21837ca4c1977acfe9144c38289a2e2b8b99f41273da593f60e161ae"
+  "hash": "c492793576fbcad4bc64dfc3c3a7239670293257d3c22741d35731dee6c5a000"
 }

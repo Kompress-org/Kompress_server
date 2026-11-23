@@ -182,8 +182,21 @@ pub struct TimestampKind;
 pub struct BooleanKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberStorage {
+    Numeric,
+    Int,
+    BigInt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberKind {
+    storage: NumberStorage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkMeta {
     target_table_id: i64,
+    version_column: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,6 +218,7 @@ pub type TextColumn = TypedColumn<TextKind>;
 pub type LinkColumn = TypedColumn<LinkMeta>;
 pub type IntegerColumn = TypedColumn<IntegerKind>;
 pub type DecimalColumn = TypedColumn<DecimalKind>;
+pub type NumberColumn = TypedColumn<NumberKind>;
 pub type MoneyColumn = TypedColumn<MoneyMeta>;
 pub type DateColumn = TypedColumn<DateKind>;
 pub type TimestampColumn = TypedColumn<TimestampKind>;
@@ -361,6 +375,92 @@ impl BooleanColumn {
     }
 }
 
+impl NumberColumn {
+    /// Resolves a `NUMERIC`, `INT`, or `BIGINT` column, decoding into `Decimal`.
+    pub fn resolve(meta: &StoredColumn, expected_table_id: i64) -> Result<Self, ColumnMismatch> {
+        check_table(meta, expected_table_id)?;
+        let storage = match meta.field_type {
+            FieldType::Numeric => NumberStorage::Numeric,
+            FieldType::Int => NumberStorage::Int,
+            FieldType::BigInt => NumberStorage::BigInt,
+            _ => {
+                return Err(ColumnMismatch::WrongFieldType {
+                    expected: "NUMERIC, INT, or BIGINT",
+                    actual: meta.field_type.clone(),
+                });
+            }
+        };
+        Ok(Self {
+            table_id: meta.table_definition_id,
+            column_id: Some(meta.id),
+            physical_name: meta.physical_name.clone(),
+            meta: NumberKind { storage },
+        })
+    }
+}
+
+/// A validated column holding either a calendar `DATE` or a UTC `INSTANT`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemporalColumn {
+    Date(DateColumn),
+    Instant(TimestampColumn),
+}
+
+impl TemporalColumn {
+    pub fn resolve(meta: &StoredColumn, expected_table_id: i64) -> Result<Self, ColumnMismatch> {
+        check_table(meta, expected_table_id)?;
+        match meta.field_type {
+            FieldType::Date => DateColumn::resolve(meta, expected_table_id).map(Self::Date),
+            FieldType::Instant(_) => {
+                TimestampColumn::resolve(meta, expected_table_id).map(Self::Instant)
+            }
+            _ => Err(ColumnMismatch::WrongFieldType {
+                expected: "DATE or INSTANT",
+                actual: meta.field_type.clone(),
+            }),
+        }
+    }
+
+    pub fn table_id(&self) -> i64 {
+        match self {
+            Self::Date(column) => column.table_id(),
+            Self::Instant(column) => column.table_id(),
+        }
+    }
+
+    pub fn column_id(&self) -> Option<i64> {
+        match self {
+            Self::Date(column) => column.column_id(),
+            Self::Instant(column) => column.column_id(),
+        }
+    }
+
+    pub fn physical(&self) -> &str {
+        match self {
+            Self::Date(column) => column.physical(),
+            Self::Instant(column) => column.physical(),
+        }
+    }
+
+    pub fn quoted(&self) -> String {
+        match self {
+            Self::Date(column) => column.quoted(),
+            Self::Instant(column) => column.quoted(),
+        }
+    }
+
+    pub fn qualified(&self, table_alias: &str) -> String {
+        match self {
+            Self::Date(column) => column.qualified(table_alias),
+            Self::Instant(column) => column.qualified(table_alias),
+        }
+    }
+
+    pub fn is_instant(&self) -> bool {
+        matches!(self, Self::Instant(_))
+    }
+}
+
 impl LinkColumn {
     pub fn resolve(meta: &StoredColumn, expected_table_id: i64) -> Result<Self, ColumnMismatch> {
         check_table(meta, expected_table_id)?;
@@ -371,7 +471,10 @@ impl LinkColumn {
             table_id: meta.table_definition_id,
             column_id: Some(meta.id),
             physical_name: meta.physical_name.clone(),
-            meta: LinkMeta { target_table_id },
+            meta: LinkMeta {
+                target_table_id,
+                version_column: meta.link_version_column.clone(),
+            },
         })
     }
 
@@ -392,6 +495,10 @@ impl LinkColumn {
 
     pub fn target_table_id(&self) -> i64 {
         self.meta.target_table_id
+    }
+
+    pub fn version_column(&self) -> Option<&str> {
+        self.meta.version_column.as_deref()
     }
 }
 
@@ -550,6 +657,29 @@ impl RowReadable for DecimalColumn {
     fn read_from_row(&self, row: &PgRow, alias: &str) -> Result<Option<Decimal>, Status> {
         stored_decimal::read_optional(row, alias).map_err(|error| {
             crate::error::internal(format!("Failed to read decimal '{alias}': {error}"))
+        })
+    }
+}
+
+impl RowReadable for NumberColumn {
+    type Value = Option<Decimal>;
+
+    fn select_sql(&self) -> Result<String, Status> {
+        Ok(format!("{} AS value", self.quoted()))
+    }
+
+    fn read_from_row(&self, row: &PgRow, alias: &str) -> Result<Option<Decimal>, Status> {
+        match self.meta.storage {
+            NumberStorage::Numeric => stored_decimal::read_optional(row, alias),
+            NumberStorage::Int => row
+                .try_get::<Option<i32>, _>(alias)
+                .map(|value| value.map(Decimal::from)),
+            NumberStorage::BigInt => row
+                .try_get::<Option<i64>, _>(alias)
+                .map(|value| value.map(Decimal::from)),
+        }
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to read numeric '{alias}': {error}"))
         })
     }
 }
@@ -864,6 +994,27 @@ pub async fn any_column_is_null(
         predicates.join(" AND "),
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(executor)
+        .await
+        .map_err(crate::error::internal)
+}
+
+/// Whether a row with `row_id` exists in `target` under `visibility`.
+pub async fn row_exists(
+    executor: impl PgExecutor<'_>,
+    target: &ResolvedTable,
+    row_id: i64,
+    visibility: RowVisibility,
+) -> Result<bool, Status> {
+    let mut predicates = vec!["id = $1".to_string()];
+    predicates.extend(target.where_predicates(visibility));
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE {})",
+        target.relation(),
+        predicates.join(" AND "),
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(row_id)
         .fetch_one(executor)
         .await
         .map_err(crate::error::internal)

@@ -1,6 +1,6 @@
 use common::proto::komp_ac::legal_archive as api;
 use serde_json::Value;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -68,41 +68,28 @@ pub(crate) async fn insert(connection: &mut PgConnection, entry: NewEntry) -> Re
     .map_err(crate::error::internal)
 }
 
-const COLUMNS: &str = "entry.id, entry.kind, entry.title, entry.media_type, entry.content_sha256,
-    entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata, entry.archived_by,
-    entry.archived_at, source.table_name AS source_table";
-
-fn decode(
-    row: &sqlx::postgres::PgRow,
-    profile: &str,
-    content: Vec<u8>,
-) -> Result<api::Entry, Status> {
-    let get = |error: sqlx::Error| crate::error::internal(error);
-    let kind: String = row.try_get("kind").map_err(get)?;
-    let source_table: Option<String> = row.try_get("source_table").map_err(get)?;
-    let source_record: Option<i64> = row.try_get("source_record_id").map_err(get)?;
-    let archived_by: Option<Uuid> = row.try_get("archived_by").map_err(get)?;
-    let archived_at: jiff_sqlx::Timestamp = row.try_get("archived_at").map_err(get)?;
-    let metadata: Value = row.try_get("metadata").map_err(get)?;
-    Ok(api::Entry {
-        id: row.try_get("id").map_err(get)?,
-        profile_name: profile.to_string(),
-        kind: EntryKind::parse(&kind)?.to_proto() as i32,
-        title: row.try_get("title").map_err(get)?,
-        media_type: row.try_get("media_type").map_err(get)?,
-        content,
-        content_sha256: row.try_get("content_sha256").map_err(get)?,
-        byte_size: row.try_get("byte_size").map_err(get)?,
-        search_text: row.try_get("search_text").map_err(get)?,
-        source: source_record.map(|record_id| api::SourceRecord {
-            // A deleted table leaves the record without a name.
-            table_name: source_table.unwrap_or_default(),
-            record_id,
-        }),
-        metadata_json: metadata.to_string(),
-        archived_by: archived_by.map(|id| id.to_string()).unwrap_or_default(),
-        archived_at: archived_at.to_jiff().to_string(),
-    })
+macro_rules! decode {
+    ($row:ident, $profile:ident, $content:expr) => {
+        Ok(api::Entry {
+            id: $row.id,
+            profile_name: $profile.to_string(),
+            kind: EntryKind::parse(&$row.kind)?.to_proto() as i32,
+            title: $row.title,
+            media_type: $row.media_type,
+            content: $content,
+            content_sha256: $row.content_sha256,
+            byte_size: $row.byte_size,
+            search_text: $row.search_text,
+            source: $row.source_record_id.map(|record_id| api::SourceRecord {
+                // A deleted table leaves the record without a name.
+                table_name: $row.source_table_name.unwrap_or_default(),
+                record_id,
+            }),
+            metadata_json: $row.metadata.to_string(),
+            archived_by: $row.archived_by.map(|id| id.to_string()).unwrap_or_default(),
+            archived_at: $row.archived_at.to_jiff().to_string(),
+        })
+    };
 }
 
 pub(crate) async fn get(
@@ -111,21 +98,21 @@ pub(crate) async fn get(
     profile: &str,
     id: i64,
 ) -> Result<Option<api::Entry>, Status> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS}, entry.content FROM legal_archive entry
+    let row = sqlx::query!(
+        r#"SELECT entry.id, entry.kind, entry.title, entry.media_type, entry.content_sha256,
+                entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata,
+                entry.archived_by, entry.archived_at AS "archived_at: jiff_sqlx::Timestamp",
+                source.table_name AS "source_table_name?", entry.content
+         FROM legal_archive entry
          LEFT JOIN table_definitions source ON source.id = entry.source_table_id
-         WHERE entry.schema_id = $1 AND entry.id = $2"
-    )))
-    .bind(schema_id)
-    .bind(id)
+         WHERE entry.schema_id = $1 AND entry.id = $2"#,
+        schema_id,
+        id,
+    )
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    row.map(|row| {
-        let content = row.try_get("content").map_err(crate::error::internal)?;
-        decode(&row, profile, content)
-    })
-    .transpose()
+    row.map(|row| decode!(row, profile, row.content)).transpose()
 }
 
 pub(crate) struct Filter {
@@ -142,26 +129,30 @@ pub(crate) async fn list(
     filter: Filter,
 ) -> Result<Vec<api::Entry>, Status> {
     let (source_table, source_record) = filter.source.unzip();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM legal_archive entry
+    let rows = sqlx::query!(
+        r#"SELECT entry.id, entry.kind, entry.title, entry.media_type, entry.content_sha256,
+                entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata,
+                entry.archived_by, entry.archived_at AS "archived_at: jiff_sqlx::Timestamp",
+                source.table_name AS "source_table_name?"
+         FROM legal_archive entry
          LEFT JOIN table_definitions source ON source.id = entry.source_table_id
          WHERE entry.schema_id = $1
            AND ($2::BIGINT IS NULL OR (entry.source_table_id = $2 AND entry.source_record_id = $3))
            AND ($4::TEXT IS NULL OR entry.kind = $4)
            AND ($5::BIGINT IS NULL OR entry.id < $5)
-         ORDER BY entry.id DESC LIMIT $6"
-    )))
-    .bind(schema_id)
-    .bind(source_table)
-    .bind(source_record)
-    .bind(filter.kind.map(EntryKind::as_str))
-    .bind(filter.before_id)
-    .bind(filter.limit)
+         ORDER BY entry.id DESC LIMIT $6"#,
+        schema_id,
+        source_table,
+        source_record,
+        filter.kind.map(EntryKind::as_str),
+        filter.before_id,
+        filter.limit,
+    )
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    rows.iter()
-        .map(|row| decode(row, profile, Vec::new()))
+    rows.into_iter()
+        .map(|row| decode!(row, profile, Vec::new()))
         .collect()
 }
 

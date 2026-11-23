@@ -3,6 +3,9 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::repo::columns as column_repo;
+use crate::catalog::shared::table_source;
+use crate::catalog::shared::typed_column::{self, ResolvedTable, RowLock, RowVisibility, TextColumn};
 use crate::column_types::money::require_iso_currency_code;
 
 use super::binding::{Binding, ColumnKind};
@@ -161,14 +164,26 @@ pub(super) async fn row(
         tables::BINDINGS => tables::BINDINGS,
         _ => return Ok(()),
     };
-    let name: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT name FROM {table} WHERE schema_id = $1 AND id = $2"
-    )))
-    .bind(schema_id)
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
+    let table_id = context.table.table_definition_id;
+    let source = table_source::load(&mut **tx, table_id).await?;
+    let target = ResolvedTable::from_source(table_id, &source);
+    let name_column = column_repo::by_table(&mut **tx, table_id)
+        .await?
+        .into_iter()
+        .find(|column| column.physical_name == "name")
+        .ok_or_else(|| crate::error::internal("Missing inventory configuration name column"))?;
+    let name_column = TextColumn::resolve(&name_column, table_id)
+        .map_err(|error| error.into_internal("inventory configuration name"))?;
+    let name = typed_column::read_existing_cell(
+        &mut **tx,
+        &target,
+        id,
+        &name_column,
+        RowVisibility::Any,
+        RowLock::None,
+    )
+    .await?
+    .ok_or_else(|| crate::error::internal("Missing inventory configuration name"))?;
     if name.trim().is_empty() || name.len() > 2048 || name.chars().any(char::is_control) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

@@ -56,15 +56,15 @@ pub(super) async fn row<O>(
             if context.mutation != RowMutation::Insert {
                 let previous =
                     records::read(&mut **tx, table_id, record_id(context)?, None).await?;
-                lists.push(records::id(&previous, &source.list.physical)?);
+                lists.push(records::id(&previous, source.list.physical())?);
             }
             if let Some(value) = context
                 .changes
-                .and_then(|row| row.get(&source.list.physical))
+                .and_then(|row| row.get(source.list.physical()))
             {
                 if let Some(id) = crate::tables_data::operations::link_projections::link_row_id(
                     value,
-                    &source.list.alias,
+                    &source.list_alias,
                 )? {
                     lists.push(id);
                 }
@@ -191,7 +191,7 @@ pub(super) async fn row<O>(
         let source = PriceSource::load(&mut **tx, schema, source_id).await?;
         if source.table_id == table_id {
             let row = records::read(&mut **tx, table_id, id, None).await?;
-            let list_id = records::id(&row, &source.list.physical)?;
+            let list_id = records::id(&row, source.list.physical())?;
             let entry = source
                 .entries(&mut **tx, list_id)
                 .await?
@@ -232,10 +232,10 @@ async fn go_live<O>(
         }
         let mut lists = Vec::new();
         for row in [context.previous, context.changes].into_iter().flatten() {
-            if let Some(value) = row.get(&source.list.physical) {
+            if let Some(value) = row.get(source.list.physical()) {
                 if let Some(id) = crate::tables_data::operations::link_projections::link_row_id(
                     value,
-                    &source.list.alias,
+                    &source.list_alias,
                 )? {
                     lists.push(id);
                 }

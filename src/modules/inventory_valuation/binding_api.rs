@@ -4,6 +4,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::auth::rbac;
+use crate::catalog::repo::columns as column_repo;
 use crate::column_types::money::format_decimal;
 
 use super::binding::{Binding, Column};
@@ -97,16 +98,16 @@ pub(super) async fn fields(
         .into_iter()
         .map(crate::table_definition::models::ColumnDeclaration::from_request)
         .collect::<Result<Vec<_>, _>>()?;
-    let rows = sqlx::query!(r#"SELECT column_meta.id, column_meta.display_name, column_meta.field_type, column_meta.currency, link.linked_table_id AS "linked_table_id?" FROM table_definition_columns column_meta LEFT JOIN table_definition_links link ON link.column_id = column_meta.id WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.id"#, table).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut rows = column_repo::by_table(&mut **tx, table).await?;
+    rows.sort_unstable_by_key(|column| column.id);
     let mut fields = Vec::new();
     for row in rows {
         let name: String = row.display_name;
         let linked: Option<i64> = row.linked_table_id;
-        let stored = super::binding::parse_stored_field_type(&row.field_type).map_err(crate::error::internal)?;
         let kind = if linked.is_some() {
             api::FieldKind::Link
         } else {
-            match stored {
+            match row.field_type {
                 FieldType::Text => api::FieldKind::Text,
                 FieldType::Int | FieldType::BigInt => api::FieldKind::Integer,
                 FieldType::Numeric => api::FieldKind::Decimal,
