@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_definition_id, storage FROM table_storage_bindings WHERE table_definition_id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "storage",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "storage"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "88978bc3d55e3b5e05a9264a6076c6b76bcb64eb0a02a5f83fb04117e72d5e33"
+}

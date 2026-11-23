@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT schema_id AS \"schema_id!\" FROM active_table_definitions WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "schema_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "43c796af793b2b205d05d40e7e9c0ff003c35607e4f113a0067efa6be1c6e88e"
+}

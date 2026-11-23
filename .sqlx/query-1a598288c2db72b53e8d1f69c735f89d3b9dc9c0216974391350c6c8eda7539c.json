@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT row_revision AS \"row_revision!\" FROM active_table_definitions WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "row_revision!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "row_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1a598288c2db72b53e8d1f69c735f89d3b9dc9c0216974391350c6c8eda7539c"
+}

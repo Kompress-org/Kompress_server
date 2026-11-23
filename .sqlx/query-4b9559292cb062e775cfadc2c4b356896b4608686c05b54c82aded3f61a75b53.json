@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, $2)\n         ON CONFLICT (scope_name, module_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b9559292cb062e775cfadc2c4b356896b4608686c05b54c82aded3f61a75b53"
+}

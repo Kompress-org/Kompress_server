@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage, defaults) VALUES ($1, $2, $3, $4)\n         ON CONFLICT (table_definition_id) DO UPDATE SET owner_module = EXCLUDED.owner_module, storage = EXCLUDED.storage, defaults = EXCLUDED.defaults",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6834e26b98685dd89b03d6ce43aa7d1fe12a88c556e23bc82e1df596fa83df20"
+}

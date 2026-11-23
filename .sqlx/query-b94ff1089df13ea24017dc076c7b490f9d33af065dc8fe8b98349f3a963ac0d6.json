@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT defaults FROM table_storage_bindings WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "defaults",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "defaults"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b94ff1089df13ea24017dc076c7b490f9d33af065dc8fe8b98349f3a963ac0d6"
+}

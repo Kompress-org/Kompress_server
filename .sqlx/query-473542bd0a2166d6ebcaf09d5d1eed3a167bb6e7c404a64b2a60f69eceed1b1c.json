@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, columns FROM table_definitions WHERE id = $1",
+  "query": "SELECT id, name FROM schemas WHERE name <> $1 ORDER BY name",
   "describe": {
     "columns": [
       {
@@ -9,26 +9,26 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "table_definitions",
+            "table": "schemas",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "columns",
-        "type_info": "Jsonb",
+        "name": "name",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "table_definitions",
-            "name": "columns"
+            "table": "schemas",
+            "name": "name"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
@@ -36,5 +36,5 @@
       false
     ]
   },
-  "hash": "a0c0cf9289631d7037d6113d346714518599ce49e403cee9c7ff68048055bfed"
+  "hash": "473542bd0a2166d6ebcaf09d5d1eed3a167bb6e7c404a64b2a60f69eceed1b1c"
 }
