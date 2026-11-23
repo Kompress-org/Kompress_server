@@ -91,8 +91,11 @@ pub async fn require_enabled_currency(
     currency: CurrencyCode,
     require_coverage: bool,
 ) -> Result<(), Status> {
-    let accounting_text = crate::catalog::repo::profiles::accounting_currency_by_name(&mut *connection, profile_name)
-        .await
+    let accounting_text = crate::catalog::repo::profiles::accounting_currency_by_name(
+        &mut *connection,
+        profile_name,
+    )
+    .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
     .ok_or_else(|| {
@@ -211,8 +214,11 @@ pub async fn get_profile_settings(
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings, Status> {
     crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "exchange_rates")
         .await?;
-    let accounting_currency = crate::catalog::repo::profiles::accounting_currency_by_name(pool, profile_name)
-        .await
+    let accounting_currency = crate::catalog::repo::profiles::accounting_currency_by_name(
+        pool,
+        profile_name,
+    )
+    .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
     .ok_or_else(|| {

@@ -119,9 +119,7 @@ async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
 }
 
 async fn module_enabled(pool: &PgPool) -> bool {
-    match crate::catalog::repo::profile_modules::any_profile_selects(pool, "exchange_rates")
-    .await
-    {
+    match crate::catalog::repo::profile_modules::any_profile_selects(pool, "exchange_rates").await {
         Ok(enabled) => enabled,
         Err(error) => {
             tracing::error!(error = %error, "Failed to resolve exchange-rate module selection");

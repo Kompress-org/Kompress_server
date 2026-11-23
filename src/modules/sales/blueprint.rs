@@ -392,7 +392,7 @@ impl ProfileBlueprint for SalesBlueprint {
         let current = if let Some(schema) = context.target_schema_id {
             let ids: Vec<i64> = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema)
                 .await
-            .map_err(crate::error::internal)?;
+                .map_err(crate::error::internal)?;
             capture(tx, schema, &ids).await?
         } else {
             Vec::new()

@@ -148,7 +148,7 @@ impl ProfileBlueprint for PricingBlueprint {
         if let Some(schema) = context.target_schema_id {
             let table_ids: Vec<i64> = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema)
                 .await
-            .map_err(crate::error::internal)?;
+                .map_err(crate::error::internal)?;
             let current = portable::capture(tx, schema, &table_ids).await?;
             if current == configuration {
                 return Ok(vec![BlueprintStep::Reuse {

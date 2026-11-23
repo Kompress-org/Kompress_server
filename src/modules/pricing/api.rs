@@ -434,8 +434,10 @@ async fn explanation(
             table: Some(table),
             row_id: rule.entry_id,
         });
-    let list_table: Option<i64> = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema, tables::LISTS)
-        .await.map_err(crate::error::internal)?;
+    let list_table: Option<i64> =
+        crate::catalog::repo::tables::id_in_schema(&mut *connection, schema, tables::LISTS)
+            .await
+            .map_err(crate::error::internal)?;
     let list = match list_table {
         Some(id) => readable_reference(&mut *connection, role, id)
             .await?

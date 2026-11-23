@@ -872,7 +872,7 @@ async fn plan_document_configuration(
         let schema_id = schema_id.expect("existing profile");
         let table_ids = crate::catalog::repo::tables::ids_in_schema(&mut **tx, schema_id)
             .await
-        .map_err(crate::error::internal)?;
+            .map_err(crate::error::internal)?;
         load_template_contracts(
             tx,
             schema_id,
@@ -1263,7 +1263,7 @@ async fn copied_table_id(
     name: &str,
 ) -> Result<i64, Status> {
     crate::catalog::repo::tables::id_in_schema(&mut **tx, schema_id, name)
-    .await
+        .await
         .map_err(internal("Failed to resolve copied document table"))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-31871f2ef07c", &[("v0", format!("{}", name))]))
 }

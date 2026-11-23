@@ -78,7 +78,8 @@ pub(crate) async fn capture_document_posting(
         profile,
         &["inventory_valuation"],
     )
-        .await.map_err(crate::error::internal)?;
+    .await
+    .map_err(crate::error::internal)?;
     if !enabled {
         return Ok(None);
     }

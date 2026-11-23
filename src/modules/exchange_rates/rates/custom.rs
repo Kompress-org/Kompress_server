@@ -110,10 +110,10 @@ async fn definition_id(
             profile: profile_name.to_string(),
         })?;
     crate::catalog::repo::tables::id_in_schema(connection, schema_id, CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-    .await?
-    .ok_or_else(|| ExchangeRateError::CustomRateTableMissing {
-        profile: profile_name.to_string(),
-    })
+        .await?
+        .ok_or_else(|| ExchangeRateError::CustomRateTableMissing {
+            profile: profile_name.to_string(),
+        })
 }
 
 pub(crate) async fn rate_by_id(

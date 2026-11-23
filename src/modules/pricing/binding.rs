@@ -258,9 +258,11 @@ pub(super) async fn load_policy(
     policy_id: i64,
     version: Option<i64>,
 ) -> Result<Policy, Status> {
-    let table: i64 = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema_id, tables::POLICIES)
-        .await
-        .and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+    let table: i64 =
+        crate::catalog::repo::tables::id_in_schema(&mut *connection, schema_id, tables::POLICIES)
+            .await
+            .and_then(crate::catalog::repo::required)
+            .map_err(crate::error::internal)?;
     let row = records::read(connection, table, policy_id, version).await?;
     let required = records::text(&row, "require_manual_reason")?
         .parse::<bool>()

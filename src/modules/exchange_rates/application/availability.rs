@@ -18,7 +18,7 @@ pub(in crate::modules::exchange_rates) async fn require_operation_enabled(
     pool: &sqlx::PgPool,
 ) -> Result<(), ExchangeRateError> {
     let enabled = crate::catalog::repo::profile_modules::any_profile_selects(pool, "exchange_rates")
-    .await?;
+        .await?;
     if !enabled {
         return Err(ExchangeRateError::ModuleDisabled);
     }

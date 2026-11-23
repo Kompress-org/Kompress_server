@@ -186,7 +186,8 @@ pub(super) async fn configuration_targets(
     record_ids: &[i64],
 ) -> Result<Vec<WarningTarget>, Status> {
     let table_id: Option<i64> = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, table)
-        .await.map_err(crate::error::internal)?;
+        .await
+        .map_err(crate::error::internal)?;
     Ok(record_ids
         .iter()
         .map(|row_id| WarningTarget {

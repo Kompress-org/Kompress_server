@@ -993,8 +993,10 @@ pub(super) async fn quantity_warning_targets(
     let quantity_record = if let Some(projection) = &target.projection {
         Some(projection.identity.row)
     } else if let Some(row_id) = ledger_entry {
-        let table_id: Option<i64> = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, "quantity_ledger")
-            .await.map_err(crate::error::internal)?;
+        let table_id: Option<i64> =
+            crate::catalog::repo::tables::id_in_schema(&mut **tx, schema, "quantity_ledger")
+                .await
+                .map_err(crate::error::internal)?;
         table_id.map(|table_id| RecordIdentity { table_id, row_id })
     } else {
         None
@@ -1060,7 +1062,8 @@ pub(super) async fn warning_targets(
                 schema_name: profile_name,
                 table_name: name,
             } = crate::catalog::repo::tables::qualified_name_by_id(&mut *read, identity.table_id)
-                .await.map_err(crate::error::internal)?
+                .await
+                .map_err(crate::error::internal)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-eded6db5bcb7"))?;
             let (deleted, revision) = if name == "quantity_ledger" {
                 if !crate::ledgers::numeric::ledger::contains_record_in_transaction(&mut read, &profile_name, identity.row_id).await? {

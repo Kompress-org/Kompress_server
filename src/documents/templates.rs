@@ -51,7 +51,7 @@ pub(crate) async fn require_available(
     crate::capabilities::for_profile_on(connection, "global").await?;
     let enabled: bool =
         crate::catalog::repo::profile_modules::any_profile_selects(connection, format.module_id())
-        .await?;
+            .await?;
     if !enabled {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385").into(),
