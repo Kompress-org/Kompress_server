@@ -1,11 +1,12 @@
 use crate::db::DatabaseContext;
+use crate::table_definition::models::ColumnDeclaration;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, ColumnPresentation, SetColumnPresentationRequest,
+    ColumnPresentation, SetColumnPresentationRequest,
     SetColumnPresentationResponse,
 };
 use sqlx::{FromRow, Postgres, Row, Transaction};
@@ -247,7 +248,7 @@ pub(crate) async fn execute_set_column_presentation(
             (old_name.clone(), column.alias.clone())
         })
         .collect::<HashMap<_, _>>();
-    let mut definitions = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns)
+    let mut definitions = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns)
         .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?
         .into_iter()
         .map(|column| (column.name.clone(), column))

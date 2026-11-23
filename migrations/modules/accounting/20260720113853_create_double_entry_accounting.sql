@@ -145,6 +145,8 @@ CREATE TABLE ledger_accounts (
 
 CREATE INDEX ledger_accounts_denomination_currency ON ledger_accounts (schema_id, denomination_currency);
 
+-- Shared multi-tenant table across all profiles: every application query
+-- (including subqueries and updates by id) MUST filter by `schema_id`.
 CREATE TABLE journal_books (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
@@ -181,6 +183,8 @@ CREATE INDEX journal_books_created_at ON journal_books (schema_id, created_at, i
 CREATE INDEX journal_books_accounting_period ON journal_books (schema_id, accounting_period_id, id);
 CREATE INDEX journal_books_unbalanced_id ON journal_books (schema_id, id) WHERE balance <> 0;
 
+-- Shared multi-tenant table across all profiles: every application query
+-- (including reversal EXISTS subqueries and updates by id) MUST filter by `schema_id`.
 CREATE TABLE journal_lines (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,

@@ -144,6 +144,7 @@ pub(super) async fn post(
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPool) {
     let fixture = setup(&pool).await;
     let context = context(&fixture);
@@ -229,6 +230,7 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn backdated_receipt_activates_corrected_history_and_preserves_original(pool: PgPool) {
     let fixture = setup(&pool).await;
     let (_, original) = post(
@@ -290,6 +292,7 @@ async fn backdated_receipt_activates_corrected_history_and_preserves_original(po
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quantity(pool: PgPool) {
     let fixture = setup(&pool).await;
     let (original, _) = post(
@@ -367,6 +370,7 @@ async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quant
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn concurrent_issues_cannot_both_activate_against_the_same_eight_units(pool: PgPool) {
     let fixture = setup(&pool).await;
     post(
@@ -414,6 +418,7 @@ async fn concurrent_issues_cannot_both_activate_against_the_same_eight_units(poo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool: PgPool) {
     let fixture = setup(&pool).await;
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
@@ -553,6 +558,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn operation_keys_external_duplicates_and_profile_or_role_mismatches_are_rejected(
     pool: PgPool,
 ) {
@@ -622,6 +628,7 @@ async fn operation_keys_external_duplicates_and_profile_or_role_mismatches_are_r
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn opening_adoption_activates_value_without_duplicating_existing_stock(pool: PgPool) {
     let fixture = setup_adoption(&pool, OpeningMode::AttachExistingQuantity, dec!(10)).await;
     let mut opening = receipt(1, dec!(10), dec!(50));
@@ -701,6 +708,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn finality_only_acceptance_preserves_provisional_history_without_monetary_or_quantity_deltas(
     pool: PgPool,
 ) {

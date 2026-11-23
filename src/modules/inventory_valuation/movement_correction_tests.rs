@@ -16,6 +16,7 @@ fn day(day: i8) -> EffectiveTime {
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool) {
     let fixture = setup(&pool).await;
     let mut tx = pool.begin().await.unwrap();
@@ -185,6 +186,7 @@ async fn latest(pool: &PgPool, fixture: &Fixture, date: i8) -> ReplayResult {
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn all_goods_can_leave_and_return_two_days_later_at_their_original_cost(pool: PgPool) {
     let fixture = setup(&pool).await;
     let (outgoing, _) = post(
@@ -240,6 +242,7 @@ async fn all_goods_can_leave_and_return_two_days_later_at_their_original_cost(po
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readable(pool: PgPool) {
     let fixture = setup(&pool).await;
     let (original, applied) = post(
@@ -328,6 +331,7 @@ async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readab
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn cancellation_restates_history_but_a_return_only_changes_its_actual_date(pool: PgPool) {
     let fixture = setup(&pool).await;
     let (original, applied) = post(
@@ -376,6 +380,7 @@ async fn cancellation_restates_history_but_a_return_only_changes_its_actual_date
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn correction_preview_becomes_stale_after_another_stock_change(pool: PgPool) {
     let fixture = setup(&pool).await;
     let (original, applied) = post(
@@ -427,6 +432,7 @@ async fn correction_preview_becomes_stale_after_another_stock_change(pool: PgPoo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(pool: PgPool) {
     let fixture = super::accounting_tests::setup(&pool, false).await;
     let (original, applied) = post(
@@ -461,6 +467,7 @@ async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(pool: PgPool) {
     let fixture = super::accounting_tests::setup(&pool, false).await;
     let (original, applied) = post(

@@ -39,6 +39,7 @@ fn flag(value: bool) -> Value {
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn opening_documents_value_existing_erp_stock_without_writing_quantities(pool: PgPool) {
     use crate::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind};
     use rust_decimal::Decimal;
@@ -299,6 +300,7 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: PgPool) {
     let (actor, setup) = super::api_tests::setup(&pool).await;
     let item = setup.item.as_ref().unwrap().row_id.clone();
@@ -472,6 +474,7 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
     let (actor, _) = super::api_tests::setup(&pool).await;
     sqlx::query("ALTER TABLE stock_inputs RENAME TO unavailable_inventory_bindings")
@@ -864,6 +867,7 @@ fn warning_text_hides_restricted_details_and_recordless_failures_have_actions() 
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn saved_warning_targets_recheck_access_and_record_availability(pool: PgPool) {
     use super::documents::{WarningReason, WarningRole, WarningTarget};
     use super::model::RecordIdentity;
@@ -959,6 +963,7 @@ async fn saved_warning_targets_recheck_access_and_record_availability(pool: PgPo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn pool_warning_targets_resolve_existing_records_and_recheck_access(pool: PgPool) {
     use super::documents::{WarningRole, WarningTarget};
     let (actor, setup) = super::api_tests::setup(&pool).await;
@@ -1031,6 +1036,7 @@ async fn pool_warning_targets_resolve_existing_records_and_recheck_access(pool: 
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(pool: PgPool) {
     use super::documents::WarningReason;
     let (actor, _) = super::api_tests::setup(&pool).await;
@@ -1121,6 +1127,7 @@ async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(po
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn invalid_start_date_warning_identifies_settings_without_raw_diagnostics(pool: PgPool) {
     use super::documents::WarningReason;
     let (actor, _) = super::api_tests::setup(&pool).await;
@@ -1148,6 +1155,7 @@ async fn invalid_start_date_warning_identifies_settings_without_raw_diagnostics(
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn readable_document_warning_never_exposes_revoked_item_details(pool: PgPool) {
     use super::documents::WarningReason;
     let (actor, setup) = super::api_tests::setup(&pool).await;
@@ -1235,6 +1243,7 @@ async fn readable_document_warning_never_exposes_revoked_item_details(pool: PgPo
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn binding_writes_require_read_access_to_mapped_tables(pool: PgPool) {
     let (actor, _) = super::api_tests::setup(&pool).await;
     let binding = setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;

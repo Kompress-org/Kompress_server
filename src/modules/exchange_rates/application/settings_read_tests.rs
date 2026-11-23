@@ -1,14 +1,7 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-
 use common::proto::komp_ac::exchange_rates::{
     ProfileCurrencySource, ProfileExchangeRateSettings, ProfileForeignCurrency,
 };
-use sqlx::{ConnectOptions, PgPool};
-use tracing::instrument::WithSubscriber;
-use tracing_subscriber::prelude::*;
+use sqlx::PgPool;
 
 use super::settings_read::get_profile_settings;
 
@@ -167,47 +160,6 @@ async fn settings_preserve_empty_profiles_and_error_precedence(pool: PgPool) {
     );
 }
 
-#[derive(Clone, Default)]
-struct CurrencyQueries(Arc<AtomicUsize>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CurrencyQueries {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::sometimes()
-    }
-
-    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-        Some(tracing::metadata::LevelFilter::TRACE)
-    }
-
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if event.metadata().target() != "sqlx::query" {
-            return;
-        }
-        #[derive(Default)]
-        struct Statement(String);
-        impl tracing::field::Visit for Statement {
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                if field.name() == "db.statement" {
-                    self.0 = value.into();
-                }
-            }
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "db.statement" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-        let mut statement = Statement::default();
-        event.record(&mut statement);
-        if statement.0.contains("rate_sources") {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-}
-
 #[sqlx::test(migrations = false)]
 async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
     setup(&pool).await;
@@ -220,18 +172,16 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let options = pool
-        .connect_options()
-        .as_ref()
-        .clone()
-        .log_statements("debug".parse().unwrap());
+    // Prepared statement counters are local to the connection that ran the queries.
+    let options = pool.connect_options().as_ref().clone().statement_cache_capacity(100);
     let measured_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
         .connect_with(options)
         .await
         .unwrap();
-    let queries = CurrencyQueries::default();
-    let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(queries.clone()));
+    let mut previous_count = 0;
     for expected_count in [1, 21] {
         if expected_count > 1 {
             sqlx::query(
@@ -242,17 +192,22 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
                  ]) AS currency",
             ).bind(books).execute(&pool).await.unwrap();
         }
-        queries.0.store(0, Ordering::Relaxed);
-        let settings = get_profile_settings(&measured_pool, "books")
-            .with_subscriber(subscriber.clone())
-            .await
-            .unwrap();
+        let settings = get_profile_settings(&measured_pool, "books").await.unwrap();
         assert_eq!(settings.foreign_currencies.len(), expected_count);
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(SUM(generic_plans + custom_plans), 0)::bigint
+             FROM pg_prepared_statements WHERE strpos(statement, $1) > 0",
+        )
+        .bind("rate_sources")
+        .fetch_one(&measured_pool)
+        .await
+        .unwrap();
         assert_eq!(
-            queries.0.load(Ordering::Relaxed),
+            count - previous_count,
             2,
             "Currency reads must not grow with the number of currencies"
         );
+        previous_count = count;
     }
     measured_pool.close().await;
 }

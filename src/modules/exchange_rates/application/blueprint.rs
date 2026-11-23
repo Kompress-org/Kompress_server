@@ -333,8 +333,9 @@ mod tests {
     }
     #[test]
     fn rate_configuration_rejects_dangling_missing_and_repeated_defaults() {
+        crate::app::install_exchange_rate_sources().unwrap();
         let mut source = settings();
-        assert!(source.validate().is_ok());
+        source.validate().unwrap();
         source.foreign_currency_sources.clear();
         assert!(source.validate().is_err());
         let mut source = settings();

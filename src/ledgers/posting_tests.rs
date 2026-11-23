@@ -808,6 +808,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
             expected_revision: negative_issue.row_revision,
         },
         &indexer_tx,
+        None,
     )
     .await
     .unwrap();
@@ -827,6 +828,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
                 expected_revision: row.row_revision,
             },
             &indexer_tx,
+            None,
         )
         .await
         .unwrap();

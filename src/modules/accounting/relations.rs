@@ -1,4 +1,13 @@
 //! Profile accounting context resolved for static `journal_books` and `journal_lines` tables.
+//!
+//! # Tenant isolation invariant
+//! `journal_books` and `journal_lines` are shared multi-tenant tables across all
+//! profiles — there is no per-profile schema or view isolating them. **Every**
+//! query, `UPDATE`, `DELETE`, `JOIN`, and subquery (including `EXISTS` reversal
+//! checks) touching `journal_books` or `journal_lines` MUST explicitly scope
+//! each table reference by `schema_id` (via [`AccountingRelations::schema_id`]).
+//! Never query by `id` alone. Enforced by
+//! `server/tests/architecture/test_accounting_tenant_isolation.py`.
 
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
@@ -8,6 +17,9 @@ pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
 pub(crate) const JOURNAL_ACCOUNT_COLUMN: &str = "account_ref";
 
 /// Verified profile context proving accounting is enabled and provisioned.
+///
+/// Pass [`Self::schema_id`] to every `journal_books` and `journal_lines` query
+/// to preserve cross-profile tenant isolation.
 #[derive(Clone, Debug)]
 pub(crate) struct AccountingRelations {
     schema_id: i64,

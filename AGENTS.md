@@ -14,3 +14,8 @@
 - Migrate unambiguous legacy fields at the import boundary, retain all supplied contents, and keep current semantic validation. Never rewrite original files or silently discard unsupported data.
 - When migration is ambiguous, identify the specific field and design a guided transition. Re-exporting from the original application must not be the only recovery path.
 - Keep server migrations aligned with the adjacent client's blueprint parser and cover legacy layouts and content preservation with regression tests.
+
+## Multi-tenant static tables
+
+- `journal_books` and `journal_lines` are shared across all profiles (no per-profile view or schema wrapper). Every SQL query, `UPDATE`, `DELETE`, `JOIN`, and subquery (including `EXISTS` reversal checks) touching `journal_books` or `journal_lines` MUST explicitly filter or bind `schema_id` (`relations.schema_id()`). Never query or mutate by row `id` alone.
+- Enforced by `server/tests/architecture/test_accounting_tenant_isolation.py`.

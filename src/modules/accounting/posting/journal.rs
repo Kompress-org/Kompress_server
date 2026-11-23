@@ -1847,6 +1847,9 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn accounting_posts_same_currency_without_exchange_rate_storage(pool: sqlx::PgPool) {
+        use common::proto::komp_ac::exchange_rates::{
+            ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
+        };
         use common::proto::komp_ac::table_definition::{
             ColumnDefinition, PostTableDefinitionRequest,
         };
@@ -1959,6 +1962,14 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
+        let conversion_options = crate::modules::exchange_rates::application::conversion_options(
+            ExchangeRateSelection {
+                date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
+                source: ExchangeRateSource::Official.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let error = post_journal_for_actor(
             &pool,
             PostJournalRequest {
@@ -1973,6 +1984,7 @@ mod tests {
                             amount: "100".into(),
                             currency: "CZK".into(),
                         }),
+                        conversion_options: Some(conversion_options.clone()),
                         ..line
                     })
                     .collect(),
@@ -1983,7 +1995,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("No currency-conversion module"));
+        assert_eq!(
+            error.message(),
+            crate::i18n::text("server-extra-2980b3f803f0")
+        );
         let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = 'company')")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(journals, 1);

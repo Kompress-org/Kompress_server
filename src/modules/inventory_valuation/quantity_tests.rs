@@ -1,6 +1,7 @@
 use sqlx::PgPool;
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn inventory_adoption_does_not_block_erp_quantities(pool: PgPool) {
     let (actor, setup) = super::api_tests::setup(&pool).await;
     let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();

@@ -201,6 +201,7 @@ pub(super) fn correction(fixture: &Fixture, receipt: EventId) -> ManualRequest {
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn valuation_activation_and_cost_changes_leave_erp_journals_intact(pool: PgPool) {
     let fixture = setup(&pool, false).await;
     let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines")
@@ -248,6 +249,7 @@ fn authenticated<T>(fixture: &Fixture, value: T) -> tonic::Request<T> {
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_corrections(
     pool: PgPool,
 ) {
@@ -612,6 +614,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn cancelling_an_unapplied_preview_retains_evidence_and_does_not_touch_erp(pool: PgPool) {
     let fixture = setup(&pool, false).await;
     let preview = operations::prepare(

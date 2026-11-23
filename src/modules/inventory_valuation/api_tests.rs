@@ -161,6 +161,7 @@ async fn accept(
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_recorded_history(
     pool: PgPool,
 ) {
@@ -292,6 +293,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it(pool: PgPool) {
     let (actor, mut creation) = setup(&pool).await;
     let mut missing_source = creation.clone();
