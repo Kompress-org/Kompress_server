@@ -68,7 +68,8 @@ pub async fn get_profile_tree(
         LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
         LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
         LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-        WHERE td.schema_id = ANY($1) OR td.is_global = TRUE
+        WHERE td.deleted = FALSE
+          AND (td.schema_id = ANY($1) OR td.is_global = TRUE)
         GROUP BY td.id, td.schema_id, td.table_name, td.row_display_columns, td.table_kind,
                  td.is_global, owner_schema.name
         "#,

@@ -83,8 +83,9 @@ pub async fn get_profile_details(
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-        WHERE definition.schema_id = $1
-           OR ($2 <> $3 AND definition.is_global = TRUE)
+        WHERE definition.deleted = FALSE
+          AND (definition.schema_id = $1
+               OR ($2 <> $3 AND definition.is_global = TRUE))
         ORDER BY definition.table_name
         "#,
     )

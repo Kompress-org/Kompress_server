@@ -132,10 +132,6 @@ pub async fn get_table_structure_seen_by(
     let profile_name = request.profile_name;
     let requested_table_names = request.table_names;
     validate_table_names(&requested_table_names)?;
-    let table_schemas = vec![
-        profile_name.clone(),
-        crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
-    ];
 
     let schema_id =
         crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name)
@@ -145,24 +141,30 @@ pub async fn get_table_structure_seen_by(
         .iter()
         .map(|name| common::alias::canonical_table_name(name))
         .collect::<Vec<_>>();
-    let definition_rows = sqlx::query(
-        r#"SELECT definition.id, definition.canonical_table_name, definition.table_name,
-                  definition.columns, definition.table_kind
+    // A profile table shadows a global one with the same canonical name.
+    let mapping_rows = sqlx::query(
+        r#"SELECT DISTINCT ON (definition.canonical_table_name)
+                  definition.id, definition.canonical_table_name, definition.table_name,
+                  definition.columns, definition.table_kind, schema_meta.name AS schema_name
            FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
              AND definition.deleted = FALSE
-             AND definition.canonical_table_name = ANY($2)"#,
+             AND definition.canonical_table_name = ANY($2)
+           ORDER BY definition.canonical_table_name, definition.is_global ASC"#,
     )
     .bind(schema_id)
     .bind(&requested_canonical_names)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
-    let found_table_names = definition_rows
+    let found_table_names = mapping_rows
         .iter()
-        .map(|row| -> Result<(String, String), sqlx::Error> {
-            Ok((row.try_get("canonical_table_name")?, row.try_get("table_name")?))
+        .map(|row| -> Result<(String, (String, String)), sqlx::Error> {
+            Ok((
+                row.try_get("canonical_table_name")?,
+                (row.try_get("schema_name")?, row.try_get("table_name")?),
+            ))
         })
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
@@ -185,19 +187,13 @@ pub async fn get_table_structure_seen_by(
             ],
         ));
     }
+    let resolved_schemas = requested_canonical_names
+        .iter()
+        .map(|name| found_table_names[name].0.clone())
+        .collect::<Vec<_>>();
     let table_names = requested_canonical_names
         .iter()
-        .map(|name| found_table_names[name].clone())
-        .collect::<Vec<_>>();
-
-    // A profile table and a global one may share a canonical name; keep only
-    // the definitions whose name each requested table resolved to.
-    let mapping_rows = definition_rows
-        .into_iter()
-        .filter(|row| {
-            row.try_get::<String, _>("table_name")
-                .is_ok_and(|table_name| table_names.contains(&table_name))
-        })
+        .map(|name| found_table_names[name].1.clone())
         .collect::<Vec<_>>();
 
     // Which column was generated from which, as recorded when they were
@@ -483,10 +479,10 @@ pub async fn get_table_structure_seen_by(
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
             JOIN pg_type t ON t.oid = a.atttypid
+            JOIN UNNEST($1::TEXT[], $2::TEXT[]) AS requested(schema_name, table_name)
+              ON requested.schema_name = n.nspname AND requested.table_name = c.relname
         WHERE
-            n.nspname = ANY($1)
-            AND c.relname = ANY($2)
-            AND c.relkind IN ('r', 'v', 'f', 'p')
+            c.relkind IN ('r', 'v', 'f', 'p')
             AND a.attnum > 0
             AND NOT a.attisdropped
             AND NOT EXISTS (
@@ -506,7 +502,7 @@ pub async fn get_table_structure_seen_by(
     "#;
 
     let mut db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
-        .bind(&table_schemas)
+        .bind(&resolved_schemas)
         .bind(&table_names)
         .fetch_all(db_pool)
         .await

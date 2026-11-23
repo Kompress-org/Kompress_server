@@ -74,7 +74,7 @@ pub async fn last_id_and_total(
                WHERE table_definition_id = $1 AND block_number = -1
            ) totals
            LEFT JOIN LATERAL (
-               SELECT id FROM {qualified_table}
+               SELECT id FROM {qualified_table} visible_rows
                WHERE deleted = FALSE
                ORDER BY id DESC LIMIT 1
            ) candidate ON TRUE"#,
@@ -116,12 +116,12 @@ pub async fn adjacent_id_and_total(
                WHERE table_definition_id = $1 AND block_number = -1
            ) totals
            LEFT JOIN LATERAL (
-               SELECT id AS last_id FROM {qualified_table}
+               SELECT id AS last_id FROM {qualified_table} visible_rows
                WHERE deleted = FALSE
                ORDER BY id DESC LIMIT 1
            ) last_row ON TRUE
            LEFT JOIN LATERAL (
-               SELECT id FROM {qualified_table}
+               SELECT id FROM {qualified_table} visible_rows
                WHERE deleted = FALSE AND id {comparison} $2
                ORDER BY id {order} LIMIT 1
            ) candidate ON TRUE"#,
@@ -213,7 +213,7 @@ pub async fn id_at_position(
         .checked_add(NAVIGATION_BLOCK_SIZE)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-0bb16a57592d"))?;
     let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM {qualified_table}
+        r#"SELECT id FROM {qualified_table} visible_rows
            WHERE deleted = FALSE AND id >= $1 AND id < $2
            ORDER BY id ASC OFFSET $3 LIMIT 1"#,
     )))
@@ -236,16 +236,16 @@ pub async fn position_of_id(
     source: &NavigationSource,
     id: i64,
 ) -> Result<(u64, u64), Status> {
-    if source.direct {
-        return super::direct_navigation::position(db_pool, &source.read_sql, id).await;
-    }
-    let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     if id < 0 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-acc8e63d05d5",
         ));
     }
+    if source.direct {
+        return super::direct_navigation::position(db_pool, &source.read_sql, id).await;
+    }
+    let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
     let counts = sqlx::query(
@@ -269,8 +269,9 @@ pub async fn position_of_id(
     let total: i64 = counts
         .try_get("total")
         .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
-    let local_rank = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT FROM {qualified_table}
+    let (local_rank, found) = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::BIGINT, COALESCE(BOOL_OR(id = $2), FALSE)
+           FROM {qualified_table} visible_rows
            WHERE deleted = FALSE AND id >= $1 AND id <= $2"#,
     )))
     .bind(block_start)
@@ -278,7 +279,7 @@ pub async fn position_of_id(
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
-    if local_rank == 0 {
+    if !found || local_rank == 0 {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,
             "server-b83a481cc78c",
