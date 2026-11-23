@@ -9,9 +9,12 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use crate::catalog::repo::columns::{self as column_repo, StoredColumn};
+use crate::catalog::shared::typed_column::{
+    DateColumn, LinkColumn, MoneyColumn, RowReadable, TextColumn,
+};
 use crate::currency_conversion::CurrencyConversionOptions;
 
-use crate::column_types::stored_money::read_optional_money;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::table_definition::managed_table::link_version_column_name;
 use crate::table_definition::models::companion_role;
@@ -32,6 +35,10 @@ use crate::modules::accounting::periods::lifecycle::{
 use crate::modules::accounting::relations::{
     accounting_currency, journal_lines_definition_id, resolve_accounting_relations_for_schema_id,
 };
+use crate::modules::accounting::schema::{
+    ACCOUNTING_ACCOUNT_SPEC, ACCOUNTING_CREDIT_SPEC, ACCOUNTING_DEBIT_SPEC, ACCOUNTING_NAME_SPEC,
+    ACCOUNTING_TAX_POINT_DATE_SPEC,
+};
 use common::search::JOURNAL_TABLE_NAME;
 
 struct AccountingDefinition {
@@ -40,6 +47,53 @@ struct AccountingDefinition {
     tax_point_date_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
+}
+
+struct ResolvedAccountingColumns {
+    name: TextColumn,
+    account: LinkColumn,
+    tax_point_date: DateColumn,
+    debit: MoneyColumn,
+    credit: MoneyColumn,
+}
+
+impl ResolvedAccountingColumns {
+    fn resolve(
+        table_definition_id: i64,
+        definition: &AccountingDefinition,
+        stored: &[StoredColumn],
+    ) -> Result<Self, Status> {
+        let find = |physical: &str, role: &str| {
+            stored
+                .iter()
+                .find(|column| column.physical_name == physical)
+                .ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Accounting {role} column '{physical}' is missing from table {table_definition_id}"
+                    ))
+                })
+        };
+        Ok(Self {
+            name: ACCOUNTING_NAME_SPEC
+                .resolve(find(&definition.name_physical_column, "name")?, table_definition_id)
+                .map_err(|error| error.into_internal("accounting name"))?,
+            account: ACCOUNTING_ACCOUNT_SPEC
+                .resolve(find(&definition.account_physical_column, "account")?, table_definition_id)
+                .map_err(|error| error.into_internal("accounting account"))?,
+            tax_point_date: ACCOUNTING_TAX_POINT_DATE_SPEC
+                .resolve(
+                    find(&definition.tax_point_date_physical_column, "tax_point_date")?,
+                    table_definition_id,
+                )
+                .map_err(|error| error.into_internal("accounting tax_point_date"))?,
+            debit: ACCOUNTING_DEBIT_SPEC
+                .resolve(find(&definition.debit_physical_column, "debit")?, table_definition_id)
+                .map_err(|error| error.into_internal("accounting debit"))?,
+            credit: ACCOUNTING_CREDIT_SPEC
+                .resolve(find(&definition.credit_physical_column, "credit")?, table_definition_id)
+                .map_err(|error| error.into_internal("accounting credit"))?,
+        })
+    }
 }
 
 pub async fn post_after_insert(
@@ -183,18 +237,24 @@ async fn plan_source(
     .map_err(|error| {
         crate::error::internal(format!("Invalid table accounting definition: {error}"))
     })?;
+    let stored_columns = column_repo::by_table(&mut **tx, table_definition_id).await?;
+    let resolved = ResolvedAccountingColumns::resolve(
+        table_definition_id,
+        &definition,
+        &stored_columns,
+    )?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let (journal_name, tax_point_date, account_id, currency, posting) = load_source_posting(
         tx,
         relations.profile_name(),
         qualified_table,
         source_record_id,
-        &definition,
+        &resolved,
     )
     .await?;
     let accounting_currency = accounting_currency(tx, &relations).await?;
     let conversion_options = row_conversion_options(tx, table_definition_id, source_record_id,
-        &definition.debit_physical_column, tax_point_date, &currency, &accounting_currency).await?;
+        resolved.debit.physical(), tax_point_date, &currency, &accounting_currency).await?;
     let journal_id = resolve_mutable_journal(
         tx,
         &relations,
@@ -330,33 +390,27 @@ async fn load_source_posting(
     profile_name: &str,
     qualified_table: &str,
     source_record_id: i64,
-    definition: &AccountingDefinition,
+    definition: &ResolvedAccountingColumns,
 ) -> Result<(String, Date, i64, String, ValidatedPosting), Status> {
     let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let account_table = accounts.table();
     let account_join = format!(
-        "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
-        quote_identifier(&definition.account_physical_column)
+        "LEFT JOIN {account_table} account_row ON account_row.id = {} AND account_row.deleted = FALSE",
+        definition.account.qualified("source")
     );
     let sql = format!(
-        r#"SELECT source.{name} AS journal_name,
-                  source.{tax_point_date} AS tax_point_date,
+        r#"SELECT {name} AS journal_name,
+                  {tax_point_date} AS tax_point_date,
                   account_row.id AS account_id,
                   account_row.denomination_currency AS account_denomination_currency,
                   {debit} AS debit, {credit} AS credit
            FROM {qualified_table} source
            {account_join}
            WHERE source.id = $1 AND source.deleted = FALSE"#,
-        name = quote_identifier(&definition.name_physical_column),
-        tax_point_date = quote_identifier(&definition.tax_point_date_physical_column),
-        debit = format!(
-            "source.{}",
-            quote_identifier(&definition.debit_physical_column)
-        ),
-        credit = format!(
-            "source.{}",
-            quote_identifier(&definition.credit_physical_column)
-        ),
+        name = definition.name.qualified("source"),
+        tax_point_date = definition.tax_point_date.qualified("source"),
+        debit = definition.debit.qualified("source"),
+        credit = definition.credit.qualified("source"),
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(source_record_id)
@@ -369,9 +423,9 @@ async fn load_source_posting(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
         })?;
 
-    let journal_name = row
-        .try_get::<Option<String>, _>("journal_name")
-        .map_err(|error| crate::error::internal(format!("Failed to read journal name: {error}")))?
+    let journal_name = definition
+        .name
+        .read_from_row(&row, "journal_name")?
         .unwrap_or_default();
     if journal_name.is_empty() || journal_name != journal_name.trim() {
         return Err(crate::i18n::status(
@@ -386,11 +440,10 @@ async fn load_source_posting(
             &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))],
         ));
     }
-    let tax_point_date = row
-        .try_get::<Option<jiff_sqlx::Date>, _>("tax_point_date")
-        .map_err(|error| crate::error::internal(format!("Failed to read tax point date: {error}")))?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-51c4bc11fac5"))?
-        .to_jiff();
+    let tax_point_date = definition
+        .tax_point_date
+        .read_from_row(&row, "tax_point_date")?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-51c4bc11fac5"))?;
     // The source row already references the account by id; rebuild its path so
     // the posting plan carries the same segments a gRPC caller would have sent.
     let account_id = row
@@ -412,8 +465,8 @@ async fn load_source_posting(
     crate::column_types::money::require_iso_currency_code(currency)
         .map_err(crate::error::internal)?;
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
-    let debit = read_optional_money(&row, "debit", currency)?;
-    let credit = read_optional_money(&row, "credit", currency)?;
+    let debit = definition.debit.read_from_row_in(&row, "debit", currency)?;
+    let credit = definition.credit.read_from_row_in(&row, "credit", currency)?;
 
     // A row's debit and credit are two columns of one movement, so a zero typed
     // beside the amount that carries the row is not a posting on that side. Only

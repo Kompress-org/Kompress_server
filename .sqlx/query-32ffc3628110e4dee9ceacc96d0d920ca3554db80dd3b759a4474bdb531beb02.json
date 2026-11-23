@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, c.table_definition_id, c.physical_name, c.display_name,\n                  c.field_type, c.currency, c.currency_column,\n                  c.currency_source_link, c.currency_source_column,\n                  l.linked_table_id AS \"linked_table_id?\"\n           FROM table_definition_columns c\n           LEFT JOIN table_definition_links l ON l.column_id = c.id\n           WHERE c.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "currency_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_column"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "currency_source_link",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_link"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "currency_source_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_column"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "linked_table_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "32ffc3628110e4dee9ceacc96d0d920ca3554db80dd3b759a4474bdb531beb02"
+}

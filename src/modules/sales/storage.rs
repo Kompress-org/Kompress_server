@@ -1,8 +1,20 @@
 use common::field_type::FieldType;
+#[cfg(test)]
 pub(super) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
+use crate::catalog::repo::columns::{self as column_repo, StoredColumn};
+use crate::catalog::shared::typed_column::{
+    self, ColumnMismatch, LinkColumn, MoneyColumn, ResolvedTable, RowVisibility, TextColumn,
+};
 use common::proto::komp_ac::sales::DocumentKind;
 use sqlx::PgConnection;
 use tonic::Status;
+
+/// Validated customer and total columns of a Sales document table.
+#[derive(Clone, Debug)]
+pub(super) struct BusinessColumns {
+    pub customer: LinkColumn,
+    pub total: MoneyColumn,
+}
 
 /// A live Sales binding and its line links, identified by catalog IDs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,18 +92,46 @@ pub(super) async fn ordinary(
     Ok(source)
 }
 
+pub(super) async fn stored_column(
+    connection: &mut PgConnection,
+    id: i64,
+) -> Result<StoredColumn, Status> {
+    column_repo::by_id(connection, id)
+        .await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-06e7531e3a1e"))
+}
+
 pub(super) async fn column(
     connection: &mut PgConnection,
     id: i64,
 ) -> Result<(i64, String, FieldType), Status> {
-    let row = sqlx::query!("SELECT table_definition_id, physical_name, field_type FROM table_definition_columns WHERE id = $1", id)
-        .fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-06e7531e3a1e"))?;
+    let column = stored_column(connection, id).await?;
     Ok((
-        row.table_definition_id,
-        row.physical_name,
-        crate::table_definition::models::parse_field_type(&row.field_type)?,
+        column.table_definition_id,
+        column.physical_name,
+        column.field_type,
     ))
+}
+
+pub(super) async fn state_column(
+    connection: &mut PgConnection,
+    table: i64,
+    id: i64,
+) -> Result<TextColumn, Status> {
+    let meta = stored_column(connection, id).await?;
+    TextColumn::resolve(&meta, table)
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-37c16b701fde"))
+}
+
+pub(super) async fn line_link_column(
+    connection: &mut PgConnection,
+    line_table: i64,
+    document_table: i64,
+    id: i64,
+) -> Result<LinkColumn, Status> {
+    let meta = stored_column(connection, id).await?;
+    LinkColumn::resolve_to(&meta, line_table, document_table)
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-87c2c02dd68f"))
 }
 
 pub(super) async fn business_columns(
@@ -99,25 +139,14 @@ pub(super) async fn business_columns(
     table: i64,
     customer: i64,
     total: i64,
-) -> Result<(String, String), Status> {
-    let (owner, customer_name, _) = column(connection, customer).await?;
-    let customer_link: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = $1) AS "exists!""#,
-        customer,
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
-    if owner != table || !customer_link {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-72a7e6cdf91d",
-        ));
-    }
+) -> Result<BusinessColumns, Status> {
+    let customer_meta = stored_column(connection, customer).await?;
+    let customer_col = LinkColumn::resolve(&customer_meta, table)
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-72a7e6cdf91d"))?;
     let config: Option<serde_json::Value> = sqlx::query_scalar!(
         "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2",
         table,
-        &customer_name,
+        customer_col.physical(),
     )
     .fetch_optional(&mut *connection)
     .await
@@ -125,7 +154,7 @@ pub(super) async fn business_columns(
     let required = config
         .map(|config| {
             crate::table_validation::config::deserialize_field_validation(
-                customer_name.clone(),
+                customer_col.physical().to_string(),
                 config,
             )
         })
@@ -138,21 +167,23 @@ pub(super) async fn business_columns(
             "server-8ed43af3ce12",
         ));
     }
-    let (owner, total_name, field_type) = column(connection, total).await?;
-    if owner != table || !field_type.is_money() {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-c9bd246a941b",
-        ));
-    }
-    let currency: Option<String> =
-        sqlx::query_scalar!("SELECT currency FROM table_definition_columns WHERE id = $1", total)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(crate::error::internal)?;
-    crate::column_types::money::require_iso_currency_code(currency.as_deref().unwrap_or_default())
-        .map_err(Status::invalid_argument)?;
-    Ok((customer_name, total_name))
+    let total_meta = stored_column(connection, total).await?;
+    let total_col = MoneyColumn::resolve_fixed(&total_meta, table).map_err(|error| match error {
+        ColumnMismatch::WrongTable { .. } | ColumnMismatch::WrongFieldType { .. } => {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-c9bd246a941b")
+        }
+        ColumnMismatch::MissingFixedCurrency => {
+            crate::column_types::money::require_iso_currency_code("")
+                .map_err(Status::invalid_argument)
+                .unwrap_err()
+        }
+        ColumnMismatch::InvalidCurrency(message) => Status::invalid_argument(message),
+        other => other.into_internal("sales total"),
+    })?;
+    Ok(BusinessColumns {
+        customer: customer_col,
+        total: total_col,
+    })
 }
 
 // Configuration changes take table locks before inspecting data. Record writes
@@ -177,13 +208,8 @@ pub(super) async fn validate_binding(
         ));
     }
     let source = ordinary(connection, schema, table).await?;
-    let (owner, state, field_type) = column(connection, binding.state_column_id).await?;
-    if owner != table || field_type != FieldType::Text {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-37c16b701fde",
-        ));
-    }
+    let document_table = ResolvedTable::from_source(table, &source);
+    let state = state_column(connection, table, binding.state_column_id).await?;
     let is_line: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2) AS "exists!""#,
         schema, table)
@@ -196,7 +222,8 @@ pub(super) async fn validate_binding(
     }
     let mut lines = Vec::new();
     for &link in &binding.line_link_column_ids {
-        let (line_table, physical, _) = column(connection, link).await?;
+        let link_meta = stored_column(connection, link).await?;
+        let line_table = link_meta.table_definition_id;
         let line_source = ordinary(connection, schema, line_table).await?;
         if line_table == table {
             return Err(crate::i18n::status(
@@ -204,19 +231,8 @@ pub(super) async fn validate_binding(
                 "server-7453f1de2747",
             ));
         }
-        let target: Option<i64> = sqlx::query_scalar!(
-            "SELECT linked_table_id FROM table_definition_links WHERE column_id = $1",
-            link,
-        )
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-        if target != Some(table) {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-87c2c02dd68f",
-            ));
-        }
+        let link_col = LinkColumn::resolve_to(&link_meta, line_table, table)
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-87c2c02dd68f"))?;
         // A line table belongs to one binding through one parent link.
         let owners: Vec<i64> = sqlx::query_scalar!(
             "SELECT l.binding_id FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id
@@ -243,11 +259,11 @@ pub(super) async fn validate_binding(
                 "server-f60085689e73",
             ));
         }
-        lines.push((line_table, physical, line_source));
+        lines.push((ResolvedTable::from_source(line_table, &line_source), link_col));
     }
     // Line writers lock their line table before their document row, so lines
     // are locked first and the document table last.
-    let mut tables: Vec<i64> = lines.iter().map(|(id, _, _)| *id).collect();
+    let mut tables: Vec<i64> = lines.iter().map(|(line_target, _)| line_target.table_id()).collect();
     tables.sort_unstable();
     tables.push(table);
     for id in tables {
@@ -264,22 +280,20 @@ pub(super) async fn validate_binding(
         .await
         .map_err(crate::error::internal)?;
     }
-    let (customer, total) = business_columns(
+    let business = business_columns(
         connection,
         table,
         binding.customer_column_id,
         binding.total_column_id,
     )
     .await?;
-    let incomplete: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} WHERE deleted = FALSE AND ({} IS NULL OR {} IS NULL))",
-        source.physical_relation(),
-        quote(&customer),
-        quote(&total)
-    )))
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
+    let incomplete = typed_column::any_column_is_null(
+        &mut *connection,
+        &document_table,
+        &[business.customer.as_ref(), business.total.as_ref()],
+        RowVisibility::Live,
+    )
+    .await?;
     if incomplete {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -289,14 +303,13 @@ pub(super) async fn validate_binding(
     // Binding existing data is explicit, but cannot retroactively claim already
     // agreed documents. The user must first resolve those records themselves.
     if workflow_changed {
-        let states: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT DISTINCT {} FROM {}",
-            quote(&state),
-            source.physical_relation()
-        )))
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
+        let states = typed_column::distinct_values(
+            &mut *connection,
+            &document_table,
+            &state,
+            RowVisibility::Any,
+        )
+        .await?;
         if states.iter().any(|value| value.as_deref() != Some("draft")) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -304,11 +317,14 @@ pub(super) async fn validate_binding(
             ));
         }
     }
-    for (_, physical, lines) in &lines {
-        let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} line LEFT JOIN {} document ON document.id = line.{} WHERE line.deleted = FALSE AND (document.id IS NULL OR document.deleted = TRUE))",
-            lines.physical_relation(), source.physical_relation(), quote(physical))))
-            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    for (line_target, link_col) in &lines {
+        let invalid = typed_column::has_broken_link(
+            &mut *connection,
+            line_target,
+            link_col,
+            &document_table,
+        )
+        .await?;
         if invalid {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,

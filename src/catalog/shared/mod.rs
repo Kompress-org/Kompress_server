@@ -13,5 +13,6 @@ pub mod system_table;
 pub mod table_data_state;
 pub mod table_resolution;
 pub mod table_source;
+pub mod typed_column;
 pub(crate) mod link_paths;
 pub(crate) mod link_reads;

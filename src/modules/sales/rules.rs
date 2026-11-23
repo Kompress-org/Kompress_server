@@ -1,6 +1,7 @@
 use super::{model, storage};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::typed_column::{self, ResolvedTable, RowLock, RowVisibility};
 use common::proto::komp_ac::sales::SaleState;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -32,16 +33,17 @@ pub(super) async fn guard(
     let schema = context.table.schema_id;
     let table = context.table.table_definition_id;
     let binding = sqlx::query!(
-        "SELECT c.physical_name, b.kind, b.customer_column_id, b.total_column_id FROM sales_rules b
-         JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.schema_id = $1 AND b.table_id = $2 AND NOT b.deleted",
+        "SELECT b.kind, b.state_column_id, b.customer_column_id, b.total_column_id FROM sales_rules b
+         WHERE b.schema_id = $1 AND b.table_id = $2 AND NOT b.deleted",
         schema,
         table,
     )
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    let target = ResolvedTable::from_context(&context.table);
     if let Some(binding) = binding {
-        let state_column = binding.physical_name;
+        let state_column = storage::state_column(&mut **tx, table, binding.state_column_id).await?;
         storage::business_columns(
             &mut **tx,
             table,
@@ -51,7 +53,7 @@ pub(super) async fn guard(
         .await?;
         let kind = model::kind(&binding.kind)?;
         let changes = context.changes;
-        let supplied = changes.and_then(|row| row.get(&state_column));
+        let supplied = changes.and_then(|row| row.get(state_column.physical()));
         if context.mutation == RowMutation::Insert {
             let state = model::state(text(supplied.ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-4ce506371e54")
@@ -64,19 +66,18 @@ pub(super) async fn guard(
             }
             return Ok(());
         }
-        let current: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM {} WHERE id = $1",
-            storage::quote(&state_column),
-            context.table.qualified_table
-        )))
-        .bind(
-            context
-                .record_id
-                .ok_or_else(|| crate::error::internal("Missing Sales record identity"))?,
+        let record_id = context
+            .record_id
+            .ok_or_else(|| crate::error::internal("Missing Sales record identity"))?;
+        let current = typed_column::read_existing_cell(
+            &mut **tx,
+            &target,
+            record_id,
+            &state_column,
+            RowVisibility::Any,
+            RowLock::None,
         )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+        .await?;
         let from = model::state(current.as_deref().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c")
         })?)?;
@@ -96,7 +97,8 @@ pub(super) async fn guard(
             .transpose()?
             .unwrap_or(from);
         model::transition(kind, from, to)?;
-        let other_fields = changes.is_some_and(|row| row.keys().any(|key| key != &state_column));
+        let other_fields =
+            changes.is_some_and(|row| row.keys().any(|key| key != state_column.physical()));
         if (from != SaleState::Draft || to != from) && other_fields {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -107,11 +109,10 @@ pub(super) async fn guard(
     }
 
     let link = sqlx::query!(
-        "SELECT link.physical_name, b.table_id, state.physical_name AS state_column
+        "SELECT l.link_column_id, b.table_id, b.state_column_id
          FROM sales_line_rules l
          JOIN table_definition_columns link ON link.id = l.link_column_id
          JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
-         JOIN table_definition_columns state ON state.id = b.state_column_id
          WHERE l.schema_id = $1 AND NOT l.deleted AND link.table_definition_id = $2",
         schema,
         table,
@@ -122,28 +123,29 @@ pub(super) async fn guard(
     let Some(line) = link else {
         return Ok(());
     };
-    let link = line.physical_name;
-    let state_column = line.state_column;
+    let link = storage::line_link_column(&mut **tx, table, line.table_id, line.link_column_id)
+        .await?;
+    let state_column = storage::state_column(&mut **tx, line.table_id, line.state_column_id)
+        .await?;
     let mut parents = std::collections::BTreeSet::new();
     if context.mutation != RowMutation::Insert {
-        let previous: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM {} WHERE id = $1",
-            storage::quote(&link),
-            context.table.qualified_table
-        )))
-        .bind(
-            context
-                .record_id
-                .ok_or_else(|| crate::error::internal("Missing Sales line identity"))?,
+        let record_id = context
+            .record_id
+            .ok_or_else(|| crate::error::internal("Missing Sales line identity"))?;
+        let previous = typed_column::read_existing_cell(
+            &mut **tx,
+            &target,
+            record_id,
+            &link,
+            RowVisibility::Any,
+            RowLock::None,
         )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+        .await?;
         parents.insert(previous.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-a67d661d57e4")
         })?);
     }
-    if let Some(value) = context.changes.and_then(|row| row.get(&link)) {
+    if let Some(value) = context.changes.and_then(|row| row.get(link.physical())) {
         parents.insert(parent_id(value)?);
     } else if context.mutation == RowMutation::Insert {
         return Err(crate::i18n::status(
@@ -152,18 +154,19 @@ pub(super) async fn guard(
         ));
     }
     let source = storage::ordinary(&mut *tx, schema, line.table_id).await?;
+    let document_table = ResolvedTable::from_source(line.table_id, &source);
     for parent in parents {
         // Lock the authoritative document, not a duplicated status. Acceptance
         // and a line edit serialize on this row even on separate connections.
-        let value: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM {} WHERE id = $1 AND deleted = FALSE FOR SHARE",
-            storage::quote(&state_column),
-            source.physical_relation()
-        )))
-        .bind(parent)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+        let value = typed_column::read_cell(
+            &mut **tx,
+            &document_table,
+            parent,
+            &state_column,
+            RowVisibility::Live,
+            RowLock::ForShare,
+        )
+        .await?;
         let value = value.flatten().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c239c844aa1")
         })?;

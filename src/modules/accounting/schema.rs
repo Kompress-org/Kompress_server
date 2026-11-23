@@ -6,6 +6,9 @@ use common::system_column::ACCOUNT_API_COLUMN;
 use tonic::Status;
 
 use crate::capabilities::contracts::ExpansionContext;
+use crate::catalog::shared::typed_column::{
+    DateColumnSpec, LinkColumnSpec, MoneyColumnSpec, TextColumnSpec,
+};
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::models::{
     ColumnDeclaration, DEFAULT_CURRENCY_COLUMN, ExpandedColumn, companion_role,
@@ -19,10 +22,18 @@ pub fn has_account_column(columns: &[ColumnDeclaration]) -> bool {
         .iter()
         .any(|column| column.field_type == FieldType::Accounting(AccountingField::Account))
 }
-pub const ACCOUNTING_NAME_COLUMN: &str = "name";
-pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
-pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
-pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
+pub(crate) const ACCOUNTING_NAME_SPEC: TextColumnSpec = TextColumnSpec::new("name");
+pub(crate) const ACCOUNTING_TAX_POINT_DATE_SPEC: DateColumnSpec =
+    DateColumnSpec::new("tax_point_date");
+pub(crate) const ACCOUNTING_DEBIT_SPEC: MoneyColumnSpec = MoneyColumnSpec::new("debit");
+pub(crate) const ACCOUNTING_CREDIT_SPEC: MoneyColumnSpec = MoneyColumnSpec::new("credit");
+pub(crate) const ACCOUNTING_ACCOUNT_SPEC: LinkColumnSpec =
+    LinkColumnSpec::new(ACCOUNT_API_COLUMN, super::LEDGER_ACCOUNTS_TABLE_NAME);
+
+pub const ACCOUNTING_NAME_COLUMN: &str = ACCOUNTING_NAME_SPEC.name();
+pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = ACCOUNTING_TAX_POINT_DATE_SPEC.name();
+pub const ACCOUNTING_DEBIT_COLUMN: &str = ACCOUNTING_DEBIT_SPEC.name();
+pub const ACCOUNTING_CREDIT_COLUMN: &str = ACCOUNTING_CREDIT_SPEC.name();
 /// The link to the conversion behind the row's posted amount.
 pub const ACCOUNTING_CONVERSION_COLUMN: &str = "conversion";
 pub const ACCOUNTING_RATE_MODE_COLUMN: &str = "rate mode";
@@ -104,17 +115,29 @@ pub(crate) fn expand_column(
             ));
         }
         for (generated_name, companion_type, rounding) in [
-            (ACCOUNTING_NAME_COLUMN, FieldType::Text, MoneyRounding::None.into()),
             (
-                ACCOUNTING_TAX_POINT_DATE_COLUMN,
-                FieldType::Date,
+                ACCOUNTING_NAME_SPEC.name(),
+                ACCOUNTING_NAME_SPEC.field_type(),
                 MoneyRounding::None.into(),
             ),
-            (ACCOUNTING_DEBIT_COLUMN, FieldType::Money, column.rounding),
-            (ACCOUNTING_CREDIT_COLUMN, FieldType::Money, column.rounding),
             (
-                ACCOUNT_API_COLUMN,
-                FieldType::Link("ledger_accounts".into()),
+                ACCOUNTING_TAX_POINT_DATE_SPEC.name(),
+                ACCOUNTING_TAX_POINT_DATE_SPEC.field_type(),
+                MoneyRounding::None.into(),
+            ),
+            (
+                ACCOUNTING_DEBIT_SPEC.name(),
+                ACCOUNTING_DEBIT_SPEC.field_type(),
+                column.rounding,
+            ),
+            (
+                ACCOUNTING_CREDIT_SPEC.name(),
+                ACCOUNTING_CREDIT_SPEC.field_type(),
+                column.rounding,
+            ),
+            (
+                ACCOUNTING_ACCOUNT_SPEC.name(),
+                ACCOUNTING_ACCOUNT_SPEC.field_type(),
                 MoneyRounding::None.into(),
             ),
         ] {

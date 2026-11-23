@@ -5,6 +5,7 @@
 //! a caller that requires the row maps `None` through [`required`], which
 //! gives the same error `fetch_one` would.
 
+pub mod columns;
 pub mod profile_modules;
 pub mod profiles;
 pub mod storage_bindings;
