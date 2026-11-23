@@ -568,7 +568,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let (table, version): (i64, i64) = sqlx::query_as("SELECT id, row_revision FROM table_definitions WHERE schema_id = $1 AND table_name = 'products'")
+        let (table, version): (i64, i64) = sqlx::query_as("SELECT id, row_revision FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'products'")
             .bind(schema).fetch_one(&pool).await.unwrap();
         let columns = load_table_column_mappings(&pool, table, &[]).await.unwrap();
         let resource = Resource {

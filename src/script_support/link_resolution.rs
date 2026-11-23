@@ -111,7 +111,7 @@ impl LinkResolver {
         source_table_id: i64,
     ) -> Result<Self, LinkResolutionError> {
         let source_table = sqlx::query_scalar::<_, String>(
-            "SELECT table_name FROM table_definitions WHERE id = $1",
+            "SELECT table_name FROM active_table_definitions WHERE id = $1",
         )
         .bind(source_table_id)
         .fetch_one(&mut **tx)
@@ -125,7 +125,7 @@ impl LinkResolver {
                       target.id AS target_table_id,
                       target.table_name AS target_table
                FROM table_definition_links link
-               JOIN table_definitions target ON target.id = link.linked_table_id
+               JOIN active_table_definitions target ON target.id = link.linked_table_id
                JOIN table_definition_columns link_column ON link_column.id = link.column_id
                WHERE link.source_table_id = $1"#,
         )

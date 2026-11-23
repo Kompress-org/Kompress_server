@@ -174,7 +174,7 @@ impl DependencyGraph {
             GraphScope::Owned => "SELECT id, table_definitions_id AS table_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
             GraphScope::UsedBy => "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column
              FROM table_scripts script
-             WHERE script.schema_id IN (SELECT schema_id FROM table_definitions WHERE id = ANY($1))
+             WHERE script.schema_id IN (SELECT schema_id FROM active_table_definitions WHERE id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency WHERE dependency.script_id = script.id AND dependency.target_table_id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency JOIN table_definition_columns link ON link.id = dependency.link_column_id WHERE dependency.script_id = script.id AND link.table_definition_id = ANY($1))
              ORDER BY script.id",
@@ -455,7 +455,7 @@ impl DerivedModel {
                 } => {
                     let target = self.linked_table(table_id, link_column)?;
                     let table: String = sqlx::query_scalar(
-                        "SELECT table_name FROM table_definitions WHERE id = $1",
+                        "SELECT table_name FROM active_table_definitions WHERE id = $1",
                     )
                     .bind(target)
                     .fetch_one(&mut **tx)

@@ -186,7 +186,7 @@ pub(super) async fn configuration_targets(
     record_ids: &[i64],
 ) -> Result<Vec<WarningTarget>, Status> {
     let table_id: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2",
     ).bind(schema).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(record_ids
         .iter()

@@ -460,7 +460,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     .unwrap();
     // A second valid catalog row supplies a distinct pool, deliberately without a target.
     let second_table: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'items'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'items'",
     )
     .bind(fixture.operation.schema_id)
     .fetch_one(&pool)

@@ -117,7 +117,7 @@ async fn delete_table_data_attempt_with_transaction(
             })?;
     }
     // Serialize row deletion with changes that re-post the table's rows.
-    sqlx::query("SELECT 1 FROM table_definitions WHERE id = $1 FOR SHARE")
+    sqlx::query("SELECT 1 FROM active_table_definitions WHERE id = $1 FOR SHARE")
         .bind(resolved.table_definition_id)
         .execute(&mut **tx)
         .await

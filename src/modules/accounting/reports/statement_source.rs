@@ -87,9 +87,9 @@ pub(crate) async fn report_catalogue<'e>(
         r#"SELECT definition.id, definition.table_name, account_column.physical_name
            FROM profile_account_definitions catalogue
            JOIN schemas profile ON profile.id = catalogue.schema_id
-           JOIN table_definitions definition ON definition.id = catalogue.table_definition_id
+           JOIN active_table_definitions definition ON definition.id = catalogue.table_definition_id
            JOIN table_definition_columns account_column ON account_column.id = catalogue.account_column_id
-           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
+           WHERE profile.name = $1"#,
     )
     .bind(profile)
     .fetch_optional(executor)

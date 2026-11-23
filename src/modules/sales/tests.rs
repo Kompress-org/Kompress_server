@@ -165,7 +165,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         .unwrap();
     }
     let columns: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT c.table_definition_id, c.id, c.display_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id JOIN schemas s ON s.id = t.schema_id WHERE s.name = 'sales_rules'")
+        "SELECT c.table_definition_id, c.id, c.display_name FROM table_definition_columns c JOIN active_table_definitions t ON t.id = c.table_definition_id JOIN schemas s ON s.id = t.schema_id WHERE s.name = 'sales_rules'")
         .fetch_all(&pool).await.unwrap();
     let (document, state, _) = columns
         .iter()
@@ -308,7 +308,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         );
     }
     tx.rollback().await.unwrap();
-    let version = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+    let version = sqlx::query_scalar("SELECT row_revision FROM active_table_definitions WHERE id = $1")
         .bind(document)
         .fetch_one(&pool)
         .await

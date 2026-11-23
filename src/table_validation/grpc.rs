@@ -602,7 +602,7 @@ impl TableValidationService for TableValidationSvc {
             } else {
                 let (field_type, required): (String, bool) = sqlx::query_as(
                     "SELECT column_meta.field_type, (column_spec->>'required')::boolean
-                     FROM table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+                     FROM active_table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
                      CROSS JOIN LATERAL jsonb_array_elements(definition.columns) AS columns(column_spec)
                      WHERE definition.id = $1 AND column_meta.physical_name = $2 AND column_spec->>'name' = column_meta.display_name",
                 ).bind(table_def_id).bind(&stored_data_key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;

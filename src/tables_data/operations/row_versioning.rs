@@ -415,7 +415,7 @@ async fn load_incoming_links(
                   source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name, link.mode,
                   link.column_id
            FROM table_definition_links link
-           JOIN table_definitions source ON source.id = link.source_table_id
+           JOIN active_table_definitions source ON source.id = link.source_table_id
            JOIN schemas source_schema ON source_schema.id = source.schema_id
            LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = source.id
            JOIN table_definition_columns source_column ON source_column.id = link.column_id

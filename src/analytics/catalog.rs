@@ -93,10 +93,9 @@ pub async fn load_profile_catalog(
     let table_rows = sqlx::query_as::<_, TableRow>(
         r#"
         SELECT definition.id, definition.table_name, owner.name AS physical_schema
-        FROM table_definitions definition
+        FROM active_table_definitions definition
         JOIN schemas owner ON owner.id = definition.schema_id
         WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
-          AND definition.deleted = FALSE
         ORDER BY definition.table_name
         "#,
     )
@@ -151,7 +150,7 @@ pub async fn load_profile_catalog(
                    tdc.physical_name,
                    tdc.display_name
             FROM table_definition_links tdl
-            JOIN table_definitions linked ON linked.id = tdl.linked_table_id
+            JOIN active_table_definitions linked ON linked.id = tdl.linked_table_id
             JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
             WHERE tdl.source_table_id = ANY($1)
             ORDER BY tdl.source_table_id, tdc.ordinal

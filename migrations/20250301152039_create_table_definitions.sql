@@ -91,3 +91,5 @@ CREATE INDEX idx_table_definitions_root
 -- Create composite unique index for schema+table combination
 CREATE UNIQUE INDEX idx_table_definitions_schema_table
     ON table_definitions (schema_id, canonical_table_name);
+
+CREATE VIEW active_table_definitions AS SELECT * FROM table_definitions WHERE deleted = FALSE;

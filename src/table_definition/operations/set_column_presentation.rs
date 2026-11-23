@@ -106,7 +106,7 @@ pub(crate) async fn execute_set_column_presentation(
 
     let table = sqlx::query_as::<_, PresentationTable>(
         r#"SELECT id, row_revision, columns, indexes, row_display_columns
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )

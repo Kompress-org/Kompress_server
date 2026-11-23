@@ -128,9 +128,9 @@ pub(crate) async fn load(
     let (kind, name, storage): (ManagedTableKind, String, Option<serde_json::Value>) =
         sqlx::query_as(
             "SELECT definition.table_kind, definition.table_name, binding.storage
-         FROM table_definitions definition
+         FROM active_table_definitions definition
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.id = $1 AND definition.deleted = FALSE",
+         WHERE definition.id = $1",
         )
         .bind(table_id)
         .fetch_optional(executor)

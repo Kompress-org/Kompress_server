@@ -502,7 +502,7 @@ pub(super) async fn capture(
     selected_tables: &[i64],
 ) -> Result<Configuration, Status> {
     let mut result = Configuration::empty();
-    let table_ids: HashMap<String, i64> = sqlx::query_as("SELECT table_name, id FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND deleted = FALSE")
+    let table_ids: HashMap<String, i64> = sqlx::query_as("SELECT table_name, id FROM active_table_definitions WHERE schema_id = $1 AND table_name = ANY($2)")
         .bind(schema).bind(tables::EDITABLE).fetch_all(&mut **tx).await.map_err(crate::error::internal)?.into_iter().collect();
     let Some(&source_table) = table_ids.get(tables::SOURCES) else {
         return Ok(result);

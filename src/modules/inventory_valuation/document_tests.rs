@@ -517,7 +517,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         .unwrap()
         .success
     );
-    let revision: i64 = sqlx::query_scalar("SELECT import_revision FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'items'")
+    let revision: i64 = sqlx::query_scalar("SELECT import_revision FROM active_table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'items'")
         .bind(actor.profile_name).fetch_one(&pool).await.unwrap();
     let import = crate::tables_data::import::begin(&pool, actor.actor_id, actor.profile_name)
         .await
@@ -593,7 +593,7 @@ async fn table(pool: &PgPool, name: &str, columns: Vec<td::ColumnDefinition>) ->
     )
     .await
     .unwrap();
-    sqlx::query_scalar("SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = 'inventory_first' AND definition.table_name = $1")
+    sqlx::query_scalar("SELECT definition.id FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = 'inventory_first' AND definition.table_name = $1")
         .bind(name).fetch_one(pool).await.unwrap()
 }
 

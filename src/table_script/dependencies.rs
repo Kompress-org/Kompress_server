@@ -615,7 +615,7 @@ impl DependencyAnalyzer {
         dependencies: &mut [Dependency],
     ) -> Result<(), DependencyError> {
         let source_table = sqlx::query_scalar::<_, String>(
-            "SELECT table_name FROM table_definitions WHERE id = $1 AND schema_id = $2",
+            "SELECT table_name FROM active_table_definitions WHERE id = $1 AND schema_id = $2",
         )
         .bind(source_table_id)
         .bind(self.schema_id)
@@ -628,8 +628,8 @@ impl DependencyAnalyzer {
         let links = sqlx::query_as::<_, (String, String, String)>(
             r#"SELECT source.table_name, target.table_name, link_column.physical_name
                FROM table_definition_links link
-               JOIN table_definitions source ON source.id = link.source_table_id
-               JOIN table_definitions target ON target.id = link.linked_table_id
+               JOIN active_table_definitions source ON source.id = link.source_table_id
+               JOIN active_table_definitions target ON target.id = link.linked_table_id
                JOIN table_definition_columns link_column ON link_column.id = link.column_id
                WHERE source.schema_id = $1 AND target.schema_id = $1"#,
         )
@@ -695,7 +695,7 @@ impl DependencyAnalyzer {
                 DependencyType::RelatedAggregate { .. }
             ) {
                 let target = sqlx::query_as::<_, (i64, String)>(
-                    "SELECT id, table_name FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
+                    "SELECT id, table_name FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
                 )
                 .bind(self.schema_id)
                 .bind(common::alias::canonical_table_name(&dependency.name_in_script))

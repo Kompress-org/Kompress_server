@@ -444,7 +444,7 @@ async fn public_record<const N: usize>(
         pool, profile, table,
     ).await?;
     let columns: serde_json::Value = sqlx::query_scalar(
-        "SELECT columns FROM table_definitions WHERE id = $1",
+        "SELECT columns FROM active_table_definitions WHERE id = $1",
     )
     .bind(resolved.table_definition_id)
     .fetch_one(pool)

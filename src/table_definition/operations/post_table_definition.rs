@@ -768,10 +768,9 @@ pub(crate) async fn execute_table_definition(
     let conflicting_scope = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
                WHERE definition.canonical_table_name = $1
-                 AND definition.deleted = FALSE
                  AND definition.is_global <> $2
            )"#,
     )
@@ -865,9 +864,8 @@ pub(crate) async fn execute_table_definition(
     for (linked_table_name, link_name) in links {
         let linked_table = sqlx::query_scalar::<_, i64>(
             r#"SELECT definition.id
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                WHERE definition.canonical_table_name = $2
-                 AND definition.deleted = FALSE
                  AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
                ORDER BY definition.is_global ASC
                LIMIT 1"#,

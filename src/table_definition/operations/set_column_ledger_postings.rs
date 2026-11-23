@@ -54,7 +54,7 @@ pub async fn set_column_ledger_postings(
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table = sqlx::query_as::<_, PostingTable>(
         "SELECT id, row_revision, table_kind, columns
-         FROM table_definitions WHERE id = $1 FOR UPDATE",
+         FROM active_table_definitions WHERE id = $1 FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
     .fetch_optional(&mut *tx)

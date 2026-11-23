@@ -42,7 +42,7 @@ pub async fn prepare_script_context(
         r#"SELECT script.target_column_type, target_column.currency,
                   target_column.rounding, target_column.physical_name
            FROM table_scripts script
-           JOIN table_definitions owner ON owner.id = script.table_definitions_id
+           JOIN active_table_definitions owner ON owner.id = script.table_definitions_id
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = owner.id
             AND target_column.physical_name = script.target_column
@@ -69,7 +69,7 @@ pub async fn prepare_script_context(
                   link_column.physical_name AS link_column,
                   dependency.link_column_id, dependency.target_table_id
            FROM script_dependencies dependency
-           JOIN table_definitions target ON target.id = dependency.target_table_id
+           JOIN active_table_definitions target ON target.id = dependency.target_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
@@ -244,7 +244,7 @@ async fn explain_script_reads(
     let owner = sqlx::query(
         r#"SELECT owner.id, owner.schema_id
            FROM table_scripts script
-           JOIN table_definitions owner ON owner.id = script.table_definitions_id
+           JOIN active_table_definitions owner ON owner.id = script.table_definitions_id
            WHERE script.id = $1"#,
     )
         .bind(script_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -268,7 +268,7 @@ async fn explain_script_reads(
         r#"SELECT target.id AS table_id, target.table_name, dependency.context_info,
                   link_column.physical_name AS link_column
            FROM script_dependencies dependency
-           JOIN table_definitions target ON target.id = dependency.target_table_id
+           JOIN active_table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns link_column ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
     ).bind(script_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -365,7 +365,7 @@ async fn load_linked_input(
     row_id: i64,
 ) -> Result<Cell, Status> {
     let (field_type, currency, table_name): (String, Option<String>, String) = sqlx::query_as(
-        "SELECT c.field_type, c.currency, t.table_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.table_definition_id = $1 AND c.physical_name = $2",
+        "SELECT c.field_type, c.currency, t.table_name FROM table_definition_columns c JOIN active_table_definitions t ON t.id = c.table_definition_id WHERE c.table_definition_id = $1 AND c.physical_name = $2",
     ).bind(table_id).bind(column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&field_type)?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;

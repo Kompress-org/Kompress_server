@@ -70,8 +70,8 @@ impl Projection {
         }
         let row = sqlx::query(
             "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns
-             FROM table_definition_columns column_meta JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
-             WHERE column_meta.id = $1 AND definition.id = $2 AND definition.deleted = FALSE",
+             FROM table_definition_columns column_meta JOIN active_table_definitions definition ON definition.id = column_meta.table_definition_id
+             WHERE column_meta.id = $1 AND definition.id = $2",
         ).bind(identity.column_id).bind(identity.row.table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-87ca3cf0ca3a"))?;
         let columns = serde_json::from_value::<Vec<common::proto::komp_ac::table_definition::ColumnDefinition>>(

@@ -269,7 +269,7 @@ async fn erp_set(
 }
 
 async fn outbox_state(db: &DatabaseContext, table: &str, id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT o.state FROM eshop_outbox o JOIN table_definitions t ON t.id = o.table_id WHERE t.table_name = $1 AND o.row_id = $2")
+    sqlx::query_scalar("SELECT o.state FROM eshop_outbox o JOIN active_table_definitions t ON t.id = o.table_id WHERE t.table_name = $1 AND o.row_id = $2")
         .bind(table).bind(id).fetch_optional(db.pool()).await.unwrap()
 }
 
@@ -413,7 +413,7 @@ async fn exchange(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let products: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'products'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'products'",
     )
     .bind(schema)
     .fetch_one(&pool)
@@ -459,7 +459,7 @@ async fn exchange(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let variants: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'variants'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'variants'",
     )
     .bind(schema)
     .fetch_one(&pool)
@@ -499,7 +499,7 @@ async fn exchange(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let movements: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'movements'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'movements'",
     )
     .bind(schema)
     .fetch_one(&pool)

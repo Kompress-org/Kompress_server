@@ -146,10 +146,9 @@ pub async fn get_table_structure_seen_by(
         r#"SELECT DISTINCT ON (definition.canonical_table_name)
                   definition.id, definition.canonical_table_name, definition.table_name,
                   definition.columns, definition.table_kind, schema_meta.name AS schema_name
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
-             AND definition.deleted = FALSE
              AND definition.canonical_table_name = ANY($2)
            ORDER BY definition.canonical_table_name, definition.is_global ASC"#,
     )
@@ -488,7 +487,7 @@ pub async fn get_table_structure_seen_by(
             AND NOT EXISTS (
                 SELECT 1
                 FROM table_definition_links internal_link
-                JOIN table_definitions source_definition
+                JOIN active_table_definitions source_definition
                   ON source_definition.id = internal_link.source_table_id
                 JOIN schemas source_schema
                   ON source_schema.id = source_definition.schema_id

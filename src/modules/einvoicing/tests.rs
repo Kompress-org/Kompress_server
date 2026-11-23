@@ -2072,10 +2072,10 @@ mod database {
 
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
         let tables: Vec<String> = sqlx::query_scalar(
-            "SELECT definition.table_name FROM table_definitions definition
+            "SELECT definition.table_name FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE profile.name = $1 AND binding.owner_module = 'einvoicing' AND definition.deleted = FALSE
+             WHERE profile.name = $1 AND binding.owner_module = 'einvoicing'
              ORDER BY definition.table_name",
         )
         .bind(PROFILE)
@@ -2116,7 +2116,7 @@ mod database {
         changed.nodes.truncate(3);
         xml_service::put_mapping(&db, changed).await.unwrap();
         let (table_id, row_version): (i64, i64) = sqlx::query_as(
-            "SELECT id, row_revision FROM table_definitions WHERE table_name = $1 AND deleted = FALSE",
+            "SELECT id, row_revision FROM active_table_definitions WHERE table_name = $1",
         )
         .bind(RECEIVED)
         .fetch_one(&pool)

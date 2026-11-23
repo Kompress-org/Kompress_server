@@ -392,7 +392,7 @@ impl ProfileBlueprint for SalesBlueprint {
         let values = decode(settings)?;
         let current = if let Some(schema) = context.target_schema_id {
             let ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+                "SELECT id FROM active_table_definitions WHERE schema_id = $1",
             )
             .bind(schema)
             .fetch_all(&mut **tx)

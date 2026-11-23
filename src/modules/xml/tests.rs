@@ -993,7 +993,7 @@ pub(crate) mod database {
     /// Renames a column's public alias the way clients do.
     pub(crate) async fn rename(db: &DatabaseContext, table: &str, from: &str, to: &str) {
         let table_id: i64 = sqlx::query_scalar(
-            "SELECT definition.id FROM table_definitions definition
+            "SELECT definition.id FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND definition.table_name = $2",
         )
@@ -1003,7 +1003,7 @@ pub(crate) mod database {
         .await
         .unwrap();
         let revision: i64 =
-            sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+            sqlx::query_scalar("SELECT row_revision FROM active_table_definitions WHERE id = $1")
                 .bind(table_id)
                 .fetch_one(db.pool())
                 .await

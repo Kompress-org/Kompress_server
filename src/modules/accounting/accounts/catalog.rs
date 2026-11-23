@@ -222,11 +222,11 @@ pub(crate) async fn account_source_for_profile(
         r#"SELECT definition.table_name, column_definition.physical_name
            FROM profile_account_definitions account_definition
            JOIN schemas profile ON profile.id = account_definition.schema_id
-           JOIN table_definitions definition
+           JOIN active_table_definitions definition
              ON definition.id = account_definition.table_definition_id
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
-           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
+           WHERE profile.name = $1"#,
     )
     .bind(profile_name)
     .fetch_optional(executor)

@@ -282,7 +282,7 @@ mod server_computed_tests {
         .await
         .unwrap();
         let table: i64 =
-            sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = 'items'")
+            sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE table_name = 'items'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();

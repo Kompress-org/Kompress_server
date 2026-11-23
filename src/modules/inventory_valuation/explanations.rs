@@ -114,9 +114,9 @@ async fn record(
     if !tables.contains_key(&id) {
         rbac::authorize_catalogue_read_on(&mut **tx, role, id).await?;
         let (profile_name, name): (String, String) = sqlx::query_as(
-            "SELECT profile.name, definition.table_name FROM table_definitions definition
+            "SELECT profile.name, definition.table_name FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
-             WHERE definition.id = $1 AND definition.schema_id = $2 AND definition.deleted = FALSE",
+             WHERE definition.id = $1 AND definition.schema_id = $2",
         )
         .bind(id)
         .bind(schema)

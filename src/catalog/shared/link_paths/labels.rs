@@ -240,7 +240,7 @@ pub(crate) fn label_rows<'a>(
         if requested.is_empty() { return Ok(HashMap::new()); }
         let names = match selected {
             Some(names) => names.to_vec(),
-            None => sqlx::query_scalar::<_, Vec<String>>("SELECT row_display_columns FROM table_definitions WHERE id = $1")
+            None => sqlx::query_scalar::<_, Vec<String>>("SELECT row_display_columns FROM active_table_definitions WHERE id = $1")
                 .bind(table_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?,
         };
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, table_id, &[])

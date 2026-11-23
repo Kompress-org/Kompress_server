@@ -307,7 +307,7 @@ pub(crate) async fn load_table_read_plan(
     resolved: ResolvedTable,
 ) -> Result<TableReadPlan, Status> {
     let definition =
-        sqlx::query(r#"SELECT columns, row_display_columns FROM table_definitions WHERE id = $1"#)
+        sqlx::query(r#"SELECT columns, row_display_columns FROM active_table_definitions WHERE id = $1"#)
             .bind(resolved.table_definition_id)
             .fetch_optional(db_pool)
             .await
@@ -344,7 +344,7 @@ pub(crate) async fn load_table_read_plan(
                   target_schema.name AS target_schema_name
            FROM table_definition_links link
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN active_table_definitions target ON target.id = link.linked_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1
            ORDER BY source_column.ordinal"#,

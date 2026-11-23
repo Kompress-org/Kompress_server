@@ -63,13 +63,12 @@ pub async fn get_profile_tree(
                 ) FILTER (WHERE ltd.id IS NOT NULL),
                 '[]'::json
             ) as dependencies
-        FROM table_definitions td
+        FROM active_table_definitions td
         JOIN schemas owner_schema ON owner_schema.id = td.schema_id
         LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
-        LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
+        LEFT JOIN active_table_definitions ltd ON tdl.linked_table_id = ltd.id
         LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-        WHERE td.deleted = FALSE
-          AND (td.schema_id = ANY($1) OR td.is_global = TRUE)
+        WHERE (td.schema_id = ANY($1) OR td.is_global = TRUE)
         GROUP BY td.id, td.schema_id, td.table_name, td.row_display_columns, td.table_kind,
                  td.is_global, owner_schema.name
         "#,

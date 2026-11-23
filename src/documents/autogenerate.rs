@@ -54,7 +54,7 @@ async fn generate(
     let enabled: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT applied_template_version_id, root_table_definition_id FROM active_templates
          WHERE schema_id = $1 AND (root_table_definition_id = $2
-             OR EXISTS (SELECT 1 FROM table_definitions WHERE id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
+             OR EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
          ORDER BY root_table_definition_id, applied_template_version_id",
     )
     .bind(context.table.schema_id)
@@ -326,7 +326,7 @@ async fn source_record(
 ) -> Result<()> {
     if seen.insert((table, record)) {
         let (profile_name, table_name): (String, String) = sqlx::query_as(
-            "SELECT schema.name, definition.table_name FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id WHERE definition.id = $1",
+            "SELECT schema.name, definition.table_name FROM active_table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id WHERE definition.id = $1",
         ).bind(table).fetch_one(&mut **tx).await?;
         sources.push(SourceRecord {
             profile_name,

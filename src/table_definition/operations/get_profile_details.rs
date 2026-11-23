@@ -33,6 +33,16 @@ struct TableRecord {
     names_itself: bool,
 }
 
+#[derive(sqlx::FromRow)]
+struct ScriptRecord {
+    id: i64,
+    table_definitions_id: i64,
+    target_column: String,
+    target_column_type: String,
+    script: String,
+    description: Option<String>,
+}
+
 pub async fn get_profile_details(
     db_pool: &PgPool,
     request: Request<GetProfileDetailsRequest>,
@@ -72,19 +82,17 @@ pub async fn get_profile_details(
                binding.storage,
                definition.id IS NOT DISTINCT FROM (
                    SELECT candidate.id
-                   FROM table_definitions candidate
+                   FROM active_table_definitions candidate
                    JOIN schemas candidate_schema ON candidate_schema.id = candidate.schema_id
-                   WHERE candidate.deleted = FALSE
-                     AND candidate.canonical_table_name = definition.canonical_table_name
+                   WHERE candidate.canonical_table_name = definition.canonical_table_name
                      AND (candidate_schema.name = owner_schema.name OR candidate.is_global = TRUE)
                    ORDER BY candidate.is_global ASC
                    LIMIT 1
                ) AS names_itself
-        FROM table_definitions definition
+        FROM active_table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-        WHERE definition.deleted = FALSE
-          AND (definition.schema_id = $1
+        WHERE (definition.schema_id = $1
                OR ($2 <> $3 AND definition.is_global = TRUE))
         ORDER BY definition.table_name
         "#,
@@ -171,21 +179,21 @@ pub async fn get_profile_details(
             .await?,
     );
 
-    let script_records = sqlx::query!(
+    let script_records = sqlx::query_as::<_, ScriptRecord>(
         r#"
         SELECT ts.id, ts.table_definitions_id,
                target_column.display_name AS target_column,
                ts.target_column_type, ts.script, ts.description
         FROM table_scripts ts
-        JOIN table_definitions td ON ts.table_definitions_id = td.id
+        JOIN active_table_definitions td ON ts.table_definitions_id = td.id
         JOIN table_definition_columns target_column
           ON target_column.table_definition_id = ts.table_definitions_id
          AND target_column.physical_name = ts.target_column
         WHERE td.id = ANY($1)
         ORDER BY ts.table_definitions_id, target_column.display_name
         "#,
-        &visible_table_ids
     )
+    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;

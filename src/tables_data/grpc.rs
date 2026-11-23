@@ -117,7 +117,7 @@ async fn readable_link_targets(
     let targets = sqlx::query(
         r#"SELECT DISTINCT target.id AS target_table_id
            FROM table_definition_links link
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN active_table_definitions target ON target.id = link.linked_table_id
            WHERE link.source_table_id = $1"#,
     )
     .bind(source_table_id)
@@ -750,7 +750,7 @@ impl TablesData for TablesDataService {
                 &source.link_column,
             ).await?;
             let (profile, table) = sqlx::query_as::<_, (String, String)>(
-                "SELECT profile.name, definition.table_name FROM table_definitions definition
+                "SELECT profile.name, definition.table_name FROM active_table_definitions definition
                  JOIN schemas profile ON profile.id = definition.schema_id WHERE definition.id = $1",
             )
             .bind(source_table)

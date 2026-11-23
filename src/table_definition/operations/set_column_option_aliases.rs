@@ -64,7 +64,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     )
     .await?;
     let row_version = sqlx::query_scalar::<_, i64>(
-        "SELECT row_revision FROM table_definitions WHERE id = $1 FOR UPDATE",
+        "SELECT row_revision FROM active_table_definitions WHERE id = $1 FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
     .fetch_one(&mut **tx)
@@ -313,7 +313,7 @@ pub(crate) async fn restore_option_aliases(
     }
     let (profile_name, table_name, column_id, expected_row_version) = sqlx::query_as::<_, (String, String, i64, i64)>(
         "SELECT profile.name, definition.table_name, column_meta.id, definition.row_revision
-         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
          WHERE definition.id = $1 AND column_meta.physical_name = $2",
     ).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;

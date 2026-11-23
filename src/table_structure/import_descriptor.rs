@@ -26,7 +26,7 @@ pub async fn get_table_import_descriptor(
     .await?;
     let table_name = resolved.table_name.clone();
     let (table_revision, columns_json) = sqlx::query_as::<_, (i64, serde_json::Value)>(
-        "SELECT import_revision, columns FROM table_definitions WHERE id = $1",
+        "SELECT import_revision, columns FROM active_table_definitions WHERE id = $1",
     )
     .bind(resolved.table_definition_id)
     .fetch_one(db_pool)
@@ -154,7 +154,7 @@ pub async fn get_table_import_descriptor(
         .collect::<Result<Vec<_>, Status>>()?;
 
     let current_revision = sqlx::query_scalar::<_, i64>(
-        "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+        "SELECT import_revision FROM active_table_definitions WHERE id = $1",
     )
     .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
@@ -192,7 +192,7 @@ async fn load_links(
                   target.table_name AS target_table_name,
                   target.row_display_columns
            FROM table_definition_links link
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN active_table_definitions target ON target.id = link.linked_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1"#,
     )

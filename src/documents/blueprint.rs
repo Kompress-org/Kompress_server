@@ -109,7 +109,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             return Ok(Vec::new());
         }
         sqlx::query_as(
-            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM doc_bindings binding JOIN table_definitions definition ON definition.id = binding.table_definition_id WHERE binding.schema_id = $1 AND definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
+            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM doc_bindings binding JOIN active_table_definitions definition ON definition.id = binding.table_definition_id WHERE binding.schema_id = $1 AND definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
         ).bind(schema_id).bind(common::alias::canonical_table_name(&table.name))
             .fetch_all(&mut **tx).await.map_err(internal("Failed to load document dependencies"))
     }
@@ -248,9 +248,9 @@ impl BlueprintOperation for DocumentOperation {
                 )
                 .await?;
                 let rows = sqlx::query_as::<_, (String, i64)>(
-                    "SELECT definition.table_name, definition.id FROM table_definitions definition
+                    "SELECT definition.table_name, definition.id FROM active_table_definitions definition
                      JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-                     WHERE definition.schema_id = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
+                     WHERE definition.schema_id = $1 AND binding.owner_module = $2",
                 ).bind(context.target_schema_id).bind(format.module_id()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
                 return Ok(BlueprintApplyResult {
                     table_ids: rows
@@ -738,7 +738,7 @@ async fn load_template_contracts(
     Status,
 > {
     let has_enabled_table = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
+        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
     ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
         .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect enabled templates"))?;
     if !has_enabled_table {
@@ -749,7 +749,7 @@ async fn load_template_contracts(
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
-           JOIN table_definitions root ON root.id = enabled.root_table_definition_id
+           JOIN active_table_definitions root ON root.id = enabled.root_table_definition_id
            WHERE enabled.schema_id = $3 AND enabled.root_table_definition_id = ANY($1) AND template.format = $2 ORDER BY template.canonical_template_name"#;
     let rows = sqlx::query(query)
         .bind(&create_ids.iter().copied().collect::<Vec<_>>())
@@ -863,7 +863,7 @@ async fn plan_document_configuration(
 ) -> Result<(), Status> {
     let has_table = if let Some(schema_id) = schema_id {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
+            "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
         ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
             .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?
     } else {
@@ -871,7 +871,7 @@ async fn plan_document_configuration(
     };
     let existing_bindings = if has_table {
         let table_ids = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+            "SELECT id FROM active_table_definitions WHERE schema_id = $1",
         )
         .bind(schema_id)
         .fetch_all(&mut **tx)
@@ -1266,7 +1266,7 @@ async fn copied_table_id(
     schema_id: i64,
     name: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND deleted = FALSE")
+    sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2")
         .bind(schema_id).bind(common::alias::canonical_table_name(name)).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to resolve copied document table"))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-31871f2ef07c", &[("v0", format!("{}", name))]))

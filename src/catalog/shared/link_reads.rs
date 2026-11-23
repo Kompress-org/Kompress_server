@@ -51,7 +51,7 @@ pub(crate) async fn load(
 ) -> Result<LinkReads, sqlx::Error> {
     let label = sqlx::query_scalar::<_, String>(
         "SELECT target.physical_name FROM table_definition_links link
-         JOIN table_definitions target_table ON target_table.id = link.linked_table_id
+         JOIN active_table_definitions target_table ON target_table.id = link.linked_table_id
          JOIN table_definition_columns target ON target.table_definition_id = target_table.id
          WHERE link.column_id = $1 AND target.display_name = ANY(target_table.row_display_columns)",
     )

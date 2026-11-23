@@ -20,8 +20,8 @@ pub(crate) async fn lock_table(
     table_id: i64,
 ) -> Result<(), tonic::Status> {
     let _: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions
-         WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        "SELECT id FROM active_table_definitions
+         WHERE id = $1 FOR UPDATE",
     )
     .bind(table_id)
     .fetch_optional(&mut **tx)

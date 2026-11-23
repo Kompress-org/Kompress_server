@@ -72,7 +72,7 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
     )
     .await
     .unwrap();
-    let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = 'inventory_first') AND table_name = 'items'")
+    let table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = 'inventory_first') AND table_name = 'items'")
         .fetch_one(pool).await.unwrap();
     let row = save(
         pool,

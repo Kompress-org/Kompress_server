@@ -345,7 +345,7 @@ async fn evidence_catalog_rejects_generic_writes_and_filters_other_profiles(pool
     request.data.clear();
     assert!(save(&pool, actor, request).await.is_err());
     let id: i64 = sqlx::query_scalar(
-        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+        "SELECT definition.id FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = 'inventory_first' AND definition.table_name = 'stock_policy_versions'",
     ).fetch_one(&pool).await.unwrap();
     save(&pool, actor, settings_request("inventory_second", "EUR"))

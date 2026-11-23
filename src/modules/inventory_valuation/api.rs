@@ -130,7 +130,7 @@ pub(super) async fn workspace(
     operations::authorize(pool, context, None).await?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
-    let rows = sqlx::query("SELECT definition.id, definition.table_name, definition.table_kind, profile.name AS profile FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE definition.deleted = FALSE AND (definition.schema_id = $1 OR profile.name = $2) ORDER BY profile.name, definition.table_name")
+    let rows = sqlx::query("SELECT definition.id, definition.table_name, definition.table_kind, profile.name AS profile FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE (definition.schema_id = $1 OR profile.name = $2) ORDER BY profile.name, definition.table_name")
         .bind(schema).bind(table_resolution::GLOBAL_SCHEMA_NAME).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     let mut output = api::Workspace::default();
     let (state, warnings) = refresh_status(&mut tx, context, schema).await?;
@@ -993,7 +993,7 @@ pub(super) async fn quantity_warning_targets(
     let quantity_record = if let Some(projection) = &target.projection {
         Some(projection.identity.row)
     } else if let Some(row_id) = ledger_entry {
-        let table_id: Option<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'quantity_ledger' AND deleted = FALSE")
+        let table_id: Option<i64> = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'quantity_ledger'")
             .bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         table_id.map(|table_id| RecordIdentity { table_id, row_id })
     } else {
@@ -1057,8 +1057,8 @@ pub(super) async fn warning_targets(
         let resolved = async {
             rbac::authorize_catalogue_read_on(&mut *read, role, identity.table_id).await?;
             let (profile_name, name): (String, String) = sqlx::query_as(
-                "SELECT profile.name, definition.table_name FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-                 WHERE definition.id = $1 AND definition.deleted = FALSE",
+                "SELECT profile.name, definition.table_name FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+                 WHERE definition.id = $1",
             ).bind(identity.table_id).fetch_optional(&mut *read).await.map_err(crate::error::internal)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-eded6db5bcb7"))?;
             let (deleted, revision) = if name == "quantity_ledger" {

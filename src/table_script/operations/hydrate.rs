@@ -90,7 +90,7 @@ pub async fn hydrate_script_dependencies(
                   link_column.physical_name AS link_column
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
-           JOIN table_definitions target ON target.id = dependency.target_table_id
+           JOIN active_table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = dependency.context_info->>'column'

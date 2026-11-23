@@ -28,8 +28,8 @@ pub async fn reject_system_table_rows_by_name(
     table_name: &str,
 ) -> Result<(), Status> {
     let table_id: i64 = sqlx::query_scalar(
-        "SELECT definition.id FROM table_definitions definition
-         WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2 AND definition.deleted = FALSE",
+        "SELECT definition.id FROM active_table_definitions definition
+         WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2",
     ).bind(schema_id).bind(common::alias::canonical_table_name(table_name))
         .fetch_optional(db_pool).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;

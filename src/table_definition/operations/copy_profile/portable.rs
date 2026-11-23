@@ -924,9 +924,9 @@ async fn build_blueprint(
     let module_tables =
         crate::catalog::module_tables::processing::export_customizations(tx, schema_id).await?;
     let module_ids = sqlx::query_as::<_, (i64, String)>(
-        "SELECT definition.id, definition.table_name FROM table_definitions definition
+        "SELECT definition.id, definition.table_name FROM active_table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.deleted = FALSE",
+         WHERE definition.schema_id = $1",
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
@@ -1173,7 +1173,7 @@ async fn declare_table(
     create: bool,
 ) -> Result<TableDeclaration, Status> {
     let contract = load_table_contract(tx, id, create).await?;
-    let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
+    let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM active_table_definitions WHERE id = $1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -1414,7 +1414,7 @@ async fn load_table_contract(
             &[("v0", format!("{}", table.table_name))],
         ));
     }
-    let global: bool = sqlx::query_scalar("SELECT is_global FROM table_definitions WHERE id = $1")
+    let global: bool = sqlx::query_scalar("SELECT is_global FROM active_table_definitions WHERE id = $1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -1701,7 +1701,7 @@ async fn plan_in_tx(
             }
         } else if table.global {
             let local_conflict = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE AND deleted = FALSE)",
+                "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE)",
             ).bind(canonical_table_name(&table.name)).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if local_conflict {
                 TableImportOperation::Conflict {
@@ -2181,7 +2181,7 @@ async fn find_global_table(
     name: &str,
 ) -> Result<Option<i64>, Status> {
     sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE canonical_table_name = $1 AND is_global = TRUE AND deleted = FALSE",
+        "SELECT id FROM active_table_definitions WHERE canonical_table_name = $1 AND is_global = TRUE",
     ).bind(canonical_table_name(name)).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to inspect destination global table"))
 }
@@ -2192,7 +2192,7 @@ async fn find_local_table(
     name: &str,
 ) -> Result<Option<i64>, Status> {
     sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE AND deleted = FALSE",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE",
     ).bind(schema_id).bind(canonical_table_name(name)).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to inspect destination profile table"))
 }
@@ -2270,9 +2270,9 @@ async fn apply_blueprint(
     .await?;
 
     let module_tables = sqlx::query_as::<_, (String, i64)>(
-        "SELECT definition.table_name, definition.id FROM table_definitions definition
+        "SELECT definition.table_name, definition.id FROM active_table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.deleted = FALSE",
+         WHERE definition.schema_id = $1",
     )
     .bind(target_schema_id)
     .fetch_all(&mut **tx)
@@ -2285,9 +2285,9 @@ async fn apply_blueprint(
     );
     // Global tables may link to global module tables such as company_directory.
     let global_module_tables = sqlx::query_as::<_, (String, i64)>(
-        "SELECT definition.table_name, definition.id FROM table_definitions definition
+        "SELECT definition.table_name, definition.id FROM active_table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.is_global = TRUE AND definition.deleted = FALSE",
+         WHERE definition.is_global = TRUE",
     )
     .fetch_all(&mut **tx)
     .await
@@ -2800,7 +2800,7 @@ async fn restore_column_order(
         return Ok(());
     }
     let expected_row_version =
-        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
             .bind(id)
             .fetch_one(&mut **tx)
             .await
@@ -2899,7 +2899,7 @@ async fn restore_declared_settings(
     for name in &table.hidden_from_forms {
         let (column_id, _) = physical_column(tx, table_id, name).await?;
         let expected_row_version =
-            sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+            sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
                 .bind(table_id)
                 .fetch_one(&mut **tx)
                 .await
@@ -3087,7 +3087,7 @@ async fn restore_child_presentation(
 }
 
 async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
         .bind(table_id)
         .fetch_one(&mut **tx)
         .await
@@ -3104,7 +3104,7 @@ async fn store_scripts(
     if scripts.is_empty() {
         return Ok(());
     }
-    let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
+    let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM active_table_definitions WHERE id = $1")
         .bind(table_id)
         .fetch_one(&mut **tx)
         .await

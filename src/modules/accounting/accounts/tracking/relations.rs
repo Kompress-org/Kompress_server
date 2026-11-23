@@ -58,10 +58,10 @@ where
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-           JOIN table_definitions definition ON definition.schema_id = schema_meta.id
+           JOIN active_table_definitions definition ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name = $2
-             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE"#,
+             AND definition.table_kind <> 'dynamic'"#,
     )
     .bind(profile_name)
     .bind(LEDGER_ACCOUNTS_TABLE_NAME)

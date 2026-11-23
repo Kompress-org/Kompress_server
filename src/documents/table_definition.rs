@@ -141,7 +141,7 @@ pub async fn apply_invoice_template_table(
 
     let root_table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"SELECT definition.id
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
            WHERE profile.name = $1 AND definition.table_name = $2"#,
     )
@@ -558,11 +558,10 @@ async fn persist_approved_bindings(
             .ok_or_else(|| crate::error::internal("Validated template table scope is missing"))?;
         let table_definition_id = sqlx::query_scalar::<_, i64>(
             r#"SELECT definition.id
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
                WHERE profile.name = $1
-                 AND definition.canonical_table_name = lower($2)
-                 AND definition.deleted = FALSE"#,
+                 AND definition.canonical_table_name = lower($2)"#,
         )
         .bind(profile_name)
         .bind(canonical_table_name(table_name))
@@ -615,13 +614,12 @@ async fn persist_approved_bindings(
             (Some(source_table_name), Some(source_column_name)) => {
                 let source = sqlx::query_as::<_, (i64, i64)>(
                     r#"SELECT source_table.id, source_column.id
-                       FROM table_definitions source_table
+                       FROM active_table_definitions source_table
                        JOIN schemas profile ON profile.id = source_table.schema_id
                        JOIN table_definition_columns source_column
                          ON source_column.table_definition_id = source_table.id
                        WHERE (profile.name = $1 OR source_table.is_global = TRUE)
                          AND source_table.canonical_table_name = lower($2)
-                         AND source_table.deleted = FALSE
                          AND source_column.canonical_display_name = $3"#,
                 )
                 .bind(profile_name)
@@ -731,7 +729,7 @@ async fn link_children_to_root(
         r#"
         UPDATE table_definitions child
         SET root_table_definition_id = root.id
-        FROM table_definitions root
+        FROM active_table_definitions root
         JOIN schemas schema ON schema.id = root.schema_id
         WHERE schema.name = $1
           AND root.table_name = $2

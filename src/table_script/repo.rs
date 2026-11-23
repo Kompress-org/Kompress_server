@@ -34,40 +34,40 @@ pub async fn get_dependencies_for_script(
     db: &PgPool,
     script_id: i64,
 ) -> Result<Vec<ScriptDependencyRecord>> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as::<_, (i64, i64, i64, String, Option<String>, String, Option<serde_json::Value>)>(
         r#"
         SELECT sd.script_id, sd.source_table_id, sd.target_table_id,
                td.table_name as target_table_name,
-               link_column.display_name AS "link_column?",
+               link_column.display_name AS link_column,
                sd.dependency_type, sd.context_info
         FROM script_dependencies sd
-        JOIN table_definitions td ON td.id = sd.target_table_id
+        JOIN active_table_definitions td ON td.id = sd.target_table_id
         LEFT JOIN table_definition_columns link_column ON link_column.id = sd.link_column_id
         WHERE script_id = $1
         ORDER BY sd.source_table_id, sd.target_table_id
         "#,
-        script_id
     )
+    .bind(script_id)
     .fetch_all(db)
     .await?;
 
     let mut out = Vec::new();
-    for r in rows {
+    for (script_id, source_table_id, target_table_id, target_table_name, link_column, dependency_type, context_info) in rows {
         let context = serde_json::from_value::<ScriptDependencyContext>(
-            r.context_info
+            context_info
                 .ok_or_else(|| anyhow::anyhow!("Script dependency is missing its context"))?,
         )?;
-        let dependency_type: DependencyKind = r.dependency_type.parse()?;
+        let dependency_type: DependencyKind = dependency_type.parse()?;
         if context.kind() != dependency_type {
             anyhow::bail!("Script dependency kind does not match its context");
         }
 
         out.push(ScriptDependencyRecord {
-            script_id: r.script_id,
-            source_table_id: r.source_table_id,
-            target_table_id: r.target_table_id,
-            target_table_name: r.target_table_name,
-            link_column: r.link_column,
+            script_id,
+            source_table_id,
+            target_table_id,
+            target_table_name,
+            link_column,
             dependency_type,
             context,
         });

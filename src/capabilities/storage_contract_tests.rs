@@ -19,10 +19,10 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
         .collect();
     let registered: BTreeSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT definition.table_name
-         FROM table_definitions definition
+         FROM active_table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE profile.name = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
+         WHERE profile.name = $1 AND binding.owner_module = $2",
     )
     .bind(profile)
     .bind(module_id)
@@ -38,9 +38,9 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
 
     let tables: Vec<(i64, String)> = sqlx::query_as(
         "SELECT definition.id, definition.table_name
-         FROM table_definitions definition
+         FROM active_table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE profile.name = $1 AND definition.deleted = FALSE
+         WHERE profile.name = $1
          ORDER BY definition.table_name",
     )
     .bind(profile)
@@ -260,11 +260,10 @@ async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool
         .unwrap();
         tx.commit().await.unwrap();
         let row: Option<(i64, String)> = sqlx::query_as(
-            "SELECT definition.id, binding.owner_module FROM table_definitions definition
+            "SELECT definition.id, binding.owner_module FROM active_table_definitions definition
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
              JOIN schemas profile ON profile.id = definition.schema_id
-             WHERE profile.name = 'integration_contract' AND definition.canonical_table_name = 'stock_rules'
-               AND definition.deleted = FALSE",
+             WHERE profile.name = 'integration_contract' AND definition.canonical_table_name = 'stock_rules'",
         ).fetch_optional(&pool).await.unwrap();
         assert_eq!(row.is_some(), visible);
         if let Some((id, owner)) = row {

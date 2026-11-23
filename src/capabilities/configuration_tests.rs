@@ -445,7 +445,7 @@ async fn invalid_or_in_use_selection_changes_leave_configuration_unchanged(pool:
     .await
     .unwrap();
     let table_id: i64 = sqlx::query_scalar(
-        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+        "SELECT definition.id FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = 'first' AND definition.table_name = 'ledger_accounts'",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(
@@ -628,10 +628,10 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
     crate::db::migrate(&pool).await.unwrap();
     for profile in ["first", "second"] {
         let tables: Vec<String> = sqlx::query_scalar(
-            "SELECT definition.table_name FROM table_definitions definition
+            "SELECT definition.table_name FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE profile.name = $1 AND binding.owner_module = 'accounting' AND definition.deleted = FALSE
+             WHERE profile.name = $1 AND binding.owner_module = 'accounting'
              ORDER BY definition.table_name",
         ).bind(profile).fetch_all(&pool).await.unwrap();
         assert_eq!(
@@ -1454,7 +1454,7 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
     .await
     .unwrap();
     let table_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'global_notes'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'global_notes'",
     )
     .bind(schema_id)
     .fetch_one(&pool)
@@ -1694,7 +1694,7 @@ async fn profile_deletion_pricing_source(pool: &sqlx::PgPool, schema_id: i64) ->
     sqlx::query_scalar(
         "INSERT INTO sources (schema_id, name, entry_table_id, list_column_id, item_column_id, quantity_column_id, price_column_id)
          SELECT $1, 'source', definition.id, column_def.id, column_def.id, column_def.id, column_def.id
-         FROM table_definitions definition JOIN table_definition_columns column_def ON column_def.table_definition_id = definition.id
+         FROM active_table_definitions definition JOIN table_definition_columns column_def ON column_def.table_definition_id = definition.id
          WHERE definition.schema_id = $1 AND definition.table_name = 'price_rules' ORDER BY column_def.id LIMIT 1 RETURNING id",
     ).bind(schema_id).fetch_one(pool).await.unwrap()
 }
@@ -1734,7 +1734,7 @@ async fn profile_deletion_removes_price_links_setup(pool: sqlx::PgPool) {
     sqlx::query(
         "INSERT INTO price_links (schema_id, name, source_id, policy_id, sale_table_id, item_column_id, quantity_column_id, date_column_id, price_column_id)
          SELECT $1, 'binding', $2, $3, definition.id, column_def.id, column_def.id, column_def.id, column_def.id
-         FROM table_definitions definition JOIN table_definition_columns column_def ON column_def.table_definition_id = definition.id
+         FROM active_table_definitions definition JOIN table_definition_columns column_def ON column_def.table_definition_id = definition.id
          WHERE definition.schema_id = $1 AND definition.table_name = 'price_rules' ORDER BY column_def.id LIMIT 1",
     ).bind(schema_id).bind(source_id).bind(policy_id).execute(&pool).await.unwrap();
     profile_deletion_assert_setup_removed(&db, &pool, schema_id, "price_links").await;

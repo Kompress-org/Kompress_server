@@ -16,7 +16,7 @@ impl CurrencyConversion for CorporateConversion {
         result: &ConversionResult,
     ) -> Result<ConversionRecord, Status> {
         let table_definition_id = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE table_name = 'treasury_conversions'",
+            "SELECT id FROM active_table_definitions WHERE table_name = 'treasury_conversions'",
         )
         .fetch_one(&mut **tx)
         .await

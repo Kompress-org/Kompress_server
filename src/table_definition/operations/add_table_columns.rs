@@ -404,7 +404,7 @@ pub(crate) async fn execute_add_columns(
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
         SELECT definition.id, definition.columns, definition.indexes, definition.table_kind
-        FROM table_definitions definition
+        FROM active_table_definitions definition
         WHERE definition.id = $1
         FOR UPDATE
         "#,
@@ -417,7 +417,7 @@ pub(crate) async fn execute_add_columns(
 
     let default_currency = sqlx::query_scalar::<_, Option<String>>(
         "SELECT COALESCE(definition.default_currency, profile.accounting_currency)
-         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE definition.id = $1",
     )
     .bind(table_def.id)
@@ -562,10 +562,9 @@ pub(crate) async fn execute_add_columns(
 
         let linked = sqlx::query_as::<_, (i64, String)>(
             r#"SELECT definition.id, target_schema.name
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                JOIN schemas target_schema ON target_schema.id = definition.schema_id
                WHERE definition.canonical_table_name = $2
-                 AND definition.deleted = FALSE
                  AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
                ORDER BY definition.is_global ASC
                LIMIT 1"#,

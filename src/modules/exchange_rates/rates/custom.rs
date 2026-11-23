@@ -112,8 +112,8 @@ async fn definition_id(
             profile: profile_name.to_string(),
         })?;
     sqlx::query_scalar::<_, i64>(
-        r#"SELECT id FROM table_definitions WHERE schema_id = $1
-        AND table_name = $2 AND deleted = FALSE"#,
+        r#"SELECT id FROM active_table_definitions WHERE schema_id = $1
+        AND table_name = $2"#,
     )
     .bind(schema_id)
     .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)

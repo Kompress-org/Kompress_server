@@ -89,8 +89,8 @@ async fn column(
                 column_definition.currency_column, column_definition.currency_fill,
                 column_definition.currency_source_link, column_definition.currency_source_column
          FROM table_definition_columns column_definition
-         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
-         WHERE column_definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted",
+         JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
+         WHERE column_definition.id = $1 AND definition.schema_id = $2",
     )
     .bind(id)
     .bind(schema)
@@ -138,11 +138,11 @@ async fn bind(
     validate_increment(rule.increment.0)?;
     let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions accounting
-         JOIN table_definitions definition ON definition.id = accounting.table_definition_id
+         JOIN active_table_definitions definition ON definition.id = accounting.table_definition_id
          JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_definition_columns debit ON debit.table_definition_id = definition.id
              AND debit.physical_name = accounting.debit_physical_column
-         WHERE definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted
+         WHERE definition.id = $1 AND definition.schema_id = $2
              AND profile.accounting_currency = 'EUR')",
     )
     .bind(rule.table_id)

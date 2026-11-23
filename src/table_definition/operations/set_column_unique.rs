@@ -69,7 +69,7 @@ pub async fn set_column_unique(
     .await?;
     let table = sqlx::query_as::<_, UniqueTable>(
         r#"SELECT id, row_revision, columns, indexes, table_kind
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )

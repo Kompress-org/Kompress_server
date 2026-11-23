@@ -246,11 +246,10 @@ async fn convert_with_provider(
             let exists = sqlx::query_scalar::<_, bool>(
                 r#"SELECT EXISTS (
                     SELECT 1
-                    FROM table_definitions definition
+                    FROM active_table_definitions definition
                     JOIN table_definition_columns column_definition
                         ON column_definition.table_definition_id = definition.id
                     WHERE definition.id = $1 AND definition.schema_id = $2
-                        AND definition.deleted = FALSE
                         AND column_definition.physical_name = $3
                 )"#,
             )

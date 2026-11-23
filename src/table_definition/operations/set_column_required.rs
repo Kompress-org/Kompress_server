@@ -89,7 +89,7 @@ pub(crate) async fn execute_set_column_required(
     .await?;
     let table = sqlx::query_as::<_, RequiredTable>(
         r#"SELECT id, row_revision, table_kind
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )

@@ -63,9 +63,9 @@ pub async fn copy_closing_rules(
     ).bind(previous).fetch_all(batch.connection()).await.map_err(crate::error::internal)?;
     let alias: String = sqlx::query_scalar(
         "SELECT column_definition.display_name FROM table_definition_columns column_definition
-         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+         JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
          WHERE definition.schema_id = $1 AND definition.canonical_table_name = 'carry_account_settings'
-           AND column_definition.physical_name = 'allow_partial_roots' AND NOT definition.deleted",
+           AND column_definition.physical_name = 'allow_partial_roots'",
     ).bind(schema).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
     batch
         .update(

@@ -255,10 +255,9 @@ pub(crate) async fn load_in_scope<'e, E: PgExecutor<'e>>(
            FROM table_definition_columns reference
            JOIN table_definition_links link ON link.column_id = reference.child_link_column_id
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN table_definitions child ON child.id = link.source_table_id
+           JOIN active_table_definitions child ON child.id = link.source_table_id
            WHERE reference.table_definition_id = ANY($1)
              AND (reference.scope_schema_id IS NULL OR reference.scope_schema_id = $2)
-             AND child.deleted = FALSE
            ORDER BY reference.table_definition_id, reference.scope_schema_id NULLS FIRST,
                     reference.ordinal"#,
     )

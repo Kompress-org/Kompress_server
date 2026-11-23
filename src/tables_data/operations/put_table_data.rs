@@ -330,10 +330,15 @@ async fn put_table_data_attempt_with_transaction(
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
 
-    let table_def = sqlx::query!(
-        "SELECT id, columns FROM table_definitions WHERE id = $1",
-        resolved.table_definition_id
+    #[derive(sqlx::FromRow)]
+    struct TableDefinitionRow {
+        id: i64,
+        columns: serde_json::Value,
+    }
+    let table_def = sqlx::query_as::<_, TableDefinitionRow>(
+        "SELECT id, columns FROM active_table_definitions WHERE id = $1",
     )
+    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
@@ -483,7 +488,7 @@ async fn put_table_data_attempt_with_transaction(
             })?;
     }
     // Keep ledger postings stable for the entire row write.
-    sqlx::query("SELECT 1 FROM table_definitions WHERE id = $1 FOR SHARE")
+    sqlx::query("SELECT 1 FROM active_table_definitions WHERE id = $1 FOR SHARE")
         .bind(table_def.id)
         .execute(&mut **tx)
         .await

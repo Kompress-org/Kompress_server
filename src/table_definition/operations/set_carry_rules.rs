@@ -45,7 +45,7 @@ pub async fn set_carry_rules(
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table_id = resolved.table_definition_id;
     let (row_version, table_kind) = sqlx::query_as::<_, (i64, ManagedTableKind)>(
-        "SELECT row_revision, table_kind FROM table_definitions WHERE id = $1 FOR UPDATE",
+        "SELECT row_revision, table_kind FROM active_table_definitions WHERE id = $1 FOR UPDATE",
     )
     .bind(table_id)
     .fetch_optional(&mut *tx)
@@ -96,7 +96,7 @@ pub async fn set_my_carry_rules(
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table_id = resolved.table_definition_id;
     let (row_version, table_kind) = sqlx::query_as::<_, (i64, ManagedTableKind)>(
-        "SELECT row_revision, table_kind FROM table_definitions WHERE id = $1 AND NOT deleted FOR SHARE",
+        "SELECT row_revision, table_kind FROM active_table_definitions WHERE id = $1 FOR SHARE",
     )
     .bind(table_id)
     .fetch_optional(&mut *tx)

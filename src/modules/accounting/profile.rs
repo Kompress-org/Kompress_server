@@ -98,7 +98,7 @@ pub(super) async fn copy(
                     SELECT EXISTS (
                         SELECT 1
                         FROM table_accounting_definitions accounting
-                        JOIN table_definitions definition
+                        JOIN active_table_definitions definition
                           ON definition.id = accounting.table_definition_id
                         WHERE definition.schema_id = $1
                     )

@@ -20,10 +20,9 @@ where
 {
     let resolved = sqlx::query_as::<_, (String, String)>(
         r#"SELECT schema_meta.name, definition.table_name
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE definition.canonical_table_name = $2
-             AND definition.deleted = FALSE
              AND (schema_meta.name = $1 OR definition.is_global = TRUE)
            ORDER BY definition.is_global ASC
            LIMIT 1"#,

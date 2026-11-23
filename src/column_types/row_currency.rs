@@ -970,7 +970,7 @@ pub(crate) async fn guard_source_currency_change(
         "SELECT amount.currency_source_column, owner.id, owner.table_name,
                 amount.currency_source_link, amount.physical_name
          FROM table_definition_columns amount
-         JOIN table_definitions owner ON owner.id = amount.table_definition_id AND owner.deleted = FALSE
+         JOIN active_table_definitions owner ON owner.id = amount.table_definition_id
          JOIN table_definition_columns link_column
            ON link_column.table_definition_id = owner.id
           AND link_column.physical_name = amount.currency_source_link
@@ -1058,7 +1058,7 @@ pub(crate) async fn guard_column_removal(
                            WHERE link_column.table_definition_id = dependent.table_definition_id
                              AND link_column.physical_name = dependent.currency_source_link
                              AND link.linked_table_id = removed.table_definition_id))
-         JOIN table_definitions owner ON owner.id = dependent.table_definition_id AND owner.deleted = FALSE
+         JOIN active_table_definitions owner ON owner.id = dependent.table_definition_id
          WHERE removed.id = ANY($1) AND dependent.id <> ALL($1)
          LIMIT 1",
     )
@@ -1081,7 +1081,7 @@ pub(crate) async fn guard_table_removal(
     let dependent = sqlx::query_as::<_, (String, String)>(
         "SELECT owner.table_name, currency.display_name
          FROM table_definition_columns currency
-         JOIN table_definitions owner ON owner.id = currency.table_definition_id AND owner.deleted = FALSE
+         JOIN active_table_definitions owner ON owner.id = currency.table_definition_id
          JOIN table_definition_columns link_column
            ON link_column.table_definition_id = owner.id
           AND link_column.physical_name = currency.currency_source_link

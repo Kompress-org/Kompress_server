@@ -166,7 +166,7 @@ impl PriceSource {
             valid_until: optional("valid_until_column_id")?,
         };
         let list_table = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE",
+            "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2",
         )
         .bind(schema_id)
         .bind(super::tables::LISTS)

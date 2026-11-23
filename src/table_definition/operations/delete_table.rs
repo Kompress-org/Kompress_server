@@ -45,7 +45,7 @@ pub async fn delete_table(
 
     // Get table definition and validate existence
     let table_def = sqlx::query(
-        "SELECT id, table_kind FROM table_definitions
+        "SELECT id, table_kind FROM active_table_definitions
         WHERE id = $1",
     )
     .bind(resolved.table_definition_id)
@@ -89,7 +89,7 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
-    sqlx::query("SELECT id FROM table_definitions WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT id FROM active_table_definitions WHERE id = $1 FOR UPDATE")
         .bind(table_def_id)
         .fetch_one(&mut *transaction)
         .await

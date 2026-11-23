@@ -37,7 +37,7 @@ pub(crate) async fn build(
 ) -> Result<TableDeletionPlan, Status> {
     let id = table.table_definition_id;
     let table_revision =
-        sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        sqlx::query_scalar("SELECT row_revision FROM active_table_definitions WHERE id = $1")
             .bind(id)
             .fetch_one(&mut **tx)
             .await

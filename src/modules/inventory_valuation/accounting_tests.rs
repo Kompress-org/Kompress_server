@@ -398,7 +398,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     )
     .await
     .unwrap();
-    let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'stock_recognition'")
+    let table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'stock_recognition'")
         .bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
     let columns: Vec<(String, i64)> = sqlx::query_as(
         "SELECT display_name, id FROM table_definition_columns WHERE table_definition_id = $1",

@@ -349,9 +349,8 @@ async fn enqueue_reindex(
     let tables = sqlx::query_scalar::<_, String>(
         r#"
         SELECT table_name
-        FROM table_definitions
+        FROM active_table_definitions
         WHERE schema_id = $1
-          AND deleted = FALSE
         "#,
     )
     .bind(schema_id)

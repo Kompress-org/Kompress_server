@@ -135,7 +135,7 @@ pub(super) async fn setup(
         enabled: true,
         ..Default::default()
     };
-    let config: Vec<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND deleted = FALSE ORDER BY id")
+    let config: Vec<i64> = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = ANY($2) ORDER BY id")
         .bind(schema_id).bind(tables::EDITABLE).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in config {
         if let Some(table) = readable_reference(&mut connection, role, id).await? {
@@ -434,7 +434,7 @@ async fn explanation(
             table: Some(table),
             row_id: rule.entry_id,
         });
-    let list_table: Option<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE")
+    let list_table: Option<i64> = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2")
         .bind(schema).bind(tables::LISTS).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     let list = match list_table {
         Some(id) => readable_reference(&mut *connection, role, id)

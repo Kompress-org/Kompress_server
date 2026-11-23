@@ -516,7 +516,7 @@ async fn post_transfer(
         .bind(&transfer.currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
     // Foreign quantities close at their recorded book values, without a new FX conversion.
     // The transfer run is the evidence for both dimensions and their exact reversal.
-    let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'pl_transfers' AND NOT deleted")
+    let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'pl_transfers'")
         .bind(relations.schema_id()).fetch_one(&mut **tx).await.map_err(db)?;
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
         let original = transfer

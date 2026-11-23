@@ -23,10 +23,9 @@ pub async fn resolve_visible_table(
         r#"SELECT schema_meta.id AS schema_id, schema_meta.name AS schema_name,
                   definition.id AS table_definition_id, definition.table_name,
                   definition.is_global
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE definition.canonical_table_name = $2
-             AND definition.deleted = FALSE
              AND (schema_meta.name = $1 OR definition.is_global = TRUE)
            ORDER BY definition.is_global ASC
            LIMIT 1"#,

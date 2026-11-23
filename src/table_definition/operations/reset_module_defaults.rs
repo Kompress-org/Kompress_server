@@ -89,7 +89,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
     let table_id = resolved.table_definition_id;
     let (mut row_version, display_override): (i64, Option<Vec<String>>) = sqlx::query_as(
         "SELECT row_revision, module_row_display_columns_override
-         FROM table_definitions WHERE id = $1 FOR UPDATE",
+         FROM active_table_definitions WHERE id = $1 FOR UPDATE",
     )
     .bind(table_id)
     .fetch_one(&mut *tx)

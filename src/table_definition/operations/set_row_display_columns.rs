@@ -78,7 +78,7 @@ pub async fn set_row_display_columns(
     .await?;
     let table = sqlx::query_as::<_, DisplayTable>(
         r#"SELECT id, row_revision, row_display_columns, table_kind, module_row_display_columns_override
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )
@@ -140,7 +140,7 @@ pub(crate) async fn store_row_display_columns(
 ) -> Result<SetRowDisplayColumnsResponse, Status> {
     let table = sqlx::query_as::<_, DisplayTable>(
         "SELECT id, row_revision, row_display_columns, table_kind, module_row_display_columns_override
-         FROM table_definitions WHERE id = $1 FOR UPDATE",
+         FROM active_table_definitions WHERE id = $1 FOR UPDATE",
     ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     let columns = sqlx::query_as::<_, DisplayColumn>(

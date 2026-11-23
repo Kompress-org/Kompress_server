@@ -67,7 +67,7 @@ pub(crate) async fn execute_set_column_form_visibility(
     .await?;
     let table = sqlx::query_as::<_, VisibilityTable>(
         r#"SELECT id, row_revision, columns, row_display_columns, table_kind
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )

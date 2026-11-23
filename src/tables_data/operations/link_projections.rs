@@ -527,7 +527,7 @@ async fn load_links(
                   output_link.version_column_name AS output_version_column
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN active_table_definitions target ON target.id = link.linked_table_id
            LEFT JOIN table_definition_link_projections link_projection ON link_projection.output_column_id = link.column_id
            LEFT JOIN table_definition_link_projections projection
              ON projection.link_column_id = link.column_id

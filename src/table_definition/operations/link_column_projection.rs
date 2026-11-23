@@ -328,7 +328,7 @@ async fn resolve_for_existing_table(
         r#"SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN active_table_definitions target ON target.id = link.linked_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1 AND link_column.display_name = $2"#,
     )
@@ -371,9 +371,9 @@ async fn resolve_target_column(
         .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?;
     let row = sqlx::query(
         r#"SELECT target.id, target.table_name, target_schema.name AS schema_name
-           FROM table_definitions target
+           FROM active_table_definitions target
            JOIN schemas target_schema ON target_schema.id = target.schema_id
-           WHERE target.canonical_table_name = $2 AND target.deleted = FALSE
+           WHERE target.canonical_table_name = $2
              AND (target.schema_id = $1 OR (target.is_global = TRUE AND $3 = FALSE))
            ORDER BY target.is_global ASC LIMIT 1"#,
     )

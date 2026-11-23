@@ -258,7 +258,7 @@ pub(super) async fn load_policy(
     policy_id: i64,
     version: Option<i64>,
 ) -> Result<Policy, Status> {
-    let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE")
+    let table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2")
         .bind(schema_id).bind(tables::POLICIES).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let row = records::read(connection, table, policy_id, version).await?;
     let required = records::text(&row, "require_manual_reason")?

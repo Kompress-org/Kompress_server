@@ -825,8 +825,8 @@ pub(crate) async fn require_converted_until(
 ) -> Result<(), Status> {
     let tables = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
         "SELECT definition.id, definition.table_name, definition.columns
-         FROM table_definitions definition
-         WHERE definition.schema_id = $1 AND NOT definition.deleted
+         FROM active_table_definitions definition
+         WHERE definition.schema_id = $1
            AND EXISTS (SELECT 1 FROM table_definition_conversions conversion
                        JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
                        WHERE amount.table_definition_id = definition.id)

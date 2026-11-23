@@ -248,7 +248,7 @@ pub(crate) async fn definition(
             let exists = sqlx::query_scalar::<_, bool>(
                 r#"SELECT EXISTS (
                    SELECT 1 FROM table_accounting_definitions accounting_definition
-                   JOIN table_definitions definition
+                   JOIN active_table_definitions definition
                      ON definition.id = accounting_definition.table_definition_id
                    WHERE definition.schema_id = $1
                )"#,
@@ -353,11 +353,10 @@ async fn before_delete(
 
         let dependencies = sqlx::query(
             r#"SELECT definition.table_name
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                JOIN table_accounting_definitions accounting
                  ON accounting.table_definition_id = definition.id
                WHERE definition.schema_id = $1
-                 AND definition.deleted = FALSE
                ORDER BY definition.canonical_table_name"#,
         )
         .bind(schema_id)

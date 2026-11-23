@@ -313,10 +313,10 @@ impl InventoryResultBinding {
         let posting = sqlx::query(
             "SELECT posting.field_type FROM table_definition_columns result
                  JOIN table_definition_links link ON link.column_id = result.id
-                 JOIN table_definitions target ON target.id = link.linked_table_id
+                 JOIN active_table_definitions target ON target.id = link.linked_table_id
                  JOIN table_definition_columns posting ON posting.id = $4
                  WHERE result.id = $3 AND result.table_definition_id = $2 AND posting.table_definition_id = $2
-                     AND target.schema_id = $1 AND target.canonical_table_name = 'stock_results' AND NOT target.deleted",
+                     AND target.schema_id = $1 AND target.canonical_table_name = 'stock_results'",
         ).bind(self.schema_id).bind(self.source_table_id).bind(self.result_column_id).bind(self.posting_column_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let posting_type = posting
             .as_ref()

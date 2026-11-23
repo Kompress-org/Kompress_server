@@ -83,7 +83,7 @@ async fn recompute_table_rows(
 
     let (table_name, storage_schema_name) = sqlx::query_as::<_, (String, String)>(
         "SELECT td.table_name, s.name
-         FROM table_definitions td
+         FROM active_table_definitions td
          JOIN schemas s ON s.id = td.schema_id
          WHERE td.id = $1",
     )

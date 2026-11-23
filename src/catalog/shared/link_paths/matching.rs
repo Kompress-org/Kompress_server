@@ -298,7 +298,7 @@ pub(crate) async fn load_link_targets(
                   target.row_display_columns AS row_display_columns
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN active_table_definitions target ON target.id = link.linked_table_id
            WHERE link.source_table_id = $1"#,
     )
     .bind(table_definition_id)
@@ -335,7 +335,7 @@ pub(crate) async fn row_reference(
 ) -> Result<common::proto::komp_ac::tables_data::ImportRowReference, Status> {
     let row = sqlx::query(
         r#"SELECT schema_meta.name, definition.table_name, definition.row_display_columns
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE definition.id = $1"#,
     )

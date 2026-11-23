@@ -148,7 +148,7 @@ pub(super) async fn apply_order(
         ));
     }
     let stored = sqlx::query_scalar::<_, serde_json::Value>(
-        "SELECT columns FROM table_definitions WHERE id = $1",
+        "SELECT columns FROM active_table_definitions WHERE id = $1",
     )
     .bind(table_id)
     .fetch_one(&mut **tx)

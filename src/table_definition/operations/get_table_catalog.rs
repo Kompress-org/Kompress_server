@@ -100,20 +100,17 @@ pub async fn get_table_catalog(
                 ) FILTER (WHERE linked.id IS NOT NULL),
                 '[]'::json
             ) AS dependencies
-        FROM table_definitions definition
+        FROM active_table_definitions definition
         JOIN schemas owner_schema
           ON owner_schema.id = definition.schema_id
         LEFT JOIN table_definition_links link
           ON definition.id = link.source_table_id
-        LEFT JOIN table_definitions linked
+        LEFT JOIN active_table_definitions linked
           ON link.linked_table_id = linked.id
         LEFT JOIN table_definition_columns column_definition
           ON column_definition.id = link.column_id
-        WHERE definition.deleted = FALSE
-          AND (
-            ($1::bigint IS NULL AND definition.is_global = TRUE)
-            OR ($1::bigint IS NOT NULL AND (definition.schema_id = $1 OR definition.is_global = TRUE))
-          )
+        WHERE ($1::bigint IS NULL AND definition.is_global = TRUE)
+           OR ($1::bigint IS NOT NULL AND (definition.schema_id = $1 OR definition.is_global = TRUE))
         GROUP BY definition.id, definition.table_name, definition.row_display_columns,
                  definition.table_kind, definition.is_global, owner_schema.name
         "#,

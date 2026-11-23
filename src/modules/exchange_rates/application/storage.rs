@@ -52,10 +52,10 @@ pub(crate) async fn source(
 ) -> Result<Option<(i64, TableSource)>, Status> {
     let row = sqlx::query_as::<_, (i64, i64, String, String, serde_json::Value)>(
         "SELECT definition.id, definition.schema_id, owner.name, definition.table_name, binding.storage
-         FROM table_definitions definition
+         FROM active_table_definitions definition
          JOIN schemas owner ON owner.id = definition.schema_id
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE owner.name = $1 AND definition.table_name = $2 AND definition.deleted = FALSE
+         WHERE owner.name = $1 AND definition.table_name = $2
            AND binding.owner_module = 'exchange_rates'",
     ).bind(profile).bind(table).fetch_optional(executor).await.map_err(db)?;
     row.map(|(id, schema_id, profile, table, storage)| {

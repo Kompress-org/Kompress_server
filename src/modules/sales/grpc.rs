@@ -25,9 +25,9 @@ impl SalesService {
             return Ok(setup);
         }
         let tables: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT t.id, t.table_name FROM table_definitions t
+            "SELECT t.id, t.table_name FROM active_table_definitions t
              LEFT JOIN table_storage_bindings b ON b.table_definition_id = t.id
-             WHERE t.schema_id = $1 AND t.deleted = FALSE AND t.table_kind = 'dynamic' AND b.table_definition_id IS NULL ORDER BY t.table_name")
+             WHERE t.schema_id = $1 AND t.table_kind = 'dynamic' AND b.table_definition_id IS NULL ORDER BY t.table_name")
             .bind(schema).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         let table_ids = tables.iter().map(|table| table.0).collect::<Vec<_>>();
         let mut requirements_by_table = crate::table_script::derived::display_requirements_on(&mut tx, &table_ids).await?;
@@ -62,7 +62,7 @@ impl SalesService {
             });
         }
         let config: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, table_name FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2) AND deleted = FALSE ORDER BY id")
+            "SELECT id, table_name FROM active_table_definitions WHERE schema_id = $1 AND table_name = ANY($2) ORDER BY id")
             .bind(schema).bind(tables::ALL).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         for (id, name) in config {
             match rbac::authorize_catalogue_read_on(&mut tx, role, id).await {

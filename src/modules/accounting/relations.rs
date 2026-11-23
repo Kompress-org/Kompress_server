@@ -111,7 +111,7 @@ pub(crate) async fn journal_lines_definition_id(
 ) -> Result<i64, Status> {
     sqlx::query_scalar::<_, i64>(
         r#"SELECT id
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE schema_id = $1
              AND table_name = $2
              AND table_kind <> 'dynamic'"#,
@@ -143,11 +143,11 @@ pub(super) async fn resolve_accounting_relations(
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-           JOIN table_definitions definition
+           JOIN active_table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE
+             AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
@@ -197,11 +197,11 @@ pub(crate) async fn find_accounting_relations_in_transaction(
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-           JOIN table_definitions definition
+           JOIN active_table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE
+             AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
@@ -225,11 +225,11 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-           JOIN table_definitions definition
+           JOIN active_table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.id = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind <> 'dynamic' AND definition.deleted = FALSE
+             AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )

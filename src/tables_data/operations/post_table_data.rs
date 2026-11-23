@@ -422,7 +422,7 @@ async fn post_table_data_attempt(
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
 
     let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
-        r#"SELECT id, columns FROM table_definitions WHERE id = $1"#,
+        r#"SELECT id, columns FROM active_table_definitions WHERE id = $1"#,
     )
     .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
@@ -624,7 +624,7 @@ async fn post_table_data_attempt(
     }
     let tx = transaction.as_mut();
     // Keep ledger postings stable for the entire row write.
-    sqlx::query("SELECT 1 FROM table_definitions WHERE id = $1 FOR SHARE")
+    sqlx::query("SELECT 1 FROM active_table_definitions WHERE id = $1 FOR SHARE")
         .bind(table_def.id)
         .execute(&mut **tx)
         .await

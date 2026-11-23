@@ -155,7 +155,7 @@ pub(crate) async fn record_declared(
             )
         };
         let (target_table, target_columns) = sqlx::query_as::<_, (String, serde_json::Value)>(
-            "SELECT table_name, columns FROM table_definitions WHERE id = $1",
+            "SELECT table_name, columns FROM active_table_definitions WHERE id = $1",
         )
         .bind(target_table_id)
         .fetch_one(&mut **tx)

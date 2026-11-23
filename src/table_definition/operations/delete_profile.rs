@@ -52,9 +52,9 @@ pub async fn delete_profile(
 
     let profile_tables = sqlx::query_as::<_, ProfileTable>(
         r#"SELECT definition.id, definition.table_name, definition.table_kind, binding.owner_module
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-           WHERE definition.schema_id = $1 AND definition.deleted = FALSE
+           WHERE definition.schema_id = $1
            ORDER BY definition.canonical_table_name
            FOR UPDATE OF definition"#,
     )

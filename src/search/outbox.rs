@@ -104,20 +104,18 @@ async fn enqueue_search_index_job_with_priority(
            WHERE visible_profile.name <> $5
              AND EXISTS (
                  SELECT 1
-                 FROM table_definitions definition
+                 FROM active_table_definitions definition
                  JOIN schemas owner ON owner.id = definition.schema_id
                  WHERE definition.table_name = $2
-                   AND definition.deleted = FALSE
                    AND definition.is_global = TRUE
              )
            UNION ALL
            SELECT $1, $2, $3, $4, $6
            WHERE NOT EXISTS (
                SELECT 1
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                JOIN schemas owner ON owner.id = definition.schema_id
                WHERE definition.table_name = $2
-                 AND definition.deleted = FALSE
                  AND definition.is_global = TRUE
            )
            ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
@@ -177,17 +175,17 @@ pub async fn enqueue_table_search_reindex(
     // Definition changes affect saved labels too: metadata is not versioned.
     let tables = sqlx::query_as::<_, (i64, String, String, bool)>(
         "WITH RECURSIVE dependents(id) AS (
-             SELECT definition.id FROM table_definitions definition
+             SELECT definition.id FROM active_table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
-             WHERE definition.table_name = $2 AND NOT definition.deleted
+             WHERE definition.table_name = $2
                AND (owner.name = $1 OR definition.is_global)
              UNION
              SELECT link.source_table_id FROM dependents
              JOIN table_definition_links link ON link.linked_table_id = dependents.id
          )
          SELECT DISTINCT definition.id, owner.name, definition.table_name, definition.is_global
-         FROM dependents JOIN table_definitions definition ON definition.id = dependents.id
-         JOIN schemas owner ON owner.id = definition.schema_id WHERE NOT definition.deleted",
+         FROM dependents JOIN active_table_definitions definition ON definition.id = dependents.id
+         JOIN schemas owner ON owner.id = definition.schema_id",
     ).bind(profile_name).bind(table_name)
         .fetch_all(&mut **tx).await?;
     for (id, owner, table, global) in tables {
@@ -243,9 +241,9 @@ pub(crate) async fn record_indexed_values(
                     definition.table_name
              FROM table_definition_links link
              JOIN table_definition_columns column_meta ON column_meta.id = link.column_id
-             JOIN table_definitions definition ON definition.id = link.source_table_id
+             JOIN active_table_definitions definition ON definition.id = link.source_table_id
              JOIN schemas owner ON owner.id = definition.schema_id
-             WHERE link.linked_table_id = $1 AND link.mode = $2 AND NOT definition.deleted
+             WHERE link.linked_table_id = $1 AND link.mode = $2
                AND (owner.name = $3 OR definition.is_global)",
         ).bind(table_id).bind(common::proto::komp_ac::table_definition::LinkMode::Lookup as i16)
             .bind(profile).fetch_all(&mut *connection).await?;

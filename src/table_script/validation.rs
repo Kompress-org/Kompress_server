@@ -354,7 +354,7 @@ pub(crate) async fn validate_math_operations_column_types(
 
     // Fetch table definitions for all referenced tables
     let table_definitions = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
-        r#"SELECT id, table_name, columns FROM table_definitions
+        r#"SELECT id, table_name, columns FROM active_table_definitions
            WHERE schema_id = $1 AND canonical_table_name = ANY($2)"#,
     )
     .bind(schema_id)
@@ -584,7 +584,7 @@ pub(crate) async fn validate_script_column_references(
     for table_name in table_names {
         // Query the actual table definition from the database
         let table_def = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
-            r#"SELECT id, table_name, columns FROM table_definitions
+            r#"SELECT id, table_name, columns FROM active_table_definitions
                WHERE schema_id = $1 AND canonical_table_name = $2"#,
         )
         .bind(schema_id)
@@ -659,7 +659,7 @@ pub(crate) async fn validate_related_aggregates(
         }
 
         let (table_id, columns) = sqlx::query_as::<_, (i64, serde_json::Value)>(
-            "SELECT id, columns FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
+            "SELECT id, columns FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
         )
         .bind(schema_id)
         .bind(common::alias::canonical_table_name(table))
@@ -1099,7 +1099,7 @@ pub(crate) async fn validate_ledger_effect_targets(
         }
         let target_table = resolved.target_table;
         let columns = sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT columns FROM table_definitions WHERE id = $1",
+            "SELECT columns FROM active_table_definitions WHERE id = $1",
         )
         .bind(resolved.target_table_id)
         .fetch_one(&mut **tx)
@@ -1176,7 +1176,7 @@ pub(crate) async fn validate_money_expression(
     target_currency: Option<&str>,
 ) -> Result<(), Status> {
     let table_rows = sqlx::query(
-        "SELECT id, table_name, columns FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+        "SELECT id, table_name, columns FROM active_table_definitions WHERE schema_id = $1",
     )
     .bind(schema_id)
     .fetch_all(&mut *connection)

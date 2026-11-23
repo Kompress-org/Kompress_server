@@ -124,7 +124,7 @@ pub(super) async fn schema(
         "SELECT source.display_name, target.id, target.table_name
          FROM table_definition_links link
          JOIN table_definition_columns source ON source.id = link.column_id
-         JOIN table_definitions target ON target.id = link.linked_table_id AND NOT target.deleted
+         JOIN active_table_definitions target ON target.id = link.linked_table_id
          WHERE link.source_table_id = $1",
     )
     .bind(table.id)
@@ -140,7 +140,7 @@ pub(super) async fn schema(
         }
     }
     let indexes: serde_json::Value =
-        sqlx::query_scalar("SELECT indexes FROM table_definitions WHERE id = $1")
+        sqlx::query_scalar("SELECT indexes FROM active_table_definitions WHERE id = $1")
             .bind(table.id)
             .fetch_one(pool)
             .await

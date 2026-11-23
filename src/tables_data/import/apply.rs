@@ -137,7 +137,7 @@ async fn commit_attempt(
             )
         })?;
         let current_revision = sqlx::query_scalar::<_, i64>(
-            "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
+            "SELECT import_revision FROM active_table_definitions WHERE id = $1 FOR SHARE",
         )
         .bind(resolved.table_definition_id)
         .fetch_optional(&mut *transaction)

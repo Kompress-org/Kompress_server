@@ -163,10 +163,10 @@ impl PermissionContext {
             "SELECT definition.id, definition.table_name, definition.canonical_table_name,
                     definition.table_kind, definition.is_global, owner.name AS owner,
                     COALESCE(root.table_name, definition.table_name) AS root_table
-             FROM table_definitions definition
+             FROM active_table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
              LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-             WHERE definition.deleted = FALSE AND (owner.name = $1 OR definition.is_global = TRUE)
+             WHERE (owner.name = $1 OR definition.is_global = TRUE)
              ORDER BY definition.table_name",
         )
         .bind(profile)

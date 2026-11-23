@@ -52,8 +52,8 @@ impl Catalog {
         name: &str,
     ) -> Result<&TableInfo, Status> {
         let id: i64 = sqlx::query_scalar(
-            "SELECT id FROM table_definitions
-             WHERE schema_id = $1 AND canonical_table_name = lower($2) AND deleted = FALSE",
+            "SELECT id FROM active_table_definitions
+             WHERE schema_id = $1 AND canonical_table_name = lower($2)",
         )
         .bind(self.schema_id)
         .bind(name.trim())
@@ -457,7 +457,7 @@ pub(crate) async fn list(
     let rows = sqlx::query(
         "SELECT mapping.name, definition.table_name, mapping.root_element
          FROM xml_mappings mapping
-         JOIN table_definitions definition ON definition.id = mapping.table_id
+         JOIN active_table_definitions definition ON definition.id = mapping.table_id
          WHERE mapping.schema_id = $1 ORDER BY lower(mapping.name)",
     )
     .bind(schema_id)

@@ -35,7 +35,7 @@ pub(super) async fn target_table(
     table_id: i64,
 ) -> Result<TargetTable, Status> {
     let name: String = sqlx::query_scalar(
-        "SELECT table_name FROM table_definitions WHERE id = $1 AND schema_id = $2 AND deleted = FALSE",
+        "SELECT table_name FROM active_table_definitions WHERE id = $1 AND schema_id = $2",
     )
     .bind(table_id)
     .bind(schema_id)

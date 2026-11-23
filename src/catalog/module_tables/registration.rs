@@ -221,7 +221,7 @@ async fn register_storage(
         }
     }
     let collision: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE canonical_table_name = $1 AND deleted = FALSE
+        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = $1
          AND schema_id <> $2 AND (is_global = TRUE OR $3))",
     ).bind(common::alias::canonical_table_name(&spec.name)).bind(schema_id)
         .bind(profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
@@ -492,8 +492,8 @@ pub(crate) async fn validate_deactivation(
     owner_module: &str,
 ) -> Result<(), Status> {
     let ids = sqlx::query_scalar::<_, i64>(
-        "SELECT definition.id FROM table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.deleted = FALSE AND binding.owner_module = $2",
+        "SELECT definition.id FROM active_table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND binding.owner_module = $2",
     ).bind(schema_id).bind(owner_module).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for &id in &ids {
         let source = crate::catalog::shared::table_source::load(&mut **tx, id).await?;
@@ -505,8 +505,8 @@ pub(crate) async fn validate_deactivation(
         .await
         .map_err(crate::error::internal)?;
         let linked: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_definition_links link JOIN table_definitions source ON source.id = link.source_table_id
-             WHERE link.linked_table_id = $1 AND source.deleted = FALSE AND NOT (source.id = ANY($2)))
+            "SELECT EXISTS (SELECT 1 FROM table_definition_links link JOIN active_table_definitions source ON source.id = link.source_table_id
+             WHERE link.linked_table_id = $1 AND NOT (source.id = ANY($2)))
              OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
         ).bind(id).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {

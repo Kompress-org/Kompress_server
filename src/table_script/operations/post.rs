@@ -79,7 +79,7 @@ pub(crate) async fn store_table_script(
         r#"
         SELECT td.id, td.table_name, td.columns, td.schema_id,
                s.name AS schema_name
-        FROM table_definitions td
+        FROM active_table_definitions td
         JOIN schemas s ON s.id = td.schema_id
         WHERE td.id = $1
         FOR UPDATE OF td

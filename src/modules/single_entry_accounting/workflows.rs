@@ -27,7 +27,7 @@ pub(super) async fn authorize(
     operation: &str,
 ) -> Result<(), Status> {
     let id: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND NOT deleted",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2",
     )
     .bind(schema)
     .bind(table)

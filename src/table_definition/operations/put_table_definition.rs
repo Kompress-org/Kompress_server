@@ -192,7 +192,7 @@ async fn execute_put(
     let stored_table_name = resolved.table_name.clone();
     let table = sqlx::query_as::<_, StoredTable>(
         r#"SELECT id, row_revision, columns, indexes, row_display_columns, table_kind
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )
@@ -291,7 +291,7 @@ async fn execute_put(
     crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, new_table_name).await
         .map_err(crate::error::internal)?;
     let row_version =
-        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+        sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
             .bind(table.id)
             .fetch_one(&mut **tx)
             .await
@@ -330,9 +330,8 @@ async fn rename_table(
     let conflict = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM table_definitions candidate
-               WHERE candidate.deleted = FALSE
-                 AND candidate.id <> $1
+               FROM active_table_definitions candidate
+               WHERE candidate.id <> $1
                  AND candidate.canonical_table_name = $2
                  AND ($3 OR candidate.is_global OR candidate.schema_id = $4)
            )"#,
@@ -719,7 +718,7 @@ async fn reject_managed_or_scripted_columns(
     }
 
     let table_name = sqlx::query_scalar::<_, String>(
-        "SELECT table_name FROM table_definitions WHERE id = $1",
+        "SELECT table_name FROM active_table_definitions WHERE id = $1",
     )
     .bind(table_definition_id)
     .fetch_one(&mut **tx)

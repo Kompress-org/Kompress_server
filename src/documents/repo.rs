@@ -154,7 +154,7 @@ pub async fn generate_document(
         );
     }
     let belongs: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3) AND deleted = FALSE)",
+        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3))",
     ).bind(primary.table_def_id).bind(context.schema_id).bind(root_id).fetch_one(&mut *tx).await?;
     if !belongs {
         return Err(
@@ -546,11 +546,11 @@ async fn validate_sources(
             );
         }
         let owner: Option<(String, String)> = sqlx::query_as(
-            r#"SELECT profile.name, definition.table_name FROM table_definitions definition
+            r#"SELECT profile.name, definition.table_name FROM active_table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
                WHERE definition.id = $1 AND definition.canonical_table_name = lower(btrim($2))
                  AND profile.name = $3 AND (definition.schema_id = $4 OR definition.is_global = TRUE)
-                 AND definition.deleted = FALSE FOR SHARE OF definition"#,
+                 FOR SHARE OF definition"#,
         ).bind(source.table_def_id).bind(&source.table_name).bind(&source.profile_name).bind(context.schema_id)
             .fetch_optional(&mut **tx).await?;
         owner.ok_or_else(|| {

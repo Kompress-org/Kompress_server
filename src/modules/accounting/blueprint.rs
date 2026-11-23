@@ -290,10 +290,9 @@ async fn plan(
             "SELECT EXISTS (
                 SELECT 1
                 FROM profile_account_definitions account_catalog
-                JOIN table_definitions definition
+                JOIN active_table_definitions definition
                   ON definition.id = account_catalog.table_definition_id
                 WHERE account_catalog.schema_id = $1
-                  AND definition.deleted = FALSE
             )",
         )
         .bind(schema_id)
@@ -436,8 +435,8 @@ impl BlueprintOperation for AccountingOperation {
                 )
                 .await?;
                 let id = sqlx::query_scalar::<_, i64>(
-                    "SELECT id FROM table_definitions
-                     WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE AND deleted = FALSE",
+                    "SELECT id FROM active_table_definitions
+                     WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE",
                 ).bind(context.target_schema_id).bind(common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME))
                     .fetch_optional(&mut **tx).await.map_err(internal("Failed to find provisioned ledger accounts table"))?
                     .ok_or_else(|| crate::error::internal("Provisioned ledger accounts table is missing"))?;

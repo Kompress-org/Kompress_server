@@ -106,10 +106,9 @@ async fn initialize_search_indexes_with_writer(
         let mut profile_writer = writers.get_or_open(&profile_name).await?;
         let table_names = sqlx::query_scalar::<_, String>(
             r#"SELECT DISTINCT definition.table_name
-               FROM table_definitions definition
+               FROM active_table_definitions definition
                JOIN schemas owner ON owner.id = definition.schema_id
-               WHERE definition.deleted = FALSE
-                 AND (owner.name = $1 OR definition.is_global = TRUE)
+               WHERE (owner.name = $1 OR definition.is_global = TRUE)
                ORDER BY definition.table_name"#,
         )
         .bind(&profile_name)
@@ -596,10 +595,9 @@ async fn lock_profile_tables(
 ) -> anyhow::Result<Vec<(String, i64, String)>> {
     let table_names = sqlx::query_scalar::<_, String>(
         r#"SELECT DISTINCT definition.table_name
-           FROM table_definitions definition
+           FROM active_table_definitions definition
            JOIN schemas owner ON owner.id = definition.schema_id
-           WHERE definition.deleted = FALSE
-             AND (owner.name = $1 OR definition.is_global = TRUE)
+           WHERE (owner.name = $1 OR definition.is_global = TRUE)
            ORDER BY definition.table_name"#,
     )
     .bind(profile_name)

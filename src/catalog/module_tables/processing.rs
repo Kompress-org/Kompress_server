@@ -899,9 +899,9 @@ pub(crate) async fn export_customizations(
 ) -> Result<Vec<ModuleTableCustomization>, Status> {
     let tables = sqlx::query_as::<_, (i64, String, String, Option<Vec<String>>, serde_json::Value)>(
         "SELECT definition.id, binding.owner_module, definition.table_name, definition.module_row_display_columns_override, binding.defaults
-         FROM table_definitions definition
+         FROM active_table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.deleted = FALSE
+         WHERE definition.schema_id = $1
          ORDER BY binding.owner_module, definition.table_name",
     ).bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut customizations = Vec::new();
@@ -1200,16 +1200,16 @@ async fn customization_table(
     customization: &ModuleTableCustomization,
 ) -> Result<i64, Status> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT definition.id FROM table_definitions definition
+        "SELECT definition.id FROM active_table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 AND definition.deleted = FALSE FOR UPDATE OF definition",
+         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 FOR UPDATE OF definition",
     ).bind(schema_id).bind(&customization.table).bind(&customization.module)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-a3ca8e714704", &[("v0", format!("{}", customization.table))]))
 }
 
 async fn table_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+    sqlx::query_scalar::<_, i64>("SELECT row_revision FROM active_table_definitions WHERE id = $1")
         .bind(table_id)
         .fetch_one(&mut **tx)
         .await

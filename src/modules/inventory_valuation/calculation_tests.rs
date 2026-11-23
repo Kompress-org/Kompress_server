@@ -73,7 +73,7 @@ pub(super) async fn fixture(pool: &PgPool) -> Fixture {
             .await
             .unwrap();
     let table_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'stock_settings'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'stock_settings'",
     ).bind(schema_id).fetch_one(pool).await.unwrap();
     let (row_id, revision): (i64, i64) =
         sqlx::query_as("SELECT id, row_revision FROM stock_settings WHERE schema_id = $1")

@@ -445,7 +445,7 @@ async fn resolve_target(
         r#"SELECT target.id, target.table_name, target.columns,
                   column_meta.physical_name, column_meta.display_name,
                   column_meta.currency
-           FROM table_definitions target
+           FROM active_table_definitions target
            JOIN schemas profile ON profile.id = target.schema_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
@@ -527,7 +527,7 @@ async fn resolve_stored_target(
     contribution: Contribution,
 ) -> Result<ResolvedTarget, Status> {
     let table_name =
-        sqlx::query_scalar::<_, String>("SELECT table_name FROM table_definitions WHERE id = $1")
+        sqlx::query_scalar::<_, String>("SELECT table_name FROM active_table_definitions WHERE id = $1")
             .bind(table_definition_id)
             .fetch_one(&mut **tx)
             .await

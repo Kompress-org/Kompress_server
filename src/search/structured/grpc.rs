@@ -140,7 +140,7 @@ async fn build_search_query(
     let table_def = sqlx::query(
         r#"
         SELECT id, columns, row_display_columns
-        FROM table_definitions
+        FROM active_table_definitions
         WHERE id = $1
         "#,
     )

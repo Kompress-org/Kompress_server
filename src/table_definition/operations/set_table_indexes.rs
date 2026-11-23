@@ -62,7 +62,7 @@ pub async fn set_table_indexes(
     )
     .await?;
     let row_revision = sqlx::query_scalar::<_, i64>(
-        "SELECT row_revision FROM table_definitions WHERE id = $1 FOR UPDATE",
+        "SELECT row_revision FROM active_table_definitions WHERE id = $1 FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
     .fetch_optional(&mut *tx)
@@ -114,7 +114,7 @@ pub(crate) async fn store_table_indexes(
     }
     let table = sqlx::query_as::<_, IndexedTable>(
         r#"SELECT id, row_revision, columns, indexes, table_kind
-           FROM table_definitions
+           FROM active_table_definitions
            WHERE id = $1
            FOR UPDATE"#,
     )

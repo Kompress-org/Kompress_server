@@ -53,7 +53,7 @@ pub(super) async fn starter_tables(
             continue;
         }
         let table_name = format!("shop_{}", resource.name);
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE)")
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2)")
                 .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
         if exists {
             return Err(Status::already_exists(format!(
@@ -123,7 +123,7 @@ pub(super) async fn starter_tables(
             ..Default::default()
         };
         create_table_definition(db, definition).await?;
-        let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE")
+        let table: i64 = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2")
                 .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
         let columns =
             crate::catalog::shared::column_mapping::load_table_column_mappings(db, table, &[])
@@ -193,7 +193,7 @@ impl EshopService {
         if !enabled {
             return Ok(result);
         }
-        let rows = sqlx::query("SELECT id, table_name FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE ORDER BY table_name")
+        let rows = sqlx::query("SELECT id, table_name FROM active_table_definitions WHERE schema_id = $1 ORDER BY table_name")
             .bind(schema).fetch_all(&self.db_pool).await.map_err(crate::error::internal)?;
         for row in rows {
             let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
@@ -548,8 +548,8 @@ impl Eshop for EshopService {
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let schema = storage::scope(&self.db_pool, &input.profile_name).await?;
-        let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shop_links b JOIN table_definitions t ON t.id = b.table_id
-            WHERE b.schema_id = $1 AND b.enabled AND NOT b.deleted AND t.table_name = $2 AND NOT t.deleted)")
+        let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shop_links b JOIN active_table_definitions t ON t.id = b.table_id
+            WHERE b.schema_id = $1 AND b.enabled AND NOT b.deleted AND t.table_name = $2)")
             .bind(schema).bind(&input.table_name).fetch_one(&self.db_pool).await.map_err(crate::error::internal)?;
         if !bound {
             return Ok(Response::new(api::RefreshTableResult {

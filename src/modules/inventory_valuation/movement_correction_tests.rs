@@ -55,7 +55,7 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
     .await
     .unwrap();
     let item_table: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'items'",
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = 'items'",
     )
     .bind(fixture.operation.schema_id)
     .fetch_one(&pool)

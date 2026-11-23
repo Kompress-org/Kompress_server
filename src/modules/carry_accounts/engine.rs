@@ -372,9 +372,9 @@ async fn post(
     let journal: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.journal_books_storage())))
         .bind(spec.schema).bind(format!("C{}", &Uuid::new_v4().simple().to_string()[..9])).bind(currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
     let table: i64 = sqlx::query_scalar(
-        "SELECT definition.id FROM table_definitions definition
+        "SELECT definition.id FROM active_table_definitions definition
          JOIN carry_account_runs run ON run.schema_id = definition.schema_id
-         WHERE run.id = $1 AND definition.canonical_table_name = 'carry_account_runs' AND NOT definition.deleted",
+         WHERE run.id = $1 AND definition.canonical_table_name = 'carry_account_runs'",
     ).bind(run).fetch_one(&mut **tx).await.map_err(db)?;
     for (index, line) in spec.lines.iter().enumerate() {
         let side = Side::for_balance(*line.amount.amount(), *line.quantity.amount());

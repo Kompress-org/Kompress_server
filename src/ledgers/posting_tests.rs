@@ -255,7 +255,7 @@ async fn moves_without_postings(
     let (column_id, row_version) = sqlx::query_as::<_, (i64, i64)>(
         "SELECT column_definition.id, definition.row_revision
          FROM table_definition_columns column_definition
-         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+         JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
          JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = $1 AND definition.table_name = 'moves'
            AND column_definition.display_name = 'quantity'",
@@ -639,7 +639,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
     .await
     .unwrap();
     let card_table_id: i64 = sqlx::query_scalar(
-        "SELECT td.id FROM table_definitions td JOIN schemas s ON s.id = td.schema_id
+        "SELECT td.id FROM active_table_definitions td JOIN schemas s ON s.id = td.schema_id
          WHERE s.name = $1 AND td.table_name = 'card'",
     )
     .bind(PROFILE)
