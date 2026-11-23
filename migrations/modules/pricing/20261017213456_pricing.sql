@@ -6,7 +6,11 @@ CREATE TABLE price_rules (
     missing_price TEXT NOT NULL DEFAULT 'allow_manual',
     manual_price TEXT NOT NULL DEFAULT 'allowed',
     require_manual_reason BOOLEAN NOT NULL DEFAULT FALSE,
-    rounding TEXT NOT NULL DEFAULT 'none'
+    rounding TEXT NOT NULL DEFAULT 'none',
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX pricing_policies_profile ON price_rules (schema_id);
@@ -27,7 +31,11 @@ CREATE TABLE sources (
     assignment_customer_column_id BIGINT REFERENCES table_definition_columns(id),
     assignment_list_column_id BIGINT REFERENCES table_definition_columns(id),
     assignment_from_column_id BIGINT REFERENCES table_definition_columns(id),
-    assignment_until_column_id BIGINT REFERENCES table_definition_columns(id)
+    assignment_until_column_id BIGINT REFERENCES table_definition_columns(id),
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX pricing_sources_profile ON sources (schema_id, entry_table_id);
@@ -40,7 +48,11 @@ CREATE TABLE price_lists (
     source_version BIGINT NOT NULL DEFAULT 1,
     publication TEXT NOT NULL DEFAULT 'draft',
     valid_from DATE,
-    valid_until DATE
+    valid_until DATE,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX price_lists_profile ON price_lists (schema_id, source_id);
@@ -63,7 +75,11 @@ CREATE TABLE price_links (
     date_link_column_id BIGINT REFERENCES table_definition_columns(id),
     date_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
     price_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
-    enabled BOOLEAN NOT NULL DEFAULT TRUE
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX pricing_bindings_sale ON price_links (schema_id, sale_table_id, price_column_id);

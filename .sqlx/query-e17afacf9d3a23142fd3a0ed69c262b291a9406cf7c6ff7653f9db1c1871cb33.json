@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_calcs SET state = 'active', activated_at = now() WHERE schema_id = $1 AND id = $2 AND state = 'ready'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e17afacf9d3a23142fd3a0ed69c262b291a9406cf7c6ff7653f9db1c1871cb33"
+}

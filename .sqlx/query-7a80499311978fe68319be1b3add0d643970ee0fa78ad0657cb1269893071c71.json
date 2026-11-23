@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT key, label, kind, required, target_column_id FROM post_inputs\n         WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "post_inputs",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "label",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "post_inputs",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "post_inputs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "post_inputs",
+            "name": "required"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "post_inputs",
+            "name": "target_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "7a80499311978fe68319be1b3add0d643970ee0fa78ad0657cb1269893071c71"
+}

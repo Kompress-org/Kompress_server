@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rate_imports\n           SET status = 'succeeded',\n               completed_at = CURRENT_TIMESTAMP,\n               verified_through_date = requested_through,\n               source_payload = $2,\n               source_payload_hash = $3,\n               observation_count = $4,\n               inserted_observation_count = $5\n           WHERE id = $1 AND status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea",
+        "Text",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9808096d4cea8b34512f5667814feb64a7fe4c1f69af28044bfaa23246c84e09"
+}

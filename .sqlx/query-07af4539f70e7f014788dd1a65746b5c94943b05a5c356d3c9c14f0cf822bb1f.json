@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.binding_id FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id\n             WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2 AND l.link_column_id <> $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "binding_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_line_rules",
+            "name": "binding_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "07af4539f70e7f014788dd1a65746b5c94943b05a5c356d3c9c14f0cf822bb1f"
+}

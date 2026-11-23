@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT settings_id, source_root, target_root FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "settings_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rules",
+            "name": "settings_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_root",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rules",
+            "name": "source_root"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_root",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rules",
+            "name": "target_root"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0d9f51f06c86cddde0ffea724991b9c2077f62e76f99b890f271d179058a4cd7"
+}

@@ -111,18 +111,19 @@ pub(crate) async fn config_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<std::collections::HashMap<FieldType, String>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT field_type, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)",
+        table_id,
+        &CONFIG_TYPES.map(|kind| kind.to_string()).to_vec(),
     )
-    .bind(table_id)
-    .bind(CONFIG_TYPES.map(|kind| kind.to_string()).to_vec())
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
     let mut columns = std::collections::HashMap::new();
     for row in rows {
-        let kind = crate::table_definition::models::read_field_type(&row, "field_type").map_err(db)?;
-        let physical: String = row.try_get("physical_name").map_err(db)?;
+        let kind = FieldType::parse(&row.field_type)
+            .map_err(|error| crate::error::internal(format!("Revaluation failed: {error}")))?;
+        let physical: String = row.physical_name;
         if columns.insert(kind.clone(), physical).is_some() {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -175,10 +176,10 @@ pub(crate) async fn guard_config_creation(
     });
     if configured {
         super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
-        let closed = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')",
+        let closed = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed') AS "exists!""#,
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
@@ -235,15 +236,15 @@ async fn rules_table_schema(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar::<_, i64>(
+    sqlx::query_scalar!(
         r#"SELECT schema_id
            FROM table_definitions
            WHERE id = $1
              AND table_name = $2
              AND table_kind <> 'dynamic'"#,
+        table_id,
+        super::revaluation_setup::TABLE,
     )
-    .bind(table_id)
-    .bind(super::revaluation_setup::TABLE)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)
@@ -255,8 +256,8 @@ async fn guard_rules_mutation(
 ) -> Result<(), Status> {
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
-    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')")
-        .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
+    let closed = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed') AS "exists!""#, schema_id)
+        .fetch_one(&mut **tx).await.map_err(db)?;
     if closed {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -336,20 +337,20 @@ pub(crate) async fn guard_config_edit(
             ));
         }
     }
-    let schema_id = sqlx::query_scalar::<_, i64>(
+    let schema_id = sqlx::query_scalar!(
         "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
+        table_id,
     )
-    .bind(table_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-aa2931a9da2f"))?;
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
-    let closed = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')",
+    let closed = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed') AS "exists!""#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -401,27 +402,20 @@ async fn ensure_adjustment_empty(
     .await
     .map_err(db)?;
     let mut balance = crate::column_types::stored_money::read_money(&row, "total", &currency)?;
-    let first = sqlx::query("SELECT id, period_start, period_end, previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL ORDER BY period_start LIMIT 1")
-        .bind(schema_id)
+    let first = sqlx::query!(r#"SELECT id, period_start AS "period_start: jiff_sqlx::Date", period_end AS "period_end: jiff_sqlx::Date", previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL ORDER BY period_start LIMIT 1"#, schema_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;
     if let Some(first) = first {
-        let previous: Option<i64> = first.try_get("previous_period_id").map_err(db)?;
+        let previous: Option<i64> = first.previous_period_id;
         if previous.is_some() {
             let balances = super::balances::calculate_period_balances(
                 tx,
                 &relations,
-                first.try_get("id").map_err(db)?,
+                first.id,
                 schema_id,
-                first
-                    .try_get::<jiff_sqlx::Date, _>("period_start")
-                    .map_err(db)?
-                    .to_jiff(),
-                first
-                    .try_get::<jiff_sqlx::Date, _>("period_end")
-                    .map_err(db)?
-                    .to_jiff(),
+                first.period_start.to_jiff(),
+                first.period_end.to_jiff(),
                 previous,
                 &currency,
                 super::balances::JournalScope::Posted,
@@ -465,18 +459,17 @@ pub(crate) async fn guard_config_removal(
     {
         return Ok(());
     }
-    let profile = sqlx::query_as::<_, (i64, String)>("SELECT s.id, s.name FROM schemas s JOIN profile_account_definitions a ON a.schema_id = s.id WHERE a.table_definition_id = $1")
-        .bind(table_id)
+    let profile = sqlx::query!("SELECT s.id, s.name FROM schemas s JOIN profile_account_definitions a ON a.schema_id = s.id WHERE a.table_definition_id = $1", table_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-    super::lifecycle::lock_schema_periods_exclusive(tx, profile.0).await?;
-    super::lifecycle::ensure_profile_unapproved(tx, profile.0, "reconfigured").await?;
-    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')")
-        .bind(profile.0).fetch_one(&mut **tx).await.map_err(db)?;
+    super::lifecycle::lock_schema_periods_exclusive(tx, profile.id).await?;
+    super::lifecycle::ensure_profile_unapproved(tx, profile.id, "reconfigured").await?;
+    let closed = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed') AS "exists!""#, profile.id)
+        .fetch_one(&mut **tx).await.map_err(db)?;
     let relations =
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(
-            tx, &profile.1,
+            tx, &profile.name,
         )
         .await?;
     let currency =
@@ -511,10 +504,10 @@ pub(crate) async fn validate_catalogue(
         load_rules(tx, &relations, &currency, false).await?;
         return Ok(());
     }
-    let schema_id = sqlx::query_scalar::<_, i64>(
+    let schema_id = sqlx::query_scalar!(
         "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
+        table_id,
     )
-    .bind(table_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
@@ -528,7 +521,7 @@ pub(crate) async fn validate_catalogue(
         return Ok(());
     };
     let columns = config_columns(tx, table_id).await?;
-    let metadata = sqlx::query_as::<_, (String, String)>(
+    let metadata = sqlx::query!(
         r#"SELECT definition.table_name, account_column.physical_name
            FROM profile_account_definitions account_catalogue
            JOIN table_definitions definition
@@ -536,8 +529,8 @@ pub(crate) async fn validate_catalogue(
            JOIN table_definition_columns account_column
              ON account_column.id = account_catalogue.account_column_id
            WHERE account_catalogue.table_definition_id = $1"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -549,9 +542,9 @@ pub(crate) async fn validate_catalogue(
              ON ledger.id = source.{}
            WHERE source.deleted = FALSE"#,
         quote(profile),
-        quote(&metadata.0),
+        quote(&metadata.table_name),
         tracking.table(),
-        quote(&metadata.1),
+        quote(&metadata.physical_name),
     )))
     .fetch_all(&mut **tx)
     .await
@@ -819,13 +812,14 @@ pub(crate) async fn calculate(
     currency: &str,
     actor: Option<Uuid>,
 ) -> Result<Vec<Valuation>, Status> {
-    let (period_type, financial_year_id) = sqlx::query_as::<_, (String, Option<i64>)>(
+    let period = sqlx::query!(
         "SELECT period_type, financial_year_id FROM periods WHERE id = $1",
+        period_id,
     )
-    .bind(period_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    let (period_type, financial_year_id) = (period.period_type, period.financial_year_id);
     let period_type = super::lifecycle::parse_stored_period_type(&period_type)?;
     let rules = load_rules(tx, relations, currency, true)
         .await?
@@ -985,23 +979,21 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    let row = sqlx::query("SELECT schema_id, period_start, period_end, previous_period_id, status FROM periods WHERE id = $1")
-        .bind(period_id)
+    let row = sqlx::query!(r#"SELECT schema_id, period_start AS "period_start: jiff_sqlx::Date", period_end AS "period_end: jiff_sqlx::Date", previous_period_id, status AS "status: PeriodStatus" FROM periods WHERE id = $1"#, period_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b7cd3a1f6a68"))?;
-    let status: PeriodStatus = row.try_get("status").map_err(db)?;
+    let status: PeriodStatus = row.status;
     if status == PeriodStatus::Closed {
-        let evidence = sqlx::query_scalar::<_, serde_json::Value>("SELECT evidence FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL")
-            .bind(period_id)
+        let evidence = sqlx::query_scalar!("SELECT evidence FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL", period_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
         return serde_json::to_string(&evidence.unwrap_or_else(|| serde_json::json!([])))
             .map_err(|error| crate::error::internal(error.to_string()));
     }
-    let schema_id: i64 = row.try_get("schema_id").map_err(db)?;
+    let schema_id: i64 = row.schema_id;
     let profile = crate::catalog::repo::profiles::name_by_id(&mut *tx, schema_id)
         .await
         .and_then(crate::catalog::repo::required)
@@ -1017,13 +1009,9 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         &mut tx,
         &relations,
         period_id,
-        row.try_get::<jiff_sqlx::Date, _>("period_start")
-            .map_err(db)?
-            .to_jiff(),
-        row.try_get::<jiff_sqlx::Date, _>("period_end")
-            .map_err(db)?
-            .to_jiff(),
-        row.try_get("previous_period_id").map_err(db)?,
+        row.period_start.to_jiff(),
+        row.period_end.to_jiff(),
+        row.previous_period_id,
         &currency,
         None,
     )
@@ -1043,16 +1031,14 @@ pub(crate) async fn post_close(
     if valuations.is_empty() {
         return Ok(());
     }
-    let run_id = sqlx::query_scalar::<_, i64>(
+    let run_id = sqlx::query_scalar!(
         "INSERT INTO fx_runs (period_id, schema_id, evidence, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
-    )
-    .bind(period_id)
-    .bind(relations.schema_id())
-    .bind(
+        period_id,
+        relations.schema_id(),
         serde_json::to_value(valuations)
             .map_err(|error| crate::error::internal(error.to_string()))?,
+        actor,
     )
-    .bind(actor)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -1060,9 +1046,7 @@ pub(crate) async fn post_close(
         tx, relations, run_id, end, currency, actor, valuations, false,
     )
     .await?;
-    sqlx::query("UPDATE fx_runs SET journal_id = $2 WHERE id = $1")
-        .bind(run_id)
-        .bind(journal)
+    sqlx::query!("UPDATE fx_runs SET journal_id = $2 WHERE id = $1", run_id, journal)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
@@ -1075,18 +1059,18 @@ pub(crate) async fn reverse_on_reopen(
     period_id: i64,
     actor: Uuid,
 ) -> Result<(), Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT id, evidence, created_by FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE",
+        period_id,
     )
-    .bind(period_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
     let Some(row) = row else {
         return Ok(());
     };
-    let run_id: i64 = row.try_get("id").map_err(db)?;
-    let valuations: Vec<Valuation> = serde_json::from_value(row.try_get("evidence").map_err(db)?)
+    let run_id: i64 = row.id;
+    let valuations: Vec<Valuation> = serde_json::from_value(row.evidence)
         .map_err(|error| {
         crate::error::internal(format!("Invalid revaluation evidence: {error}"))
     })?;
@@ -1108,10 +1092,7 @@ pub(crate) async fn reverse_on_reopen(
     } else {
         None
     };
-    sqlx::query("UPDATE fx_runs SET reversed_at = CURRENT_TIMESTAMP, reversal_journal_id = $2, reversed_by = $3 WHERE id = $1")
-        .bind(run_id)
-        .bind(journal)
-        .bind(actor)
+    sqlx::query!("UPDATE fx_runs SET reversed_at = CURRENT_TIMESTAMP, reversal_journal_id = $2, reversed_by = $3 WHERE id = $1", run_id, journal, actor)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
@@ -1239,11 +1220,11 @@ pub(crate) async fn ensure_not_generated(
     schema_id: i64,
     journal_id: i64,
 ) -> Result<(), Status> {
-    let generated = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM fx_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
+    let generated = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM fx_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2)) AS "exists!""#,
+        schema_id,
+        journal_id,
     )
-    .bind(schema_id)
-    .bind(journal_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

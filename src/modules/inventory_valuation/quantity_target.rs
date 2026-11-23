@@ -2,7 +2,7 @@ use common::field_type::FieldType;
 use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::table_source;
@@ -68,23 +68,23 @@ impl Projection {
                 "server-ec1a118a06be",
             ));
         }
-        let row = sqlx::query(
-            "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns
+        let row = sqlx::query!(
+            "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns AS \"columns!\"
              FROM table_definition_columns column_meta JOIN active_table_definitions definition ON definition.id = column_meta.table_definition_id
              WHERE column_meta.id = $1 AND definition.id = $2",
-        ).bind(identity.column_id).bind(identity.row.table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+            identity.column_id,
+            identity.row.table_id,
+        ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-87ca3cf0ca3a"))?;
         let columns = serde_json::from_value::<Vec<common::proto::komp_ac::table_definition::ColumnDefinition>>(
-            row.try_get("columns").map_err(crate::error::internal)?,
+            row.columns,
         )
         .map_err(crate::error::internal)?
         .into_iter()
         .map(ColumnDeclaration::from_request)
         .collect::<Result<Vec<_>, _>>()?;
-        let alias: String = row
-            .try_get("display_name")
-            .map_err(crate::error::internal)?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
+        let alias: String = row.display_name;
+        let field_type = super::binding::parse_stored_field_type(&row.field_type).map_err(crate::error::internal)?;
         let column = columns
             .iter()
             .find(|column| column.name == alias)
@@ -107,9 +107,7 @@ impl Projection {
         };
         Ok(Self {
             identity,
-            physical: row
-                .try_get("physical_name")
-                .map_err(crate::error::internal)?,
+            physical: row.physical_name,
             quantity_type,
         })
     }
@@ -174,17 +172,19 @@ pub(super) async fn adopt(
     adoption: Adoption,
 ) -> Result<i64, Status> {
     super::configuration::lock(tx, operation.schema_id).await?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT pool.base_unit, profile.name AS profile_name FROM stock_pools pool JOIN schemas profile ON profile.id = pool.schema_id
          WHERE pool.schema_id = $1 AND pool.id = $2
            AND EXISTS (SELECT 1 FROM stock_jobs operation WHERE operation.schema_id = $1 AND operation.id = $3 AND operation.actor_id = $4)
          FOR UPDATE OF pool",
-    ).bind(operation.schema_id).bind(adoption.pool_id).bind(operation.id).bind(operation.actor_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        operation.schema_id,
+        adoption.pool_id,
+        operation.id,
+        operation.actor_id,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-50b6196f6b11"))?;
-    let profile: String = row
-        .try_get("profile_name")
-        .map_err(crate::error::internal)?;
-    let unit: String = row.try_get("base_unit").map_err(crate::error::internal)?;
+    let profile: String = row.profile_name;
+    let unit: String = row.base_unit;
     if unit.is_empty() || unit.trim() != unit || unit.chars().count() > 32 {
         return Err(crate::i18n::status(
             tonic::Code::DataLoss,
@@ -269,32 +269,23 @@ pub(super) async fn adopt(
         }
     }
     let location_key = serde_json::to_string(&adoption.location).map_err(crate::error::internal)?;
-    let existing = sqlx::query(
+    let existing = sqlx::query!(
         "SELECT id, pool_id, location_key, adoption_operation_id FROM stock_targets
          WHERE schema_id = $1 AND (ledger_name = $2 OR (pool_id = $3 AND location_key = $4))",
+        operation.schema_id,
+        &ledger_name,
+        adoption.pool_id,
+        &location_key,
     )
-    .bind(operation.schema_id)
-    .bind(&ledger_name)
-    .bind(adoption.pool_id)
-    .bind(&location_key)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     if let Some(existing) = existing {
-        if existing
-            .try_get::<i64, _>("pool_id")
-            .map_err(crate::error::internal)?
-            == adoption.pool_id
-            && existing
-                .try_get::<String, _>("location_key")
-                .map_err(crate::error::internal)?
-                == location_key
-            && existing
-                .try_get::<i64, _>("adoption_operation_id")
-                .map_err(crate::error::internal)?
-                == operation.id
+        if existing.pool_id == adoption.pool_id
+            && existing.location_key == location_key
+            && existing.adoption_operation_id == operation.id
         {
-            let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
+            let id: i64 = existing.id;
             let targets = load(tx, operation.schema_id, adoption.pool_id).await?;
             let target = targets
                 .iter()
@@ -334,14 +325,23 @@ pub(super) async fn adopt(
         OpeningMode::CreateQuantity => "create_quantity",
         OpeningMode::AttachExistingQuantity => "attach_existing_quantity",
     };
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO stock_targets (schema_id, pool_id, location_key, target_table_id, target_row_id, target_column_id,
              ledger_name, quantity_type, unit, adopted_quantity, opening_mode, adoption_operation_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
-    ).bind(operation.schema_id).bind(adoption.pool_id).bind(location_key)
-        .bind(projection.as_ref().map(|column| column.identity.row.table_id)).bind(projection.as_ref().map(|column| column.identity.row.row_id))
-        .bind(projection.as_ref().map(|column| column.identity.column_id)).bind(&ledger_name).bind(quantity_type.code()).bind(unit)
-        .bind(adoption.expected_quantity).bind(mode).bind(operation.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        operation.schema_id,
+        adoption.pool_id,
+        location_key,
+        projection.as_ref().map(|column| column.identity.row.table_id),
+        projection.as_ref().map(|column| column.identity.row.row_id),
+        projection.as_ref().map(|column| column.identity.column_id),
+        &ledger_name,
+        quantity_type.code(),
+        unit,
+        adoption.expected_quantity,
+        mode,
+        operation.id,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(id)
 }
 
@@ -350,23 +350,22 @@ pub(super) async fn load(
     schema_id: i64,
     pool_id: i64,
 ) -> Result<Vec<Target>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT target.id, target.location_key, target.target_table_id, target.target_row_id, target.target_column_id,
-                target.ledger_name, target.quantity_type, target.unit, target.adopted_quantity, target.opening_mode,
+                target.ledger_name, target.quantity_type, target.unit, target.adopted_quantity AS \"adopted_quantity: stored_decimal::StoredDecimal\", target.opening_mode,
                 target.adoption_calculation_id
          FROM stock_targets target
          WHERE target.schema_id = $1 AND target.pool_id = $2 ORDER BY target.id",
-    ).bind(schema_id).bind(pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        schema_id,
+        pool_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut targets = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+        let id: i64 = row.id;
         let ids: (Option<i64>, Option<i64>, Option<i64>) = (
-            row.try_get("target_table_id")
-                .map_err(crate::error::internal)?,
-            row.try_get("target_row_id")
-                .map_err(crate::error::internal)?,
-            row.try_get("target_column_id")
-                .map_err(crate::error::internal)?,
+            row.target_table_id,
+            row.target_row_id,
+            row.target_column_id,
         );
         let projection = match ids {
             (None, None, None) => None,
@@ -388,14 +387,10 @@ pub(super) async fn load(
                 ));
             }
         };
-        let quantity_type = QuantityKind::from_code(
-            row.try_get("quantity_type")
-                .map_err(crate::error::internal)?,
-        )?
-        .ok_or_else(|| {
+        let quantity_type = QuantityKind::from_code(row.quantity_type)?.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-712d73b565f3")
         })?;
-        let ledger_name: String = row.try_get("ledger_name").map_err(crate::error::internal)?;
+        let ledger_name: String = row.ledger_name;
         if projection.as_ref().is_some_and(|column| {
             column.quantity_type != quantity_type || column.ledger_name() != ledger_name
         })
@@ -405,11 +400,7 @@ pub(super) async fn load(
                 "server-712d73b565f3",
             ));
         }
-        let mode = match row
-            .try_get::<String, _>("opening_mode")
-            .map_err(crate::error::internal)?
-            .as_str()
-        {
+        let mode = match row.opening_mode.as_str() {
             "create_quantity" => OpeningMode::CreateQuantity,
             "attach_existing_quantity" => OpeningMode::AttachExistingQuantity,
             _ => {
@@ -420,21 +411,14 @@ pub(super) async fn load(
             }
         };
         targets.push(Target {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            location: serde_json::from_str(
-                &row.try_get::<String, _>("location_key")
-                    .map_err(crate::error::internal)?,
-            )
-            .map_err(crate::error::internal)?,
+            id: row.id,
+            location: serde_json::from_str(&row.location_key).map_err(crate::error::internal)?,
             ledger_name,
             quantity_type,
-            unit: row.try_get("unit").map_err(crate::error::internal)?,
-            adopted: stored_decimal::read(&row, "adopted_quantity")
-                .map_err(crate::error::internal)?,
+            unit: row.unit,
+            adopted: row.adopted_quantity.0,
             mode,
-            adoption_calculation_id: row
-                .try_get("adoption_calculation_id")
-                .map_err(crate::error::internal)?,
+            adoption_calculation_id: row.adoption_calculation_id,
             projection,
         });
     }

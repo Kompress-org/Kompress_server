@@ -1,12 +1,14 @@
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
-use sqlx::{PgConnection, Row, postgres::PgRow};
+use sqlx::error::BoxDynError;
+use sqlx::postgres::{PgTypeInfo, PgValueRef};
+use sqlx::{Decode, PgConnection, Postgres, Type};
 use tonic::Status;
 use uuid::Uuid;
 
 use super::model;
-use crate::column_types::money::money_to_proto;
-use crate::column_types::stored_money::read_money;
+use crate::column_types::money::{IsoMoney, money_from_decimal, money_to_proto};
+use crate::column_types::stored_decimal::StoredDecimal;
 
 #[derive(Clone, Copy)]
 pub(super) enum AuditAction {
@@ -47,8 +49,7 @@ pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result
 pub(super) async fn lock(connection: &mut PgConnection, schema: i64) -> Result<(), Status> {
     // Every allocation/import decision in a company shares this transaction lock.
     // Invoice allocations can span different accounts and therefore different bindings.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('bank_reconciliation', $1))")
-        .bind(schema)
+    sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended('bank_reconciliation', $1))", schema)
         .execute(connection)
         .await
         .map_err(crate::error::internal)?;
@@ -61,101 +62,110 @@ pub(super) async fn binding(
     id: &str,
 ) -> Result<api::Binding, Status> {
     let id = model::id(id)?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT binding.row_revision, binding.name, binding.bank, binding.account_table_id, binding.account_row_id,
                 binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id,
-                binding.ledger_start_date, binding.ledger_opening_balance,
-                account.iban, account.currency
+                binding.ledger_start_date AS \"ledger_start_date: jiff_sqlx::Date\",
+                binding.ledger_opening_balance AS \"ledger_opening_balance: StoredAmount\",
+                account.iban AS \"iban?\", account.currency AS \"currency?\"
          FROM bank_links binding
          LEFT JOIN bank_binding_accounts account ON account.binding_id = binding.id
          WHERE binding.schema_id = $1 AND binding.id = $2 AND binding.deleted = FALSE",
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-ded89f4262ae"))?;
-    let sources: Vec<api::SourceBinding> = sqlx::query(
+    let sources: Vec<api::SourceBinding> = sqlx::query!(
         "SELECT id, row_revision, kind, table_id, amount_column_id, credit_column_id, date_column_id,
                 reference_column_id, counterparty_column_id, account_column_id, currency_column_id, flow
          FROM bank_sources WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE ORDER BY id",
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .iter()
+    .into_iter()
     .map(|source| {
         Ok(api::SourceBinding {
-            id: required(source, "id")?,
-            revision: required(source, "row_revision")?,
-            kind: model::kind_code(&text(source, "kind")?)? as i32,
-            table_id: required(source, "table_id")?,
-            amount_column_id: required(source, "amount_column_id")?,
-            date_column_id: required(source, "date_column_id")?,
-            reference_column_id: optional(source, "reference_column_id")?,
-            counterparty_column_id: optional(source, "counterparty_column_id")?,
-            account_column_id: optional(source, "account_column_id")?,
-            currency_column_id: optional(source, "currency_column_id")?,
-            flow: model::flow_code(&text(source, "flow")?)? as i32,
-            credit_column_id: optional(source, "credit_column_id")?,
+            id: source.id.to_string(),
+            revision: source.row_revision.to_string(),
+            kind: model::kind_code(&source.kind)? as i32,
+            table_id: source.table_id.to_string(),
+            amount_column_id: source.amount_column_id.to_string(),
+            date_column_id: source.date_column_id.to_string(),
+            reference_column_id: optional_id(source.reference_column_id),
+            counterparty_column_id: optional_id(source.counterparty_column_id),
+            account_column_id: optional_id(source.account_column_id),
+            currency_column_id: optional_id(source.currency_column_id),
+            flow: model::flow_code(&source.flow)? as i32,
+            credit_column_id: optional_id(source.credit_column_id),
         })
     })
     .collect::<Result<_, Status>>()?;
-    let currency = row
-        .try_get::<Option<String>, _>("currency")
-        .map_err(crate::error::internal)?;
     // The balance is money in the account's currency, so it exists only once
     // that currency is recorded. A binding read back in the middle of its first
     // save has no recorded account yet and therefore no balance; it is never a
     // bare number.
-    let ledger_opening_balance = currency
+    let ledger_opening_balance = row
+        .currency
         .as_deref()
-        .map(|currency| read_money(&row, "ledger_opening_balance", currency))
+        .map(|currency| row.ledger_opening_balance.money("ledger_opening_balance", currency))
         .transpose()?
         .map(|money| money_to_proto(&money));
     Ok(api::Binding {
         id: id.to_string(),
-        revision: required(&row, "row_revision")?,
-        name: text(&row, "name")?,
-        account_table_id: required(&row, "account_table_id")?,
-        account_row_id: required(&row, "account_row_id")?,
-        iban_column_id: required(&row, "iban_column_id")?,
-        currency_column_id: required(&row, "currency_column_id")?,
+        revision: row.row_revision.to_string(),
+        name: row.name,
+        account_table_id: row.account_table_id.to_string(),
+        account_row_id: row.account_row_id.to_string(),
+        iban_column_id: row.iban_column_id.to_string(),
+        currency_column_id: row.currency_column_id.to_string(),
         sources,
-        ledger_start_date: row
-            .try_get::<jiff_sqlx::Date, _>("ledger_start_date")
-            .map_err(crate::error::internal)?
-            .to_jiff()
-            .to_string(),
+        ledger_start_date: row.ledger_start_date.to_jiff().to_string(),
         ledger_opening_balance,
         // Recorded from the account row when the binding is written.
-        iban: row
-            .try_get::<Option<String>, _>("iban")
-            .map_err(crate::error::internal)?
-            .unwrap_or_default(),
-        currency: currency.unwrap_or_default(),
-        bank: model::bank_code(&text(&row, "bank")?)? as i32,
-        account_link_column_id: optional(&row, "account_link_column_id")?,
+        iban: row.iban.unwrap_or_default(),
+        currency: row.currency.unwrap_or_default(),
+        bank: model::bank_code(&row.bank)? as i32,
+        account_link_column_id: optional_id(row.account_link_column_id),
     })
 }
 
-fn text(row: &PgRow, column: &str) -> Result<String, Status> {
-    row.try_get(column).map_err(crate::error::internal)
+fn optional_id(value: Option<i64>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_default()
 }
 
-fn required(row: &PgRow, column: &str) -> Result<String, Status> {
-    row.try_get::<i64, _>(column)
-        .map(|value| value.to_string())
-        .map_err(crate::error::internal)
+// Keep exact numeric decoding errors until the caller reads the amount.
+#[derive(Debug)]
+pub(super) struct StoredAmount(Result<StoredDecimal, BoxDynError>);
+
+impl Type<Postgres> for StoredAmount {
+    fn type_info() -> PgTypeInfo {
+        StoredDecimal::type_info()
+    }
 }
 
-fn optional(row: &PgRow, column: &str) -> Result<String, Status> {
-    row.try_get::<Option<i64>, _>(column)
-        .map(|value| value.map(|value| value.to_string()).unwrap_or_default())
-        .map_err(crate::error::internal)
+impl<'r> Decode<'r, Postgres> for StoredAmount {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+        Ok(Self(StoredDecimal::decode(value)))
+    }
+}
+
+impl StoredAmount {
+    pub(super) fn money(self, column: &str, currency: &str) -> Result<IsoMoney, Status> {
+        let amount = self.0.map_err(|source| {
+            let error = sqlx::Error::ColumnDecode {
+                index: format!("{column:?}"),
+                source,
+            };
+            crate::error::internal(format!("Failed to read stored money: {error}"))
+        })?;
+        money_from_decimal(amount.0, currency).map_err(crate::error::internal)
+    }
 }
 
 pub(super) async fn statement(
@@ -163,11 +173,11 @@ pub(super) async fn statement(
     schema: i64,
     id: &str,
 ) -> Result<api::Statement, Status> {
-    let bytes: Vec<u8> = sqlx::query_scalar(
+    let bytes: Vec<u8> = sqlx::query_scalar!(
         "SELECT statement FROM bank_statements WHERE schema_id = $1 AND id = $2",
+        schema,
+        model::id(id)?,
     )
-    .bind(schema)
-    .bind(model::id(id)?)
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
@@ -180,18 +190,18 @@ pub(super) async fn entry(
     schema: i64,
     id: &str,
 ) -> Result<(i64, api::Entry), Status> {
-    let (binding, bytes): (i64, Vec<u8>) = sqlx::query_as(
+    let row = sqlx::query!(
         "SELECT binding_id, entry FROM bank_entries WHERE schema_id = $1 AND id = $2",
+        schema,
+        model::id(id)?,
     )
-    .bind(schema)
-    .bind(model::id(id)?)
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a524ef4e4792"))?;
-    let mut entry: api::Entry = decode(&bytes)?;
+    let mut entry: api::Entry = decode(&row.entry)?;
     entry.id = id.into();
-    Ok((binding, entry))
+    Ok((row.binding_id, entry))
 }
 
 pub(super) async fn matches(
@@ -199,11 +209,11 @@ pub(super) async fn matches(
     schema: i64,
     entry: i64,
 ) -> Result<Vec<api::Match>, Status> {
-    let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar!(
         "SELECT decision FROM bank_matches WHERE schema_id = $1 AND entry_id = $2 ORDER BY id",
+        schema,
+        entry,
     )
-    .bind(schema)
-    .bind(entry)
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)?;
@@ -221,15 +231,22 @@ pub(super) async fn audit(
     reason: &str,
     evidence: &[u8],
 ) -> Result<(), Status> {
-    sqlx::query("INSERT INTO bank_audit_events (schema_id, binding_id, entry_id, match_id, actor, action, reason, evidence)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
-        .bind(schema).bind(binding).bind(entry).bind(matching).bind(actor).bind(action.label()).bind(reason).bind(evidence)
+    sqlx::query!("INSERT INTO bank_audit_events (schema_id, binding_id, entry_id, match_id, actor, action, reason, evidence)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        schema,
+        binding,
+        entry,
+        matching,
+        actor,
+        action.label(),
+        reason,
+        evidence)
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
 pub(super) async fn timestamp(connection: &mut PgConnection) -> Result<String, Status> {
-    sqlx::query_scalar::<_, jiff_sqlx::Timestamp>("SELECT CURRENT_TIMESTAMP")
+    sqlx::query_scalar!("SELECT CURRENT_TIMESTAMP AS \"now!: jiff_sqlx::Timestamp\"")
         .fetch_one(connection)
         .await
         .map(|value| value.to_jiff().to_string())

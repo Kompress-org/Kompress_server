@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT entry.id FROM bank_entries entry\n        JOIN bank_statement_entries provenance ON provenance.entry_id = entry.id JOIN bank_statements statement ON statement.id = provenance.statement_id\n        WHERE entry.schema_id = $1 AND entry.binding_id = $2 AND statement.from_date >= $3 ORDER BY entry.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_entries",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cf064116aec115416d4465416105908f9234a92ad7757caee36486dd4ba33965"
+}

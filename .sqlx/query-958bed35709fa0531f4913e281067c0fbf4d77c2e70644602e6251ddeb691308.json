@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, pool_id, location_key, adoption_operation_id FROM stock_targets\n         WHERE schema_id = $1 AND (ledger_name = $2 OR (pool_id = $3 AND location_key = $4))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pool_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "pool_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "location_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "location_key"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "adoption_operation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "adoption_operation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "958bed35709fa0531f4913e281067c0fbf4d77c2e70644602e6251ddeb691308"
+}

@@ -35,18 +35,18 @@ async fn guard_matched_record(
     tx: &mut Transaction<'_, Postgres>,
     context: &RowContext<'_, configuration::Deferred>,
 ) -> Result<(), Status> {
-    let sources: Vec<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT DISTINCT source.amount_column_id, source.credit_column_id, source.currency_column_id
+    let sources = sqlx::query!(
+        "SELECT DISTINCT source.amount_column_id AS \"amount_column_id?\", source.credit_column_id, source.currency_column_id
          FROM bank_allocations allocation
          JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
          JOIN bank_entries entry ON entry.id = matching.entry_id
          LEFT JOIN bank_sources source ON source.binding_id = entry.binding_id AND source.table_id = allocation.table_id
          WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.state = $4",
+        context.table.schema_id,
+        context.table.table_definition_id,
+        context.record_id,
+        api::MatchState::Confirmed as i32,
     )
-    .bind(context.table.schema_id)
-    .bind(context.table.table_definition_id)
-    .bind(context.record_id)
-    .bind(api::MatchState::Confirmed as i32)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -64,7 +64,7 @@ async fn guard_matched_record(
     }
     let ids: HashSet<i64> = sources
         .into_iter()
-        .flat_map(|(amount, credit, currency)| [amount, credit, currency])
+        .flat_map(|source| [source.amount_column_id, source.credit_column_id, source.currency_column_id])
         .flatten()
         .collect();
     let columns = bindings::columns(&mut **tx, context.table.table_definition_id).await?;
@@ -156,10 +156,10 @@ impl Capability for BankReconciliationCapability {
         tx: &mut Transaction<'_, Postgres>,
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bank_links WHERE schema_id = $1 AND deleted = FALSE)",
+        let exists: bool = sqlx::query_scalar!(
+            "SELECT EXISTS (SELECT 1 FROM bank_links WHERE schema_id = $1 AND deleted = FALSE) AS \"exists!\"",
+            context.schema_id,
         )
-        .bind(context.schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -178,8 +178,7 @@ impl Capability for BankReconciliationCapability {
         table_id: i64,
         physicals: &[&str],
     ) -> Result<(), Status> {
-        let schema: i64 = sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
-            .bind(table_id)
+        let schema: i64 = sqlx::query_scalar!("SELECT schema_id FROM table_definitions WHERE id = $1", table_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -187,13 +186,13 @@ impl Capability for BankReconciliationCapability {
         // be saved between this check and the delete.
         storage::lock(&mut **tx, schema).await?;
         let referenced = referenced_columns(&mut **tx, table_id).await?;
-        let exists: bool = sqlx::query_scalar(
+        let exists: bool = sqlx::query_scalar!(
             "SELECT EXISTS (SELECT 1 FROM table_definition_columns
-             WHERE table_definition_id = $1 AND physical_name = ANY($2) AND id = ANY($3))",
+             WHERE table_definition_id = $1 AND physical_name = ANY($2::text[]) AND id = ANY($3)) AS \"exists!\"",
+            table_id,
+            physicals as &[&str],
+            &referenced,
         )
-        .bind(table_id)
-        .bind(physicals)
-        .bind(&referenced)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -239,11 +238,12 @@ impl Capability for BankReconciliationCapability {
         {
             // Bindings only use tables of their own profile; see `remove_columns`.
             storage::lock(&mut **tx, table.schema_id).await?;
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_links WHERE account_table_id = $1 AND NOT deleted)
+            let used: bool = sqlx::query_scalar!("SELECT (EXISTS (SELECT 1 FROM bank_links WHERE account_table_id = $1 AND NOT deleted)
                 OR EXISTS (SELECT 1 FROM bank_sources source JOIN bank_links binding ON binding.id = source.binding_id
                     WHERE source.table_id = $1 AND NOT source.deleted AND NOT binding.deleted)
-                OR EXISTS (SELECT 1 FROM bank_allocations WHERE table_id = $1)")
-                .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                OR EXISTS (SELECT 1 FROM bank_allocations WHERE table_id = $1)) AS \"exists!\"",
+                table_id)
+                .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -274,13 +274,13 @@ impl Capability for BankReconciliationCapability {
         if phase != RowPhase::BeforeWrite || context.mutation == RowMutation::Insert {
             return Ok(None);
         }
-        let ids: Vec<i64> = sqlx::query_scalar(
+        let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT id FROM bank_links
              WHERE schema_id = $1 AND account_table_id = $2 AND account_row_id = $3 AND deleted = FALSE",
+            context.table.schema_id,
+            context.table.table_definition_id,
+            context.record_id,
         )
-        .bind(context.table.schema_id)
-        .bind(context.table.table_definition_id)
-        .bind(context.record_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -334,9 +334,9 @@ impl Capability for BankReconciliationCapability {
         schema: i64,
     ) -> Result<(), Status> {
         let history: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1)
-                OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1)")
-                .bind(schema)
+            sqlx::query_scalar!("SELECT (EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1)
+                OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1)) AS \"exists!\"",
+                schema)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -346,18 +346,15 @@ impl Capability for BankReconciliationCapability {
                 "server-bc9ae91301b1",
             ));
         }
-        sqlx::query("DELETE FROM bank_audit_events WHERE schema_id = $1")
-            .bind(schema)
+        sqlx::query!("DELETE FROM bank_audit_events WHERE schema_id = $1", schema)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-        sqlx::query("DELETE FROM bank_sources WHERE schema_id = $1")
-            .bind(schema)
+        sqlx::query!("DELETE FROM bank_sources WHERE schema_id = $1", schema)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-        sqlx::query("DELETE FROM bank_links WHERE schema_id = $1")
-            .bind(schema)
+        sqlx::query!("DELETE FROM bank_links WHERE schema_id = $1", schema)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -369,7 +366,7 @@ async fn referenced_columns(
     connection: &mut sqlx::PgConnection,
     table_id: i64,
 ) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
            AND (EXISTS (
@@ -382,8 +379,8 @@ async fn referenced_columns(
                    source.reference_column_id, source.counterparty_column_id,
                    source.account_column_id, source.currency_column_id])
            )) ORDER BY column_meta.id",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)

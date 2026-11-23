@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_id, publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "publication",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "publication"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "59e9ecaa9cf83b4953308c98a4bc8d3f9980fef218f208dcdd258ef1b0ad21c8"
+}

@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision.operation_id, revision.calculation_id, revision.reason, revision.evidence\n        FROM stock_move_versions revision JOIN stock_calcs calculation ON calculation.id = revision.calculation_id\n        WHERE revision.schema_id = $1 AND revision.pool_id = $2 AND calculation.expected_generation <= $3\n          AND calculation.state IN ('active', 'superseded') ORDER BY calculation.expected_generation, revision.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "operation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_move_versions",
+            "name": "operation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "calculation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_move_versions",
+            "name": "calculation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_move_versions",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_move_versions",
+            "name": "evidence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "feca92a080b41bd7562a4567c19bd8d34d758abf045e980d9920e65820550db1"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT nextval(pg_get_serial_sequence('stock_moves', 'id')) AS \"nextval!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "nextval!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d80a370f99311aa5503eb16bf1179e67877a2481107939e72ecbee8840ed93d2"
+}

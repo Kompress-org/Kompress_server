@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -66,8 +66,9 @@ pub(super) async fn run(
         ));
     }
     let mut fingerprint = ledger_fingerprint(&binding, &ledger);
-    let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
-        .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!("SELECT statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id",
+        schema, model::id(&binding.id)?, start.to_sqlx() as _, end.to_sqlx() as _)
+        .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let opening =
         amounts::read_money_proto_in(binding.ledger_opening_balance.as_ref(), &binding.currency)?;
     let closing = amounts::sum(
@@ -86,10 +87,7 @@ pub(super) async fn run(
     let mut covered_ledger = HashMap::<model::RecordKey, IsoMoney>::new();
     let mut seen_entries = HashSet::new();
     for row in rows {
-        let statement: api::Statement = storage::decode(
-            &row.try_get::<Vec<u8>, _>("statement")
-                .map_err(crate::error::internal)?,
-        )?;
+        let statement: api::Statement = storage::decode(&row.statement)?;
         fingerprint.extend(statement.encode_to_vec());
         let issue_count = report.issues.len();
         let from = model::date(&statement.from_date)?;
@@ -113,10 +111,7 @@ pub(super) async fn run(
                 true,
             ));
         }
-        let saved_issues: api::ImportPreview = storage::decode(
-            &row.try_get::<Vec<u8>, _>("issues")
-                .map_err(crate::error::internal)?,
-        )?;
+        let saved_issues: api::ImportPreview = storage::decode(&row.issues)?;
         for mut issue in saved_issues
             .issues
             .into_iter()
@@ -189,10 +184,10 @@ pub(super) async fn run(
         if coverage.covered.is_none_or(|previous| to >= previous) {
             report.statement_closing_balance = Some(money_to_proto(&statement_closing));
         }
-        let entry_ids: Vec<i64> = sqlx::query_scalar(
+        let entry_ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT entry_id FROM bank_statement_entries WHERE statement_id = $1 ORDER BY ordinal",
+            model::id(&statement.id)?,
         )
-        .bind(model::id(&statement.id)?)
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -330,13 +325,12 @@ pub(super) async fn run(
         }
     }
     report.source_fingerprint = crate::digest::sha256_hex(&fingerprint);
-    let id: i64 = sqlx::query_scalar("INSERT INTO bank_runs (schema_id, binding_id, report, actor) VALUES ($1, $2, $3, $4) RETURNING id")
-        .bind(schema).bind(model::id(&binding.id)?).bind(report.encode_to_vec()).bind(actor).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let id: i64 = sqlx::query_scalar!("INSERT INTO bank_runs (schema_id, binding_id, report, actor) VALUES ($1, $2, $3, $4) RETURNING id",
+        schema, model::id(&binding.id)?, report.encode_to_vec(), actor)
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     report.id = id.to_string();
-    sqlx::query("UPDATE bank_runs SET report = $3 WHERE schema_id = $1 AND id = $2")
-        .bind(schema)
-        .bind(id)
-        .bind(report.encode_to_vec())
+    sqlx::query!("UPDATE bank_runs SET report = $3 WHERE schema_id = $1 AND id = $2",
+        schema, id, report.encode_to_vec())
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;

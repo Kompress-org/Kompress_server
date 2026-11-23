@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, line_id, attribute, operator, value\n         FROM carryover_conditions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_conditions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_conditions",
+            "name": "line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "attribute",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_conditions",
+            "name": "attribute"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "operator",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_conditions",
+            "name": "operator"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_conditions",
+            "name": "value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d225543f242977bdafa6ac07c76d18d713e5eccd4adc8fdb047a429f756dee0f"
+}

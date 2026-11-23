@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT binding.source_id FROM rate_sources binding\n           JOIN schemas profile ON profile.id = binding.schema_id\n           WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.source_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "source_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1e93a7a8bbbe898411176be2592055138ca4fbbb5816a0c32f97f6c8ebbd10f2"
+}

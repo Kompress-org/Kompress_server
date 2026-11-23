@@ -54,15 +54,15 @@ pub async fn list_conversion_evidence(
         }
     };
 
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"SELECT definition.id
+    let table_definition_id = sqlx::query_scalar!(
+        r#"SELECT definition.id AS "id!"
            FROM active_table_definitions definition
            JOIN schemas schema ON schema.id = definition.schema_id
            WHERE schema.name = $1
              AND definition.canonical_table_name = $2"#,
+        &request.profile_name,
+        common::alias::canonical_table_name(&request.table_name),
     )
-    .bind(&request.profile_name)
-    .bind(common::alias::canonical_table_name(&request.table_name))
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?

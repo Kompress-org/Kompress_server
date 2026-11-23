@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM denomination_balances\n           WHERE period_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af22d9f33b51858ad000021578a288deb0d417eb67709329b6ba0c39143cc1ab"
+}

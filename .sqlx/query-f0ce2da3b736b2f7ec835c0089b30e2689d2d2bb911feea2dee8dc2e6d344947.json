@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1 AND line_id = $2)\n             OR EXISTS (SELECT 1 FROM se_book_classes WHERE schema_id = $1 AND line_id = $2)\n             OR EXISTS (SELECT 1 FROM se_cash_accounts WHERE schema_id = $1 AND $2 IN (line_id, overdraft_line_id))\n             OR EXISTS (SELECT 1 FROM se_obligations WHERE schema_id = $1 AND line_id = $2)\n             OR EXISTS (SELECT 1 FROM se_form_parts part\n                        JOIN se_form_lines total ON total.schema_id = part.schema_id AND total.id = part.line_id\n                        WHERE part.schema_id = $1 AND part.part_id = $2 AND NOT total.archived)\n             OR EXISTS (SELECT 1 FROM single_entry_settings_history WHERE schema_id = $1 AND transit_line_id = $2\n                        AND revision = (SELECT MAX(revision) FROM single_entry_settings_history WHERE schema_id = $1)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f0ce2da3b736b2f7ec835c0089b30e2689d2d2bb911feea2dee8dc2e6d344947"
+}

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM se_postings WHERE schema_id = $1 AND (closes_posting_id = $2\n             OR reverses_posting_id IN (SELECT closing.id FROM se_postings closing JOIN se_postings reversal\n                 ON reversal.schema_id = closing.schema_id AND reversal.reverses_posting_id = closing.closes_posting_id\n                 WHERE closing.schema_id = $1 AND reversal.id = $2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "63d63b6cc16aad2dd83a836e6f6eee02b32f7c7889f62377280e61ea8ea1c823"
+}

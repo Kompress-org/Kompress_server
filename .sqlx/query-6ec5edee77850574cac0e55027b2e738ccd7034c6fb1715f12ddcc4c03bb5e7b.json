@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.id FROM table_definition_columns column_meta\n         WHERE column_meta.table_definition_id = $1\n           AND (EXISTS (\n               SELECT 1 FROM sources source WHERE column_meta.id = ANY(ARRAY[\n                   source.list_column_id, source.item_column_id, source.customer_column_id,\n                   source.quantity_column_id, source.price_column_id, source.valid_from_column_id,\n                   source.valid_until_column_id, source.assignment_customer_column_id,\n                   source.assignment_list_column_id, source.assignment_from_column_id,\n                   source.assignment_until_column_id])\n           ) OR EXISTS (\n               SELECT 1 FROM price_links binding WHERE column_meta.id = ANY(ARRAY[\n                   binding.item_column_id, binding.customer_link_column_id, binding.customer_column_id,\n                   binding.quantity_column_id, binding.date_link_column_id, binding.date_column_id,\n                   binding.price_column_id])\n           )) ORDER BY column_meta.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6ec5edee77850574cac0e55027b2e738ccd7034c6fb1715f12ddcc4c03bb5e7b"
+}

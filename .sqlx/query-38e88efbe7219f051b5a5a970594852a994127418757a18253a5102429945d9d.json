@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT link.physical_name\n           FROM table_accounting_definitions accounting\n           JOIN table_definition_columns link\n             ON link.table_definition_id = accounting.table_definition_id\n            AND link.generated_from_physical_column = accounting.debit_physical_column\n            AND link.generated_role = $2\n           WHERE accounting.table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "38e88efbe7219f051b5a5a970594852a994127418757a18253a5102429945d9d"
+}

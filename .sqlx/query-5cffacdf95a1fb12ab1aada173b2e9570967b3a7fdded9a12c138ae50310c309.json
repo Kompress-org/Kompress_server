@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE se_obligations SET kind = $3, document_number = $4, counterparty = $5, issued_on = $6, due_on = $7,\n                description = $8, currency = $9, source_table_id = $10, source_record_id = $11, source_revision = $12,\n                class_id = $13, line_id = $14, revision = revision + 1\n             WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Date",
+        "Date",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5cffacdf95a1fb12ab1aada173b2e9570967b3a7fdded9a12c138ae50310c309"
+}

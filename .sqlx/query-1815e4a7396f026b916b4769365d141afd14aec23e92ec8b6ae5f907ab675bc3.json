@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT result_account FROM pl_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "result_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "pl_rules",
+            "name": "result_account"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1815e4a7396f026b916b4769365d141afd14aec23e92ec8b6ae5f907ab675bc3"
+}

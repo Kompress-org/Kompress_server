@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2f9250a47f8752fb401c5141effa8e27bc2236941b228a7e03a3f768c8a08bb5"
+}

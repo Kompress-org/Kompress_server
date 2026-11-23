@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT schema_id FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3) AND table_kind <> 'dynamic'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "schema_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "760752d4862d6e7189355c5cd59fd5bc4c139464caa8ab37eeef8f3ecbd8fba4"
+}

@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_table_id, item_row_id, base_unit, currency, generation, active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "item_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "item_row_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "item_row_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "base_unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "base_unit"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "active_calculation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "active_calculation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4de3f8fd8ac316bd57828ff9febc56096c2e043b90a22d9e622db811c223e7d8"
+}

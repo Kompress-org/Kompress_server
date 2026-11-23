@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO se_postings\n           (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,\n            reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by, conversion_evidence_id, conversion_table_definition_id, corrects_posting_id)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Date",
+        "Text",
+        "Text",
+        "Text",
+        "Numeric",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "468c426e4047b0022bb2690d30721540f16e41167c39c33d4005bf9612e12831"
+}

@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO post_runs (schema_id, template_id, template_version, actor_id, idempotency_key, request_hash)\n         VALUES ($1, $2, $3, $4, $5, $6)\n         ON CONFLICT (actor_id, idempotency_key) DO NOTHING RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "post_runs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9e8f34a053033f3d5ec20b62b1c5c2ee9df968dc0ba17c63798057ef954e1487"
+}

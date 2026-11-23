@@ -414,14 +414,14 @@ async fn export_contract(connection: &mut PgConnection, schema: i64) -> Result<C
 }
 
 async fn configured(connection: &mut PgConnection, schema: i64) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM se_form_lines WHERE schema_id = $1)
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM se_form_lines WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM se_book_classes WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM se_fx_rules WHERE schema_id = $1)
-             OR EXISTS (SELECT 1 FROM single_entry_settings_history WHERE schema_id = $1)",
+             OR EXISTS (SELECT 1 FROM single_entry_settings_history WHERE schema_id = $1) AS "exists!""#,
+        schema,
     )
-    .bind(schema)
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)
@@ -503,7 +503,7 @@ impl ProfileBlueprint for SingleEntryBlueprint {
             return Ok(steps);
         }
         let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('se_form_lines') IS NOT NULL")
+            sqlx::query_scalar!(r#"SELECT to_regclass('se_form_lines') IS NOT NULL AS "installed!""#)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;

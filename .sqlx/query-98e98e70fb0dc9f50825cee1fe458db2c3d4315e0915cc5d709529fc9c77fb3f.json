@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO einvoicing_channels\n             (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, inbound_mapping_id)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n         ON CONFLICT (schema_id, (lower(name))) DO UPDATE SET\n             name = EXCLUDED.name, format_id = EXCLUDED.format_id, mapping_id = EXCLUDED.mapping_id,\n             endpoint = EXCLUDED.endpoint, headers = EXCLUDED.headers, protocol = EXCLUDED.protocol,\n             credentials = EXCLUDED.credentials, participant_id = EXCLUDED.participant_id,\n             inbound_mapping_id = EXCLUDED.inbound_mapping_id, updated_at = CURRENT_TIMESTAMP",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "98e98e70fb0dc9f50825cee1fe458db2c3d4315e0915cc5d709529fc9c77fb3f"
+}

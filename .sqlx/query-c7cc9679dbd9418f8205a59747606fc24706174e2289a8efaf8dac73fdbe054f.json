@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_id, book_quantity AS \"book_quantity: StoredDecimal\",\n                  book_value_accounting AS \"book_value_accounting: StoredDecimal\",\n                  counted_quantity AS \"counted_quantity: StoredDecimal\",\n                  counted_value_accounting AS \"counted_value_accounting: StoredDecimal\"\n           FROM se_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_count_lines",
+            "name": "item_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "book_quantity: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_count_lines",
+            "name": "book_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "book_value_accounting: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_count_lines",
+            "name": "book_value_accounting"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "counted_quantity: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_count_lines",
+            "name": "counted_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "counted_value_accounting: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_count_lines",
+            "name": "counted_value_accounting"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c7cc9679dbd9418f8205a59747606fc24706174e2289a8efaf8dac73fdbe054f"
+}

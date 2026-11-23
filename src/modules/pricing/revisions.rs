@@ -1,12 +1,12 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use sqlx::{PgConnection, Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
 use super::model::{PriceListRevision, Publication, Validity};
 use super::snapshot::RevisionSnapshot;
-use super::source::{PriceSource, read_date};
+use super::source::PriceSource;
 
 #[derive(Clone, Debug)]
 pub(super) struct PublishedRevision {
@@ -22,18 +22,19 @@ pub(super) async fn publish(
     list_id: i64,
     actor: Uuid,
 ) -> Result<PublishedRevision, Status> {
-    let row = sqlx::query(
-        "SELECT name, source_id, publication, valid_from, valid_until
-         FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE",
+    let row = sqlx::query!(
+        r#"SELECT name, source_id, publication, valid_from AS "valid_from: jiff_sqlx::Date",
+                valid_until AS "valid_until: jiff_sqlx::Date"
+         FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE"#,
+        schema_id,
+        list_id,
     )
-    .bind(schema_id)
-    .bind(list_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-40d2937e2fca"))?;
-    let publication: String = row.try_get("publication").map_err(crate::error::internal)?;
-    let list_name: String = row.try_get("name").map_err(crate::error::internal)?;
+    let publication: String = row.publication;
+    let list_name: String = row.name;
     if Publication::parse(&publication)? != Publication::Published {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -43,14 +44,14 @@ pub(super) async fn publish(
     let source = PriceSource::load(
         &mut **tx,
         schema_id,
-        row.try_get("source_id").map_err(crate::error::internal)?,
+        row.source_id,
     )
     .await?;
-    let previous = sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(revision), 0) FROM list_versions WHERE schema_id = $1 AND list_id = $2",
+    let previous = sqlx::query_scalar!(
+        r#"SELECT COALESCE(MAX(revision), 0) AS "revision!" FROM list_versions WHERE schema_id = $1 AND list_id = $2"#,
+        schema_id,
+        list_id,
     )
-    .bind(schema_id)
-    .bind(list_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -63,8 +64,8 @@ pub(super) async fn publish(
         publication: Publication::Published,
         currency: source.currency()?.to_owned(),
         validity: Validity {
-            from: read_date(&row, "valid_from")?,
-            until: read_date(&row, "valid_until")?,
+            from: row.valid_from.map(|date| date.to_jiff()),
+            until: row.valid_until.map(|date| date.to_jiff()),
         },
         entries: source.entries(&mut **tx, list_id).await?,
     };
@@ -75,21 +76,21 @@ pub(super) async fn publish(
         ));
     }
     let (snapshot, fingerprint) = RevisionSnapshot::capture(&prices)?.encode()?;
-    let id = sqlx::query_scalar::<_, i64>(
+    let id = sqlx::query_scalar!(
         "INSERT INTO list_versions
              (schema_id, list_id, revision, valid_from, valid_until, currency, snapshot, fingerprint, published_by, list_name)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+        schema_id,
+        list_id,
+        revision,
+        prices.validity.from.map(|date| date.to_sqlx()) as _,
+        prices.validity.until.map(|date| date.to_sqlx()) as _,
+        &prices.currency,
+        snapshot,
+        &fingerprint,
+        actor,
+        &list_name,
     )
-    .bind(schema_id)
-    .bind(list_id)
-    .bind(revision)
-    .bind(prices.validity.from.map(|date| date.to_sqlx()))
-    .bind(prices.validity.until.map(|date| date.to_sqlx()))
-    .bind(&prices.currency)
-    .bind(snapshot)
-    .bind(&fingerprint)
-    .bind(actor)
-    .bind(&list_name)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -107,7 +108,7 @@ pub(super) async fn effective(
     list_id: i64,
     date: Date,
 ) -> Result<Option<PublishedRevision>, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT revision.id, revision.revision, revision.list_name, revision.currency, revision.snapshot, revision.fingerprint
          FROM list_versions revision
          JOIN price_lists list ON list.id = revision.list_id AND list.schema_id = revision.schema_id
@@ -116,22 +117,22 @@ pub(super) async fn effective(
            AND (revision.valid_from IS NULL OR revision.valid_from <= $3)
            AND (revision.valid_until IS NULL OR revision.valid_until >= $3)
          ORDER BY revision.revision DESC LIMIT 1",
+        schema_id,
+        list_id,
+        date.to_sqlx() as _,
     )
-    .bind(schema_id)
-    .bind(list_id)
-    .bind(date.to_sqlx())
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?;
     row.map(|row| {
-        let fingerprint: String = row.try_get("fingerprint").map_err(crate::error::internal)?;
+        let fingerprint: String = row.fingerprint;
         let snapshot = RevisionSnapshot::decode(
-            row.try_get("snapshot").map_err(crate::error::internal)?,
+            row.snapshot,
             &fingerprint,
         )?;
         let prices = snapshot.restore()?;
-        let revision: i64 = row.try_get("revision").map_err(crate::error::internal)?;
-        let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
+        let revision: i64 = row.revision;
+        let currency: String = row.currency;
         if prices.list_id != list_id
             || prices.revision != revision
             || prices.currency != currency
@@ -143,8 +144,8 @@ pub(super) async fn effective(
             ));
         }
         Ok(PublishedRevision {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            list_name: row.try_get("list_name").map_err(crate::error::internal)?,
+            id: row.id,
+            list_name: row.list_name,
             fingerprint,
             prices,
         })
@@ -157,12 +158,12 @@ pub(super) async fn withdraw(
     schema_id: i64,
     list_id: i64,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE list_versions SET withdrawn_at = now()
          WHERE schema_id = $1 AND list_id = $2 AND withdrawn_at IS NULL",
+        schema_id,
+        list_id,
     )
-    .bind(schema_id)
-    .bind(list_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

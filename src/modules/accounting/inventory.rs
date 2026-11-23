@@ -23,8 +23,8 @@ pub(super) async fn uses_binding(
     schema_id: i64,
     binding_id: i64,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)")
-        .bind(schema_id).bind(binding_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)
+    sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE) AS "exists!""#,
+        schema_id, binding_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)
 }
 
 pub(super) async fn validate_deactivation(
@@ -32,17 +32,18 @@ pub(super) async fn validate_deactivation(
     schema_id: i64,
 ) -> Result<(), Status> {
     let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('stock_rules') IS NOT NULL")
+        sqlx::query_scalar!(r#"SELECT to_regclass('stock_rules') IS NOT NULL AS "installed!""#)
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
     if !installed {
         return Ok(());
     }
-    let configured: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND deleted = FALSE)
-             OR EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1)",
-    ).bind(schema_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let configured: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND deleted = FALSE)
+             OR EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1) AS "configured!""#,
+        schema_id,
+    ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if configured {
         return Err(Status::failed_precondition(
             "Remove inventory accounting rules before changing the accounting engine; recorded obligations require a data transition",
@@ -56,17 +57,17 @@ pub(super) async fn delete_profile(
     schema_id: i64,
 ) -> Result<(), Status> {
     let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('stock_rules') IS NOT NULL")
+        sqlx::query_scalar!(r#"SELECT to_regclass('stock_rules') IS NOT NULL AS "installed!""#)
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
     if !installed {
         return Ok(());
     }
-    let history: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1)",
+    let history: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1) AS "exists!""#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -144,9 +145,10 @@ pub(crate) async fn source_posting(
     row: i64,
 ) -> Result<Option<DocumentPosting>, Status> {
     use sqlx::Row;
-    let date_column: Option<String> = sqlx::query_scalar(
+    let date_column: Option<String> = sqlx::query_scalar!(
         "SELECT tax_point_date_physical_column FROM table_accounting_definitions WHERE schema_id = $1 AND table_definition_id = $2",
-    ).bind(schema_id).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        schema_id, table,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let Some(date_column) = date_column else {
         return Ok(None);
     };

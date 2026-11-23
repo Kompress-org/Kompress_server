@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -34,8 +34,7 @@ async fn authorize_on(
     context: &OperationContext<'_>,
     kind: Option<OperationKind>,
 ) -> Result<(), Status> {
-    let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-        .bind(context.actor_id)
+    let role: Option<String> = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", context.actor_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -61,8 +60,7 @@ async fn authorize_on(
         ));
     }
     for (name, action) in permissions {
-        let id: i64 = sqlx::query_scalar("SELECT definition.id FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2")
-            .bind(context.profile_name).bind(name).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+        let id: i64 = sqlx::query_scalar!("SELECT definition.id AS \"id!\" FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2", context.profile_name, name).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5ce5a32d081b"))?;
         rbac::authorize_catalogue_on(&mut *connection, context.role, id, action).await?;
     }
@@ -214,15 +212,15 @@ pub(super) async fn load_pool(
     role: &str,
 ) -> Result<(Pool, Option<i64>), Status> {
     let settings = Settings::load(&mut **tx, schema_id).await?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT item_table_id, item_row_id, base_unit, currency, active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2 FOR UPDATE",
-    ).bind(schema_id).bind(pool_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        schema_id,
+        pool_id,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-f9a79c4f303a"))?;
     let item = RecordIdentity {
-        table_id: row
-            .try_get("item_table_id")
-            .map_err(crate::error::internal)?,
-        row_id: row.try_get("item_row_id").map_err(crate::error::internal)?,
+        table_id: row.item_table_id,
+        row_id: row.item_row_id,
     };
     rbac::authorize_catalogue_read_on(&mut **tx, role, item.table_id).await?;
     let source = table_source::load(&mut **tx, item.table_id).await?;
@@ -267,7 +265,7 @@ pub(super) async fn load_pool(
             }
         }
     }
-    let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
+    let currency: String = row.currency;
     if currency != settings.currency {
         return Err(crate::i18n::status(
             tonic::Code::DataLoss,
@@ -278,12 +276,11 @@ pub(super) async fn load_pool(
         Pool {
             profile_id: schema_id,
             item,
-            unit: row.try_get("base_unit").map_err(crate::error::internal)?,
+            unit: row.base_unit,
             currency: require_iso_currency_code(&currency).map_err(Status::data_loss)?,
             cutover: settings.cutover,
         },
-        row.try_get("active_calculation_id")
-            .map_err(crate::error::internal)?,
+        row.active_calculation_id,
     ))
 }
 
@@ -349,11 +346,11 @@ async fn authorize_preview(
                 .inventory_accounting_engine()?
                 .authorize_inventory_accounting_read(role, &profile)?;
         }
-        let item_table_id: i64 = sqlx::query_scalar(
+        let item_table_id: i64 = sqlx::query_scalar!(
             "SELECT item_table_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
+            schema_id,
+            plan.pool_id,
         )
-        .bind(schema_id)
-        .bind(plan.pool_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?
@@ -406,27 +403,22 @@ pub(super) async fn prepare_document_on(
         &json!({ "request": request, "sources": sources, "document_accounting": document_accounting }),
     )?;
     let schema_id = scope(tx, context.profile_name).await?;
-    let existing = sqlx::query(
+    let existing = sqlx::query!(
         "SELECT id, request_fingerprint, state, prepared FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3 FOR UPDATE",
-    ).bind(schema_id).bind(context.actor_id).bind(request_key).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        schema_id,
+        context.actor_id,
+        request_key,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(existing) = existing {
-        if existing
-            .try_get::<String, _>("request_fingerprint")
-            .map_err(crate::error::internal)?
-            != request_fingerprint
-        {
+        if existing.request_fingerprint != request_fingerprint {
             return Err(
                 crate::i18n::status(tonic::Code::AlreadyExists, "server-33cae9f9caeb").into(),
             );
         }
-        let prepared: Option<Value> = existing
-            .try_get("prepared")
-            .map_err(crate::error::internal)?;
+        let prepared: Option<Value> = existing.prepared;
         let result = preview(
-            existing.try_get("id").map_err(crate::error::internal)?,
-            &existing
-                .try_get::<String, _>("state")
-                .map_err(crate::error::internal)?,
+            existing.id,
+            &existing.state,
             prepared.ok_or_else(|| {
                 crate::i18n::status(tonic::Code::FailedPrecondition, "server-c9b19f09e89d")
             })?,
@@ -434,10 +426,16 @@ pub(super) async fn prepare_document_on(
         authorize_preview(tx, schema_id, context.role, &result).await?;
         return Ok(result);
     }
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result)
          VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id",
-    ).bind(schema_id).bind(context.actor_id).bind(request_key).bind(request_fingerprint).bind(request.kind.storage()).bind(&request.reason)
+        schema_id,
+        context.actor_id,
+        request_key,
+        request_fingerprint,
+        request.kind.storage(),
+        &request.reason,
+    )
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let operation = Operation {
         schema_id,
@@ -500,8 +498,7 @@ pub(super) async fn prepare_document_on(
         let mut accepted_costs = Vec::new();
         for draft in change.events {
             if let Some(identity) = &draft.external_identity {
-                let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_moves WHERE schema_id = $1 AND external_identity = $2)")
-                    .bind(schema_id).bind(identity).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                let duplicate: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM stock_moves WHERE schema_id = $1 AND external_identity = $2) AS \"exists!\"", schema_id, identity).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
                 if duplicate {
                     return Err(crate::i18n::status(
                         tonic::Code::AlreadyExists,
@@ -512,8 +509,8 @@ pub(super) async fn prepare_document_on(
             }
             let id = match draft.reserved_id {
                 Some(id) => id.0,
-                None => sqlx::query_scalar(
-                    "SELECT nextval(pg_get_serial_sequence('stock_moves', 'id'))",
+                None => sqlx::query_scalar!(
+                    "SELECT nextval(pg_get_serial_sequence('stock_moves', 'id')) AS \"nextval!\"",
                 )
                 .fetch_one(&mut **tx)
                 .await
@@ -557,8 +554,8 @@ pub(super) async fn prepare_document_on(
             });
         }
         for draft in change.costs {
-            let id: i64 = sqlx::query_scalar(
-                "SELECT nextval(pg_get_serial_sequence('cost_acceptances', 'id'))",
+            let id: i64 = sqlx::query_scalar!(
+                "SELECT nextval(pg_get_serial_sequence('cost_acceptances', 'id')) AS \"nextval!\"",
             )
             .fetch_one(&mut **tx)
             .await
@@ -649,8 +646,7 @@ pub(super) async fn prepare_document_on(
                 .await?;
             }
         }
-        let quantity_target_ids = sqlx::query_scalar("SELECT id FROM stock_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id")
-            .bind(schema_id).bind(change.pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let quantity_target_ids = sqlx::query_scalar!("SELECT id FROM stock_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id", schema_id, change.pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         let mut dependency_events = accepted_events.clone();
         dependency_events.extend(correction_events(&corrections));
         let mut dependencies = Dependencies {
@@ -685,8 +681,7 @@ pub(super) async fn prepare_document_on(
         });
     }
     let value = serde_json::to_value(&prepared).map_err(crate::error::internal)?;
-    sqlx::query("UPDATE stock_jobs SET state = 'ready', prepared = $1 WHERE schema_id = $2 AND id = $3")
-        .bind(&value).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE stock_jobs SET state = 'ready', prepared = $1 WHERE schema_id = $2 AND id = $3", &value, schema_id, id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     let result = preview(id, "ready", value)?;
     authorize_preview(tx, schema_id, context.role, &result).await?;
     Ok(result)
@@ -700,14 +695,12 @@ pub(super) async fn get_preview(
     authorize(pool, context, None).await?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema_id = scope(&mut tx, context.profile_name).await?;
-    let row = sqlx::query("SELECT state, prepared FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3")
-        .bind(schema_id).bind(context.actor_id).bind(operation_id).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
+    let row = sqlx::query!("SELECT state, prepared FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3", schema_id, context.actor_id, operation_id).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-49d99f8234fb"))?;
-    let prepared: Option<Value> = row.try_get("prepared").map_err(crate::error::internal)?;
+    let prepared: Option<Value> = row.prepared;
     let result = preview(
         operation_id,
-        &row.try_get::<String, _>("state")
-            .map_err(crate::error::internal)?,
+        &row.state,
         prepared.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-a494afbdeeaf")
         })?,
@@ -783,8 +776,7 @@ pub(super) async fn cancel(
     authorize(pool, context, Some(preview.prepared.kind)).await?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema_id = scope(&mut tx, context.profile_name).await?;
-    let state: String = sqlx::query_scalar("SELECT state FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE")
-        .bind(schema_id).bind(context.actor_id).bind(operation_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    let state: String = sqlx::query_scalar!("SELECT state FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE", schema_id, context.actor_id, operation_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     match OperationState::parse(&state)? {
         OperationState::Cancelled => {
             tx.commit().await.map_err(crate::error::internal)?;
@@ -798,10 +790,8 @@ pub(super) async fn cancel(
             ));
         }
     }
-    sqlx::query("UPDATE stock_calcs SET state = 'failed', failure = $1 WHERE schema_id = $2 AND operation_id = $3 AND state = 'ready'")
-        .bind(json!({ "reason": reason, "cancelled_by": context.actor_id })).bind(schema_id).bind(operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
-    sqlx::query("UPDATE stock_jobs SET state = 'cancelled', result = $1 WHERE schema_id = $2 AND id = $3")
-        .bind(json!({ "reason": reason, "cancelled_by": context.actor_id })).bind(schema_id).bind(operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE stock_calcs SET state = 'failed', failure = $1 WHERE schema_id = $2 AND operation_id = $3 AND state = 'ready'", json!({ "reason": reason, "cancelled_by": context.actor_id }), schema_id, operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE stock_jobs SET state = 'cancelled', result = $1 WHERE schema_id = $2 AND id = $3", json!({ "reason": reason, "cancelled_by": context.actor_id }), schema_id, operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(())
 }
@@ -818,8 +808,7 @@ async fn persist(
         let event = &prepared.event;
         let (kind, quantity, original) = movement_metadata(&event.movement)?;
         if let Some(identity) = &prepared.external_identity {
-            let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_moves WHERE schema_id = $1 AND external_identity = $2)")
-                .bind(operation.schema_id).bind(identity).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let duplicate: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM stock_moves WHERE schema_id = $1 AND external_identity = $2) AS \"exists!\"", operation.schema_id, identity).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if duplicate {
                 return Err(crate::i18n::status(
                     tonic::Code::AlreadyExists,
@@ -831,28 +820,46 @@ async fn persist(
             EffectiveTime::Date(date) => (Some(jiff_sqlx::Date::from(date)), None),
             EffectiveTime::Instant(instant) => (None, Some(jiff_sqlx::Timestamp::from(instant))),
         };
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO stock_moves (id, schema_id, pool_id, operation_id, external_identity, effective_date, effective_instant,
                  effective_sequence, kind, quantity, original_event_id, payload, source_snapshot, actor_id, binding_id, source_table_id, source_row_id, source_revision)
              OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
-        ).bind(event.id.0).bind(operation.schema_id).bind(plan.pool_id).bind(operation.id).bind(&prepared.external_identity).bind(date).bind(instant)
-            .bind(i64::try_from(event.order.sequence).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-d25ad602346d"))?).bind(kind).bind(quantity).bind(original.map(|event| event.0))
-            .bind(serde_json::to_value(event).map_err(crate::error::internal)?)
-            .bind(json!({ "source": prepared.source, "reason": reason, "base_unit": setup.unit, "valuation_currency": setup.currency.iso_alpha_code, "accounting_date": prepared.accounting_date, "replaces_event_id": prepared.replaces }))
-            .bind(operation.actor_id)
-            .bind(prepared.source.as_ref().map(|source| source.binding.binding_id))
-            .bind(prepared.source.as_ref().map(|source| source.line.source.table_id))
-            .bind(prepared.source.as_ref().map(|source| source.line.source.row_id))
-            .bind(prepared.source.as_ref().map(|source| source.line.revision))
+            event.id.0,
+            operation.schema_id,
+            plan.pool_id,
+            operation.id,
+            prepared.external_identity.as_deref(),
+            date as _,
+            instant as _,
+            i64::try_from(event.order.sequence).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-d25ad602346d"))?,
+            kind,
+            quantity,
+            original.map(|event| event.0),
+            serde_json::to_value(event).map_err(crate::error::internal)?,
+            json!({ "source": prepared.source, "reason": reason, "base_unit": setup.unit, "valuation_currency": setup.currency.iso_alpha_code, "accounting_date": prepared.accounting_date, "replaces_event_id": prepared.replaces }),
+            operation.actor_id,
+            prepared.source.as_ref().map(|source| source.binding.binding_id),
+            prepared.source.as_ref().map(|source| source.line.source.table_id),
+            prepared.source.as_ref().map(|source| source.line.source.row_id),
+            prepared.source.as_ref().map(|source| source.line.revision),
+        )
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     super::movement_corrections::persist(tx, operation, plan, reason).await?;
     for cost in &plan.costs {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO cost_acceptances (id, schema_id, pool_id, operation_id, receipt_event_id, previous_acceptance_id, reason, payload, actor_id)
              OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        ).bind(cost.id).bind(operation.schema_id).bind(plan.pool_id).bind(operation.id).bind(cost.receipt.0).bind(cost.previous_revision).bind(&cost.reason)
-            .bind(serde_json::to_value(cost).map_err(crate::error::internal)?).bind(operation.actor_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            cost.id,
+            operation.schema_id,
+            plan.pool_id,
+            operation.id,
+            cost.receipt.0,
+            cost.previous_revision,
+            &cost.reason,
+            serde_json::to_value(cost).map_err(crate::error::internal)?,
+            operation.actor_id,
+        ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(())
 }
@@ -876,14 +883,12 @@ pub(super) async fn apply_on(
     accepted_fingerprint: &str,
 ) -> Result<AppliedOperation, Status> {
     let schema_id = scope(tx, context.profile_name).await?;
-    let row = sqlx::query("SELECT state, prepared, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE")
-        .bind(schema_id).bind(context.actor_id).bind(operation_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+    let row = sqlx::query!("SELECT state, prepared, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE", schema_id, context.actor_id, operation_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-49d99f8234fb"))?;
-    let prepared: Option<Value> = row.try_get("prepared").map_err(crate::error::internal)?;
+    let prepared: Option<Value> = row.prepared;
     let preview = preview(
         operation_id,
-        &row.try_get::<String, _>("state")
-            .map_err(crate::error::internal)?,
+        &row.state,
         prepared.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-a494afbdeeaf")
         })?,
@@ -898,7 +903,7 @@ pub(super) async fn apply_on(
     }
     if preview.state == OperationState::Applied {
         let result: AppliedOperation =
-            serde_json::from_value(row.try_get("result").map_err(crate::error::internal)?)
+            serde_json::from_value(row.result)
                 .map_err(crate::error::internal)?;
         if result.operation_id != operation_id {
             return Err(crate::i18n::status(
@@ -955,8 +960,7 @@ pub(super) async fn apply_on(
             .checked_add(1)
             .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d00baa4660f0"))?;
         if let Some(previous) = calculation.previous_id {
-            let affected = sqlx::query("UPDATE stock_calcs SET state = 'superseded' WHERE schema_id = $1 AND pool_id = $2 AND id = $3 AND state = 'active'")
-                .bind(schema_id).bind(calculation.pool_id).bind(previous).execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
+            let affected = sqlx::query!("UPDATE stock_calcs SET state = 'superseded' WHERE schema_id = $1 AND pool_id = $2 AND id = $3 AND state = 'active'", schema_id, calculation.pool_id, previous).execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
             if affected != 1 {
                 return Err(crate::i18n::status(
                     tonic::Code::Aborted,
@@ -964,8 +968,7 @@ pub(super) async fn apply_on(
                 ));
             }
         }
-        let affected = sqlx::query("UPDATE stock_pools SET active_calculation_id = $1, generation = $2 WHERE schema_id = $3 AND id = $4 AND generation = $5 AND active_calculation_id IS NOT DISTINCT FROM $6")
-            .bind(calculation.id).bind(generation).bind(schema_id).bind(calculation.pool_id).bind(calculation.expected_generation).bind(calculation.previous_id)
+        let affected = sqlx::query!("UPDATE stock_pools SET active_calculation_id = $1, generation = $2 WHERE schema_id = $3 AND id = $4 AND generation = $5 AND active_calculation_id IS NOT DISTINCT FROM $6", calculation.id, generation, schema_id, calculation.pool_id, calculation.expected_generation, calculation.previous_id)
             .execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
         if affected != 1 {
             return Err(crate::i18n::status(
@@ -973,8 +976,7 @@ pub(super) async fn apply_on(
                 "server-983476c2d2ce",
             ));
         }
-        let affected = sqlx::query("UPDATE stock_calcs SET state = 'active', activated_at = now() WHERE schema_id = $1 AND id = $2 AND state = 'ready'")
-            .bind(schema_id).bind(calculation.id).execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
+        let affected = sqlx::query!("UPDATE stock_calcs SET state = 'active', activated_at = now() WHERE schema_id = $1 AND id = $2 AND state = 'ready'", schema_id, calculation.id).execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
         if affected != 1 {
             return Err(crate::i18n::status(
                 tonic::Code::Aborted,
@@ -987,8 +989,7 @@ pub(super) async fn apply_on(
             generation,
         });
     }
-    sqlx::query("UPDATE stock_jobs SET state = 'applied', applied_at = now(), result = $1 WHERE schema_id = $2 AND id = $3")
-        .bind(serde_json::to_value(&result).map_err(crate::error::internal)?).bind(schema_id).bind(operation_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE stock_jobs SET state = 'applied', applied_at = now(), result = $1 WHERE schema_id = $2 AND id = $3", serde_json::to_value(&result).map_err(crate::error::internal)?, schema_id, operation_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(result)
 }
 

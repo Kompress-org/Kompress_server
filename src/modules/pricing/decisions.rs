@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Decode, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::table_definition::managed_table::link_version_column_name;
 use crate::table_definition::models::companion_role;
-use crate::column_types::money::{IsoMoney, money_from_strings};
-use crate::column_types::stored_money;
+use crate::column_types::money::{IsoMoney, money_from_decimal, money_from_strings};
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::currency_conversion::{self, ConversionContext, ConversionTarget, RecordReference};
 
 use super::binding::Binding;
@@ -15,6 +15,28 @@ use super::evaluation::{ConversionEvidence, InputEvidence, InputState, QuoteEvid
 use super::model::{Acceptance, PriceOrigin, PriceSelection};
 use super::options::{PriceChoice, SaveOptions};
 use super::{configuration, engine, evaluation, records};
+
+#[derive(Debug)]
+pub(super) struct StoredDecisionAmount(Result<StoredDecimal, sqlx::error::BoxDynError>);
+
+impl Decode<'_, Postgres> for StoredDecisionAmount {
+    fn decode(value: sqlx::postgres::PgValueRef<'_>) -> Result<Self, sqlx::error::BoxDynError> {
+        Ok(Self(StoredDecimal::decode(value)))
+    }
+}
+
+impl StoredDecisionAmount {
+    pub(super) fn money(self, currency: &str) -> Result<IsoMoney, Status> {
+        let amount = self.0.map_err(|source| {
+            let error = sqlx::Error::ColumnDecode {
+                index: format!("{:?}", "accepted_amount"),
+                source,
+            };
+            crate::error::internal(format!("Failed to read stored money: {error}"))
+        })?;
+        money_from_decimal(amount.0, currency).map_err(crate::error::internal)
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,19 +66,18 @@ async fn previous(
     row_id: i64,
     price_column: i64,
 ) -> Result<Option<PreviousDecision>, Status> {
-    let row = sqlx::query(
-        "SELECT decision.id, decision.accepted_amount, decision.currency, decision.evidence
+    let row = sqlx::query!(
+        r#"SELECT decision.id, decision.accepted_amount AS "accepted_amount: StoredDecisionAmount",
+                decision.currency, decision.evidence
          FROM price_choices decision
          JOIN price_links binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
          WHERE decision.schema_id = $1 AND decision.sale_table_id = $2 AND decision.sale_row_id = $3
            AND binding.price_column_id = $4
-         ORDER BY decision.sale_revision DESC, decision.id DESC LIMIT 1",
-    ).bind(schema).bind(table).bind(row_id).bind(price_column)
+         ORDER BY decision.sale_revision DESC, decision.id DESC LIMIT 1"#, schema, table, row_id, price_column,
+    )
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     row.map(|row| {
-        let json = row
-            .try_get::<serde_json::Value, _>("evidence")
-            .map_err(crate::error::internal)?;
+        let json = row.evidence;
         let evidence: DecisionEvidence = serde_json::from_value(json)
             .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-b49476265562"))?;
         if evidence.quote.version != 1 {
@@ -65,7 +86,7 @@ async fn previous(
                 "server-d0924fe202d6",
             ));
         }
-        let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
+        let currency: String = row.currency;
         if evidence.quote.input.currency != currency {
             return Err(crate::i18n::status(
                 tonic::Code::DataLoss,
@@ -73,8 +94,8 @@ async fn previous(
             ));
         }
         Ok(PreviousDecision {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            accepted: stored_money::read_money(&row, "accepted_amount", &currency)?,
+            id: row.id,
+            accepted: row.accepted_amount.money(&currency)?,
             evidence,
         })
     })
@@ -94,9 +115,9 @@ pub(super) async fn row(
     }
     let schema = context.table.schema_id;
     let table = context.table.table_definition_id;
-    let binding_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id",
-    ).bind(schema).bind(table).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let binding_ids: Vec<i64> = sqlx::query_scalar!(
+        "SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id", schema, table,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(options) = context.options {
         if options
             .choices
@@ -277,14 +298,14 @@ pub(super) async fn row(
             previous_decision_id: previous.as_ref().map(|previous| previous.id),
             conversion,
         };
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO price_choices
                  (schema_id, binding_id, sale_table_id, sale_row_id, sale_revision, list_revision_id,
                   origin, suggested_amount, accepted_amount, currency, reason, evidence, selected_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-        ).bind(schema).bind(binding_id).bind(table).bind(record_id).bind(context.revision).bind(list_revision)
-            .bind(accepted.origin.as_str()).bind(suggestion.map(|money| *money.amount())).bind(*money.amount())
-            .bind(currency).bind(accepted.reason).bind(serde_json::to_value(&evidence).map_err(crate::error::internal)?).bind(actor)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)", schema, binding_id, table, record_id, context.revision, list_revision,
+            accepted.origin.as_str(), suggestion.map(|money| *money.amount()), *money.amount(),
+            currency, accepted.reason, serde_json::to_value(&evidence).map_err(crate::error::internal)?, actor,
+        )
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(())
@@ -297,10 +318,10 @@ async fn set_conversion_link(
     price: &str,
     evidence_id: Option<i64>,
 ) -> Result<(), Status> {
-    let link: Option<String> = sqlx::query_scalar(
+    let link: Option<String> = sqlx::query_scalar!(
         "SELECT physical_name FROM table_definition_columns
-         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3",
-    ).bind(table).bind(price).bind(companion_role::CONVERSION)
+         WHERE table_definition_id = $1 AND generated_from_physical_column = $2 AND generated_role = $3", table, price, companion_role::CONVERSION,
+    )
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let Some(link) = link else {
         return Ok(());

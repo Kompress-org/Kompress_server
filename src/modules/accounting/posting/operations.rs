@@ -34,7 +34,6 @@ use crate::modules::accounting::relations::{
 };
 use common::search::JOURNAL_TABLE_NAME;
 
-#[derive(sqlx::FromRow)]
 struct AccountingDefinition {
     name_physical_column: String,
     account_physical_column: String,
@@ -77,7 +76,7 @@ async fn set_conversion_link(
     table_definition_id: i64,
     source_record_id: i64,
 ) -> Result<(), Status> {
-    let link_column = sqlx::query_scalar::<_, String>(
+    let link_column = sqlx::query_scalar!(
         r#"SELECT link.physical_name
            FROM table_accounting_definitions accounting
            JOIN table_definition_columns link
@@ -85,9 +84,9 @@ async fn set_conversion_link(
             AND link.generated_from_physical_column = accounting.debit_physical_column
             AND link.generated_role = $2
            WHERE accounting.table_definition_id = $1"#,
+        table_definition_id,
+        companion_role::CONVERSION,
     )
-    .bind(table_definition_id)
-    .bind(companion_role::CONVERSION)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -152,7 +151,8 @@ async fn plan_source(
     source_record_id: i64,
     original_journal_id: Option<i64>,
 ) -> Result<Option<SourcePlan>, Status> {
-    let definition = sqlx::query_as::<_, AccountingDefinition>(
+    let definition = sqlx::query_as!(
+        AccountingDefinition,
         r#"SELECT accounting.name_physical_column,
                   accounting.account_physical_column,
                   accounting.tax_point_date_physical_column,
@@ -160,8 +160,8 @@ async fn plan_source(
                   accounting.credit_physical_column
            FROM table_accounting_definitions accounting
            WHERE accounting.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
@@ -271,13 +271,13 @@ pub async fn repost_after_update(
     row_changed: bool,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
-    let accounting_enabled = sqlx::query_scalar::<_, bool>(
+    let accounting_enabled = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_accounting_definitions
                WHERE table_definition_id = $1
-           )"#,
+           ) AS "exists!""#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -800,8 +800,8 @@ async fn apply_source_plan(
 pub async fn reverse_source_lines(
     tx: &mut Transaction<'_, Postgres>, table: i64, record: i64,
 ) -> Result<(), Status> {
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT schema_id FROM table_definitions WHERE id = $1")
-        .bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let schema_id = sqlx::query_scalar!("SELECT schema_id FROM table_definitions WHERE id = $1", table)
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let profile = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
         .await
         .and_then(crate::catalog::repo::required)

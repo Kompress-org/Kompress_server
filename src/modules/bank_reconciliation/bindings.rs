@@ -1,7 +1,8 @@
 use common::field_type::{AccountingField, FieldType};
 use crate::column_types::money as amounts;
 use common::proto::komp_ac::bank_reconciliation as api;
-use sqlx::{PgConnection, Row};
+use common::row_currency::{CurrencySource, FillRule, RowCurrency};
+use sqlx::PgConnection;
 use tonic::Status;
 
 use super::model;
@@ -19,7 +20,7 @@ pub(super) struct Column {
     pub physical: String,
     pub kind: FieldType,
     pub currency: Option<String>,
-    pub row_currency: common::row_currency::RowCurrency,
+    pub row_currency: RowCurrency,
     pub linked: Option<i64>,
 }
 
@@ -27,19 +28,71 @@ pub(super) async fn columns(
     connection: &mut PgConnection,
     table: i64,
 ) -> Result<Vec<Column>, Status> {
-    sqlx::query("SELECT c.id, c.display_name, c.physical_name, c.field_type, c.currency, c.currency_column,
-                        c.currency_fill, c.currency_source_link, c.currency_source_column, link.linked_table_id
-                 FROM table_definition_columns c LEFT JOIN table_definition_links link ON link.column_id = c.id
-                 WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
-        .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| Ok(Column {
-            id: row.try_get("id").map_err(crate::error::internal)?, name: row.try_get("display_name").map_err(crate::error::internal)?,
-            physical: row.try_get("physical_name").map_err(crate::error::internal)?,
-            kind: crate::table_definition::models::read_field_type(row, "field_type")
-                .map_err(crate::error::internal)?,
-            currency: row.try_get("currency").map_err(crate::error::internal)?,
-            row_currency: crate::column_types::row_currency::read(row).map_err(crate::error::internal)?,
-            linked: row.try_get("linked_table_id").map_err(crate::error::internal)?,
-        })).collect()
+    sqlx::query!(
+        "SELECT c.id, c.display_name, c.physical_name, c.field_type, c.currency, c.currency_column,
+                c.currency_fill, c.currency_source_link, c.currency_source_column, link.linked_table_id AS \"linked_table_id?\"
+         FROM table_definition_columns c LEFT JOIN table_definition_links link ON link.column_id = c.id
+         WHERE c.table_definition_id = $1 ORDER BY c.ordinal",
+        table,
+    )
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|row| {
+        let kind = FieldType::parse(&row.field_type).map_err(|error| {
+            crate::error::internal(sqlx::Error::ColumnDecode {
+                index: "field_type".into(),
+                source: Box::new(error),
+            })
+        })?;
+        let row_currency = stored_row_currency(
+            row.currency_column,
+            row.currency_fill.as_deref(),
+            row.currency_source_link,
+            row.currency_source_column,
+        )
+        .map_err(|error| crate::error::internal(sqlx::Error::Decode(error.into())))?;
+        Ok(Column {
+            id: row.id,
+            name: row.display_name,
+            physical: row.physical_name,
+            kind,
+            currency: row.currency,
+            row_currency,
+            linked: row.linked_table_id,
+        })
+    })
+    .collect()
+}
+
+fn stored_row_currency(
+    currency_column: Option<String>,
+    fill: Option<&str>,
+    source_link: Option<String>,
+    source_column: Option<String>,
+) -> Result<RowCurrency, String> {
+    let source = || match (source_link, source_column) {
+        (Some(link_column), Some(source_column)) => Ok(CurrencySource { link_column, source_column }),
+        _ => Err("A currency filled from a source must name that source".to_string()),
+    };
+    match (currency_column, fill) {
+        (None, None) => Ok(RowCurrency::None),
+        (Some(currency_column), None) => Ok(RowCurrency::Amount { currency_column }),
+        (None, Some("manual")) => Ok(RowCurrency::Currency { fill: FillRule::Manual }),
+        (None, Some("default_from_source")) => Ok(RowCurrency::Currency {
+            fill: FillRule::DefaultFromSource { source: source()? },
+        }),
+        (Some(field), Some("locked_to_source")) => Ok(RowCurrency::SourceAmount {
+            field,
+            source: source()?,
+        }),
+        (None, Some("locked_to_source")) => {
+            Err("A currency taken from a source is not stored in a column".to_string())
+        }
+        (None, Some(other)) => Err(format!("Unknown currency fill '{other}'")),
+        (Some(_), Some(_)) => Err("A column is either an amount or a currency".to_string()),
+    }
 }
 
 fn column(columns: &[Column], id: &str) -> Result<Column, Status> {

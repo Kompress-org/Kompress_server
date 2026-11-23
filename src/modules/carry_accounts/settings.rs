@@ -1,4 +1,5 @@
 use crate::capabilities::contracts::RowPhase;
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::accounts::tracking::{
     load_account_numbers, resolve_account_tracking_relation,
@@ -10,7 +11,9 @@ use crate::modules::accounting::periods::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::error::BoxDynError;
+use sqlx::postgres::PgValueRef;
+use sqlx::{Decode, Postgres, Transaction};
 use std::collections::BTreeMap;
 use tonic::Status;
 use uuid::Uuid;
@@ -32,20 +35,37 @@ pub(super) struct Settings {
     pub rules: BTreeMap<String, String>,
 }
 
+// Keep invalid stored rates from preempting the settings and account checks.
+#[derive(Debug)]
+struct ConversionRate(Result<StoredDecimal, BoxDynError>);
+
+impl<'r> Decode<'r, Postgres> for ConversionRate {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+        Ok(Self(StoredDecimal::decode(value)))
+    }
+}
+
 pub(super) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
 ) -> Result<Option<Settings>, Status> {
-    let rows = sqlx::query("SELECT id, target_period_id, closing_account, opening_account, root_level, allow_partial_roots, conversion_rate, conversion_reason FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted ORDER BY id")
-        .bind(target.schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!(
+        r#"SELECT id, target_period_id, closing_account, opening_account, root_level, allow_partial_roots,
+                  conversion_rate AS "conversion_rate?: ConversionRate", conversion_reason
+           FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted ORDER BY id"#,
+        target.schema_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     if rows.len() > 1 {
         return Err(Status::invalid_argument(
             "Only one carry setting is allowed per target period",
         ));
     }
-    let Some(row) = rows.first() else {
-        let orphan_rules: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted) OR EXISTS (SELECT 1 FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted)")
-            .bind(target.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(row) = rows.into_iter().next() else {
+        let orphan_rules: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted)
+                   OR EXISTS (SELECT 1 FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted) AS "exists!""#,
+            target.schema_id,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if orphan_rules {
             return Err(Status::invalid_argument(
                 "Remove carry rules before their settings",
@@ -57,27 +77,21 @@ pub(super) async fn load(
         .previous_period_id
         .ok_or_else(|| Status::invalid_argument("Year carry requires a previous period"))?;
     let previous = load_period_context(tx, source).await?;
-    let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-    let period: i64 = row
-        .try_get("target_period_id")
-        .map_err(crate::error::internal)?;
+    let id: i64 = row.id;
+    let period: i64 = row.target_period_id;
     if period != target.id {
         return Err(Status::invalid_argument(
             "Carry settings must target this profile's annual period",
         ));
     }
-    let level: i32 = row.try_get("root_level").map_err(crate::error::internal)?;
+    let level: i32 = row.root_level;
     if !(1..=32).contains(&level) {
         return Err(Status::invalid_argument(
             "Root level must be between 1 and 32",
         ));
     }
-    let closing = row
-        .try_get("closing_account")
-        .map_err(crate::error::internal)?;
-    let opening = row
-        .try_get("opening_account")
-        .map_err(crate::error::internal)?;
+    let closing = row.closing_account;
+    let opening = row.opening_account;
     let account_number = |map: &BTreeMap<i64, AccountNumber>, id: i64| {
         map.get(&id).map(ToString::to_string).ok_or_else(|| {
             Status::invalid_argument(
@@ -108,11 +122,14 @@ pub(super) async fn load(
             ));
         }
     }
-    let rate = crate::column_types::stored_decimal::read_optional(row, "conversion_rate")
-        .map_err(crate::error::internal)?;
-    let reason: Option<String> = row
-        .try_get("conversion_reason")
-        .map_err(crate::error::internal)?;
+    let rate = row.conversion_rate
+        .map(|rate| rate.0.map(|value| value.0))
+        .transpose()
+        .map_err(|source| crate::error::internal(sqlx::Error::ColumnDecode {
+            index: "\"conversion_rate\"".into(),
+            source,
+        }))?;
+    let reason: Option<String> = row.conversion_reason;
     if previous.currency == target.currency {
         if rate.is_some() {
             return Err(Status::invalid_argument(
@@ -126,15 +143,16 @@ pub(super) async fn load(
             "Currency change requires a positive conversion rate and reason",
         ));
     }
-    let rows: Vec<(i64, String, String)> = sqlx::query_as("SELECT settings_id, source_root, target_root FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id")
-        .bind(target.schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!("SELECT settings_id, source_root, target_root FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id", target.schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut rules = BTreeMap::new();
-    for (settings, source, target) in rows {
-        if settings != id {
+    for rule in rows {
+        if rule.settings_id != id {
             return Err(Status::invalid_argument(
                 "Rule must reference this profile's carry settings",
             ));
         }
+        let source = rule.source_root;
+        let target = rule.target_root;
         for number in [&source, &target] {
             AccountNumber::parse(number).map_err(Status::invalid_argument)?;
         }
@@ -149,7 +167,7 @@ pub(super) async fn load(
             ));
         }
     }
-    let allow_partial_roots = row.try_get("allow_partial_roots").map_err(crate::error::internal)?;
+    let allow_partial_roots = row.allow_partial_roots;
     let closing_rules = super::selection::load(tx, target.schema_id, id, level as usize, allow_partial_roots).await?;
     Ok(Some(Settings {
         id,
@@ -172,10 +190,10 @@ pub(super) async fn year(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
 ) -> Result<PeriodContext, Status> {
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "SELECT id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+        schema,
     )
-    .bind(schema)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
@@ -214,13 +232,16 @@ pub(super) async fn row(
         return Ok(());
     }
     if table == "carry_account_settings" {
-        let rules: Vec<(bool, i32, Option<String>)> = sqlx::query_as(
+        let rules = sqlx::query!(
             "SELECT settings.allow_partial_roots, settings.root_level, rule.account_number
              FROM carry_account_settings settings
              JOIN carry_account_closing_rules rule ON rule.settings_id = settings.id AND NOT rule.deleted
              WHERE settings.schema_id = $1 AND NOT settings.deleted",
-        ).bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        if rules.iter().any(|(partial, level, number)| !partial && number.as_ref().is_some_and(|number| number.len() > (*level).max(0) as usize)) {
+            schema,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        if rules.iter().any(|rule| {
+            !rule.allow_partial_roots && rule.account_number.as_ref().is_some_and(|number| number.len() > rule.root_level.max(0) as usize)
+        }) {
             return Err(Status::failed_precondition("Remove the sub-account rules first"));
         }
     }

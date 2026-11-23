@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT MAX(verified_through_date) AS \"max: jiff_sqlx::Date\"\n               FROM rate_imports\n               WHERE source_id = $1 AND status = 'succeeded'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5cd476e90cecd4b9b79f9e808caef3b06dbb9f7e0ab13933b8e76244fbf7f3f3"
+}

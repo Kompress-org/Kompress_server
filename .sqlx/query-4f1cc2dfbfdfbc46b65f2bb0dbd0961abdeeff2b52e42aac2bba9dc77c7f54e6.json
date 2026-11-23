@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO journal_line_corrections\n               (schema_id, journal_id, original_line_id, replacement_line_id, reason,\n                corrected_by_user_id)\n               VALUES ($1, $2, $3, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4f1cc2dfbfdfbc46b65f2bb0dbd0961abdeeff2b52e42aac2bba9dc77c7f54e6"
+}

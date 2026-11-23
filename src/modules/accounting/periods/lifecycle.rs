@@ -2,7 +2,8 @@
 
 use super::PeriodStatus;
 use crate::column_types::money::money_to_proto;
-use crate::column_types::stored_money::read_money;
+use crate::column_types::money::money_from_decimal;
+use crate::column_types::stored_decimal::StoredDecimal;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
@@ -12,7 +13,7 @@ use common::proto::komp_ac::accounting::{
 };
 use jiff::{ToSpan, civil::Date};
 use jiff_sqlx::ToSqlx;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -37,10 +38,10 @@ pub async fn configure_accounting_period(
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
     ensure_profile_unapproved(&mut tx, relations.schema_id(), "configured").await?;
-    let existing = sqlx::query_as::<_, (i64, jiff_sqlx::Date, jiff_sqlx::Date, Option<i64>, String, PeriodStatus)>(
-        "SELECT id, period_start, period_end, previous_period_id, period_type, status FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL FOR UPDATE",
+    let existing = sqlx::query!(
+        r#"SELECT id, period_start AS "period_start: jiff_sqlx::Date", period_end AS "period_end: jiff_sqlx::Date", previous_period_id, period_type, status AS "status: PeriodStatus" FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL FOR UPDATE"#,
+        relations.schema_id(),
     )
-    .bind(relations.schema_id())
     .fetch_all(&mut *tx)
     .await
     .map_err(period_row_error)?;
@@ -50,8 +51,16 @@ pub async fn configure_accounting_period(
             "server-973e39821f8f",
         ));
     }
-    let existing_id = existing.first().map(|period| period.0);
-    if let Some((id, start, end, previous, kind, status)) = existing.first() {
+    let existing_id = existing.first().map(|period| period.id);
+    if let Some(period) = existing.first() {
+        let (id, start, end, previous, kind, status) = (
+            &period.id,
+            &period.period_start,
+            &period.period_end,
+            &period.previous_period_id,
+            &period.period_type,
+            &period.status,
+        );
         if start.to_jiff() == period_start
             && end.to_jiff() == period_end
             && *previous == request.previous_period_id
@@ -60,10 +69,11 @@ pub async fn configure_accounting_period(
             tx.commit().await.map_err(period_row_error)?;
             return load_period(db_pool, *id).await;
         }
-        let has_dependents = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM periods WHERE previous_period_id = $1 OR financial_year_id = $1)",
+        let has_dependents = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM periods WHERE previous_period_id = $1 OR financial_year_id = $1) AS "exists!""#,
+            *id,
         )
-        .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
+        .fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {})",
             relations.journal_books()
@@ -85,27 +95,27 @@ pub async fn configure_accounting_period(
                 "server-933bbef64984",
             ));
         }
-        let previous = sqlx::query_as::<_, (i64, jiff_sqlx::Date, bool)>(
-            "SELECT schema_id, period_end,
-                    EXISTS (SELECT 1 FROM periods successor WHERE successor.previous_period_id = periods.id AND successor.financial_year_id IS NULL AND ($2::BIGINT IS NULL OR successor.id <> $2))
-             FROM periods WHERE id = $1 AND financial_year_id IS NULL FOR UPDATE",
+        let previous = sqlx::query!(
+            r#"SELECT schema_id, period_end AS "period_end: jiff_sqlx::Date",
+                    EXISTS (SELECT 1 FROM periods successor WHERE successor.previous_period_id = periods.id AND successor.financial_year_id IS NULL AND ($2::BIGINT IS NULL OR successor.id <> $2)) AS "has_successor!"
+             FROM periods WHERE id = $1 AND financial_year_id IS NULL FOR UPDATE"#,
+            previous_period_id, existing_id,
         )
-        .bind(previous_period_id).bind(existing_id)
         .fetch_optional(&mut *tx).await.map_err(period_row_error)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-a1e565d20050", &[("v0", format!("{}", previous_period_id))]))?;
-        if previous.0 == relations.schema_id() {
+        if previous.schema_id == relations.schema_id() {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-3e577a934dd3",
             ));
         }
-        if previous.2 {
+        if previous.has_successor {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-0f99ee665655",
             ));
         }
-        if previous.1.to_jiff().tomorrow().ok() != Some(period_start) {
+        if previous.period_end.to_jiff().tomorrow().ok() != Some(period_start) {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-d3480974b67b",
@@ -131,25 +141,25 @@ pub async fn configure_accounting_period(
         ));
     }
     if let Some(id) = existing_id {
-        sqlx::query("UPDATE periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1")
-            .bind(id).bind(period_start.to_sqlx()).bind(period_end.to_sqlx())
-            .bind(request.previous_period_id).bind(period_type_code(period_type))
+        sqlx::query!("UPDATE periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1",
+            id, period_start.to_sqlx() as _, period_end.to_sqlx() as _,
+            request.previous_period_id, period_type_code(period_type))
             .execute(&mut *tx).await.map_err(period_row_error)?;
         tx.commit().await.map_err(period_row_error)?;
         return load_period(db_pool, id).await;
     }
 
-    let period_id = sqlx::query_scalar::<_, i64>(
+    let period_id = sqlx::query_scalar!(
         r#"INSERT INTO periods (
                schema_id, period_start, period_end, previous_period_id, period_type
            ) VALUES ($1, $2, $3, $4, $5)
            RETURNING id"#,
+        relations.schema_id(),
+        period_start.to_sqlx() as _,
+        period_end.to_sqlx() as _,
+        request.previous_period_id,
+        period_type_code(period_type),
     )
-    .bind(relations.schema_id())
-    .bind(period_start.to_sqlx())
-    .bind(period_end.to_sqlx())
-    .bind(request.previous_period_id)
-    .bind(period_type_code(period_type))
     .fetch_one(&mut *tx)
     .await
     .map_err(configure_period_error)?;
@@ -199,25 +209,23 @@ pub(super) async fn close_period_in_transaction(
     closed_by_user_id: Uuid,
     mode: CloseMode,
 ) -> Result<(), Status> {
-    let period = sqlx::query(
-        r#"SELECT id, schema_id, period_start, period_end, status, previous_period_id, financial_year_id
+    let period = sqlx::query!(
+        r#"SELECT id, schema_id, period_start AS "period_start: jiff_sqlx::Date", period_end AS "period_end: jiff_sqlx::Date",
+                  status AS "status: PeriodStatus", previous_period_id, financial_year_id
            FROM periods
            WHERE id = $1
            FOR UPDATE"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", request.period_id))]))?;
 
-    let financial_year_id: Option<i64> = period
-        .try_get("financial_year_id")
-        .map_err(period_row_error)?;
+    let financial_year_id: Option<i64> = period.financial_year_id;
     if let Some(year_id) = financial_year_id {
         let annual_status: PeriodStatus =
-            sqlx::query_scalar("SELECT status FROM periods WHERE id = $1")
-                .bind(year_id)
+            sqlx::query_scalar!(r#"SELECT status AS "status: PeriodStatus" FROM periods WHERE id = $1"#, year_id)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(period_row_error)?;
@@ -228,31 +236,23 @@ pub(super) async fn close_period_in_transaction(
             ));
         }
     }
-    let status: PeriodStatus = period.try_get("status").map_err(period_row_error)?;
+    let status: PeriodStatus = period.status;
     if status == PeriodStatus::Closed {
         return Ok(());
     }
 
-    let schema_id: i64 = period.try_get("schema_id").map_err(period_row_error)?;
-    let period_start: Date = period
-        .try_get::<jiff_sqlx::Date, _>("period_start")
-        .map_err(period_row_error)?
-        .to_jiff();
-    let period_end: Date = period
-        .try_get::<jiff_sqlx::Date, _>("period_end")
-        .map_err(period_row_error)?
-        .to_jiff();
-    let previous_period_id: Option<i64> = period
-        .try_get("previous_period_id")
-        .map_err(period_row_error)?;
+    let schema_id: i64 = period.schema_id;
+    let period_start: Date = period.period_start.to_jiff();
+    let period_end: Date = period.period_end.to_jiff();
+    let previous_period_id: Option<i64> = period.previous_period_id;
     if let Some(previous_period_id) = previous_period_id {
-        let previous = sqlx::query_as::<_, (jiff_sqlx::Date, PeriodStatus)>(
-            r#"SELECT period_end, status
+        let previous = sqlx::query!(
+            r#"SELECT period_end AS "period_end: jiff_sqlx::Date", status AS "status: PeriodStatus"
                FROM periods
                WHERE id = $1
                FOR SHARE"#,
+            previous_period_id,
         )
-        .bind(previous_period_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
@@ -265,14 +265,14 @@ pub(super) async fn close_period_in_transaction(
                 &[("v0", format!("{}", previous_period_id))],
             )
         })?;
-        if previous.1 == PeriodStatus::Open {
+        if previous.status == PeriodStatus::Open {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-0c110e1d83cf",
                 &[("v0", format!("{}", previous_period_id))],
             ));
         }
-        if previous.0.to_jiff().tomorrow().ok() != Some(period_start) {
+        if previous.period_end.to_jiff().tomorrow().ok() != Some(period_start) {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-482efad74231",
@@ -325,21 +325,21 @@ pub(super) async fn close_period_in_transaction(
     }
     crate::column_types::conversion::require_converted_until(&mut **tx, schema_id, period_end).await?;
 
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM period_balances
            WHERE period_id = $1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to clear previous period balances: {error}"))
     })?;
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM denomination_balances
            WHERE period_id = $1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -412,7 +412,7 @@ pub(super) async fn close_period_in_transaction(
     )
     .await?;
 
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE periods
            SET status = 'closed',
                closed_at = CURRENT_TIMESTAMP,
@@ -420,9 +420,9 @@ pub(super) async fn close_period_in_transaction(
                denomination_balances_frozen = TRUE,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
+        request.period_id,
+        closed_by_user_id,
     )
-    .bind(request.period_id)
-    .bind(closed_by_user_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -451,13 +451,13 @@ pub async fn reopen_accounting_period(
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     super::closing::ensure_reopen_allowed(&mut tx, request.period_id).await?;
-    let period = sqlx::query_as::<_, (PeriodStatus,)>(
-        r#"SELECT status
+    let period = sqlx::query_scalar!(
+        r#"SELECT status AS "status: PeriodStatus"
            FROM periods
            WHERE id = $1
            FOR UPDATE"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
@@ -469,7 +469,7 @@ pub async fn reopen_accounting_period(
         )
     })?;
 
-    if period.0 == PeriodStatus::Open {
+    if period == PeriodStatus::Open {
         tx.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to commit period reopen: {error}"))
         })?;
@@ -477,7 +477,7 @@ pub async fn reopen_accounting_period(
     }
     ensure_profile_unapproved(&mut tx, schema_id, "reopened").await?;
 
-    let later_non_open = sqlx::query_as::<_, (i64, PeriodStatus)>(
+    let later_non_open = sqlx::query!(
         r#"WITH RECURSIVE successors AS (
                SELECT id, status
                FROM periods
@@ -487,17 +487,18 @@ pub async fn reopen_accounting_period(
                FROM periods period
                JOIN successors previous ON period.previous_period_id = previous.id
            )
-           SELECT id, status
+           SELECT id AS "id!", status AS "status!: PeriodStatus"
            FROM successors
            WHERE status <> 'open'
            ORDER BY id
            LIMIT 1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect later periods: {error}")))?;
-    if let Some((later_period_id, later_status)) = later_non_open {
+    if let Some(later) = later_non_open {
+        let (later_period_id, later_status) = (later.id, later.status);
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-9d87801251dd",
@@ -508,21 +509,21 @@ pub async fn reopen_accounting_period(
         ));
     }
 
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM period_balances
            WHERE period_id = $1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to invalidate period balances: {error}"))
     })?;
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM denomination_balances
            WHERE period_id = $1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -530,7 +531,7 @@ pub async fn reopen_accounting_period(
             "Failed to invalidate period denomination balances: {error}"
         ))
     })?;
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE periods
            SET status = 'open',
                closed_at = NULL,
@@ -538,8 +539,8 @@ pub async fn reopen_accounting_period(
                denomination_balances_frozen = FALSE,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -596,14 +597,14 @@ pub async fn approve_profile(
         return profile_approval(db_pool, &request.profile_name).await;
     }
 
-    let periods = sqlx::query_as::<_, (i64, PeriodStatus)>(
-        r#"SELECT id, status
+    let periods = sqlx::query!(
+        r#"SELECT id, status AS "status: PeriodStatus"
            FROM periods
            WHERE schema_id = $1
            ORDER BY period_start, id
            FOR UPDATE"#,
+        relations.schema_id(),
     )
-    .bind(relations.schema_id())
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| {
@@ -616,9 +617,10 @@ pub async fn approve_profile(
             &[("v0", format!("{}", request.profile_name))],
         ));
     }
-    if let Some((open_period_id, _)) = periods
+    if let Some(open_period_id) = periods
         .iter()
-        .find(|(_, status)| *status != PeriodStatus::Closed)
+        .find(|period| period.status != PeriodStatus::Closed)
+        .map(|period| period.id)
     {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -627,12 +629,12 @@ pub async fn approve_profile(
         ));
     }
 
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO book_approvals (schema_id, approved_by_user_id)
            VALUES ($1, $2)"#,
+        relations.schema_id(),
+        approved_by_user_id,
     )
-    .bind(relations.schema_id())
-    .bind(approved_by_user_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to approve profile: {error}")))?;
@@ -679,14 +681,15 @@ async fn load_profile_approval(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Option<(jiff_sqlx::Timestamp, Uuid)>, Status> {
-    sqlx::query_as::<_, (jiff_sqlx::Timestamp, Uuid)>(
-        r#"SELECT approved_at, approved_by_user_id
+    sqlx::query!(
+        r#"SELECT approved_at AS "approved_at: jiff_sqlx::Timestamp", approved_by_user_id
            FROM book_approvals
            WHERE schema_id = $1"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_optional(&mut **tx)
     .await
+    .map(|approval| approval.map(|approval| (approval.approved_at, approval.approved_by_user_id)))
     .map_err(|error| crate::error::internal(format!("Failed to load profile approval: {error}")))
 }
 
@@ -721,22 +724,23 @@ pub async fn list_accounting_periods(
     request: ListAccountingPeriodsRequest,
 ) -> Result<ListAccountingPeriodsResponse, Status> {
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        StoredPeriod,
         r#"SELECT period.id,
                   schema_meta.name AS profile_name,
-                  period.period_start,
-                  period.period_end,
-                  period.status,
+                  period.period_start AS "period_start: jiff_sqlx::Date",
+                  period.period_end AS "period_end: jiff_sqlx::Date",
+                  period.status AS "status: PeriodStatus",
                   period.period_type,
-                  COALESCE(period.previous_period_id, 0) AS previous_period_id,
-                  period.closed_at,
+                  COALESCE(period.previous_period_id, 0) AS "previous_period_id!",
+                  period.closed_at AS "closed_at: jiff_sqlx::Timestamp",
                   period.closed_by AS closed_by_user_id
            FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.schema_id = $1 AND period.financial_year_id IS NULL
            ORDER BY period.period_start, period.id"#,
+        relations.schema_id(),
     )
-    .bind(relations.schema_id())
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -756,18 +760,20 @@ pub async fn list_period_balances(
 ) -> Result<ListPeriodBalancesResponse, Status> {
     validate_period_id(request.period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
-    let period_snapshot_state = sqlx::query_as::<_, (PeriodStatus, bool)>(
-        r#"SELECT status, denomination_balances_frozen
+    let period_snapshot_state = sqlx::query!(
+        r#"SELECT status AS "status: PeriodStatus", denomination_balances_frozen
            FROM periods
            WHERE id = $1"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to inspect accounting period: {error}"))
     })?;
-    let Some((status, denomination_balances_frozen)) = period_snapshot_state else {
+    let Some((status, denomination_balances_frozen)) = period_snapshot_state
+        .map(|state| (state.status, state.denomination_balances_frozen))
+    else {
         return Err(crate::i18n::status_args(
             tonic::Code::NotFound,
             "server-template-c29b65925082",
@@ -782,40 +788,45 @@ pub async fn list_period_balances(
         ));
     }
 
-    let rows = sqlx::query(
-        r#"SELECT period_id, account_number, currency,
-                  opening_balance, period_debit, period_credit, closing_balance
+    let rows = sqlx::query!(
+        r#"SELECT period_id, account_number AS "account_number: AccountNumber", currency,
+                  opening_balance AS "opening_balance: StoredDecimal",
+                  period_debit AS "period_debit: StoredDecimal",
+                  period_credit AS "period_credit: StoredDecimal",
+                  closing_balance AS "closing_balance: StoredDecimal"
            FROM period_balances
            WHERE period_id = $1
            ORDER BY account_number, currency"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to list period balances: {error}")))?;
 
     let mut balances = Vec::with_capacity(rows.len());
     for row in rows {
-        let currency: String = row.try_get("currency").map_err(period_row_error)?;
+        let currency = row.currency;
         balances.push(PeriodBalance {
-            period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account: row.try_get::<AccountNumber, _>("account_number").map_err(period_row_error)?.to_string(),
+            period_id: row.period_id,
+            account: row.account_number.to_string(),
             currency: currency.clone(),
-            opening_balance: Some(money_to_proto(&read_money(&row, "opening_balance", &currency)?)),
-            period_debit: Some(money_to_proto(&read_money(&row, "period_debit", &currency)?)),
-            period_credit: Some(money_to_proto(&read_money(&row, "period_credit", &currency)?)),
-            closing_balance: Some(money_to_proto(&read_money(&row, "closing_balance", &currency)?)),
+            opening_balance: Some(money_to_proto(&read_money(row.opening_balance, &currency)?)),
+            period_debit: Some(money_to_proto(&read_money(row.period_debit, &currency)?)),
+            period_credit: Some(money_to_proto(&read_money(row.period_credit, &currency)?)),
+            closing_balance: Some(money_to_proto(&read_money(row.closing_balance, &currency)?)),
         });
     }
-    let denomination_rows = sqlx::query(
-        r#"SELECT period_id, account_number, denomination_currency,
-                  opening_quantity, period_debit_quantity,
-                  period_credit_quantity, closing_quantity
+    let denomination_rows = sqlx::query!(
+        r#"SELECT period_id, account_number AS "account_number: AccountNumber", denomination_currency,
+                  opening_quantity AS "opening_quantity: StoredDecimal",
+                  period_debit_quantity AS "period_debit_quantity: StoredDecimal",
+                  period_credit_quantity AS "period_credit_quantity: StoredDecimal",
+                  closing_quantity AS "closing_quantity: StoredDecimal"
            FROM denomination_balances
            WHERE period_id = $1
            ORDER BY account_number, denomination_currency"#,
+        request.period_id,
     )
-    .bind(request.period_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -825,25 +836,21 @@ pub async fn list_period_balances(
     })?;
     let mut denomination_balances = Vec::with_capacity(denomination_rows.len());
     for row in denomination_rows {
-        let currency: String = row
-            .try_get("denomination_currency")
-            .map_err(period_row_error)?;
+        let currency = row.denomination_currency;
         denomination_balances.push(PeriodDenominationBalance {
-            period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account: row.try_get::<AccountNumber, _>("account_number").map_err(period_row_error)?.to_string(),
+            period_id: row.period_id,
+            account: row.account_number.to_string(),
             denomination_currency: currency.clone(),
-            opening_quantity: Some(money_to_proto(&read_money(&row, "opening_quantity", &currency)?)),
+            opening_quantity: Some(money_to_proto(&read_money(row.opening_quantity, &currency)?)),
             period_debit_quantity: Some(money_to_proto(&read_money(
-                &row,
-                "period_debit_quantity",
+                row.period_debit_quantity,
                 &currency,
             )?)),
             period_credit_quantity: Some(money_to_proto(&read_money(
-                &row,
-                "period_credit_quantity",
+                row.period_credit_quantity,
                 &currency,
             )?)),
-            closing_quantity: Some(money_to_proto(&read_money(&row, "closing_quantity", &currency)?)),
+            closing_quantity: Some(money_to_proto(&read_money(row.closing_quantity, &currency)?)),
         });
     }
     Ok(ListPeriodBalancesResponse {
@@ -898,24 +905,26 @@ async fn ensure_profile_date_mutable(
 ) -> Result<(), Status> {
     lock_schema_periods_shared(tx, schema_id).await?;
     ensure_profile_unapproved(tx, schema_id, "changed").await?;
-    let periods = sqlx::query_as::<_, (jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus)>(
-        "SELECT period_start, period_end, status FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+    let periods = sqlx::query!(
+        r#"SELECT period_start AS "period_start: jiff_sqlx::Date", period_end AS "period_end: jiff_sqlx::Date", status AS "status: PeriodStatus" FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL"#,
+        schema_id,
     )
-    .bind(schema_id).fetch_all(&mut **tx).await.map_err(period_row_error)?;
-    let [(start, end, status)] = periods.as_slice() else {
+    .fetch_all(&mut **tx).await.map_err(period_row_error)?;
+    let [period] = periods.as_slice() else {
         return Err(Status::failed_precondition(if periods.is_empty() {
             "Set this profile's accounting dates before posting records"
         } else {
             "This profile has multiple accounting periods; review its configuration before posting"
         }));
     };
-    validate_profile_date(date, start.to_jiff(), end.to_jiff(), *status)?;
-    let closed = sqlx::query_scalar::<_, i64>(
+    validate_profile_date(date, period.period_start.to_jiff(), period.period_end.to_jiff(), period.status)?;
+    let closed = sqlx::query_scalar!(
         "SELECT id FROM periods
          WHERE schema_id = $1 AND financial_year_id IS NOT NULL AND status = 'closed' AND $2 <= period_end
          ORDER BY period_end DESC LIMIT 1",
+        schema_id, date.to_sqlx() as _,
     )
-    .bind(schema_id).bind(date.to_sqlx()).fetch_optional(&mut **tx).await.map_err(period_row_error)?;
+    .fetch_optional(&mut **tx).await.map_err(period_row_error)?;
     if let Some(id) = closed {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -940,13 +949,14 @@ pub(crate) async fn lookup_accounting_period(
     schema_id: i64,
     date: Date,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(
+    sqlx::query_scalar!(
         "SELECT id FROM periods
          WHERE schema_id = $1 AND $2 BETWEEN period_start AND period_end
            AND (financial_year_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM periods child WHERE child.schema_id = $1 AND child.financial_year_id IS NOT NULL))
          ORDER BY (financial_year_id IS NOT NULL) DESC LIMIT 1",
+        schema_id, date.to_sqlx() as _,
     )
-    .bind(schema_id).bind(date.to_sqlx()).fetch_optional(&mut **tx).await.map_err(period_row_error)?
+    .fetch_optional(&mut **tx).await.map_err(period_row_error)?
     .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-52d788d0be94", &[("v0", format!("{}", date))]))
 }
 
@@ -1089,8 +1099,7 @@ async fn period_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT schema_id FROM periods WHERE id = $1")
-        .bind(period_id)
+    sqlx::query_scalar!("SELECT schema_id FROM periods WHERE id = $1", period_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
@@ -1110,8 +1119,7 @@ pub(crate) async fn lock_schema_periods_shared(
     schema_id: i64,
 ) -> Result<(), Status> {
     let lock_name = format!("accounting-period:{schema_id}");
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
-        .bind(lock_name)
+    sqlx::query!("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", lock_name)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -1125,8 +1133,7 @@ pub(crate) async fn lock_schema_periods_exclusive(
     schema_id: i64,
 ) -> Result<(), Status> {
     let lock_name = format!("accounting-period:{schema_id}");
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(lock_name)
+    sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_name)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -1139,21 +1146,22 @@ pub(crate) async fn load_period<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     period_id: i64,
 ) -> Result<AccountingPeriod, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query_as!(
+        StoredPeriod,
         r#"SELECT period.id,
                   schema_meta.name AS profile_name,
-                  period.period_start,
-                  period.period_end,
-                  period.status,
+                  period.period_start AS "period_start: jiff_sqlx::Date",
+                  period.period_end AS "period_end: jiff_sqlx::Date",
+                  period.status AS "status: PeriodStatus",
                   period.period_type,
-                  COALESCE(period.previous_period_id, 0) AS previous_period_id,
-                  period.closed_at,
+                  COALESCE(period.previous_period_id, 0) AS "previous_period_id!",
+                  period.closed_at AS "closed_at: jiff_sqlx::Timestamp",
                   period.closed_by AS closed_by_user_id
            FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
+        period_id,
     )
-    .bind(period_id)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
@@ -1167,36 +1175,34 @@ pub(crate) async fn load_period<'e>(
     period_from_row(row)
 }
 
-fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Status> {
-    let period_type: String = row.try_get("period_type").map_err(period_row_error)?;
-    let period_type = parse_stored_period_type(&period_type)?;
-    let status: PeriodStatus = row.try_get("status").map_err(period_row_error)?;
-    let status = AccountingPeriodStatus::from(status);
+struct StoredPeriod {
+    id: i64,
+    profile_name: String,
+    period_start: jiff_sqlx::Date,
+    period_end: jiff_sqlx::Date,
+    status: PeriodStatus,
+    period_type: String,
+    previous_period_id: i64,
+    closed_at: Option<jiff_sqlx::Timestamp>,
+    closed_by_user_id: Option<Uuid>,
+}
+
+fn period_from_row(row: StoredPeriod) -> Result<AccountingPeriod, Status> {
+    let period_type = parse_stored_period_type(&row.period_type)?;
+    let status = AccountingPeriodStatus::from(row.status);
     Ok(AccountingPeriod {
-        id: row.try_get("id").map_err(period_row_error)?,
-        profile_name: row.try_get("profile_name").map_err(period_row_error)?,
-        period_start: row
-            .try_get::<jiff_sqlx::Date, _>("period_start")
-            .map_err(period_row_error)?
-            .to_jiff()
-            .to_string(),
-        period_end: row
-            .try_get::<jiff_sqlx::Date, _>("period_end")
-            .map_err(period_row_error)?
-            .to_jiff()
-            .to_string(),
+        id: row.id,
+        profile_name: row.profile_name,
+        period_start: row.period_start.to_jiff().to_string(),
+        period_end: row.period_end.to_jiff().to_string(),
         status: status.into(),
-        previous_period_id: row
-            .try_get("previous_period_id")
-            .map_err(period_row_error)?,
+        previous_period_id: row.previous_period_id,
         closed_at: row
-            .try_get::<Option<jiff_sqlx::Timestamp>, _>("closed_at")
-            .map_err(period_row_error)?
+            .closed_at
             .map(|timestamp| timestamp.to_jiff().to_string())
             .unwrap_or_default(),
         closed_by_user_id: row
-            .try_get::<Option<Uuid>, _>("closed_by_user_id")
-            .map_err(period_row_error)?
+            .closed_by_user_id
             .map(|user_id| user_id.to_string())
             .unwrap_or_default(),
         period_type: period_type.into(),
@@ -1261,6 +1267,10 @@ fn configure_period_error(error: sqlx::Error) -> Status {
 
 fn period_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read accounting period: {error}"))
+}
+
+fn read_money(amount: StoredDecimal, currency: &str) -> Result<crate::column_types::money::IsoMoney, Status> {
+    money_from_decimal(amount.0, currency).map_err(crate::error::internal)
 }
 
 #[cfg(test)]

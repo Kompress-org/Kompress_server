@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status AS \"status: PeriodStatus\"\n           FROM periods\n           WHERE id = $1\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status: PeriodStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "08278d8c65d4bc2b94b36761aa19cd23079f7798df0f56e3fdcba776ccd19b65"
+}

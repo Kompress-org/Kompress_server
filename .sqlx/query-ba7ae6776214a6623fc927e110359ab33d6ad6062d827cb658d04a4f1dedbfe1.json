@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_accounting_definitions (\n                   schema_id, table_definition_id, name_physical_column, account_physical_column,\n                   tax_point_date_physical_column, debit_physical_column, credit_physical_column\n               )\n               VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1), $1, $2, $3, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba7ae6776214a6623fc927e110359ab33d6ad6062d827cb658d04a4f1dedbfe1"
+}

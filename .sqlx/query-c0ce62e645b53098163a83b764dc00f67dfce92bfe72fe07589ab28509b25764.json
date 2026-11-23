@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_jobs SET state = 'ready', prepared = $1 WHERE schema_id = $2 AND id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c0ce62e645b53098163a83b764dc00f67dfce92bfe72fe07589ab28509b25764"
+}

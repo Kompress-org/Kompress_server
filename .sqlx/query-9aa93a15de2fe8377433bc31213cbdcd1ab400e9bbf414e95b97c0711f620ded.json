@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "previous_period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "previous_period_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "9aa93a15de2fe8377433bc31213cbdcd1ab400e9bbf414e95b97c0711f620ded"
+}

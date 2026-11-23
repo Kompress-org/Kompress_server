@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "profile_account_definitions",
+            "name": "schema_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "29cad95d74086fee6d8da8efc8f000c51a43ccb1ebd7898e19d129b2d6472c8d"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO bank_binding_accounts (binding_id, schema_id, iban, currency) VALUES ($1, $2, $3, $4)\n         ON CONFLICT (binding_id) DO UPDATE SET iban = EXCLUDED.iban, currency = EXCLUDED.currency",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a7d4b7c4ea5a3bd4dcdd1278505c32b403ffa8b1b32632e08ff2f34c6bd1cfaa"
+}

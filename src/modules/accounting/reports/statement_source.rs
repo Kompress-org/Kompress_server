@@ -83,18 +83,19 @@ pub(crate) async fn report_catalogue<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     profile: &str,
 ) -> Result<(i64, String, String), Status> {
-    sqlx::query_as(
-        r#"SELECT definition.id, definition.table_name, account_column.physical_name
+    sqlx::query!(
+        r#"SELECT definition.id AS "id!", definition.table_name AS "table_name!", account_column.physical_name
            FROM profile_account_definitions catalogue
            JOIN schemas profile ON profile.id = catalogue.schema_id
            JOIN active_table_definitions definition ON definition.id = catalogue.table_definition_id
            JOIN table_definition_columns account_column ON account_column.id = catalogue.account_column_id
            WHERE profile.name = $1"#,
+        profile,
     )
-    .bind(profile)
     .fetch_optional(executor)
     .await
     .map_err(crate::error::internal)?
+    .map(|catalogue| (catalogue.id, catalogue.table_name, catalogue.physical_name))
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c1dd7f81e4db"))
 }
 
@@ -107,15 +108,15 @@ pub(crate) async fn load_reporting_input_on(
     closing_journals: &[ClosingJournal],
     journal_scope: crate::modules::accounting::periods::JournalScope,
 ) -> Result<ReportingInput, Status> {
-    let belongs: bool = sqlx::query_scalar(
+    let belongs: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM periods period
                JOIN schemas profile ON profile.id = period.schema_id
                WHERE period.id = $1 AND profile.name = $2
-           )"#,
+           ) AS "exists!""#,
+        period_id,
+        profile,
     )
-    .bind(period_id)
-    .bind(profile)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -137,18 +138,17 @@ pub(crate) async fn load_reporting_input_on(
     data_access::require_on(tx, requester, profile, REPORT_ACCOUNT_METADATA.id()).await?;
     let (catalogue_id, catalogue_name, account_column) =
         report_catalogue(&mut **tx, profile).await?;
-    let columns = sqlx::query(
+    let columns = sqlx::query!(
         r#"SELECT field_type, physical_name FROM table_definition_columns
-           WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)"#,
+           WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2::text[])"#,
+        catalogue_id,
+        &["account_statement_class", "account_balance_side"] as &[&str],
     )
-    .bind(catalogue_id)
-    .bind(&["account_statement_class", "account_balance_side"])
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let columns = columns.iter().map(|row| {
-        Ok((crate::table_definition::models::read_field_type(row, "field_type").map_err(crate::error::internal)?,
-            row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?))
+    let columns = columns.into_iter().map(|row| {
+        Ok((FieldType::parse(&row.field_type).map_err(crate::error::internal)?, row.physical_name))
     }).collect::<Result<Vec<_>, Status>>()?;
     let class_column = optional_column(&columns, AccountingField::StatementClass.into())?;
     let side_column = optional_column(&columns, AccountingField::BalanceSide.into())?;
@@ -396,16 +396,16 @@ async fn load_closing_activity(
             "server-bd1617ca1ffa",
         ));
     }
-    let revaluation: bool = sqlx::query_scalar(
+    let revaluation: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM fx_runs run
                JOIN schemas profile ON profile.id = run.schema_id
                WHERE profile.name = $1
                  AND (run.journal_id = ANY($2) OR run.reversal_journal_id = ANY($2))
-           )"#,
+           ) AS "exists!""#,
+        profile,
+        &ids,
     )
-    .bind(profile)
-    .bind(&ids)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -544,7 +544,7 @@ pub(crate) async fn lock_report_period_on(
         super::super::data_exports::PERIOD_BALANCES.id(),
     )
     .await?;
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         r#"SELECT period.id FROM periods period
            JOIN schemas profile ON profile.id = period.schema_id
            JOIN periods first ON first.id = $3 AND first.schema_id = profile.id
@@ -554,14 +554,14 @@ pub(crate) async fn lock_report_period_on(
              AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id
              AND period.financial_year_id IS NOT DISTINCT FROM first.financial_year_id
            ORDER BY period.period_start FOR SHARE OF period"#,
+        period_id,
+        profile,
+        if first_period_id == 0 {
+            period_id
+        } else {
+            first_period_id
+        },
     )
-    .bind(period_id)
-    .bind(profile)
-    .bind(if first_period_id == 0 {
-        period_id
-    } else {
-        first_period_id
-    })
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -587,15 +587,15 @@ pub(crate) async fn current_report_period_on(
         super::super::data_exports::PERIOD_BALANCES.id(),
     )
     .await?;
-    let exists: bool = sqlx::query_scalar(
+    let exists: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM periods period
                JOIN schemas profile ON profile.id = period.schema_id
                WHERE period.id = $1 AND profile.name = $2
-           )"#,
+           ) AS "exists!""#,
+        period_id,
+        profile,
     )
-    .bind(period_id)
-    .bind(profile)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
 use rusty_money::iso::Currency;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
 use super::model::RecordKey;
+use super::storage::StoredAmount;
 use super::{bindings, model, storage};
 use crate::column_types::money::{IsoMoney, money_to_proto};
-use crate::column_types::stored_money::read_money_pair;
 
 /// The record a stored allocation names; `missing` is the error for one that
 /// names none.
@@ -65,13 +65,17 @@ pub(super) async fn allocated(
     schema: i64,
     record: RecordKey,
 ) -> Result<Vec<IsoMoney>, Status> {
-    let rows = sqlx::query("SELECT allocation.amount, allocation.currency FROM bank_allocations allocation
+    let rows = sqlx::query!("SELECT allocation.amount AS \"amount: StoredAmount\", allocation.currency FROM bank_allocations allocation
         JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
-        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5")
-        .bind(schema).bind(record.table_id).bind(record.row_id).bind(record.kind as i32).bind(api::MatchState::Confirmed as i32)
+        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5",
+        schema,
+        record.table_id,
+        record.row_id,
+        record.kind as i32,
+        api::MatchState::Confirmed as i32)
         .fetch_all(connection).await.map_err(crate::error::internal)?;
-    rows.iter()
-        .map(|row| read_money_pair(row, "amount", "currency"))
+    rows.into_iter()
+        .map(|row| row.amount.money("amount", &row.currency))
         .collect()
 }
 
@@ -139,22 +143,23 @@ impl CandidateIndex {
             let source = bindings::source(connection, schema, Some(role), binding, mapping).await?;
             records.extend(bindings::records(connection, &source).await?);
         }
-        let rows = sqlx::query("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.currency, SUM(allocation.amount) AS amount
+        let rows = sqlx::query!("SELECT matching.kind, allocation.table_id, allocation.row_id, allocation.currency, SUM(allocation.amount) AS \"amount!: StoredAmount\"
             FROM bank_allocations allocation JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
             WHERE allocation.schema_id = $1 AND matching.state = $2
-            GROUP BY matching.kind, allocation.table_id, allocation.row_id, allocation.currency")
-            .bind(schema).bind(api::MatchState::Confirmed as i32).fetch_all(connection).await.map_err(crate::error::internal)?;
+            GROUP BY matching.kind, allocation.table_id, allocation.row_id, allocation.currency",
+            schema, api::MatchState::Confirmed as i32)
+            .fetch_all(connection).await.map_err(crate::error::internal)?;
         let mut index = Self {
             records,
             allocated: HashMap::new(),
         };
         for row in rows {
-            let amount = read_money_pair(&row, "amount", "currency")?;
+            let amount = row.amount.money("amount", &row.currency)?;
             index.add_allocation(
                 RecordKey {
-                    kind: model::kind(row.try_get("kind").map_err(crate::error::internal)?)?,
-                    table_id: row.try_get("table_id").map_err(crate::error::internal)?,
-                    row_id: row.try_get("row_id").map_err(crate::error::internal)?,
+                    kind: model::kind(row.kind)?,
+                    table_id: row.table_id,
+                    row_id: row.row_id,
                 },
                 amount,
             )?;
@@ -545,10 +550,11 @@ pub(super) async fn confirm(
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
     let hash = crate::digest::sha256_hex(&input.encode_to_vec());
-    if let Some(row) = sqlx::query("SELECT request_sha256, decision FROM bank_matches WHERE schema_id = $1 AND operation_id = $2")
-        .bind(schema).bind(operation).fetch_optional(&mut *connection).await.map_err(crate::error::internal)? {
-        if row.try_get::<String, _>("request_sha256").map_err(crate::error::internal)? != hash { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-104a0fbdb982")); }
-        return storage::decode(&row.try_get::<Vec<u8>, _>("decision").map_err(crate::error::internal)?);
+    if let Some(row) = sqlx::query!("SELECT request_sha256, decision FROM bank_matches WHERE schema_id = $1 AND operation_id = $2",
+        schema, operation)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)? {
+        if row.request_sha256 != hash { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-104a0fbdb982")); }
+        return storage::decode(&row.decision);
     }
     if !binding
         .sources
@@ -717,14 +723,18 @@ pub(super) async fn confirm(
         purpose: purpose as i32,
         ..Default::default()
     };
-    let id: i64 = sqlx::query_scalar("INSERT INTO bank_matches (schema_id, entry_id, kind, state, operation_id, request_sha256, decision) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
-        .bind(schema).bind(model::id(&input.entry_id)?).bind(kind as i32).bind(matching.state).bind(operation).bind(hash).bind(matching.encode_to_vec())
+    let id: i64 = sqlx::query_scalar!("INSERT INTO bank_matches (schema_id, entry_id, kind, state, operation_id, request_sha256, decision) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        schema,
+        model::id(&input.entry_id)?,
+        kind as i32,
+        matching.state,
+        operation,
+        hash,
+        matching.encode_to_vec())
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     matching.id = id.to_string();
-    sqlx::query("UPDATE bank_matches SET decision = $2 WHERE id = $1 AND schema_id = $3")
-        .bind(id)
-        .bind(matching.encode_to_vec())
-        .bind(schema)
+    sqlx::query!("UPDATE bank_matches SET decision = $2 WHERE id = $1 AND schema_id = $3",
+        id, matching.encode_to_vec(), schema)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -739,9 +749,14 @@ pub(super) async fn confirm(
             .revision
             .as_str();
         let amount = amounts::read_money_proto_in(allocation.amount.as_ref(), currency)?;
-        sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, revision, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)")
-            .bind(id).bind(schema).bind(key.table_id).bind(key.row_id).bind(model::id(revision)?)
-            .bind(*amount.amount()).bind(amount.currency().iso_alpha_code)
+        sqlx::query!("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, revision, amount, currency) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            id,
+            schema,
+            key.table_id,
+            key.row_id,
+            model::id(revision)?,
+            *amount.amount(),
+            amount.currency().iso_alpha_code)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     storage::audit(
@@ -773,11 +788,11 @@ pub(super) async fn undo(
         ));
     }
     storage::lock(connection, schema).await?;
-    let bytes: Vec<u8> = sqlx::query_scalar(
+    let bytes: Vec<u8> = sqlx::query_scalar!(
         "SELECT decision FROM bank_matches WHERE schema_id = $1 AND id = $2 FOR UPDATE",
+        schema,
+        model::id(&input.match_id)?,
     )
-    .bind(schema)
-    .bind(model::id(&input.match_id)?)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
@@ -790,13 +805,13 @@ pub(super) async fn undo(
         return Ok(matching);
     }
     matching.state = api::MatchState::Reversed as i32;
-    sqlx::query(
+    sqlx::query!(
         "UPDATE bank_matches SET state = $3, decision = $4 WHERE schema_id = $1 AND id = $2",
+        schema,
+        model::id(&input.match_id)?,
+        matching.state,
+        matching.encode_to_vec(),
     )
-    .bind(schema)
-    .bind(model::id(&input.match_id)?)
-    .bind(matching.state)
-    .bind(matching.encode_to_vec())
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;

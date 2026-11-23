@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_settings SET refresh_snapshot = $1, refresh_reason = NULL, refresh_records = '[]', refreshed_at = CURRENT_TIMESTAMP WHERE schema_id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e382ee6ba84e16ab6117d40dd38e4565a0f431a773db7cccc6a65c8ede7e20c2"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account_column.physical_name AS account_column, currency_column.physical_name AS currency_column\n               FROM profile_account_definitions account_catalogue\n               JOIN table_definition_columns account_column\n                 ON account_column.id = account_catalogue.account_column_id\n               JOIN table_definition_columns currency_column\n                 ON currency_column.table_definition_id = account_catalogue.table_definition_id\n                AND LOWER(currency_column.field_type) = 'account_currency'\n               WHERE account_catalogue.schema_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ec62a1f623af52f9c4c89e61d8531c5f4db437c658caec71a8eb65edb59b6f73"
+}

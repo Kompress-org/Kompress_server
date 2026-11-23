@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT preview_snapshot FROM carry_account_runs WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "preview_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "carry_account_runs",
+            "name": "preview_snapshot"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aac855da50aaf4c2cf2ef5c0f0d1ebb9b01b29505c3e2e10d3480a246cc506e3"
+}

@@ -53,33 +53,32 @@ pub(super) async fn columns(
     connection: &mut PgConnection,
     table_id: i64,
 ) -> Result<Vec<SourceColumn>, Status> {
-    sqlx::query(
-        "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
-                column_meta.field_type, column_meta.currency, link.linked_table_id, link.version_column_name
+    sqlx::query!(
+        r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
+                column_meta.field_type, column_meta.currency, link.linked_table_id AS "linked_table_id?", link.version_column_name AS "version_column_name?"
          FROM table_definition_columns column_meta
          LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-         WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.ordinal",
+         WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.ordinal"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)?
-    .iter()
+    .into_iter()
     .map(|row| {
         Ok(SourceColumn {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            physical: row
-                .try_get("physical_name")
-                .map_err(crate::error::internal)?,
-            alias: row
-                .try_get("display_name")
-                .map_err(crate::error::internal)?,
-            field_type: crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
-            currency: row.try_get("currency").map_err(crate::error::internal)?,
-                target_table: row
-                .try_get("linked_table_id")
-                    .map_err(crate::error::internal)?,
-                version_column: row.try_get("version_column_name").map_err(crate::error::internal)?,
+            id: row.id,
+            physical: row.physical_name,
+            alias: row.display_name,
+            field_type: FieldType::parse(&row.field_type).map_err(|error| {
+                crate::error::internal(sqlx::Error::ColumnDecode {
+                    index: "field_type".into(),
+                    source: Box::new(error),
+                })
+            })?,
+            currency: row.currency,
+            target_table: row.linked_table_id,
+            version_column: row.version_column_name,
         })
     })
     .collect()
@@ -122,20 +121,18 @@ impl PriceSource {
         schema_id: i64,
         id: i64,
     ) -> Result<Self, Status> {
-        let row = sqlx::query(
+        let row = sqlx::query!(
             "SELECT entry_table_id, list_column_id, item_column_id, customer_column_id,
                     quantity_column_id, price_column_id, valid_from_column_id, valid_until_column_id
              FROM sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+            schema_id,
+            id,
         )
-        .bind(schema_id)
-        .bind(id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-cb151c6598a5"))?;
-        let table_id = row
-            .try_get("entry_table_id")
-            .map_err(crate::error::internal)?;
+        let table_id = row.entry_table_id;
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id {
             return Err(crate::i18n::status(
@@ -144,26 +141,19 @@ impl PriceSource {
             ));
         }
         let columns = columns(&mut *connection, table_id).await?;
-        let required = |name: &str| -> Result<SourceColumn, Status> {
-            column(&columns, row.try_get(name).map_err(crate::error::internal)?)
-        };
-        let optional = |name: &str| -> Result<Option<SourceColumn>, Status> {
-            row.try_get::<Option<i64>, _>(name)
-                .map_err(crate::error::internal)?
-                .map(|id| column(&columns, id))
-                .transpose()
-        };
+        let required = |id| column(&columns, id);
+        let optional = |id: Option<i64>| id.map(required).transpose();
         let source = Self {
             id,
             table_id,
             table,
-            list: required("list_column_id")?,
-            item: required("item_column_id")?,
-            customer: optional("customer_column_id")?,
-            quantity: required("quantity_column_id")?,
-            price: required("price_column_id")?,
-            valid_from: optional("valid_from_column_id")?,
-            valid_until: optional("valid_until_column_id")?,
+            list: required(row.list_column_id)?,
+            item: required(row.item_column_id)?,
+            customer: optional(row.customer_column_id)?,
+            quantity: required(row.quantity_column_id)?,
+            price: required(row.price_column_id)?,
+            valid_from: optional(row.valid_from_column_id)?,
+            valid_until: optional(row.valid_until_column_id)?,
         };
         let list_table = crate::catalog::repo::tables::id_in_schema(
             &mut *connection,

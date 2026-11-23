@@ -90,16 +90,17 @@ async fn capture(
     for binding in storage::bindings(&mut **tx, schema).await? {
         let table_id = binding.table_id;
         let mut participating = vec![table_id];
-        let (table, state_column): (String, String) = sqlx::query_as(
-            "SELECT t.table_name, c.display_name FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id WHERE t.id = $1 AND c.id = $2")
-            .bind(table_id).bind(binding.state_column_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let document = sqlx::query!(
+            "SELECT t.table_name, c.display_name FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id WHERE t.id = $1 AND c.id = $2",
+            table_id, binding.state_column_id)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         let mut business_columns = Vec::new();
         for id in [binding.customer_column_id, binding.total_column_id] {
             business_columns.push(
-                sqlx::query_scalar::<_, String>(
+                sqlx::query_scalar!(
                     "SELECT display_name FROM table_definition_columns WHERE id = $1",
+                    id,
                 )
-                .bind(id)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?,
@@ -107,20 +108,20 @@ async fn capture(
         }
         let mut lines = Vec::new();
         for link in &binding.line_link_column_ids {
-            let (id, table, parent_column): (i64, String, String) = sqlx::query_as(
-                "SELECT t.id, t.table_name, c.display_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.id = $1")
-                .bind(link).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            participating.push(id);
+            let line = sqlx::query!(
+                "SELECT t.id, t.table_name, c.display_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id WHERE c.id = $1", *link)
+                .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            participating.push(line.id);
             lines.push(PortableLine {
-                table,
-                parent_column,
+                table: line.table_name,
+                parent_column: line.display_name,
             });
         }
         if participating.iter().any(|id| selected.contains(id)) {
             lines.sort_by(|a, b| a.table.cmp(&b.table));
             result.push(PortableBinding {
-                table,
-                state_column,
+                table: document.table_name,
+                state_column: document.display_name,
                 customer_column: business_columns[0].clone(),
                 total_column: business_columns[1].clone(),
                 kind: binding.kind,
@@ -147,20 +148,20 @@ async fn resolve(
             "server-09566761e928",
         ));
     }
-    let columns: Vec<(i64, String)> = sqlx::query_as(
+    let columns = sqlx::query!(
         "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+        table.table_definition_id,
     )
-    .bind(table.table_definition_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     let column = columns
         .iter()
-        .find(|(_, alias)| {
-            common::alias::canonical_alias(alias) == common::alias::canonical_alias(column)
+        .find(|candidate| {
+            common::alias::canonical_alias(&candidate.display_name) == common::alias::canonical_alias(column)
         })
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-ea1719567108"))?
-        .0;
+        .id;
     Ok((table.table_definition_id, column))
 }
 

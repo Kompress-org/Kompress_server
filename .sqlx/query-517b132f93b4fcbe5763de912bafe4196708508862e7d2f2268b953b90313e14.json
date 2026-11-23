@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT decision.id, decision.accepted_amount AS \"accepted_amount: StoredDecisionAmount\",\n                decision.currency, decision.evidence\n         FROM price_choices decision\n         JOIN price_links binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id\n         WHERE decision.schema_id = $1 AND decision.sale_table_id = $2 AND decision.sale_row_id = $3\n           AND binding.price_column_id = $4\n         ORDER BY decision.sale_revision DESC, decision.id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "accepted_amount: StoredDecisionAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "accepted_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "evidence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "517b132f93b4fcbe5763de912bafe4196708508862e7d2f2268b953b90313e14"
+}

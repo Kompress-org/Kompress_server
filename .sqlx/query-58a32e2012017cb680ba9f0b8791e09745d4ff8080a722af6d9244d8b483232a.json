@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "statement",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "bank_statements",
+            "name": "statement"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "issues",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "bank_statements",
+            "name": "issues"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "58a32e2012017cb680ba9f0b8791e09745d4ff8080a722af6d9244d8b483232a"
+}

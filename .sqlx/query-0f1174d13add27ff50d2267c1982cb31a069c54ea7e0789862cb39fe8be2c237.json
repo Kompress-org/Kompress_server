@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rate_sources (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3) ON CONFLICT (schema_id, foreign_currency, source_id) WHERE deleted = FALSE DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0f1174d13add27ff50d2267c1982cb31a069c54ea7e0789862cb39fe8be2c237"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM bank_allocations allocation\n            JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id\n            JOIN bank_entries entry ON entry.id = matching.entry_id\n            WHERE allocation.schema_id = $1 AND entry.binding_id = $2 AND allocation.table_id = $3 AND matching.state = $4) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "48fd76d3febc2adbcce6fea7bc76b49d5a12b945333fc20ed2225abe579a1668"
+}

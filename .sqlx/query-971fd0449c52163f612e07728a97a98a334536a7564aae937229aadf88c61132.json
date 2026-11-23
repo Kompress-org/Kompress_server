@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period.id, period.schema_id, period.period_start AS \"period_start: jiff_sqlx::Date\",\n                  period.period_end AS \"period_end: jiff_sqlx::Date\",\n                  period.status AS \"status: PeriodStatus\", period.previous_period_id, schema_meta.name AS profile_name,\n                  schema_meta.accounting_currency,\n                  period.denomination_balances_frozen\n           FROM periods period\n           JOIN schemas schema_meta ON schema_meta.id = period.schema_id\n           WHERE period.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "period_start: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_start"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "period_end: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_end"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "status: PeriodStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "previous_period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "previous_period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "accounting_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "accounting_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "denomination_balances_frozen",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "denomination_balances_frozen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "971fd0449c52163f612e07728a97a98a334536a7564aae937229aadf88c61132"
+}

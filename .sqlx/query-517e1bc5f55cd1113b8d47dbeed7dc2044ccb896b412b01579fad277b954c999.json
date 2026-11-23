@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request_sha256, decision FROM bank_matches WHERE schema_id = $1 AND operation_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_matches",
+            "name": "request_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "decision",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "bank_matches",
+            "name": "decision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "517e1bc5f55cd1113b8d47dbeed7dc2044ccb896b412b01579fad277b954c999"
+}

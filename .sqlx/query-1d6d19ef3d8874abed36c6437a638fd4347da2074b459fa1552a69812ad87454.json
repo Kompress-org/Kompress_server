@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_snapshot FROM stock_moves WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_moves",
+            "name": "source_snapshot"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1d6d19ef3d8874abed36c6437a638fd4347da2074b459fa1552a69812ad87454"
+}

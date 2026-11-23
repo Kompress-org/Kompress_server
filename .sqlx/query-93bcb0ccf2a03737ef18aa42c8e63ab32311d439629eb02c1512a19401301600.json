@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE bank_links SET row_revision = row_revision WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "93bcb0ccf2a03737ef18aa42c8e63ab32311d439629eb02c1512a19401301600"
+}

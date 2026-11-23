@@ -3,7 +3,11 @@ CREATE TABLE post_templates (
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     target_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
-    active BOOLEAN NOT NULL DEFAULT FALSE
+    active BOOLEAN NOT NULL DEFAULT FALSE,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX post_templates_profile ON post_templates (schema_id, target_table_id);
@@ -18,7 +22,11 @@ CREATE TABLE post_inputs (
     label TEXT NOT NULL,
     kind TEXT NOT NULL,
     required BOOLEAN NOT NULL DEFAULT TRUE,
-    target_column_id BIGINT REFERENCES table_definition_columns(id)
+    target_column_id BIGINT REFERENCES table_definition_columns(id),
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX post_inputs_template ON post_inputs (schema_id, template_id);
@@ -36,7 +44,11 @@ CREATE TABLE post_lines (
     amount_input TEXT,
     amount_rate NUMERIC,
     amount_script TEXT,
-    when_input TEXT
+    when_input TEXT,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX post_lines_template ON post_lines (schema_id, template_id);
@@ -49,7 +61,11 @@ CREATE TABLE post_values (
     line_id BIGINT REFERENCES post_lines(id),
     line_version BIGINT,
     column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
-    value TEXT NOT NULL
+    value TEXT NOT NULL,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX post_values_template ON post_values (schema_id, template_id);

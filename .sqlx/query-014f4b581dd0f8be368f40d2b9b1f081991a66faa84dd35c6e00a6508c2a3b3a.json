@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1\n        FROM exchange_rate_coverage WHERE source_id = $1 AND accounting_currency = $2\n          AND foreign_currency = $3 AND status = 'complete'\n          AND verified_from_date <= $4 AND verified_through_date >= $4)\n        AND EXISTS (SELECT 1 FROM rate_imports\n          WHERE source_id = $1 AND status = 'succeeded'\n            AND requested_from <= $4 AND requested_through >= $4) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "014f4b581dd0f8be368f40d2b9b1f081991a66faa84dd35c6e00a6508c2a3b3a"
+}

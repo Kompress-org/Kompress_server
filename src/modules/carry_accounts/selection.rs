@@ -59,19 +59,20 @@ pub(super) async fn load(
     level: usize,
     partial: bool,
 ) -> Result<Vec<Rule>, Status> {
-    let rows: Vec<(i64, i64, Option<String>, Option<String>, String)> = sqlx::query_as(
+    let rows = sqlx::query!(
         "SELECT id, settings_id, account_number, account_type, action FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id",
-    ).bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        schema,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|(id, owner, number, class, action)| {
-            if owner != settings {
+        .map(|row| {
+            if row.settings_id != settings {
                 return Err(Status::invalid_argument(
                     "Closing rule must reference this profile's carry settings",
                 ));
             }
             let what = match (
-                number.filter(|n| !n.is_empty()),
-                class.filter(|c| !c.is_empty()),
+                row.account_number.filter(|n| !n.is_empty()),
+                row.account_type.filter(|c| !c.is_empty()),
             ) {
                 (Some(number), None) => {
                     AccountNumber::parse(&number).map_err(Status::invalid_argument)?;
@@ -93,7 +94,7 @@ pub(super) async fn load(
                     ));
                 }
             };
-            let action = match action.as_str() {
+            let action = match row.action.as_str() {
                 "include" => Action::Include,
                 "leave_out" => Action::LeaveOut,
                 "carry_direct" => Action::CarryDirect,
@@ -103,7 +104,7 @@ pub(super) async fn load(
                     ));
                 }
             };
-            Ok(Rule { id, what, action })
+            Ok(Rule { id: row.id, what, action })
         })
         .collect()
 }

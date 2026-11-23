@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, bank_reference, entry FROM bank_entries WHERE schema_id = $1 AND binding_id = $2 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "bank_reference",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_entries",
+            "name": "bank_reference"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "entry",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "bank_entries",
+            "name": "entry"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "01f118b1ad6eb052cd8ae145c14c7c6a50fe8c64d33e6e87e44aacfedb003f77"
+}

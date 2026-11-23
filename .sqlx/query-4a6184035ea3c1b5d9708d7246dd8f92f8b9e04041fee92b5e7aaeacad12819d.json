@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT root, closing_journal_id AS \"closing_journal_id!\" FROM carry_account_rows\n               WHERE run_id = $1 AND closing_journal_id IS NOT NULL AND closing_reversal_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "root",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "root"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "closing_journal_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "closing_journal_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "4a6184035ea3c1b5d9708d7246dd8f92f8b9e04041fee92b5e7aaeacad12819d"
+}

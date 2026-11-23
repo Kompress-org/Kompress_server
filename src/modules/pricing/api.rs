@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::pricing as api;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 
 use crate::auth::rbac::{self, action};
@@ -16,7 +16,7 @@ use crate::tables_data::operations::link_projections;
 
 use super::assignments::AssignmentSource;
 use super::binding::Binding;
-use super::decisions::DecisionEvidence;
+use super::decisions::{DecisionEvidence, StoredDecisionAmount};
 use super::evaluation::{ConversionEvidence, InputState, QuoteEvidence};
 use super::{configuration, evaluation, model, records, source, tables};
 
@@ -58,8 +58,8 @@ async fn binding_ids(
     schema_id: i64,
     table_id: i64,
 ) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar("SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id")
-        .bind(schema_id).bind(table_id).fetch_all(connection).await.map_err(crate::error::internal)
+    sqlx::query_scalar!("SELECT id FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND enabled = TRUE AND deleted = FALSE ORDER BY id",
+        schema_id, table_id).fetch_all(connection).await.map_err(crate::error::internal)
 }
 
 fn binding_description(binding: &Binding) -> api::PricingBinding {
@@ -135,8 +135,8 @@ pub(super) async fn setup(
         enabled: true,
         ..Default::default()
     };
-    let config: Vec<i64> = sqlx::query_scalar("SELECT id FROM active_table_definitions WHERE schema_id = $1 AND table_name = ANY($2) ORDER BY id")
-        .bind(schema_id).bind(tables::EDITABLE).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let config: Vec<i64> = sqlx::query_scalar!(r#"SELECT id AS "id!" FROM active_table_definitions WHERE schema_id = $1 AND table_name = ANY($2::text[]) ORDER BY id"#,
+        schema_id, tables::EDITABLE as &[&str]).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in config {
         if let Some(table) = readable_reference(&mut connection, role, id).await? {
             result.configuration_tables.push(table);
@@ -147,10 +147,10 @@ pub(super) async fn setup(
         .iter()
         .any(|table| table.table_name == tables::SOURCES)
     {
-        let sources = sqlx::query("SELECT id, name FROM sources WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
-            .bind(schema_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        let sources = sqlx::query!("SELECT id, name FROM sources WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+            schema_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         for row in sources {
-            let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+            let id: i64 = row.id;
             let source = source::PriceSource::load(&mut connection, schema_id, id).await?;
             let entries = readable_reference(&mut connection, role, source.table_id).await?;
             let assignments =
@@ -162,7 +162,7 @@ pub(super) async fn setup(
                 };
             result.sources.push(api::PricingSource {
                 id,
-                name: row.try_get("name").map_err(crate::error::internal)?,
+                name: row.name,
                 entries,
                 list_column_name: source.list.alias,
                 assignments,
@@ -510,22 +510,24 @@ pub(super) async fn history(
     let _read_plans = read_plan_cache::read(database).await;
     let mut connection = database.acquire().await.map_err(crate::error::internal)?;
     let schema = profile(&mut connection, &input.profile_name).await?;
-    let rows = sqlx::query(
-        "SELECT decision.id, decision.binding_id, binding.price_column_id, decision.sale_revision,
-                decision.origin, decision.accepted_amount, decision.currency, decision.reason,
-                decision.evidence, decision.created_at, decision.selected_by::TEXT
+    let rows = sqlx::query!(
+        r#"SELECT decision.id, decision.binding_id, binding.price_column_id, decision.sale_revision,
+                decision.origin, decision.accepted_amount AS "accepted_amount: StoredDecisionAmount",
+                decision.currency, decision.reason,
+                decision.evidence, decision.created_at AS "created_at: jiff_sqlx::Timestamp",
+                decision.selected_by::TEXT AS "selected_by!"
          FROM price_choices decision
          JOIN price_links binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id
          WHERE decision.schema_id = $1 AND decision.sale_table_id = $2 AND decision.sale_row_id = $3
            AND ($4::BIGINT IS NULL OR decision.id < $4) AND ($5::BIGINT = 0 OR decision.sale_revision <= $5)
-         ORDER BY decision.id DESC LIMIT $6",
-    ).bind(schema).bind(resolved.table_definition_id).bind(input.record_id).bind(input.before_decision_id)
-        .bind(input.through_revision).bind(i64::from(limit) + 1).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+         ORDER BY decision.id DESC LIMIT $6"#, schema, resolved.table_definition_id, input.record_id, input.before_decision_id,
+        input.through_revision, i64::from(limit) + 1,
+    ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let has_more = rows.len() > limit as usize;
     let mut decisions = Vec::new();
     for row in rows.into_iter().take(limit as usize) {
         let evidence: DecisionEvidence =
-            serde_json::from_value(row.try_get("evidence").map_err(crate::error::internal)?)
+            serde_json::from_value(row.evidence)
                 .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-6335bf7bfcc4"))?;
         if evidence.quote.version != 1 {
             return Err(crate::i18n::status(
@@ -533,34 +535,21 @@ pub(super) async fn history(
                 "server-140c8f3c20e9",
             ));
         }
-        let origin = match model::PriceOrigin::parse(
-            &row.try_get::<String, _>("origin")
-                .map_err(crate::error::internal)?,
-        )? {
+        let origin = match model::PriceOrigin::parse(&row.origin)? {
             model::PriceOrigin::Rule => api::PriceOrigin::Rule,
             model::PriceOrigin::Manual => api::PriceOrigin::Manual,
             model::PriceOrigin::Retained => api::PriceOrigin::Retained,
         };
-        let accepted = crate::column_types::stored_money::read_money_pair(
-            &row,
-            "accepted_amount",
-            "currency",
-        )?;
+        let accepted = row.accepted_amount.money(&row.currency)?;
         decisions.push(api::PricingDecision {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            binding_id: row.try_get("binding_id").map_err(crate::error::internal)?,
-            price_column_id: row
-                .try_get("price_column_id")
-                .map_err(crate::error::internal)?,
-            sale_revision: row
-                .try_get("sale_revision")
-                .map_err(crate::error::internal)?,
+            id: row.id,
+            binding_id: row.binding_id,
+            price_column_id: row.price_column_id,
+            sale_revision: row.sale_revision,
             origin: origin as i32,
             accepted_price: Some(money_to_proto(&accepted)),
             suggested_price: suggested_money(&evidence.quote)?,
-            reason: row
-                .try_get::<Option<String>, _>("reason")
-                .map_err(crate::error::internal)?
+            reason: row.reason
                 .unwrap_or_default(),
             pricing_date: evidence.quote.input.date.clone(),
             quantity: format_decimal(&evidence.quote.input.quantity),
@@ -570,12 +559,10 @@ pub(super) async fn history(
                 .conversion
                 .as_ref()
                 .map(conversion_explanation),
-            created_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("created_at")
-                .map_err(crate::error::internal)?
+            created_at: row.created_at
                 .to_jiff()
                 .to_string(),
-            selected_by: row.try_get("selected_by").map_err(crate::error::internal)?,
+            selected_by: row.selected_by,
             previous_decision_id: evidence.previous_decision_id,
         });
     }

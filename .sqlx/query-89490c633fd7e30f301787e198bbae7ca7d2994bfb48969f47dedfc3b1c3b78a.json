@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pool.base_unit, profile.name AS profile_name FROM stock_pools pool JOIN schemas profile ON profile.id = pool.schema_id\n         WHERE pool.schema_id = $1 AND pool.id = $2\n           AND EXISTS (SELECT 1 FROM stock_jobs operation WHERE operation.schema_id = $1 AND operation.id = $3 AND operation.actor_id = $4)\n         FOR UPDATE OF pool",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "base_unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "base_unit"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "89490c633fd7e30f301787e198bbae7ca7d2994bfb48969f47dedfc3b1c3b78a"
+}

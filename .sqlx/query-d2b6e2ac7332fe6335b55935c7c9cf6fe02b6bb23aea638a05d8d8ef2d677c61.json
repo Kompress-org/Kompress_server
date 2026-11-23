@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO price_links (schema_id, name, source_id, policy_id, default_list_id, default_list_version,\n                 sale_table_id, item_column_id, quantity_column_id, price_column_id, customer_link_column_id,\n                 customer_column_id, date_link_column_id, date_column_id, enabled)\n             VALUES ($1, $2, $3, $4, $5, CASE WHEN $5::BIGINT IS NULL THEN NULL ELSE 1 END, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d2b6e2ac7332fe6335b55935c7c9cf6fe02b6bb23aea638a05d8d8ef2d677c61"
+}

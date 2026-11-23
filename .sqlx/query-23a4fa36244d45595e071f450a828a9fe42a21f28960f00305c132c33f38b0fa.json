@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT approved_at AS \"approved_at: jiff_sqlx::Timestamp\", approved_by_user_id\n           FROM book_approvals\n           WHERE schema_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "approved_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "book_approvals",
+            "name": "approved_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "approved_by_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "book_approvals",
+            "name": "approved_by_user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "23a4fa36244d45595e071f450a828a9fe42a21f28960f00305c132c33f38b0fa"
+}

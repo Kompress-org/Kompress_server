@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM fx_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL) OR EXISTS (SELECT 1 FROM pl_transfers WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9be62d4f14cf531bfa09ab590e0bd2ca7173941330841aa65e2646d6758c7c7a"
+}

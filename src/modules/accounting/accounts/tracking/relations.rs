@@ -53,7 +53,7 @@ pub(crate) async fn resolve_account_tracking_relation<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let (schema_id, profile_name, control_schema) = sqlx::query_as::<_, (i64, String, String)>(
+    let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
@@ -62,9 +62,9 @@ where
            WHERE schema_meta.name = $1
              AND definition.table_name = $2
              AND definition.table_kind <> 'dynamic'"#,
+        profile_name,
+        LEDGER_ACCOUNTS_TABLE_NAME,
     )
-    .bind(profile_name)
-    .bind(LEDGER_ACCOUNTS_TABLE_NAME)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?
@@ -76,8 +76,8 @@ where
         )
     })?;
     Ok(AccountTrackingRelation::new(
-        schema_id,
-        profile_name,
-        control_schema,
+        profile.id,
+        profile.name,
+        profile.nspname,
     ))
 }

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT statement FROM bank_statements WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "statement",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "bank_statements",
+            "name": "statement"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7977d5d7f1f05255f68bf47156d6c1308c9f0ed25a526840d629b87ecf75810d"
+}

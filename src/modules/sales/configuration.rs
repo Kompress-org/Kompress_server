@@ -7,8 +7,7 @@ use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use super::{model, storage, tables};
 
 pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales_rules', $1))")
-        .bind(schema)
+    sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended('sales_rules', $1))", schema)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -34,9 +33,7 @@ pub(super) async fn row(
         .ok_or_else(|| crate::error::internal("Missing Sales configuration identity"))?;
     let binding_id = if context.table.table_name == tables::BINDINGS {
         let name: String =
-            sqlx::query_scalar("SELECT name FROM sales_rules WHERE schema_id = $1 AND id = $2")
-                .bind(schema)
-                .bind(id)
+            sqlx::query_scalar!("SELECT name FROM sales_rules WHERE schema_id = $1 AND id = $2", schema, id)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -48,19 +45,18 @@ pub(super) async fn row(
         }
         id
     } else {
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "SELECT binding_id FROM sales_line_rules WHERE schema_id = $1 AND id = $2",
+            schema,
+            id,
         )
-        .bind(schema)
-        .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?
     };
     let binding = storage::binding(&mut **tx, schema, binding_id).await?;
     if let Some(actor) = context.actor_id {
-        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(actor)
+        let role: String = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", actor)
             .fetch_optional(&mut **tx)
             .await
             .map_err(crate::error::internal)?

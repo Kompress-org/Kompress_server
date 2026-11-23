@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO profile_account_definitions\n           (schema_id, table_definition_id, account_column_id)\n           VALUES ($1, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dd7ca190e26782850d1fe48396c65fc60c1e76a47c94abae7810ac10daa6436c"
+}

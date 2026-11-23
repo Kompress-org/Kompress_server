@@ -51,7 +51,6 @@ impl SourceComponent {
     }
 }
 
-#[derive(sqlx::FromRow)]
 struct Rule {
     table_id: i64,
     amount_due_column_id: i64,
@@ -136,17 +135,17 @@ async fn bind(
     rule: &Rule,
 ) -> Result<Binding, Status> {
     validate_increment(rule.increment.0)?;
-    let valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions accounting
+    let valid: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_accounting_definitions accounting
          JOIN active_table_definitions definition ON definition.id = accounting.table_definition_id
          JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_definition_columns debit ON debit.table_definition_id = definition.id
              AND debit.physical_name = accounting.debit_physical_column
          WHERE definition.id = $1 AND definition.schema_id = $2
-             AND profile.accounting_currency = 'EUR')",
+             AND profile.accounting_currency = 'EUR') AS "exists!""#,
+        rule.table_id,
+        schema,
     )
-    .bind(rule.table_id)
-    .bind(schema)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -161,9 +160,10 @@ async fn bind(
     let link = match rule.amount_due_link_column_id {
         Some(id) => {
             let link = column(tx, schema, id).await?;
-            let valid: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = $1 AND column_id = $2 AND linked_table_id = $3)",
-            ).bind(rule.table_id).bind(id).bind(due.table_definition_id)
+            let valid: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = $1 AND column_id = $2 AND linked_table_id = $3) AS "exists!""#,
+                rule.table_id, id, due.table_definition_id,
+            )
                 .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if !valid || link.table_definition_id != rule.table_id {
                 return Err(Status::invalid_argument(
@@ -194,8 +194,8 @@ async fn bind(
         ).await?;
         // A currency locked to its source is final once a row uses it, so it
         // is stable whatever mode its link has.
-        let currency_inputs = sqlx::query_as::<_, (i64, bool)>(
-            "SELECT currency.id, FALSE FROM table_definition_columns amount
+        let currency_inputs = sqlx::query!(
+            r#"SELECT currency.id AS "id!", FALSE AS "follow_link!" FROM table_definition_columns amount
              JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id
                AND currency.physical_name = amount.currency_column
              WHERE amount.id = $1
@@ -205,11 +205,12 @@ async fn bind(
                AND (currency.id = amount.id OR currency.physical_name = amount.currency_column)
              JOIN table_definition_columns link ON link.table_definition_id = currency.table_definition_id
                AND link.physical_name = currency.currency_source_link
-             WHERE amount.id = $1 AND currency.currency_fill IS DISTINCT FROM 'locked_to_source'",
-        ).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        for (currency_id, follow_link) in currency_inputs {
+             WHERE amount.id = $1 AND currency.currency_fill IS DISTINCT FROM 'locked_to_source'"#,
+            id,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for input in currency_inputs {
             crate::table_definition::operations::link_column_projection::require_copied_input(
-                &mut **tx, currency_id, follow_link, &column.display_name,
+                &mut **tx, input.id, input.follow_link, &column.display_name,
             ).await?;
         }
     }
@@ -251,18 +252,23 @@ async fn rule(
     schema: i64,
     table: i64,
 ) -> Result<Option<Rule>, Status> {
-    sqlx::query_as(
-        "SELECT table_id, amount_due_column_id, amount_due_link_column_id, amount_paid_column_id,
-                payment_method_column_id, increment, enabled
-         FROM rounding_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted",
-    ).bind(schema).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)
+    sqlx::query_as!(
+        Rule,
+        r#"SELECT table_id, amount_due_column_id, amount_due_link_column_id, amount_paid_column_id,
+                payment_method_column_id, increment AS "increment: crate::column_types::stored_decimal::StoredDecimal", enabled
+         FROM rounding_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted"#,
+        schema,
+        table,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)
 }
 
 async fn accounts(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(i64, i64), Status> {
-    let (gain, loss): (i64, i64) = sqlx::query_as(
+    let accounts = sqlx::query!(
         "SELECT gain_account, loss_account FROM rounding_accounts WHERE schema_id = $1 AND NOT deleted",
-    ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        schema,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::failed_precondition("Select the profile's cash rounding gain and loss accounts first"))?;
+    let (gain, loss) = (accounts.gain_account, accounts.loss_account);
     if gain == loss {
         return Err(Status::invalid_argument(
             "Cash rounding gain and loss accounts must differ",
@@ -282,8 +288,7 @@ pub(super) async fn row<O>(
     let schema = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
         if context.table.table_name == RULES {
-            let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-                .bind(context.actor_id)
+            let role: Option<String> = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", context.actor_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -295,8 +300,8 @@ pub(super) async fn row<O>(
     }
     if context.mutation == RowMutation::Delete {
         if context.table.table_name == ACCOUNTS {
-            let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM rounding_rules WHERE schema_id = $1 AND enabled AND NOT deleted)")
-                .bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let enabled: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM rounding_rules WHERE schema_id = $1 AND enabled AND NOT deleted) AS "exists!""#, schema)
+                .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if enabled {
                 return Err(Status::failed_precondition(
                     "Disable cash rounding rules before removing the profile accounts",
@@ -308,11 +313,11 @@ pub(super) async fn row<O>(
     if context.table.table_name == ACCOUNTS {
         accounts(tx, schema).await?;
     } else {
-        let table: i64 = sqlx::query_scalar(
+        let table: i64 = sqlx::query_scalar!(
             "SELECT table_id FROM rounding_rules WHERE id = $1 AND schema_id = $2",
+            context.record_id,
+            schema,
         )
-        .bind(context.record_id)
-        .bind(schema)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -556,10 +561,12 @@ pub(super) async fn guard_account_removal(
     profile: &str,
     account: i64,
 ) -> Result<(), Status> {
-    let used: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM rounding_accounts settings JOIN schemas profile ON profile.id = settings.schema_id
-         WHERE profile.name = $1 AND NOT settings.deleted AND $2 IN (gain_account, loss_account))",
-    ).bind(profile).bind(account).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let used: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM rounding_accounts settings JOIN schemas profile ON profile.id = settings.schema_id
+         WHERE profile.name = $1 AND NOT settings.deleted AND $2 IN (gain_account, loss_account)) AS "exists!""#,
+        profile,
+        account,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if used {
         return Err(Status::failed_precondition(
             "The account is configured for cash rounding",

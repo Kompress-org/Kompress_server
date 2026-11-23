@@ -13,7 +13,7 @@
 
 use jiff::{Timestamp, civil::Date};
 use jiff_sqlx::ToSqlx;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::{
     ExchangeRateError, expected_publication_dates, latest_verifiable_date,
@@ -100,7 +100,7 @@ pub async fn ecb_pipeline_status(
 
     let verified_through_date = latest_verified_coverage(pool).await?;
     let latest = latest_verifiable_date()?;
-    let all_enabled_currency_coverage_complete = sqlx::query_scalar::<_, bool>(
+    let all_enabled_currency_coverage_complete = sqlx::query_scalar!(
         r#"SELECT NOT EXISTS (
                SELECT 1
                FROM rate_sources enabled
@@ -112,10 +112,10 @@ pub async fn ecb_pipeline_status(
                WHERE enabled.source_id = $2 AND enabled.deleted = FALSE
                  AND (coverage.status IS DISTINCT FROM 'complete'
                       OR coverage.verified_through_date < $1)
-           )"#,
+           ) AS "exists!""#,
+        latest.to_sqlx() as _,
+        super::ECB_SOURCE_ID,
     )
-    .bind(latest.to_sqlx())
-    .bind(super::ECB_SOURCE_ID)
     .fetch_one(pool)
     .await?;
 
@@ -191,62 +191,54 @@ async fn load_batches(
     pool: &PgPool,
     limit: i32,
 ) -> Result<Vec<EcbImportBatchRow>, ExchangeRateError> {
-    let rows = sqlx::query(
-        r#"SELECT id, status, requested_from, requested_through, endpoint,
-                  started_at, completed_at, verified_through_date,
+    let rows = sqlx::query!(
+        r#"SELECT id, status AS "status: ImportBatchStatus",
+                  requested_from AS "requested_from: jiff_sqlx::Date",
+                  requested_through AS "requested_through: jiff_sqlx::Date", endpoint,
+                  started_at AS "started_at: jiff_sqlx::Timestamp",
+                  completed_at AS "completed_at: jiff_sqlx::Timestamp",
+                  verified_through_date AS "verified_through_date: jiff_sqlx::Date",
                   observation_count, inserted_observation_count, error_message
            FROM rate_imports
            WHERE source_id = $2
            ORDER BY started_at DESC, id DESC
            LIMIT $1"#,
+        i64::from(limit),
+        super::ECB_SOURCE_ID,
     )
-    .bind(i64::from(limit))
-    .bind(super::ECB_SOURCE_ID)
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            Ok(EcbImportBatchRow {
-                batch_id: row.try_get("id")?,
-                status: row.try_get("status")?,
-                requested_from: row
-                    .try_get::<jiff_sqlx::Date, _>("requested_from")?
-                    .to_jiff(),
-                requested_through: row
-                    .try_get::<jiff_sqlx::Date, _>("requested_through")?
-                    .to_jiff(),
-                endpoint: row.try_get("endpoint")?,
-                started_at: row
-                    .try_get::<jiff_sqlx::Timestamp, _>("started_at")?
-                    .to_jiff(),
-                completed_at: row
-                    .try_get::<Option<jiff_sqlx::Timestamp>, _>("completed_at")?
-                    .map(|value| value.to_jiff()),
-                verified_through_date: row
-                    .try_get::<Option<jiff_sqlx::Date>, _>("verified_through_date")?
-                    .map(|value| value.to_jiff()),
-                observation_count: row.try_get("observation_count")?,
-                inserted_observation_count: row.try_get("inserted_observation_count")?,
-                error_message: row.try_get("error_message")?,
-            })
+    Ok(rows.into_iter()
+        .map(|row| EcbImportBatchRow {
+            batch_id: row.id,
+            status: row.status,
+            requested_from: row.requested_from.to_jiff(),
+            requested_through: row.requested_through.to_jiff(),
+            endpoint: row.endpoint,
+            started_at: row.started_at.to_jiff(),
+            completed_at: row.completed_at.map(|value| value.to_jiff()),
+            verified_through_date: row.verified_through_date.map(|value| value.to_jiff()),
+            observation_count: row.observation_count,
+            inserted_observation_count: row.inserted_observation_count,
+            error_message: row.error_message,
         })
-        .collect()
+        .collect())
 }
 
 async fn load_covered_currencies(
     pool: &PgPool,
     date: Date,
 ) -> Result<Vec<String>, ExchangeRateError> {
-    sqlx::query_scalar::<_, String>(
+    sqlx::query_scalar!(
         r#"SELECT DISTINCT foreign_currency
            FROM official_rates
            WHERE source_id = $1 AND accounting_currency = $2 AND rate_date = $3
            ORDER BY foreign_currency"#,
+        super::ECB_SOURCE_ID,
+        "EUR",
+        date.to_sqlx() as _,
     )
-    .bind(super::ECB_SOURCE_ID)
-    .bind("EUR")
-    .bind(date.to_sqlx())
     .fetch_all(pool)
     .await
     .map_err(ExchangeRateError::from)

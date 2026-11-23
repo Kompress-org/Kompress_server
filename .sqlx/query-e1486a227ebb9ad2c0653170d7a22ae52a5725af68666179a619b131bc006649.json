@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT binding.foreign_currency\n           FROM rate_sources binding\n           WHERE binding.source_id = $1 AND binding.deleted = FALSE\n           ORDER BY binding.foreign_currency",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "foreign_currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e1486a227ebb9ad2c0653170d7a22ae52a5725af68666179a619b131bc006649"
+}

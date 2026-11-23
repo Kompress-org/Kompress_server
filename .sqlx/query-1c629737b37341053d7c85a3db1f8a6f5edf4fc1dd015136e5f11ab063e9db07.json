@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT statements FROM se_periods WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "statements",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "se_periods",
+            "name": "statements"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1c629737b37341053d7c85a3db1f8a6f5edf4fc1dd015136e5f11ab063e9db07"
+}

@@ -455,14 +455,14 @@ async fn alternatives(
     catalog: &mut Catalog,
     template: &Template,
 ) -> Result<Vec<Template>, Status> {
-    let names: Vec<String> = sqlx::query_scalar(
+    let names: Vec<String> = sqlx::query_scalar!(
         "SELECT other.name FROM xml_mappings other
          WHERE other.schema_id = $1 AND other.table_id = $2 AND lower(other.name) <> lower($3)
          ORDER BY lower(other.name)",
+        catalog.schema_id,
+        template.scopes[0].table_id,
+        &template.name,
     )
-    .bind(catalog.schema_id)
-    .bind(template.scopes[0].table_id)
-    .bind(&template.name)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;

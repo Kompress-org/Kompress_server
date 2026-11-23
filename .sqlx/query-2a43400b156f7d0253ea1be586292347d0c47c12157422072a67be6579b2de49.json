@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT starts_on AS \"starts_on: jiff_sqlx::Date\", ends_on AS \"ends_on: jiff_sqlx::Date\", state FROM se_periods WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "starts_on: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "se_periods",
+            "name": "starts_on"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ends_on: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "se_periods",
+            "name": "ends_on"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_periods",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2a43400b156f7d0253ea1be586292347d0c47c12157422072a67be6579b2de49"
+}

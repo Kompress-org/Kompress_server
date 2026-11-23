@@ -72,13 +72,13 @@ pub(super) async fn load_configuration(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<ProfileRateConfiguration, Status> {
-    let rows = sqlx::query_as::<_, (String, String, bool)>(
+    let rows = sqlx::query!(
         "SELECT foreign_currency, source_id, is_default
         FROM rate_sources
         WHERE schema_id = $1 AND deleted = FALSE
         ORDER BY foreign_currency, source_id",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(configuration_error(
@@ -86,15 +86,18 @@ pub(super) async fn load_configuration(
     ))?;
     let enabled_rate_sources = rows
         .iter()
-        .map(|row| row.1.clone())
+        .map(|row| row.source_id.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     let mut foreign_currency_sources = Vec::with_capacity(rows.len());
     let mut foreign_currency_defaults = Vec::new();
-    for (currency, source, is_default) in rows {
-        let binding = CurrencySourceBinding { currency, source };
-        if is_default {
+    for row in rows {
+        let binding = CurrencySourceBinding {
+            currency: row.foreign_currency,
+            source: row.source_id,
+        };
+        if row.is_default {
             foreign_currency_defaults.push(binding.clone());
         }
         foreign_currency_sources.push(binding);
@@ -229,10 +232,15 @@ pub(super) async fn ensure_currency_source(
     schema_id: i64,
     prepared: &PreparedCurrencySource,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO rate_sources (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3) ON CONFLICT (schema_id, foreign_currency, source_id) WHERE deleted = FALSE DO NOTHING",
-    ).bind(schema_id).bind(prepared.foreign.code()).bind(prepared.source_id)
-        .execute(&mut *connection).await.map_err(configuration_error("Failed to enable currency source"))?;
+        schema_id,
+        prepared.foreign.code(),
+        prepared.source_id,
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(configuration_error("Failed to enable currency source"))?;
     ensure_coverage_requested(
         connection,
         prepared.source_id,
@@ -250,10 +258,14 @@ pub(super) async fn select_currency_default(
     foreign: CurrencyCode,
     source_id: &str,
 ) -> Result<(), Status> {
-    let current = sqlx::query_scalar::<_, String>(
+    let current = sqlx::query_scalar!(
         "SELECT source_id FROM rate_sources WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE",
-    ).bind(schema_id).bind(foreign.code()).fetch_optional(&mut *connection).await
-        .map_err(configuration_error("Failed to inspect default source"))?;
+        schema_id,
+        foreign.code(),
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(configuration_error("Failed to inspect default source"))?;
     match current.as_deref() {
         Some(current) if current == source_id => return Ok(()),
         Some(_) => {
@@ -265,10 +277,15 @@ pub(super) async fn select_currency_default(
         }
         None => {}
     }
-    let selected = sqlx::query(
+    let selected = sqlx::query!(
         "UPDATE rate_sources SET is_default = TRUE, row_revision = row_revision + 1 WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE",
-    ).bind(schema_id).bind(foreign.code()).bind(source_id).execute(connection).await
-        .map_err(configuration_error("Failed to select default source"))?;
+        schema_id,
+        foreign.code(),
+        source_id,
+    )
+    .execute(connection)
+    .await
+    .map_err(configuration_error("Failed to select default source"))?;
     if selected.rows_affected() != 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -284,14 +301,14 @@ pub(super) async fn ensure_coverage_requested(
     accounting_currency: &str,
     foreign_currency: &str,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO exchange_rate_coverage
            (source_id, accounting_currency, foreign_currency) VALUES ($1, $2, $3)
            ON CONFLICT DO NOTHING"#,
+        source_id,
+        accounting_currency,
+        foreign_currency,
     )
-    .bind(source_id)
-    .bind(accounting_currency)
-    .bind(foreign_currency)
     .execute(connection)
     .await
     .map_err(|error| {

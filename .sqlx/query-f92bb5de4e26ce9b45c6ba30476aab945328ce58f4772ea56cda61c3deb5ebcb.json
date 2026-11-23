@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT effect, binding_id, asset_account_id, offset_account_id, recognition_trigger FROM stock_rules WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "effect",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_rules",
+            "name": "effect"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "binding_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_rules",
+            "name": "binding_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "asset_account_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_rules",
+            "name": "asset_account_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "offset_account_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_rules",
+            "name": "offset_account_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "recognition_trigger",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_rules",
+            "name": "recognition_trigger"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f92bb5de4e26ce9b45c6ba30476aab945328ce58f4772ea56cda61c3deb5ebcb"
+}

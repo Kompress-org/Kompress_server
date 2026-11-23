@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_table_id AS \"source_table_id!\" FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE\n         UNION SELECT header_table_id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE AND header_table_id IS NOT NULL\n         UNION SELECT item_table_id FROM stock_pools WHERE schema_id = $1\n         UNION SELECT target_table_id FROM stock_targets WHERE schema_id = $1 AND target_table_id IS NOT NULL ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_table_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "416f3b533dd3ce57ba179944ae10d2cee74523a2d6dd4f347a063a0b217a7991"
+}

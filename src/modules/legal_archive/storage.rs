@@ -44,25 +44,25 @@ pub(crate) async fn insert(connection: &mut PgConnection, entry: NewEntry) -> Re
         return Err(invalid_entry("metadata must be a JSON object"));
     }
     let (source_table, source_record) = entry.source.unzip();
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "INSERT INTO legal_archive
              (schema_id, kind, title, media_type, content, content_sha256, byte_size, search_text,
               source_table_id, source_record_id, metadata, archived_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING id",
+        entry.schema_id,
+        entry.kind.as_str(),
+        title,
+        &media_type,
+        &entry.content,
+        crate::digest::sha256_hex(&entry.content),
+        i64::try_from(entry.content.len()).map_err(crate::error::internal)?,
+        &entry.search_text,
+        source_table,
+        source_record,
+        &entry.metadata,
+        entry.archived_by,
     )
-    .bind(entry.schema_id)
-    .bind(entry.kind.as_str())
-    .bind(title)
-    .bind(&media_type)
-    .bind(&entry.content)
-    .bind(crate::digest::sha256_hex(&entry.content))
-    .bind(i64::try_from(entry.content.len()).map_err(crate::error::internal)?)
-    .bind(&entry.search_text)
-    .bind(source_table)
-    .bind(source_record)
-    .bind(&entry.metadata)
-    .bind(entry.archived_by)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)
@@ -166,9 +166,11 @@ pub(crate) async fn list(
 }
 
 pub(crate) async fn any(connection: &mut PgConnection, schema_id: i64) -> Result<bool, Status> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM legal_archive WHERE schema_id = $1)")
-        .bind(schema_id)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::error::internal)
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM legal_archive WHERE schema_id = $1) AS "exists!""#,
+        schema_id,
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::error::internal)
 }

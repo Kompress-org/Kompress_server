@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO transfer_settings (schema_id, unrestricted_transfers) SELECT $2, unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a66b612376bbf46262693d114fa94aa8f0f582a594c7cacce315c8046f2b323d"
+}

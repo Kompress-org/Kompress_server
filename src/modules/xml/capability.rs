@@ -59,13 +59,13 @@ impl Capability for XmlCapability {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-        let ids: Vec<i64> = sqlx::query_scalar(
+        let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT column_meta.id FROM table_definition_columns column_meta
              WHERE column_meta.table_definition_id = $1
                AND EXISTS (SELECT 1 FROM xml_mapping_nodes node WHERE node.column_id = column_meta.id OR node.via_column_id = column_meta.id)
              ORDER BY column_meta.id",
+            table_definition_id,
         )
-        .bind(table_definition_id)
         .fetch_all(connection)
         .await
         .map_err(crate::error::internal)?;
@@ -97,11 +97,11 @@ impl Capability for XmlCapability {
             return Ok(());
         };
         if phase == DefinitionPhase::BeforeDelete {
-            let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE table_id = $1)
-                     OR EXISTS (SELECT 1 FROM xml_mapping_nodes WHERE repeat_table_id = $1)",
+            let used: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE table_id = $1)
+                     OR EXISTS (SELECT 1 FROM xml_mapping_nodes WHERE repeat_table_id = $1) AS "exists!""#,
+                table_id,
             )
-            .bind(table_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;

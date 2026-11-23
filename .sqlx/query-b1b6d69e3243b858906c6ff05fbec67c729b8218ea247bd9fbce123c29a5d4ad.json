@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id AS \"id!\", definition.schema_id AS \"schema_id!\",\n                owner.name, definition.table_name AS \"table_name!\", binding.storage\n         FROM active_table_definitions definition\n         JOIN schemas owner ON owner.id = definition.schema_id\n         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n         WHERE owner.name = $1 AND definition.table_name = $2\n           AND binding.owner_module = 'exchange_rates'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schema_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "table_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "storage",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "storage"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "b1b6d69e3243b858906c6ff05fbec67c729b8218ea247bd9fbce123c29a5d4ad"
+}

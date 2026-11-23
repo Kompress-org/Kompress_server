@@ -2,9 +2,10 @@
 
 use crate::modules::accounting::AccountNumber;
 use crate::column_types::money::IsoMoney;
-use crate::column_types::stored_money::read_money;
+use crate::column_types::money::money_from_decimal;
+use crate::column_types::stored_decimal::StoredDecimal;
 use common::proto::komp_ac::accounting::{AccountingPeriod, AccountingPeriodStatus};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::Status;
 
 use crate::modules::accounting::periods::lifecycle::{load_period, parse_accounting_date};
@@ -100,13 +101,13 @@ pub(crate) async fn load_period_snapshot_on(
             "Accounting period {period_id} has an invalid status"
         ))
     })?;
-    let currency = sqlx::query_scalar::<_, Option<String>>(
+    let currency = sqlx::query_scalar!(
         r#"SELECT schema_meta.accounting_currency
            FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
+        period_id,
     )
-    .bind(period_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -161,14 +162,17 @@ async fn load_frozen_balances(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     period_id: i64,
 ) -> Result<Vec<AccountBalance>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT account_number, currency, opening_balance,
-                  period_debit, period_credit, closing_balance
+    let rows = sqlx::query!(
+        r#"SELECT account_number AS "account_number: AccountNumber", currency,
+                  opening_balance AS "opening_balance: StoredDecimal",
+                  period_debit AS "period_debit: StoredDecimal",
+                  period_credit AS "period_credit: StoredDecimal",
+                  closing_balance AS "closing_balance: StoredDecimal"
            FROM period_balances
            WHERE period_id = $1
            ORDER BY account_number, currency"#,
+        period_id,
     )
-    .bind(period_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -176,19 +180,16 @@ async fn load_frozen_balances(
     })?;
     rows.into_iter()
         .map(|row| {
-            let currency: String = row.try_get("currency").map_err(|error| {
-                crate::error::internal(format!("Failed to read frozen balance currency: {error}"))
-            })?;
+            let currency = row.currency;
+            let money = |amount: StoredDecimal| {
+                money_from_decimal(amount.0, &currency).map_err(crate::error::internal)
+            };
             Ok(AccountBalance {
-                account_number: row.try_get("account_number").map_err(|error| {
-                    crate::error::internal(format!(
-                        "Failed to read frozen balance account: {error}"
-                    ))
-                })?,
-                opening_balance: read_money(&row, "opening_balance", &currency)?,
-                period_debit: read_money(&row, "period_debit", &currency)?,
-                period_credit: read_money(&row, "period_credit", &currency)?,
-                closing_balance: read_money(&row, "closing_balance", &currency)?,
+                account_number: row.account_number,
+                opening_balance: money(row.opening_balance)?,
+                period_debit: money(row.period_debit)?,
+                period_credit: money(row.period_credit)?,
+                closing_balance: money(row.closing_balance)?,
                 currency,
             })
         })
@@ -204,7 +205,7 @@ pub(crate) async fn load_period_range_on(
     journal_scope: JournalScope,
 ) -> Result<(PeriodSnapshot, Vec<AccountingPeriod>), Status> {
     let first_id = if first_id == 0 { last_id } else { first_id };
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         r#"SELECT period.id FROM periods period
            JOIN schemas profile ON profile.id = period.schema_id
            JOIN periods first ON first.id = $2 AND first.schema_id = profile.id
@@ -214,10 +215,10 @@ pub(crate) async fn load_period_range_on(
              AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id
              AND period.financial_year_id IS NOT DISTINCT FROM first.financial_year_id
            ORDER BY period.period_start"#,
+        profile,
+        first_id,
+        last_id,
     )
-    .bind(profile)
-    .bind(first_id)
-    .bind(last_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

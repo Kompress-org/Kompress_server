@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM sources WHERE entry_table_id = $1 OR assignment_table_id = $1)\n                     OR EXISTS (SELECT 1 FROM price_links WHERE sale_table_id = $1)\n                     OR EXISTS (SELECT 1 FROM price_choices WHERE sale_table_id = $1) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2825c7ca69090bcca498535dc74e8c7168cbe8e7b0f545b7d76ff7dff1d7ecc0"
+}

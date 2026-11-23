@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, committed, token FROM bank_imports\n        WHERE schema_id = $1 AND binding_id = $2 AND sha256 = $3 AND (committed = TRUE OR actor = $4)\n        ORDER BY committed DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_imports",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "committed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "bank_imports",
+            "name": "committed"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "token",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "bank_imports",
+            "name": "token"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f96865f1db3c56fbb5c656f278ad875a03143501664464c0e5eb21977276baae"
+}

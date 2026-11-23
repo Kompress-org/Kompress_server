@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE fx_runs SET reversed_at = CURRENT_TIMESTAMP, reversal_journal_id = $2, reversed_by = $3 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ef3ceff5a8b96827020a7be17e6b8098e7e8852931c4a0ff9f00d03e95d8700f"
+}

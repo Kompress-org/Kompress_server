@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE bank_matches SET state = $3, decision = $4 WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int4",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1014b8bfbd87bf256ea4b6aad9a7473439fef155521a1fa488feb48edf6b76e0"
+}

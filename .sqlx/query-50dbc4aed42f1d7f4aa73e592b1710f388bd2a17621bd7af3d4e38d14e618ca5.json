@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT schema_meta.accounting_currency\n           FROM periods period\n           JOIN schemas schema_meta ON schema_meta.id = period.schema_id\n           WHERE period.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "accounting_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "accounting_currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "50dbc4aed42f1d7f4aa73e592b1710f388bd2a17621bd7af3d4e38d14e618ca5"
+}

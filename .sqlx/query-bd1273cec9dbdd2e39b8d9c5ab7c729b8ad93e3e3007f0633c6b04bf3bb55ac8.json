@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_inputs SET preflight_fingerprint = NULL WHERE schema_id = $1 AND id = $2 AND preflight_fingerprint IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bd1273cec9dbdd2e39b8d9c5ab7c729b8ad93e3e3007f0633c6b04bf3bb55ac8"
+}

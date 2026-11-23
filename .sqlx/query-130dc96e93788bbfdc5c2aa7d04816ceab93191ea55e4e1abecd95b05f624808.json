@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision, allow_reopening, transit_line_id FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "single_entry_settings_history",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "allow_reopening",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "single_entry_settings_history",
+            "name": "allow_reopening"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "transit_line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "single_entry_settings_history",
+            "name": "transit_line_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "130dc96e93788bbfdc5c2aa7d04816ceab93191ea55e4e1abecd95b05f624808"
+}

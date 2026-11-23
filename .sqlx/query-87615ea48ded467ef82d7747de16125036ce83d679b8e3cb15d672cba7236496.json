@@ -1,0 +1,96 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.id, b.table_id, b.kind, b.state_column_id, b.customer_column_id, b.total_column_id,\n                ARRAY(SELECT l.link_column_id FROM sales_line_rules l WHERE l.binding_id = b.id AND NOT l.deleted ORDER BY l.link_column_id) AS \"links!\"\n         FROM sales_rules b WHERE b.schema_id = $1 AND NOT b.deleted AND ($2::BIGINT IS NULL OR b.id = $2) ORDER BY b.table_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "state_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "state_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "customer_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "customer_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "total_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "total_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "links!",
+        "type_info": "Int8Array",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "87615ea48ded467ef82d7747de16125036ce83d679b8e3cb15d672cba7236496"
+}

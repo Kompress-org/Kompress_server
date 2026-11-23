@@ -445,13 +445,14 @@ pub(super) async fn checklist(
             }
         }
     }
-    let transit: Vec<String> = sqlx::query_scalar(
-        "SELECT line.transfer_reference FROM se_posting_lines line
+    let transit: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT line.transfer_reference AS "transfer_reference!" FROM se_posting_lines line
          JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2
          GROUP BY line.transfer_reference HAVING SUM(line.amount_accounting) <> 0
-         ORDER BY line.transfer_reference",
-    ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+         ORDER BY line.transfer_reference"#,
+        schema, period.ends_on.to_sqlx() as _,
+    ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut overdue = Vec::new();
     for obligation in &workspace.obligations {
         if model::choice::<api::ObligationKind>(obligation.kind, "obligation kind")?
@@ -515,8 +516,7 @@ pub(super) async fn close(
     let period =
         storage::period(connection, schema, model::id(&request.period_id, "period")?).await?;
     if period.state == api::PeriodState::Closed {
-        let original: Option<String> = sqlx::query_scalar("SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(period.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let original: Option<String> = sqlx::query_scalar!("SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2", schema, period.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         preview_matches(
             &request.expected_fingerprint,
             original.as_deref().unwrap_or_default(),
@@ -527,7 +527,7 @@ pub(super) async fn close(
     crate::column_types::conversion::require_converted_until(connection, schema, period.ends_on).await?;
     let mut result = statements::preview(connection, schema, period.id).await?;
     preview_matches(&request.expected_fingerprint, &result.fingerprint)?;
-    let closed_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT CURRENT_TIMESTAMP")
+    let closed_at: jiff_sqlx::Timestamp = sqlx::query_scalar!(r#"SELECT CURRENT_TIMESTAMP AS "closed_at!: jiff_sqlx::Timestamp""#)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -540,9 +540,11 @@ pub(super) async fn close(
         .ok_or_else(|| Status::data_loss("The statement has no accounting period"))?;
     result_period.state = api::PeriodState::Closed as i32;
     result_period.closed_at = closed_at.to_string();
-    sqlx::query("UPDATE se_periods SET state = 'closed', closed_at = $3, closed_by = $4, statements = $5, statement_fingerprint = $6 WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(period.id).bind(closed_at.to_sqlx()).bind(actor).bind(serde_json::to_value(&result).map_err(crate::error::internal)?)
-        .bind(&request.expected_fingerprint).execute(connection).await.map_err(crate::error::internal)?;
+    sqlx::query!(
+        "UPDATE se_periods SET state = 'closed', closed_at = $3, closed_by = $4, statements = $5, statement_fingerprint = $6 WHERE schema_id = $1 AND id = $2",
+        schema, period.id, closed_at.to_sqlx() as _, actor, serde_json::to_value(&result).map_err(crate::error::internal)?,
+        &request.expected_fingerprint,
+    ).execute(connection).await.map_err(crate::error::internal)?;
     Ok(result)
 }
 
@@ -565,27 +567,27 @@ pub(super) async fn reopen(
         ));
     }
     let reason = model::text(&request.reason, "reason for reopening", true, 4096)?;
-    let later: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on > $2)")
-        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let later: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on > $2) AS "exists!""#, schema, period.starts_on.to_sqlx() as _).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if later {
         return Err(Status::failed_precondition(
             "A subsequent period exists; use a dated correction in the open period",
         ));
     }
-    let fingerprint: String = sqlx::query_scalar(
-        "SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2",
+    let fingerprint: String = sqlx::query_scalar!(
+        r#"SELECT statement_fingerprint AS "statement_fingerprint!" FROM se_periods WHERE schema_id = $1 AND id = $2"#,
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     preview_matches(&request.expected_fingerprint, &fingerprint)?;
-    sqlx::query("INSERT INTO single_entry_period_history (schema_id, period_id, statements, statement_fingerprint, reason, reopened_by)
-        SELECT schema_id, id, statements, statement_fingerprint, $3, $4 FROM se_periods WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).bind(reason).bind(actor).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    sqlx::query("UPDATE se_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query!(
+        "INSERT INTO single_entry_period_history (schema_id, period_id, statements, statement_fingerprint, reason, reopened_by)
+        SELECT schema_id, id, statements, statement_fingerprint, $3, $4 FROM se_periods WHERE schema_id = $1 AND id = $2",
+        schema, id, reason, actor,
+    ).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE se_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2", schema, id).execute(&mut *connection).await.map_err(crate::error::internal)?;
     storage::periods(connection, schema)
         .await?
         .into_iter()

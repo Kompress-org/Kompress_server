@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_id FROM rounding_rules WHERE id = $1 AND schema_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rounding_rules",
+            "name": "table_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e7f874f16ca7e95c6cf4a20824321f28e9be1174f3852342a3ea700c4ebfce1c"
+}

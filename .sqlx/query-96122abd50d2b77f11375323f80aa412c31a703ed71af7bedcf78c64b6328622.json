@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT foreign_currency, is_default FROM rate_sources WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "foreign_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_default",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "is_default"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "96122abd50d2b77f11375323f80aa412c31a703ed71af7bedcf78c64b6328622"
+}

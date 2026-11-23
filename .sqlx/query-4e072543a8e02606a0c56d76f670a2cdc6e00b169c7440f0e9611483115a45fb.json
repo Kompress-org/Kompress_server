@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period_id, account_number AS \"account_number: AccountNumber\", denomination_currency,\n                  opening_quantity AS \"opening_quantity: StoredDecimal\",\n                  period_debit_quantity AS \"period_debit_quantity: StoredDecimal\",\n                  period_credit_quantity AS \"period_credit_quantity: StoredDecimal\",\n                  closing_quantity AS \"closing_quantity: StoredDecimal\"\n           FROM denomination_balances\n           WHERE period_id = $1\n           ORDER BY account_number, denomination_currency",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "account_number: AccountNumber",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "account_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "denomination_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "denomination_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "opening_quantity: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "opening_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "period_debit_quantity: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "period_debit_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "period_credit_quantity: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "period_credit_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "closing_quantity: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "denomination_balances",
+            "name": "closing_quantity"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4e072543a8e02606a0c56d76f670a2cdc6e00b169c7440f0e9611483115a45fb"
+}

@@ -1,0 +1,161 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding.row_revision, binding.name, binding.bank, binding.account_table_id, binding.account_row_id,\n                binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id,\n                binding.ledger_start_date AS \"ledger_start_date: jiff_sqlx::Date\",\n                binding.ledger_opening_balance AS \"ledger_opening_balance: StoredAmount\",\n                account.iban AS \"iban?\", account.currency AS \"currency?\"\n         FROM bank_links binding\n         LEFT JOIN bank_binding_accounts account ON account.binding_id = binding.id\n         WHERE binding.schema_id = $1 AND binding.id = $2 AND binding.deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "bank",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "bank"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "account_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "account_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "account_row_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "account_row_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "iban_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "iban_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "currency_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "currency_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "account_link_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "account_link_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "ledger_start_date: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "ledger_start_date"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "ledger_opening_balance: StoredAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "bank_links",
+            "name": "ledger_opening_balance"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "iban?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_binding_accounts",
+            "name": "iban"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "currency?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_binding_accounts",
+            "name": "currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "6623a4b93322729a4253c2e2a194eaa128e7f281bca107eb7df3c0b2bb09d716"
+}

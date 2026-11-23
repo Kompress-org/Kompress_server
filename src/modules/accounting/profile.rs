@@ -41,17 +41,17 @@ pub(super) async fn copy(
                 .await?;
         }
         ProfileCopyPhase::BeforeTables => {
-            let copies_catalog = sqlx::query_scalar::<_, bool>(
+            let copies_catalog = sqlx::query_scalar!(
                 r#"
                 SELECT EXISTS (
                     SELECT 1
                     FROM table_definition_columns
                     WHERE table_definition_id = ANY($1)
                       AND LOWER(field_type) = 'account'
-                )
+                ) AS "exists!"
                 "#,
+                context.source_table_ids,
             )
-            .bind(context.source_table_ids)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
@@ -93,7 +93,7 @@ pub(super) async fn copy(
                 ));
             }
             if count == 1 {
-                let target_has_posting = sqlx::query_scalar::<_, bool>(
+                let target_has_posting = sqlx::query_scalar!(
                     r#"
                     SELECT EXISTS (
                         SELECT 1
@@ -101,10 +101,10 @@ pub(super) async fn copy(
                         JOIN active_table_definitions definition
                           ON definition.id = accounting.table_definition_id
                         WHERE definition.schema_id = $1
-                    )
+                    ) AS "exists!"
                     "#,
+                    context.target_schema_id,
                 )
-                .bind(context.target_schema_id)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(|error| {
@@ -126,7 +126,7 @@ pub(super) async fn copy(
                 .iter()
                 .filter_map(|source| context.table_id_map.get(source).copied())
                 .collect::<Vec<_>>();
-            let catalogs = sqlx::query_as::<_, (i64, String, String)>(
+            let catalogs = sqlx::query!(
                 r#"
                 SELECT definition.id, definition.table_name, column_definition.display_name
                 FROM table_definitions definition
@@ -136,8 +136,8 @@ pub(super) async fn copy(
                   AND column_definition.field_type = 'account'
                 ORDER BY definition.id, column_definition.ordinal
                 "#,
+                &ids,
             )
-            .bind(&ids)
             .fetch_all(&mut **tx)
             .await
             .map_err(|error| {
@@ -145,14 +145,14 @@ pub(super) async fn copy(
                     "Failed to resolve copied account catalogue: {error}"
                 ))
             })?;
-            for (id, table, column) in catalogs {
+            for catalog in catalogs {
                 super::register_account_catalog(
                     tx,
                     context.target_schema_id,
                     context.target_profile_name,
-                    id,
-                    &table,
-                    &column,
+                    catalog.id,
+                    &catalog.table_name,
+                    &catalog.display_name,
                 )
                 .await?;
             }
@@ -171,14 +171,14 @@ async fn copied_posting_count(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[i64],
 ) -> Result<i64, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         r#"
-        SELECT COUNT(*)
+        SELECT COUNT(*) AS "count!"
         FROM table_accounting_definitions
         WHERE table_definition_id = ANY($1)
         "#,
+        ids,
     )
-    .bind(ids)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -205,10 +205,10 @@ pub(super) async fn activate(
         ));
     }
     super::tables::register(tx, context.schema_id, context.profile_name).await?;
-    let has_accounts: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)",
+    let has_accounts: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1) AS "exists!""#,
+        context.schema_id,
     )
-    .bind(context.schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -227,15 +227,15 @@ pub(super) async fn validate_deactivation(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<(), Status> {
-    let has_data = sqlx::query_scalar::<_, bool>(
+    let has_data = sqlx::query_scalar!(
         r#"
-        SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)
+        SELECT (EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)
             OR EXISTS (SELECT 1 FROM periods WHERE schema_id = $1)
             OR EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1)
-            OR EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1)
+            OR EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1)) AS "exists!"
         "#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -256,24 +256,24 @@ pub(super) async fn delete(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<(), Status> {
-    let has_journal_corrections = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1)",
+    let has_journal_corrections = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1) AS "exists!""#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Journal-history lookup failed: {error}")))?;
-    let has_accounting_periods = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1)",
+    let has_accounting_periods = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1) AS "exists!""#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting-period lookup failed: {error}")))?;
-    let has_profile_approval = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1)",
+    let has_profile_approval = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1) AS "exists!""#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -285,33 +285,27 @@ pub(super) async fn delete(
             "server-5f91cd1f8926",
         ));
     }
-    sqlx::query("DELETE FROM rounding_rules WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM rounding_rules WHERE schema_id = $1", schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM rounding_accounts WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM rounding_accounts WHERE schema_id = $1", schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM closing_accounts WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM closing_accounts WHERE schema_id = $1", schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM transfer_settings WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM transfer_settings WHERE schema_id = $1", schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM transfer_policy_history WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM transfer_policy_history WHERE schema_id = $1", schema_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM profile_account_definitions WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM profile_account_definitions WHERE schema_id = $1", schema_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

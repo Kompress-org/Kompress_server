@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, source_id, publication, valid_from AS \"valid_from: jiff_sqlx::Date\",\n                valid_until AS \"valid_until: jiff_sqlx::Date\"\n         FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "publication",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "publication"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "valid_from: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "valid_from"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "valid_until: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "price_lists",
+            "name": "valid_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "cc23d06d32a469c1d7075afdae98a8fd4333079bab8fdbad7492c71e13bc949a"
+}

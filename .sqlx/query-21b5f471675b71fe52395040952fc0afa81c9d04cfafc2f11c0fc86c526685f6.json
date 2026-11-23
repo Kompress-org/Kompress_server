@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, prepared, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "prepared",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "prepared"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "result",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "result"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "21b5f471675b71fe52395040952fc0afa81c9d04cfafc2f11c0fc86c526685f6"
+}

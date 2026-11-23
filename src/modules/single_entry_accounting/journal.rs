@@ -389,8 +389,7 @@ async fn opening(
     booked_on: Date,
     posting: &Posting,
 ) -> Result<(), Status> {
-    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2)")
-        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let earlier: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2) AS "exists!""#, schema, period.starts_on.to_sqlx() as _).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if earlier {
         return Err(Status::failed_precondition(
             "Opening balances are entered in the initial period; later periods carry existing balances forward",
@@ -426,8 +425,7 @@ async fn completes(
     ends_on: Date,
 ) -> Result<(), Status> {
     let original = storage::posting(connection, schema, id).await?;
-    let reversed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
-        .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let reversed: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if original.kind != api::PostingKind::Ordinary as i32
         || reversed
         || model::date(&original.booked_on, "completed posting date")? > ends_on
@@ -463,22 +461,22 @@ async fn store(
     source: Option<Source>,
 ) -> Result<i64, Status> {
     if let Some(root) = header.corrects {
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND id = $2 AND corrects_posting_id IS NULL)")
-            .bind(schema).bind(root).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let valid: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND id = $2 AND corrects_posting_id IS NULL) AS "exists!""#, schema, root).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if !valid {
             return Err(Status::invalid_argument("A correction must reference a root posting in the same schema"));
         }
     }
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO se_postings
            (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,
             reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by, conversion_evidence_id, conversion_table_definition_id, corrects_posting_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id",
-    ).bind(schema).bind(header.period_id).bind(header.booked_on.to_sqlx()).bind(&header.document_number).bind(&header.description)
-        .bind(header.kind.storage()).bind(header.exchange_rate).bind(&header.exchange_rate_evidence)
-        .bind(header.reverses).bind(header.closes)
-        .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-        .bind(header.conversion.map(|value| value.evidence_id)).bind(header.conversion.map(|value| value.table_definition_id)).bind(header.corrects)
+        schema, header.period_id, header.booked_on.to_sqlx() as _, &header.document_number, &header.description,
+        header.kind.storage(), header.exchange_rate, &header.exchange_rate_evidence,
+        header.reverses, header.closes,
+        source.map(|value| value.table), source.map(|value| value.record), source.map(|value| value.revision), actor,
+        header.conversion.map(|value| value.evidence_id), header.conversion.map(|value| value.table_definition_id), header.corrects,
+    )
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for line in posting.lines() {
         let (cash, transit, obligation, register, category) = match *line.target() {
@@ -489,12 +487,14 @@ async fn store(
             Target::Category(id, _) => (None, None, None, None, Some(id)),
         };
         let amount = line.foreign().unwrap_or(line.amount_accounting());
-        sqlx::query(
+        let amount_accounting = line.amount_accounting();
+        sqlx::query!(
             "INSERT INTO se_posting_lines
                  (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_accounting, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-        ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
-            .bind(*amount.amount()).bind(*line.amount_accounting().amount()).bind(line.quantity())
+            schema, id, cash, transit, obligation, register, category,
+            *amount.amount(), *amount_accounting.amount(), line.quantity(),
+        )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)
@@ -571,8 +571,7 @@ pub(super) async fn correction_root(
     schema: i64,
     id: i64,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar("SELECT COALESCE(corrects_posting_id, id) FROM se_postings WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).fetch_one(connection).await.map_err(crate::error::internal)
+    sqlx::query_scalar!(r#"SELECT COALESCE(corrects_posting_id, id) AS "root!" FROM se_postings WHERE schema_id = $1 AND id = $2"#, schema, id).fetch_one(connection).await.map_err(crate::error::internal)
 }
 
 pub(super) async fn reverse_internal(
@@ -596,11 +595,11 @@ pub(super) async fn reverse_internal(
         256,
     )?;
     let reason = model::text(&request.reason, "correction reason", true, 4096)?;
-    let closing: Option<i64> = sqlx::query_scalar(
+    let closing: Option<i64> = sqlx::query_scalar!(
         "SELECT id FROM se_postings WHERE schema_id = $1 AND closes_posting_id = $2",
+        schema,
+        original_id,
     )
-    .bind(schema)
-    .bind(original_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -683,8 +682,7 @@ async fn reverse_one(
             "A reversal cannot itself be reversed",
         ));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
-        .bind(schema).bind(original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let exists: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2) AS "exists!""#, schema, original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if exists {
         return Err(Status::failed_precondition(
             "This posting has already been reversed",

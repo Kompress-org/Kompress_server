@@ -67,15 +67,15 @@ pub(super) async fn resolve(
     table_definition_id: i64,
     role: AccountingColumnRole,
 ) -> Result<String, Status> {
-    let columns = sqlx::query_as::<_, (String, String, String, String, String)>(
+    let columns = sqlx::query!(
         r#"
         SELECT name_physical_column, tax_point_date_physical_column,
                account_physical_column, debit_physical_column, credit_physical_column
         FROM table_accounting_definitions
         WHERE table_definition_id = $1
         "#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
@@ -83,10 +83,10 @@ pub(super) async fn resolve(
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b7919d1516ed"))?;
     Ok(match role {
-        AccountingColumnRole::Name => columns.0,
-        AccountingColumnRole::TaxPointDate => columns.1,
-        AccountingColumnRole::Account => columns.2,
-        AccountingColumnRole::Debit => columns.3,
-        AccountingColumnRole::Credit => columns.4,
+        AccountingColumnRole::Name => columns.name_physical_column,
+        AccountingColumnRole::TaxPointDate => columns.tax_point_date_physical_column,
+        AccountingColumnRole::Account => columns.account_physical_column,
+        AccountingColumnRole::Debit => columns.debit_physical_column,
+        AccountingColumnRole::Credit => columns.credit_physical_column,
     })
 }

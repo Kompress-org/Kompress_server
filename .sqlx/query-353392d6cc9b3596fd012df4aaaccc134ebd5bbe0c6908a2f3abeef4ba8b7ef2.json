@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO single_entry_table_workflows (schema_id, table_id, revision, definition, changed_by) VALUES ($1, $2, $3, $4, $5)\n        ON CONFLICT (table_id) DO UPDATE SET revision = EXCLUDED.revision, definition = EXCLUDED.definition, changed_by = EXCLUDED.changed_by, changed_at = CURRENT_TIMESTAMP",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "353392d6cc9b3596fd012df4aaaccc134ebd5bbe0c6908a2f3abeef4ba8b7ef2"
+}

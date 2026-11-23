@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period.id FROM periods period\n           JOIN schemas profile ON profile.id = period.schema_id\n           JOIN periods first ON first.id = $2 AND first.schema_id = profile.id\n           JOIN periods last ON last.id = $3 AND last.schema_id = profile.id\n           WHERE profile.name = $1 AND period.period_start >= first.period_start\n             AND period.period_end <= last.period_end\n             AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id\n             AND period.financial_year_id IS NOT DISTINCT FROM first.financial_year_id\n           ORDER BY period.period_start",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ea3d418df1bf28d917e6ba0d3f344870d1664ff13e3a8018fd069593d3154f94"
+}

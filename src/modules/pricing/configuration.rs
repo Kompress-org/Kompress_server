@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
@@ -32,12 +32,12 @@ pub(super) async fn row<O>(
     let schema = context.table.schema_id;
     let table_id = context.table.table_definition_id;
     let name = context.table.table_name;
-    let sources = sqlx::query_scalar::<_, i64>(
+    let sources = sqlx::query_scalar!(
         "SELECT id FROM sources WHERE schema_id = $1 AND deleted = FALSE
            AND (entry_table_id = $2 OR assignment_table_id = $2) ORDER BY id",
+        schema,
+        table_id,
     )
-    .bind(schema)
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -72,23 +72,16 @@ pub(super) async fn row<O>(
             lists.sort_unstable();
             lists.dedup();
             for list in lists {
-                let row = sqlx::query("SELECT source_id, publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE")
-                    .bind(schema).bind(list).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+                let row = sqlx::query!("SELECT source_id, publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+                    schema, list).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
                     .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-47f27bf1b2c8"))?;
-                if row
-                    .try_get::<i64, _>("source_id")
-                    .map_err(crate::error::internal)?
-                    != *source_id
-                {
+                if row.source_id != *source_id {
                     return Err(crate::i18n::status(
                         tonic::Code::InvalidArgument,
                         "server-41b1a05c4f15",
                     ));
                 }
-                if Publication::parse(
-                    &row.try_get::<String, _>("publication")
-                        .map_err(crate::error::internal)?,
-                )? == Publication::Retired
+                if Publication::parse(&row.publication)? == Publication::Retired
                 {
                     return Err(crate::i18n::status(
                         tonic::Code::FailedPrecondition,
@@ -123,16 +116,16 @@ pub(super) async fn row<O>(
             if let Some(assignments) = AssignmentSource::load(&mut **tx, schema, &source).await? {
                 assignments.read(&mut **tx, schema, id).await?;
             }
-            let duplicate: bool = sqlx::query_scalar(
-                "SELECT EXISTS (
+            let duplicate: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (
                      SELECT 1 FROM sources other JOIN sources current ON current.id = $2
                      WHERE other.schema_id = $1 AND other.id <> $2 AND other.deleted = FALSE
                        AND (other.entry_table_id = current.entry_table_id
                             OR other.assignment_table_id = current.entry_table_id
                             OR other.entry_table_id = current.assignment_table_id
                             OR other.assignment_table_id = current.assignment_table_id)
-                 )",
-            ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                 ) AS "exists!""#, schema, id,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if duplicate {
                 return Err(crate::i18n::status(
                     tonic::Code::AlreadyExists,
@@ -141,23 +134,21 @@ pub(super) async fn row<O>(
             }
         }
         tables::LISTS => {
-            let row = sqlx::query("SELECT source_id, publication, valid_from, valid_until FROM price_lists WHERE schema_id = $1 AND id = $2")
-                .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let row = sqlx::query!(r#"SELECT source_id, publication, valid_from AS "valid_from: jiff_sqlx::Date",
+                valid_until AS "valid_until: jiff_sqlx::Date" FROM price_lists WHERE schema_id = $1 AND id = $2"#,
+                schema, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             PriceSource::load(
                 &mut **tx,
                 schema,
-                row.try_get("source_id").map_err(crate::error::internal)?,
+                row.source_id,
             )
             .await?;
             Validity {
-                from: super::source::read_date(&row, "valid_from")?,
-                until: super::source::read_date(&row, "valid_until")?,
+                from: row.valid_from.map(|date| date.to_jiff()),
+                until: row.valid_until.map(|date| date.to_jiff()),
             }
             .validate()?;
-            let publication = Publication::parse(
-                &row.try_get::<String, _>("publication")
-                    .map_err(crate::error::internal)?,
-            )?;
+            let publication = Publication::parse(&row.publication)?;
             let previous = context
                 .previous
                 .and_then(|row| row.get("publication"))
@@ -174,14 +165,14 @@ pub(super) async fn row<O>(
         }
         tables::BINDINGS => {
             let binding = Binding::load(&mut **tx, schema, id).await?;
-            let duplicate: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND price_column_id = $3 AND id <> $4 AND deleted = FALSE AND enabled = TRUE)",
-            ).bind(schema).bind(binding.table_id).bind(binding.price.id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            let enabled: bool = sqlx::query_scalar(
+            let duplicate: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND sale_table_id = $2 AND price_column_id = $3 AND id <> $4 AND deleted = FALSE AND enabled = TRUE) AS "exists!""#, schema, binding.table_id, binding.price.id, id,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let enabled: bool = sqlx::query_scalar!(
                 "SELECT enabled FROM price_links WHERE schema_id = $1 AND id = $2",
+                schema,
+                id,
             )
-            .bind(schema)
-            .bind(id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -253,13 +244,13 @@ async fn go_live<O>(
         lists.sort_unstable();
         lists.dedup();
         for list in lists {
-            let publication: String = sqlx::query_scalar("SELECT publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE")
-                .bind(schema).bind(list).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let publication: String = sqlx::query_scalar!("SELECT publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE",
+                schema, list).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             match Publication::parse(&publication)? {
                 Publication::Retired => continue,
                 Publication::Draft => {
-                    sqlx::query("UPDATE price_lists SET publication = $3 WHERE schema_id = $1 AND id = $2")
-                        .bind(schema).bind(list).bind(Publication::Published.as_str())
+                    sqlx::query!("UPDATE price_lists SET publication = $3 WHERE schema_id = $1 AND id = $2",
+                        schema, list, Publication::Published.as_str())
                         .execute(&mut **tx).await.map_err(crate::error::internal)?;
                 }
                 Publication::Published => {}
@@ -303,8 +294,8 @@ async fn before<O>(
                 "server-386da9bd43d6",
             ));
         }
-        let published: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND list_id = $2)")
-            .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let published: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND list_id = $2) AS "exists!""#,
+            schema, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if published
             && (context.mutation == RowMutation::Delete
                 || context
@@ -327,10 +318,10 @@ async fn before<O>(
                     .any(|(field, value)| field != "name" && differs(previous.get(field), value))
             });
         if structural {
-            let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND source_id = $2)
-                     OR EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND source_id = $2)",
-            ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let used: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND source_id = $2)
+                     OR EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND source_id = $2) AS "exists!""#, schema, id,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -350,8 +341,8 @@ async fn before<O>(
             })
         });
         if changes_identity {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_choices WHERE schema_id = $1 AND binding_id = $2)")
-                .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM price_choices WHERE schema_id = $1 AND binding_id = $2) AS "exists!""#,
+                schema, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -361,8 +352,8 @@ async fn before<O>(
         }
     }
     if name == tables::POLICIES && context.mutation == RowMutation::Delete {
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND policy_id = $2 AND deleted = FALSE)")
-            .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND policy_id = $2 AND deleted = FALSE) AS "exists!""#,
+            schema, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -411,26 +402,26 @@ async fn check_conversion_link(
     {
         return Ok(None);
     }
-    let (table_id, table_name, physical, display): (i64, String, String, String) = sqlx::query_as(
+    let row = sqlx::query!(
         "SELECT price.table_definition_id, definition.table_name, price.physical_name, price.display_name
          FROM table_definition_columns price
          JOIN table_definitions definition ON definition.id = price.table_definition_id
-         WHERE price.id = $1",
-    ).bind(price_column_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+         WHERE price.id = $1", price_column_id,
+    ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut *connection,
-        table_id,
+        row.table_definition_id,
         &[],
     )
     .await
     .map_err(crate::error::internal)?;
     if columns.iter().any(|column| {
-        column.generated_from_physical_column.as_deref() == Some(physical.as_str())
+        column.generated_from_physical_column.as_deref() == Some(row.physical_name.as_str())
             && column.generated_role.as_deref() == Some(companion_role::CONVERSION)
     }) {
         return Ok(None);
     }
-    let name = format!("{display} conversion");
+    let name = format!("{} conversion", row.display_name);
     if columns.iter().any(|column| {
         common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(&name)
     }) {
@@ -440,7 +431,7 @@ async fn check_conversion_link(
             &[("v0", name)],
         ));
     }
-    Ok(Some((table_name, display, name)))
+    Ok(Some((row.table_name, row.display_name, name)))
 }
 
 pub(crate) async fn ensure_conversion_links(
@@ -453,11 +444,11 @@ pub(crate) async fn ensure_conversion_links(
     if !modules.contains("pricing") || !modules.contains("exchange_rates") {
         return Ok(());
     }
-    let prices: Vec<i64> = sqlx::query_scalar(
+    let prices: Vec<i64> = sqlx::query_scalar!(
         "SELECT DISTINCT binding.price_column_id FROM price_links binding
          JOIN schemas profile ON profile.id = binding.schema_id
-         WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.price_column_id",
-    ).bind(profile_name).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+         WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.price_column_id", profile_name,
+    ).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     for price in prices {
         if let Some((table, display, name)) =
             check_conversion_link(&mut tx, profile_name, price).await?

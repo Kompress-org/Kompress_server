@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, evidence, closing_journal_id, opening_journal_id, closing_reversal_id, opening_reversal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "evidence",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "evidence"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "closing_journal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "closing_journal_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "opening_journal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "opening_journal_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "closing_reversal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "closing_reversal_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "opening_reversal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "opening_reversal_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "52d494b4bc7eb1b9aa94431a5588518bdf95052047701eb680dd05fb20888d7c"
+}

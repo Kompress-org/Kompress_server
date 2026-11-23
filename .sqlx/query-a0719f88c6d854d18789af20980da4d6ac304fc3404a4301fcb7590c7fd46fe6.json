@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO carry_account_rows (run_id, root, evidence, closing_journal_id, opening_journal_id)\n             VALUES ($1, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Jsonb",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0719f88c6d854d18789af20980da4d6ac304fc3404a4301fcb7590c7fd46fe6"
+}

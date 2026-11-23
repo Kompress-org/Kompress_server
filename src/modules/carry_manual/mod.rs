@@ -25,10 +25,10 @@ pub(crate) async fn has_dependents(
     if !enabled(tx, schema_id).await? {
         return Ok(false);
     }
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE)",
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE) AS "exists!""#,
+        period_id,
     )
-    .bind(period_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO bank_imports (schema_id, binding_id, binding_revision, token, actor, filename, sha256, contents, preview)\n                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n                 ON CONFLICT (schema_id, binding_id, sha256, actor) WHERE NOT committed\n                 DO UPDATE SET binding_revision = EXCLUDED.binding_revision, preview = EXCLUDED.preview, filename = EXCLUDED.filename",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "351e1dc84064f44248fe66ec77ed7052e9fe58f799e6cbd343d52c2e23d17c84"
+}

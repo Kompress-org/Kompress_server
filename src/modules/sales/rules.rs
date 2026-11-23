@@ -31,18 +31,25 @@ pub(super) async fn guard(
     }
     let schema = context.table.schema_id;
     let table = context.table.table_definition_id;
-    let binding: Option<(String, String, i64, i64)> = sqlx::query_as(
+    let binding = sqlx::query!(
         "SELECT c.physical_name, b.kind, b.customer_column_id, b.total_column_id FROM sales_rules b
          JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.schema_id = $1 AND b.table_id = $2 AND NOT b.deleted",
+        schema,
+        table,
     )
-    .bind(schema)
-    .bind(table)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if let Some((state_column, kind, customer, total)) = binding {
-        storage::business_columns(&mut **tx, table, customer, total).await?;
-        let kind = model::kind(&kind)?;
+    if let Some(binding) = binding {
+        let state_column = binding.physical_name;
+        storage::business_columns(
+            &mut **tx,
+            table,
+            binding.customer_column_id,
+            binding.total_column_id,
+        )
+        .await?;
+        let kind = model::kind(&binding.kind)?;
         let changes = context.changes;
         let supplied = changes.and_then(|row| row.get(&state_column));
         if context.mutation == RowMutation::Insert {
@@ -99,22 +106,24 @@ pub(super) async fn guard(
         return Ok(());
     }
 
-    let link: Option<(String, i64, String)> = sqlx::query_as(
-        "SELECT link.physical_name, b.table_id, state.physical_name
+    let link = sqlx::query!(
+        "SELECT link.physical_name, b.table_id, state.physical_name AS state_column
          FROM sales_line_rules l
          JOIN table_definition_columns link ON link.id = l.link_column_id
          JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
          JOIN table_definition_columns state ON state.id = b.state_column_id
          WHERE l.schema_id = $1 AND NOT l.deleted AND link.table_definition_id = $2",
+        schema,
+        table,
     )
-    .bind(schema)
-    .bind(table)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let Some((link, document_table, state_column)) = link else {
+    let Some(line) = link else {
         return Ok(());
     };
+    let link = line.physical_name;
+    let state_column = line.state_column;
     let mut parents = std::collections::BTreeSet::new();
     if context.mutation != RowMutation::Insert {
         let previous: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -142,7 +151,7 @@ pub(super) async fn guard(
             "server-6fdafa400b0c",
         ));
     }
-    let source = storage::ordinary(&mut *tx, schema, document_table).await?;
+    let source = storage::ordinary(&mut *tx, schema, line.table_id).await?;
     for parent in parents {
         // Lock the authoritative document, not a duplicated status. Acceptance
         // and a line edit serialize on this row even on separate connections.

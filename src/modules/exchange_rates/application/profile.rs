@@ -9,7 +9,7 @@ pub(super) async fn copy(
     context: &ProfileCopyContext<'_>,
 ) -> Result<(), Status> {
     if phase == ProfileCopyPhase::ProfileCreated {
-        sqlx::query(
+        sqlx::query!(
             r#"
             INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
             SELECT $1, foreign_currency, source_id, is_default
@@ -17,9 +17,9 @@ pub(super) async fn copy(
             WHERE schema_id = $2 AND deleted = FALSE
             ORDER BY id
             "#,
+            context.target_schema_id,
+            context.source_schema_id,
         )
-        .bind(context.target_schema_id)
-        .bind(context.source_schema_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -40,11 +40,11 @@ pub async fn provision_profile(
         "exchange_rates",
     )
     .await?;
-    let matches_profile = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM schemas WHERE id = $1 AND name = $2)",
+    let matches_profile = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM schemas WHERE id = $1 AND name = $2) AS "exists!""#,
+        schema_id,
+        profile_name,
     )
-    .bind(schema_id)
-    .bind(profile_name)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.schema_id, profile.name, settings.id, settings.row_revision, source.schema_id AS source_schema\n         FROM periods target JOIN schemas profile ON profile.id = target.schema_id\n         JOIN carry_account_settings settings ON settings.schema_id = target.schema_id AND NOT settings.deleted\n         JOIN periods source ON source.id = target.previous_period_id\n         WHERE target.id = $1 AND target.financial_year_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_schema",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "schema_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ba9258bfc41ba2305f2cbc59e9a8547ba9b0e09b17da81640979de979fc3a8b2"
+}

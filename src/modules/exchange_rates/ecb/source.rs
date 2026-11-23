@@ -1,5 +1,7 @@
 use jiff_sqlx::ToSqlx;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
+
+use crate::column_types::stored_decimal::StoredDecimal;
 
 use super::{
     CurrencyCode, ExchangeRateError, ecb_observation_on_connection, required_publication_date,
@@ -87,19 +89,19 @@ impl DirectRateSource for EcbDirectRateSource {
                 crate::i18n::text("server-final-62a14e9a4987").to_string(),
             ));
         }
-        let row = sqlx::query(
+        let row = sqlx::query!(
             r#"SELECT observation.source_id, observation.accounting_currency,
-                      observation.accounting_units, observation.foreign_currency,
-                      observation.foreign_units, observation.source_record_key,
+                      observation.accounting_units AS "accounting_units: StoredDecimal", observation.foreign_currency,
+                      observation.foreign_units AS "foreign_units: StoredDecimal", observation.source_record_key,
                       observation.source_payload_hash, observation.observation_hash,
                       observation.import_batch_id, batch.source_id AS batch_source_id,
-                      batch.endpoint, batch.status
+                      batch.endpoint, batch.status AS "status: super::status::ImportBatchStatus"
                FROM official_rates observation
                JOIN rate_imports batch ON batch.id = observation.import_batch_id
                WHERE observation.id = $1 AND observation.rate_date = $2"#,
+            observation.id,
+            observation.rate_date.to_sqlx() as _,
         )
-        .bind(observation.id)
-        .bind(observation.rate_date.to_sqlx())
         .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| {
@@ -107,23 +109,18 @@ impl DirectRateSource for EcbDirectRateSource {
                 crate::i18n::text("server-final-508c27dc1cdd").to_string(),
             )
         })?;
-        if row.try_get::<String, _>("source_id")? != observation.source_id
-            || row.try_get::<String, _>("accounting_currency")?
-                != observation.quote.accounting_currency().code()
-            || crate::column_types::stored_decimal::read(&row, "accounting_units")?
-                != observation.quote.accounting_units()
-            || row.try_get::<String, _>("foreign_currency")?
-                != observation.quote.foreign_currency().code()
-            || crate::column_types::stored_decimal::read(&row, "foreign_units")?
-                != observation.quote.foreign_units()
-            || row.try_get::<String, _>("source_record_key")? != observation.source_record_key
-            || row.try_get::<String, _>("source_payload_hash")? != observation.source_payload_hash
-            || row.try_get::<String, _>("observation_hash")? != observation.observation_hash
-            || row.try_get::<i64, _>("import_batch_id")? != observation.import_batch_id
-            || row.try_get::<String, _>("batch_source_id")? != observation.source_id
-            || row.try_get::<String, _>("endpoint")? != observation.source_endpoint
-            || row.try_get::<super::status::ImportBatchStatus, _>("status")?
-                != super::status::ImportBatchStatus::Succeeded
+        if row.source_id != observation.source_id
+            || row.accounting_currency != observation.quote.accounting_currency().code()
+            || row.accounting_units.0 != observation.quote.accounting_units()
+            || row.foreign_currency != observation.quote.foreign_currency().code()
+            || row.foreign_units.0 != observation.quote.foreign_units()
+            || row.source_record_key != observation.source_record_key
+            || row.source_payload_hash != observation.source_payload_hash
+            || row.observation_hash != observation.observation_hash
+            || row.import_batch_id != observation.import_batch_id
+            || row.batch_source_id != observation.source_id
+            || row.endpoint != observation.source_endpoint
+            || row.status != super::status::ImportBatchStatus::Succeeded
         {
             return Err(ExchangeRateError::InvalidEvidence(
                 crate::i18n::text("server-final-2c438ff97f56").to_string(),

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1)\n                OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d05d47163a350e809eda45b4610099688178e23dbb6aea2b63366dabb35944ea"
+}

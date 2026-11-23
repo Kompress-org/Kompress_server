@@ -21,7 +21,7 @@ use common::proto::komp_ac::accounting::{
     OpeningBalanceStatus,
 };
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Decode, PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 use jiff_sqlx::ToSqlx;
@@ -500,6 +500,30 @@ fn read_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read carry-forward tables: {error}"))
 }
 
+#[derive(Debug)]
+struct StoredValue<T>(Result<T, sqlx::error::BoxDynError>);
+
+type OptionalStoredAmount = StoredValue<Option<stored_decimal::StoredDecimal>>;
+
+impl<'r, T: Decode<'r, Postgres>> Decode<'r, Postgres> for StoredValue<T> {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        Ok(Self(T::decode(value)))
+    }
+}
+
+impl<T> StoredValue<T> {
+    fn read(self, column: &str) -> Result<T, sqlx::Error> {
+        self.0.map_err(|source| sqlx::Error::ColumnDecode {
+            index: format!("{column:?}"),
+            source,
+        })
+    }
+}
+
+fn stored_amount_read_error(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Failed to read stored money: {error}"))
+}
+
 fn write_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to store carry-forward allocations: {error}"
@@ -784,28 +808,31 @@ async fn load_transfers(
     profile_name: &str,
     year: &PeriodContext,
 ) -> Result<Vec<Transfer>, Status> {
-    let transfer_rows = sqlx::query(
-        "SELECT id, source_period_id, conversion_rate, conversion_reason
-         FROM carryovers WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+    let transfer_rows = sqlx::query!(
+        r#"SELECT id, source_period_id,
+                  conversion_rate AS "conversion_rate!: OptionalStoredAmount", conversion_reason
+         FROM carryovers WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
-    let line_rows = sqlx::query(
-        r#"SELECT id, transfer_id, label, kind, group_by, take, take_amount, take_quantity,
+    let line_rows = sqlx::query!(
+        r#"SELECT id, transfer_id, label, kind, group_by, take,
+                  take_amount AS "take_amount!: OptionalStoredAmount",
+                  take_quantity AS "take_quantity!: OptionalStoredAmount",
                   when_sign, target_mode, target_account, counter_account, rewrite_from
            FROM carryover_lines WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
-    let condition_rows = sqlx::query(
+    let condition_rows = sqlx::query!(
         "SELECT id, line_id, attribute, operator, value
          FROM carryover_conditions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
@@ -814,12 +841,12 @@ async fn load_transfers(
     }
 
     let mut conditions = BTreeMap::<i64, Vec<Condition>>::new();
-    for row in &condition_rows {
-        let id: i64 = row.try_get("id").map_err(row_error)?;
-        let attribute: String = row.try_get("attribute").map_err(row_error)?;
-        let operator: String = row.try_get("operator").map_err(row_error)?;
-        let value: String = row.try_get("value").map_err(row_error)?;
-        let line_id: i64 = row.try_get("line_id").map_err(row_error)?;
+    for row in condition_rows {
+        let id = row.id;
+        let attribute = row.attribute;
+        let operator = row.operator;
+        let value = row.value;
+        let line_id = row.line_id;
         conditions.entry(line_id).or_default().push(parse_condition(
             id,
             attribute.trim(),
@@ -839,12 +866,9 @@ async fn load_transfers(
             .await?;
     let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut lines = BTreeMap::<i64, Vec<Line>>::new();
-    for row in &line_rows {
-        let id: i64 = row.try_get("id").map_err(row_error)?;
-        let target_account = match row
-            .try_get::<Option<i64>, _>("target_account")
-            .map_err(row_error)?
-        {
+    for row in line_rows {
+        let id = row.id;
+        let target_account = match row.target_account {
             Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
                 invalid(format!(
                     "The target account of carry-forward line {id} no longer exists"
@@ -852,10 +876,7 @@ async fn load_transfers(
             })?),
             None => None,
         };
-        let counter_account = match row
-            .try_get::<Option<i64>, _>("counter_account")
-            .map_err(row_error)?
-        {
+        let counter_account = match row.counter_account {
             Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
                 invalid(format!("The counter account of carry-forward line {id} no longer exists"))
             })?),
@@ -864,25 +885,23 @@ async fn load_transfers(
         let line = parse_line(
             LineRow {
                 id,
-                label: row.try_get("label").map_err(row_error)?,
-                kind: row.try_get("kind").map_err(row_error)?,
-                group_by: row.try_get("group_by").map_err(row_error)?,
-                take: row.try_get("take").map_err(row_error)?,
-                take_amount: stored_decimal::read_optional(row, "take_amount")
-                    .map_err(row_error)?,
-                take_quantity: stored_decimal::read_optional(row, "take_quantity")
-                    .map_err(row_error)?,
-                when: row.try_get("when_sign").map_err(row_error)?,
-                target_mode: row.try_get("target_mode").map_err(row_error)?,
+                label: row.label,
+                kind: row.kind,
+                group_by: row.group_by,
+                take: row.take,
+                take_amount: row.take_amount.read("take_amount").map_err(row_error)?.map(|value| value.0),
+                take_quantity: row.take_quantity.read("take_quantity").map_err(row_error)?.map(|value| value.0),
+                when: row.when_sign,
+                target_mode: row.target_mode,
                 target_account,
                 counter_account,
-                rewrite_from: row.try_get("rewrite_from").map_err(row_error)?,
+                rewrite_from: row.rewrite_from,
             },
             conditions.remove(&id).unwrap_or_default(),
             &year.currency,
             &denominations,
         )?;
-        let transfer_id: i64 = row.try_get("transfer_id").map_err(row_error)?;
+        let transfer_id = row.transfer_id;
         lines.entry(transfer_id).or_default().push(line);
     }
     if let Some(orphan) = conditions.keys().next() {
@@ -892,13 +911,13 @@ async fn load_transfers(
     }
 
     let mut transfers = Vec::with_capacity(transfer_rows.len());
-    for row in &transfer_rows {
-        let id: i64 = row.try_get("id").map_err(row_error)?;
+    for row in transfer_rows {
+        let id = row.id;
         transfers.push(Transfer {
             id,
-            source_period_id: row.try_get("source_period_id").map_err(row_error)?,
-            rate: stored_decimal::read_optional(row, "conversion_rate").map_err(row_error)?,
-            rate_reason: present(row.try_get("conversion_reason").map_err(row_error)?),
+            source_period_id: row.source_period_id,
+            rate: row.conversion_rate.read("conversion_rate").map_err(row_error)?.map(|value| value.0),
+            rate_reason: present(row.conversion_reason),
             lines: lines.remove(&id).unwrap_or_default(),
         });
     }
@@ -916,10 +935,10 @@ async fn profile_year(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Option<PeriodContext>, Status> {
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         "SELECT id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
@@ -991,10 +1010,10 @@ async fn validate(
                 "another transfer already reads this predecessor year",
             ));
         }
-        let annual: Option<bool> = sqlx::query_scalar(
-            "SELECT financial_year_id IS NULL FROM periods WHERE id = $1",
+        let annual: Option<bool> = sqlx::query_scalar!(
+            r#"SELECT financial_year_id IS NULL AS "annual!" FROM periods WHERE id = $1"#,
+            source_id,
         )
-        .bind(source_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(read_error)?;
@@ -2064,43 +2083,54 @@ async fn stored_allocations(
     if source_period.status != PeriodStatus::Closed {
         return Ok(None);
     }
-    let rows = sqlx::query(
-        r#"SELECT line_id, source_account, source_amount, share, target_account, amount,
-                  quantity, quantity_currency, is_counter, stored_at
+    let rows = sqlx::query!(
+        r#"SELECT line_id, source_account,
+                  source_amount AS "source_amount!: OptionalStoredAmount", share, target_account,
+                  amount AS "amount: StoredValue<stored_decimal::StoredDecimal>",
+                  quantity AS "quantity!: OptionalStoredAmount", quantity_currency, is_counter,
+                  stored_at AS "stored_at: StoredValue<jiff_sqlx::Timestamp>"
            FROM carryover_allocations WHERE transfer_id = $1 ORDER BY id"#,
+        transfer.id,
     )
-    .bind(transfer.id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
     let mut stored_at = None;
     let mut allocations = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let source: Option<String> = row.try_get("source_account").map_err(row_error)?;
-        let target: String = row.try_get("target_account").map_err(row_error)?;
-        let quantity =
-            stored_money::read_optional_money_pair(row, "quantity", "quantity_currency")?;
-        stored_at = Some(
-            row.try_get::<jiff_sqlx::Timestamp, _>("stored_at")
-                .map_err(row_error)?
-                .to_jiff(),
-        );
+    for row in rows {
+        let source = row.source_account;
+        let target = row.target_account;
+        let quantity = row.quantity.read("quantity").map_err(stored_amount_read_error)?;
+        let quantity = match (quantity, row.quantity_currency.as_deref()) {
+            (None, None) => None,
+            (Some(amount), Some(currency)) => {
+                Some(money_from_decimal(amount.0, currency).map_err(crate::error::internal)?)
+            }
+            _ => return Err(crate::error::data_loss("Stored money has an incomplete amount/currency pair")),
+        };
+        stored_at = Some(row.stored_at.read("stored_at").map_err(row_error)?.to_jiff());
         allocations.push(Allocation {
-            line_id: row.try_get("line_id").map_err(row_error)?,
-            is_counter: row.try_get("is_counter").map_err(row_error)?,
+            line_id: row.line_id,
+            is_counter: row.is_counter,
             source: source.map(|number| AccountNumber::parse(&number).map_err(crate::error::internal)).transpose()?,
-            source_amount: stored_money::read_optional_money(
-                row,
-                "source_amount",
-                &source_period.currency,
-            )?,
-            share: row
-                .try_get::<Option<String>, _>("share")
-                .map_err(row_error)?
+            source_amount: {
+                let source_currency = crate::column_types::money::require_iso_currency_code(
+                    &source_period.currency,
+                )
+                .map_err(crate::error::internal)?;
+                row.source_amount
+                    .read("source_amount")
+                    .map_err(stored_amount_read_error)?
+                    .map(|amount| IsoMoney::from_decimal(amount.0, source_currency))
+            },
+            share: row.share
                 .map(|share| common::decimal::parse_decimal_exact(&share).map_err(crate::error::data_loss))
                 .transpose()?,
             target: AccountNumber::parse(&target).map_err(crate::error::internal)?,
-            amount: stored_money::read_money(row, "amount", currency)?,
+            amount: {
+                let amount = row.amount.read("amount").map_err(stored_amount_read_error)?;
+                money_from_decimal(amount.0, currency).map_err(crate::error::internal)?
+            },
             quantity,
         });
     }
@@ -2175,16 +2205,16 @@ async fn refresh(tx: &mut Transaction<'_, Postgres>, schema_id: i64, actor: Opti
     };
     let transfers = load_transfers(tx, schema_id, &year.profile_name, &year).await?;
     validate(tx, &year, &transfers).await?;
-    let removed: Vec<i64> = sqlx::query_scalar(
+    let removed: Vec<i64> = sqlx::query_scalar!(
         "SELECT DISTINCT posting.transfer_id
          FROM carryover_postings posting
          JOIN carryovers transfer ON transfer.id = posting.transfer_id
-         WHERE posting.schema_id = $1 AND posting.reversed_at IS NULL AND transfer.deleted",
-    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(read_error)?;
+         WHERE posting.schema_id = $1 AND posting.reversed_at IS NULL AND transfer.deleted", schema_id,
+    ).fetch_all(&mut **tx).await.map_err(read_error)?;
     for transfer in removed {
         reverse_postings(tx, &year, transfer, actor).await?;
-        sqlx::query("DELETE FROM carryover_allocations WHERE transfer_id = $1")
-            .bind(transfer).execute(&mut **tx).await.map_err(write_error)?;
+        sqlx::query!("DELETE FROM carryover_allocations WHERE transfer_id = $1",
+            transfer).execute(&mut **tx).await.map_err(write_error)?;
     }
     store(tx, &year, &transfers, actor).await
 }
@@ -2198,8 +2228,8 @@ async fn store(
     let denominations = load_account_denomination_currencies(tx, year).await?;
     for transfer in transfers {
         reverse_postings(tx, year, transfer.id, actor).await?;
-        sqlx::query("DELETE FROM carryover_allocations WHERE transfer_id = $1")
-            .bind(transfer.id)
+        sqlx::query!("DELETE FROM carryover_allocations WHERE transfer_id = $1",
+            transfer.id)
             .execute(&mut **tx)
             .await
             .map_err(write_error)?;
@@ -2220,23 +2250,23 @@ async fn store(
                     (quantity.currency().iso_alpha_code, *quantity.amount())
                 })
                 .unzip();
-            sqlx::query(
+            sqlx::query!(
                 r#"INSERT INTO carryover_allocations (
                        schema_id, transfer_id, line_id, source_account, source_amount, share,
                        target_account, amount, quantity, quantity_currency, is_counter
                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                year.schema_id,
+                transfer.id,
+                allocation.line_id,
+                allocation.source.as_ref().map(|path| path.to_string()),
+                allocation.source_amount.map(|money| *money.amount()),
+                allocation.share.as_ref().map(|share| format_decimal(share)),
+                allocation.target.to_string(),
+                *allocation.amount.amount(),
+                quantity,
+                quantity_currency,
+                allocation.is_counter,
             )
-            .bind(year.schema_id)
-            .bind(transfer.id)
-            .bind(allocation.line_id)
-            .bind(allocation.source.as_ref().map(|path| path.to_string()))
-            .bind(allocation.source_amount.map(|money| *money.amount()))
-            .bind(allocation.share.as_ref().map(|share| format_decimal(share)))
-            .bind(allocation.target.to_string())
-            .bind(*allocation.amount.amount())
-            .bind(quantity)
-            .bind(quantity_currency)
-            .bind(allocation.is_counter)
             .execute(&mut **tx)
             .await
             .map_err(write_error)?;
@@ -2326,8 +2356,8 @@ async fn post_allocations(
             ids.push(id);
         }
         finish_opening_journal(tx, &relations, journal, &ids, actor).await?;
-        sqlx::query("INSERT INTO carryover_postings (schema_id, transfer_id, line_id, journal_id, created_by) VALUES ($1, $2, $3, $4, $5)")
-            .bind(year.schema_id).bind(transfer.id).bind(line_id).bind(journal).bind(actor)
+        sqlx::query!("INSERT INTO carryover_postings (schema_id, transfer_id, line_id, journal_id, created_by) VALUES ($1, $2, $3, $4, $5)",
+            year.schema_id, transfer.id, line_id, journal, actor)
             .execute(&mut **tx).await.map_err(write_error)?;
     }
     Ok(())
@@ -2375,15 +2405,16 @@ async fn reverse_postings(
     transfer: i64,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    let postings: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL ORDER BY id FOR UPDATE",
-    ).bind(transfer).fetch_all(&mut **tx).await.map_err(read_error)?;
+    let postings = sqlx::query!(
+        "SELECT id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL ORDER BY id FOR UPDATE", transfer,
+    ).fetch_all(&mut **tx).await.map_err(read_error)?;
     if postings.is_empty() {
         return Ok(());
     }
     let actor = posting_actor(actor)?;
     let relations = resolve_accounting_relations_for_schema_id(tx, year.schema_id).await?;
-    for (posting, original) in postings {
+    for posting in postings {
+        let original = posting.journal_id;
         let description = format!("Reversal of opening: carry-forward journal {original}");
         let journal = create_opening_journal(tx, &relations, year, &description).await?;
         let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -2396,8 +2427,8 @@ async fn reverse_postings(
         ))).bind(original).bind(journal).bind(&description).bind(year.schema_id)
             .fetch_all(&mut **tx).await.map_err(write_error)?;
         finish_opening_journal(tx, &relations, journal, &ids, actor).await?;
-        sqlx::query("UPDATE carryover_postings SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1")
-            .bind(posting).bind(journal).bind(actor).execute(&mut **tx).await.map_err(write_error)?;
+        sqlx::query!("UPDATE carryover_postings SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1",
+            posting.id, journal, actor).execute(&mut **tx).await.map_err(write_error)?;
     }
     Ok(())
 }
@@ -2406,9 +2437,9 @@ pub(crate) async fn ensure_not_generated(
     tx: &mut Transaction<'_, Postgres>, schema: i64, journal: i64,
 ) -> Result<(), Status> {
     if !super::enabled(tx, schema).await? { return Ok(()); }
-    let generated: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM carryover_postings WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
-    ).bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(read_error)?;
+    let generated: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM carryover_postings WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2)) AS "exists!""#, schema, journal,
+    ).fetch_one(&mut **tx).await.map_err(read_error)?;
     if generated {
         return Err(Status::failed_precondition("Generated carry-forward journals cannot be changed by hand"));
     }
@@ -2426,10 +2457,10 @@ pub(crate) async fn store_after_close(
     let period = load_period_context(tx, period_id).await?;
     if !super::enabled(tx, period.schema_id).await? { return Ok(()); }
     let actor = Some(actor);
-    let schemas: Vec<i64> = sqlx::query_scalar(
+    let schemas: Vec<i64> = sqlx::query_scalar!(
         "SELECT DISTINCT schema_id FROM carryovers WHERE source_period_id = $1 AND deleted = FALSE",
+        period_id,
     )
-    .bind(period_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
@@ -2479,23 +2510,24 @@ pub(crate) async fn clear_after_reopen(
 ) -> Result<(), Status> {
     let period = load_period_context(tx, period_id).await?;
     if !super::enabled(tx, period.schema_id).await? { return Ok(()); }
-    let transfers: Vec<(i64, i64)> = sqlx::query_as("SELECT id, schema_id FROM carryovers WHERE source_period_id = $1")
-        .bind(period_id).fetch_all(&mut **tx).await.map_err(read_error)?;
-    for (transfer_id, schema_id) in transfers {
+    let transfers = sqlx::query!("SELECT id, schema_id FROM carryovers WHERE source_period_id = $1",
+        period_id).fetch_all(&mut **tx).await.map_err(read_error)?;
+    for transfer in transfers {
+        let schema_id = transfer.schema_id;
         if !super::enabled(tx, schema_id).await? { continue; }
         if let Some(year) = profile_year(tx, schema_id).await? {
-            reverse_postings(tx, &year, transfer_id, Some(actor)).await?;
+            reverse_postings(tx, &year, transfer.id, Some(actor)).await?;
         }
     }
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM carryover_allocations
            WHERE transfer_id IN (
                SELECT transfer.id FROM carryovers transfer
                JOIN schemas profile ON profile.id = transfer.schema_id
                JOIN profile_modules selection ON selection.scope_name = profile.name AND selection.module_id = 'carry_manual'
                WHERE transfer.source_period_id = $1)"#,
+        period_id,
     )
-    .bind(period_id)
     .execute(&mut **tx)
     .await
     .map_err(write_error)?;
@@ -2537,10 +2569,10 @@ pub(crate) async fn row_input(
         && mutation == RowMutation::Insert
         && blank(data.get("source_period_id"))
     {
-        let previous: Option<Option<i64>> = sqlx::query_scalar(
+        let previous: Option<Option<i64>> = sqlx::query_scalar!(
             "SELECT previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_optional(pool)
         .await
         .map_err(read_error)?;
@@ -2727,9 +2759,9 @@ async fn carry_forward_report(
         if transfer.source_period_id.is_some() && !difference.is_zero() {
             response.issues.push(report_issue(transfer.id, &Issue::Unbalanced { difference })?);
         }
-        let postings: Vec<(Option<i64>, i64)> = sqlx::query_as(
-            "SELECT line_id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL",
-        ).bind(transfer.id).fetch_all(&mut **tx).await.map_err(read_error)?;
+        let postings = sqlx::query!(
+            "SELECT line_id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL", transfer.id,
+        ).fetch_all(&mut **tx).await.map_err(read_error)?;
         for allocation in allocations {
             add(&mut total, allocation.amount)?;
             let mut report = report_allocation(transfer, allocation)?;
@@ -2737,8 +2769,8 @@ async fn carry_forward_report(
                 .find(|line| line.id == allocation.line_id)
                 .and_then(|line| line.counter_account.as_ref().map(|_| line.id));
             report.journal_id = postings.iter()
-                .find(|(line, _)| *line == posting_line)
-                .map(|(_, journal)| *journal).unwrap_or_default();
+                .find(|posting| posting.line_id == posting_line)
+                .map(|posting| posting.journal_id).unwrap_or_default();
             response.allocations.push(report);
         }
         for issue in &live.issues {

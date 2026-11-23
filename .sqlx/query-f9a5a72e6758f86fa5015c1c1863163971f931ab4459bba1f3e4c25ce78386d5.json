@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE xml_imports SET revised_by = $2, revised_at = CURRENT_TIMESTAMP\n         WHERE id = $1 AND revised_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f9a5a72e6758f86fa5015c1c1863163971f931ab4459bba1f3e4c25ce78386d5"
+}

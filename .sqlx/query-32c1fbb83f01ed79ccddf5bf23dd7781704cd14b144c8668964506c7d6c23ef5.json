@@ -1,0 +1,172 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, transfer_id, label, kind, group_by, take,\n                  take_amount AS \"take_amount!: OptionalStoredAmount\",\n                  take_quantity AS \"take_quantity!: OptionalStoredAmount\",\n                  when_sign, target_mode, target_account, counter_account, rewrite_from\n           FROM carryover_lines WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "transfer_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "transfer_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "label",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "group_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "group_by"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "take",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "take"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "take_amount!: OptionalStoredAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "take_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "take_quantity!: OptionalStoredAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "take_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "when_sign",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "when_sign"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "target_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "target_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "target_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "target_account"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "counter_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "counter_account"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "rewrite_from",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_lines",
+            "name": "rewrite_from"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "32c1fbb83f01ed79ccddf5bf23dd7781704cd14b144c8668964506c7d6c23ef5"
+}

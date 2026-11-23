@@ -148,15 +148,14 @@ pub(super) async fn batch(
         authorize(connection, schema, role, table, action::READ).await?;
     }
     let input = serde_json::to_value(&request).map_err(crate::error::internal)?;
-    let previous: Option<(Uuid, Value, Value)> = sqlx::query_as("SELECT actor_id, input, result FROM single_entry_batch_requests WHERE schema_id = $1 AND request_key = $2")
-        .bind(schema).bind(key).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
-    if let Some((owner, original, result)) = previous {
-        if owner != actor || original != input {
+    let previous = sqlx::query!("SELECT actor_id, input, result FROM single_entry_batch_requests WHERE schema_id = $1 AND request_key = $2", schema, key).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    if let Some(previous) = previous {
+        if previous.actor_id != actor || previous.input != input {
             return Err(Status::already_exists(
                 "This request key was used for a different batch",
             ));
         }
-        return serde_json::from_value(result).map_err(crate::error::internal);
+        return serde_json::from_value(previous.result).map_err(crate::error::internal);
     }
     let mut results = Vec::new();
     for command in request.commands {
@@ -173,8 +172,10 @@ pub(super) async fn batch(
         );
     }
     let response = api::ExecuteBatchResponse { results };
-    sqlx::query("INSERT INTO single_entry_batch_requests (schema_id, request_key, actor_id, input, result) VALUES ($1, $2, $3, $4, $5)")
-        .bind(schema).bind(key).bind(actor).bind(input).bind(serde_json::to_value(&response).map_err(crate::error::internal)?)
+    sqlx::query!(
+        "INSERT INTO single_entry_batch_requests (schema_id, request_key, actor_id, input, result) VALUES ($1, $2, $3, $4, $5)",
+        schema, key, actor, input, serde_json::to_value(&response).map_err(crate::error::internal)?,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(response)
 }
@@ -190,8 +191,7 @@ pub(super) async fn get(
             "Select a company table in this profile",
         ));
     }
-    let value: Option<Value> = sqlx::query_scalar("SELECT definition FROM single_entry_table_workflows WHERE schema_id = $1 AND table_id = $2")
-        .bind(schema).bind(table).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    let value: Option<Value> = sqlx::query_scalar!("SELECT definition FROM single_entry_table_workflows WHERE schema_id = $1 AND table_id = $2", schema, table).fetch_optional(connection).await.map_err(crate::error::internal)?;
     value
         .map(serde_json::from_value)
         .transpose()
@@ -407,10 +407,10 @@ pub(super) async fn save(
             .checked_add(1)
             .ok_or_else(|| Status::out_of_range("Workflow revision overflow"))?
     };
-    let posted: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1)",
+    let posted: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1) AS "exists!""#,
+        table,
     )
-    .bind(table)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -426,11 +426,12 @@ pub(super) async fn save(
     }
     input.revision = revision.to_string();
     let value = serde_json::to_value(&input).map_err(crate::error::internal)?;
-    sqlx::query("INSERT INTO single_entry_table_workflows (schema_id, table_id, revision, definition, changed_by) VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (table_id) DO UPDATE SET revision = EXCLUDED.revision, definition = EXCLUDED.definition, changed_by = EXCLUDED.changed_by, changed_at = CURRENT_TIMESTAMP")
-        .bind(schema).bind(table).bind(revision).bind(&value).bind(actor).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    sqlx::query("INSERT INTO single_entry_workflow_history (schema_id, table_id, revision, definition, changed_by) VALUES ($1, $2, $3, $4, $5)")
-        .bind(schema).bind(table).bind(revision).bind(value).bind(actor).execute(connection).await.map_err(crate::error::internal)?;
+    sqlx::query!(
+        "INSERT INTO single_entry_table_workflows (schema_id, table_id, revision, definition, changed_by) VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (table_id) DO UPDATE SET revision = EXCLUDED.revision, definition = EXCLUDED.definition, changed_by = EXCLUDED.changed_by, changed_at = CURRENT_TIMESTAMP",
+        schema, table, revision, &value, actor,
+    ).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query!("INSERT INTO single_entry_workflow_history (schema_id, table_id, revision, definition, changed_by) VALUES ($1, $2, $3, $4, $5)", schema, table, revision, value, actor).execute(connection).await.map_err(crate::error::internal)?;
     Ok(input)
 }
 
@@ -619,10 +620,10 @@ pub(super) async fn row(
         return Ok(());
     }
     let table = context.table.table_definition_id;
-    let definition: Option<Value> = sqlx::query_scalar(
+    let definition: Option<Value> = sqlx::query_scalar!(
         "SELECT definition FROM single_entry_table_workflows WHERE table_id = $1",
+        table,
     )
-    .bind(table)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -635,11 +636,11 @@ pub(super) async fn row(
     let record = context
         .record_id
         .ok_or_else(|| Status::internal("Stored accounting source has no id"))?;
-    let stored: Option<(Value, Value)> = sqlx::query_as(
+    let stored = sqlx::query!(
         "SELECT input, result FROM single_entry_workflow_postings WHERE table_id = $1 AND record_id = $2 ORDER BY id DESC LIMIT 1",
+        table,
+        record,
     )
-    .bind(table)
-    .bind(record)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -732,7 +733,7 @@ pub(super) async fn row(
     let posting = value(&workflow.posting_column_id)?;
     let operation: api::WorkflowOperation = model::choice(workflow.operation, "workflow operation")?;
     if posting != "true" {
-        if stored.is_none() || (operation == api::WorkflowOperation::Post && stored.as_ref().is_some_and(|(input, _)| input.is_null())) {
+        if stored.is_none() || (operation == api::WorkflowOperation::Post && stored.as_ref().is_some_and(|row| row.input.is_null())) {
             return Ok(());
         }
         if operation != api::WorkflowOperation::Post {
@@ -778,7 +779,8 @@ pub(super) async fn row(
     } else {
         None
     };
-    if let Some((input, _)) = &stored {
+    if let Some(row) = &stored {
+        let input = &row.input;
         if evidence_and_lines.as_ref().is_some_and(|(evidence, _)| input == evidence) {
             return Ok(());
         }
@@ -791,8 +793,7 @@ pub(super) async fn row(
     let actor = context.actor_id.ok_or_else(|| {
         Status::permission_denied("Accounting posting requires an authenticated user")
     })?;
-    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-        .bind(actor)
+    let role: String = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", actor)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -803,8 +804,9 @@ pub(super) async fn row(
     };
     let mut corrects = None;
     let mut reversal = None;
-    if let Some((input, result)) = &stored {
-        let result: api::AccountingResult = serde_json::from_value(result.clone()).map_err(crate::error::internal)?;
+    if let Some(row) = &stored {
+        let input = &row.input;
+        let result: api::AccountingResult = serde_json::from_value(row.result.clone()).map_err(crate::error::internal)?;
         let Some(Output::Posting(previous)) = result.result else {
             return Err(Status::data_loss("Posted workflow history has no posting"));
         };
@@ -851,9 +853,11 @@ pub(super) async fn row(
         None => (Value::Null, reversal.ok_or_else(|| Status::internal("Unposting has no reversal"))?),
     };
     enqueue(tx, context.table.profile_name, &result).await?;
-    sqlx::query("INSERT INTO single_entry_workflow_postings (schema_id, table_id, record_id, source_revision, workflow_revision, input, result, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
-        .bind(context.table.schema_id).bind(table).bind(record).bind(context.revision).bind(model::id(&workflow.revision, "workflow revision")?)
-        .bind(evidence).bind(serde_json::to_value(result).map_err(crate::error::internal)?).bind(actor).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!(
+        "INSERT INTO single_entry_workflow_postings (schema_id, table_id, record_id, source_revision, workflow_revision, input, result, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        context.table.schema_id, table, record, context.revision, model::id(&workflow.revision, "workflow revision")?,
+        evidence, serde_json::to_value(result).map_err(crate::error::internal)?, actor,
+    ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
 

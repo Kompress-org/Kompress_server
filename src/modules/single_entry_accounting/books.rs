@@ -51,8 +51,7 @@ pub(super) async fn open_period(
         .map(|period| model::date(&period.ends_on, "previous period end"))
         .transpose()?;
     let (starts, ends) = period_dates(&request.starts_on, &request.ends_on, previous_end)?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO se_periods (schema_id, starts_on, ends_on) VALUES ($1, $2, $3) RETURNING id")
-        .bind(schema).bind(starts.to_sqlx()).bind(ends.to_sqlx()).fetch_one(connection).await.map_err(crate::error::internal)?;
+    let id: i64 = sqlx::query_scalar!("INSERT INTO se_periods (schema_id, starts_on, ends_on) VALUES ($1, $2, $3) RETURNING id", schema, starts.to_sqlx() as _, ends.to_sqlx() as _).fetch_one(connection).await.map_err(crate::error::internal)?;
     Ok(api::Period {
         id: id.to_string(),
         starts_on: starts.to_string(),
@@ -66,13 +65,12 @@ pub(super) async fn settings(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<api::Settings, Status> {
-    let value: Option<(i64, bool, Option<i64>)> = sqlx::query_as("SELECT revision, allow_reopening, transit_line_id FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1")
-        .bind(schema).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    let value = sqlx::query!("SELECT revision, allow_reopening, transit_line_id FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1", schema).fetch_optional(connection).await.map_err(crate::error::internal)?;
     Ok(value
-        .map(|(revision, allow_reopening, transit)| api::Settings {
-            revision: revision.to_string(),
-            allow_reopening,
-            transit_line_id: transit.map(|id| id.to_string()).unwrap_or_default(),
+        .map(|row| api::Settings {
+            revision: row.revision.to_string(),
+            allow_reopening: row.allow_reopening,
+            transit_line_id: row.transit_line_id.map(|id| id.to_string()).unwrap_or_default(),
         })
         .unwrap_or_default())
 }
@@ -106,8 +104,10 @@ pub(super) async fn save_settings(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| Status::out_of_range("Settings revision exhausted"))?;
-    sqlx::query("INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, transit_line_id, changed_by) VALUES ($1, $2, $3, $4, $5)")
-        .bind(schema).bind(revision).bind(input.allow_reopening).bind(transit).bind(actor).execute(connection).await.map_err(crate::error::internal)?;
+    sqlx::query!(
+        "INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, transit_line_id, changed_by) VALUES ($1, $2, $3, $4, $5)",
+        schema, revision, input.allow_reopening, transit, actor,
+    ).execute(connection).await.map_err(crate::error::internal)?;
     Ok(api::Settings {
         revision: revision.to_string(),
         allow_reopening: input.allow_reopening,
@@ -160,8 +160,7 @@ pub(super) async fn save_cash_account(
     }
     let id = if let Some(id) = id {
         let previous = storage::cash_account(connection, schema, id, None).await?;
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND cash_account_id = $2)")
-            .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND cash_account_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if used
             && (previous.kind != input.kind
                 || previous.currency != input.currency
@@ -171,18 +170,24 @@ pub(super) async fn save_cash_account(
                 "An account with recorded movements must retain its kind, currency and IBAN; create another account",
             ));
         }
-        sqlx::query("UPDATE se_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6, line_id = $7, overdraft_line_id = $8 WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(line).bind(overdraft)
+        sqlx::query!(
+            "UPDATE se_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6, line_id = $7, overdraft_line_id = $8 WHERE schema_id = $1 AND id = $2",
+            schema, id, name, kind.storage(), &input.currency, iban, line, overdraft,
+        )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
-        sqlx::query_scalar("INSERT INTO se_cash_accounts (schema_id, name, kind, currency, iban, line_id, overdraft_line_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
-            .bind(schema).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(line).bind(overdraft)
+        sqlx::query_scalar!(
+            "INSERT INTO se_cash_accounts (schema_id, name, kind, currency, iban, line_id, overdraft_line_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+            schema, name, kind.storage(), &input.currency, iban, line, overdraft,
+        )
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let account = storage::cash_account(connection, schema, id, None).await?;
-    sqlx::query("INSERT INTO se_cash_history (schema_id, cash_account_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
-        .bind(schema).bind(id).bind(serde_json::to_value(&account).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO se_cash_history (schema_id, cash_account_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+        schema, id, serde_json::to_value(&account).map_err(crate::error::internal)?, actor,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(account)
 }
@@ -214,8 +219,7 @@ pub(super) async fn save_category(
     if let Some(id) = id {
         let previous = storage::category(connection, schema, id).await?;
         if previous.kind != input.kind {
-            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND category_id = $2)")
-                .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+            let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND category_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if used {
                 return Err(Status::failed_precondition(
                     "A category with postings must remain income or expense; create another category",
@@ -223,8 +227,7 @@ pub(super) async fn save_category(
             }
         }
     }
-    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
-        .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let taken: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3) AS "exists!""#, schema, &name, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if taken {
         return Err(Status::already_exists(
             "Another category already has this name",
@@ -232,9 +235,11 @@ pub(super) async fn save_category(
     }
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
-        let updated = sqlx::query("UPDATE se_categories SET name = $3, kind = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
-            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(line).bind(input.archived)
-            .bind(model::id(&input.revision, "revision")?)
+        let updated = sqlx::query!(
+            "UPDATE se_categories SET name = $3, kind = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7",
+            schema, id, name, kind.storage(), line, input.archived,
+            model::id(&input.revision, "revision")?,
+        )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
@@ -243,13 +248,14 @@ pub(super) async fn save_category(
         }
         id
     } else {
-        sqlx::query_scalar("INSERT INTO se_categories (schema_id, name, kind, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(schema).bind(name).bind(kind.storage()).bind(line).bind(input.archived)
+        sqlx::query_scalar!("INSERT INTO se_categories (schema_id, name, kind, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, name, kind.storage(), line, input.archived)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let category = storage::category(connection, schema, id).await?;
-    sqlx::query("INSERT INTO se_category_history (schema_id, category_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
-        .bind(schema).bind(id).bind(serde_json::to_value(&category).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO se_category_history (schema_id, category_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+        schema, id, serde_json::to_value(&category).map_err(crate::error::internal)?, actor,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(category)
 }
@@ -280,11 +286,12 @@ pub(super) async fn save_book_class(
     if let Some(id) = id {
         let previous = storage::book_class(connection, schema, id).await?;
         if previous.book != input.book {
-            let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM se_stock WHERE schema_id = $1 AND class_id = $2)
+            let used: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM se_stock WHERE schema_id = $1 AND class_id = $2)
                      OR EXISTS (SELECT 1 FROM se_obligations WHERE schema_id = $1 AND class_id = $2)
-                     OR EXISTS (SELECT 1 FROM se_fx_rules WHERE schema_id = $1 AND class_id = $2)",
-            ).bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+                     OR EXISTS (SELECT 1 FROM se_fx_rules WHERE schema_id = $1 AND class_id = $2) AS "exists!""#,
+                schema, id,
+            ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if used {
                 return Err(Status::failed_precondition(
                     "A class in use must keep its register, receivables or payables; create another class",
@@ -292,8 +299,7 @@ pub(super) async fn save_book_class(
             }
         }
     }
-    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_book_classes WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
-        .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let taken: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_book_classes WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3) AS "exists!""#, schema, &name, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if taken {
         return Err(Status::already_exists(
             "Another class already has this name",
@@ -301,9 +307,11 @@ pub(super) async fn save_book_class(
     }
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
-        let updated = sqlx::query("UPDATE se_book_classes SET name = $3, book = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
-            .bind(schema).bind(id).bind(name).bind(book.storage()).bind(line).bind(input.archived)
-            .bind(model::id(&input.revision, "revision")?)
+        let updated = sqlx::query!(
+            "UPDATE se_book_classes SET name = $3, book = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7",
+            schema, id, name, book.storage(), line, input.archived,
+            model::id(&input.revision, "revision")?,
+        )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
@@ -312,13 +320,14 @@ pub(super) async fn save_book_class(
         }
         id
     } else {
-        sqlx::query_scalar("INSERT INTO se_book_classes (schema_id, name, book, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(schema).bind(name).bind(book.storage()).bind(line).bind(input.archived)
+        sqlx::query_scalar!("INSERT INTO se_book_classes (schema_id, name, book, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, name, book.storage(), line, input.archived)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let class = storage::book_class(connection, schema, id).await?;
-    sqlx::query("INSERT INTO se_class_history (schema_id, class_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
-        .bind(schema).bind(id).bind(serde_json::to_value(&class).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO se_class_history (schema_id, class_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+        schema, id, serde_json::to_value(&class).map_err(crate::error::internal)?, actor,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(class)
 }
@@ -451,11 +460,12 @@ pub(super) async fn save_revaluation_rule(
             ));
         }
         // The revision is compared in the update itself so concurrent saves cannot both pass.
-        let updated = sqlx::query(
+        let updated = sqlx::query!(
             "UPDATE se_fx_rules SET mode = $3, reason = $4, rate_policy = $5, rate_source = $6, gain_category_id = $7, loss_category_id = $8
              WHERE schema_id = $1 AND id = $2 AND row_revision = $9",
-        ).bind(schema).bind(id).bind(mode.storage()).bind(&reason).bind(rate_policy.map(|value| value.storage())).bind(&rate_source)
-            .bind(gain).bind(loss).bind(model::id(&input.revision, "revision")?)
+            schema, id, mode.storage(), &reason, rate_policy.map(|value| value.storage()), &rate_source,
+            gain, loss, model::id(&input.revision, "revision")?,
+        )
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
@@ -464,24 +474,28 @@ pub(super) async fn save_revaluation_rule(
         }
         id
     } else {
-        let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM se_fx_rules WHERE schema_id = $1 AND (cash_account_id = $2 OR class_id = $3))",
-        ).bind(schema).bind(account).bind(class).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let taken: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM se_fx_rules WHERE schema_id = $1 AND (cash_account_id = $2 OR class_id = $3)) AS "exists!""#,
+            schema, account, class,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if taken {
             return Err(Status::already_exists(
                 "This account or class already has a revaluation rule",
             ));
         }
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "INSERT INTO se_fx_rules (schema_id, cash_account_id, class_id, mode, reason, rate_policy, rate_source, gain_category_id, loss_category_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
-        ).bind(schema).bind(account).bind(class).bind(mode.storage()).bind(&reason).bind(rate_policy.map(|value| value.storage())).bind(&rate_source)
-            .bind(gain).bind(loss)
+            schema, account, class, mode.storage(), &reason, rate_policy.map(|value| value.storage()), &rate_source,
+            gain, loss,
+        )
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?
     };
     let rule = storage::revaluation_rule(&mut **tx, schema, id).await?;
-    sqlx::query("INSERT INTO se_fx_history (schema_id, rule_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
-        .bind(schema).bind(id).bind(serde_json::to_value(&rule).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO se_fx_history (schema_id, rule_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+        schema, id, serde_json::to_value(&rule).map_err(crate::error::internal)?, actor,
+    )
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(rule)
 }
@@ -512,8 +526,7 @@ pub(super) async fn save_register_item(
     let description = model::text(&input.description, "description", false, 4096)?;
     let unit = model::text(&input.quantity_unit, "quantity unit", false, 64)?;
     let id = if let (Some(id), Some(previous)) = (id, previous) {
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND register_item_id = $2)")
-            .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND register_item_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if used
             && (previous.class_id != input.class_id
                 || previous.quantity_unit != unit
@@ -523,13 +536,11 @@ pub(super) async fn save_register_item(
                 "An item with postings must retain its class, reference and quantity unit",
             ));
         }
-        sqlx::query("UPDATE se_stock SET class_id = $3, name = $4, reference = $5, description = $6, quantity_unit = $7 WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(id).bind(class).bind(name).bind(reference).bind(description).bind(unit)
+        sqlx::query!("UPDATE se_stock SET class_id = $3, name = $4, reference = $5, description = $6, quantity_unit = $7 WHERE schema_id = $1 AND id = $2", schema, id, class, name, reference, description, unit)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
-        sqlx::query_scalar("INSERT INTO se_stock (schema_id, class_id, name, reference, description, quantity_unit) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
-            .bind(schema).bind(class).bind(name).bind(reference).bind(description).bind(unit)
+        sqlx::query_scalar!("INSERT INTO se_stock (schema_id, class_id, name, reference, description, quantity_unit) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id", schema, class, name, reference, description, unit)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     storage::register_item(connection, schema, id, None).await
@@ -565,10 +576,10 @@ pub(super) async fn workspace(
         accounting_currency: storage::accounting_currency(connection, schema).await?,
         ..Default::default()
     };
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         "SELECT id FROM se_cash_accounts WHERE schema_id = $1 ORDER BY name, id",
+        schema,
     )
-    .bind(schema)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -577,22 +588,19 @@ pub(super) async fn workspace(
             .cash_accounts
             .push(storage::cash_account(connection, schema, id, as_of).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM se_postings WHERE schema_id = $1 AND period_id = $2 ORDER BY booked_on, id")
-        .bind(schema).bind(selected.map(|period| period.id)).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM se_postings WHERE schema_id = $1 AND period_id = $2 ORDER BY booked_on, id", schema, selected.map(|period| period.id)).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result
             .postings
             .push(storage::posting(connection, schema, id).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM se_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR issued_on <= $2) ORDER BY issued_on, id")
-        .bind(schema).bind(as_of.map(|date| date.to_sqlx())).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM se_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR issued_on <= $2) ORDER BY issued_on, id", schema, as_of.map(|date| date.to_sqlx()) as _).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result
             .obligations
             .push(storage::obligation(connection, schema, id, as_of).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM se_stock WHERE schema_id = $1 ORDER BY class_id, reference, id")
-        .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM se_stock WHERE schema_id = $1 ORDER BY class_id, reference, id", schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result
             .register_items

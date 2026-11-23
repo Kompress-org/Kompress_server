@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding_id FROM bank_sources WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "binding_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "binding_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fdb83c8009d014e880b2cb67d6ea4c9bc6dce674ea439c950ccc7899be234548"
+}

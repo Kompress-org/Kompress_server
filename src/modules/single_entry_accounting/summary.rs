@@ -135,36 +135,28 @@ pub(super) async fn summary(
 
     // Opening balances, and reversals of them in the same period, belong to
     // the opening state; a later period's reversal is a movement of that period.
-    let rows: Vec<(Option<i64>, Option<String>, Option<i64>, Option<i64>, String, StoredDecimal, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id,
-                COALESCE(account.currency, obligation.currency, $4), line.amount, line.amount_accounting, COALESCE(line.quantity, 0),
-                posting.booked_on < $2 OR posting.kind = 'opening'
-                    OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)
+    let rows = sqlx::query!(
+        r#"SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id,
+                COALESCE(account.currency, obligation.currency, $4) AS "currency!",
+                line.amount AS "amount: StoredDecimal", line.amount_accounting AS "amount_accounting: StoredDecimal",
+                COALESCE(line.quantity, 0) AS "quantity!: StoredDecimal",
+                (posting.booked_on < $2 OR posting.kind = 'opening'
+                    OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)) AS "opening!"
          FROM se_posting_lines line
          JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          LEFT JOIN se_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
          LEFT JOIN se_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
          LEFT JOIN se_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
-         WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3",
-    ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).bind(&accounting).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+         WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3"#,
+        schema, period.starts_on.to_sqlx() as _, period.ends_on.to_sqlx() as _, &accounting,
+    ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut cash: BTreeMap<i64, Item> = BTreeMap::new();
     let mut transit: BTreeMap<String, Item> = BTreeMap::new();
     let mut obligations: BTreeMap<i64, Item> = BTreeMap::new();
     let mut registers: BTreeMap<i64, Item> = BTreeMap::new();
-    for (
-        account,
-        reference,
-        obligation,
-        register,
-        currency,
-        amount,
-        amount_accounting,
-        quantity,
-        opening,
-    ) in rows
-    {
-        let new = || Item::new(&currency, &accounting);
-        let item = match (account, reference, obligation, register) {
+    for row in rows {
+        let new = || Item::new(&row.currency, &accounting);
+        let item = match (row.cash_account_id, row.transfer_reference, row.obligation_id, row.register_item_id) {
             (Some(id), _, _, _) => cash.entry(id).or_insert(new()?),
             (_, Some(reference), _, _) => transit.entry(reference).or_insert(new()?),
             (_, _, Some(id), _) => obligations.entry(id).or_insert(new()?),
@@ -178,16 +170,16 @@ pub(super) async fn summary(
         let money = |amount: Decimal, currency: &str| {
             money_from_decimal(amount, currency).map_err(crate::error::internal)
         };
-        item.amount.add_entry(money(amount.0, &currency)?, opening)?;
+        item.amount.add_entry(money(row.amount.0, &row.currency)?, row.opening)?;
         item.accounting
-            .add_entry(money(amount_accounting.0, &accounting)?, opening)?;
-        item.quantity.add_quantity(quantity.0, opening)?;
+            .add_entry(money(row.amount_accounting.0, &accounting)?, row.opening)?;
+        item.quantity.add_quantity(row.quantity.0, row.opening)?;
     }
 
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         "SELECT id FROM se_cash_accounts WHERE schema_id = $1 ORDER BY name, id",
+        schema,
     )
-    .bind(schema)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -223,10 +215,10 @@ pub(super) async fn summary(
 
     // Items settled before the period carry nothing into it.
     let classes = storage::book_classes(connection, schema).await?;
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         "SELECT id FROM se_obligations WHERE schema_id = $1 ORDER BY issued_on, id",
+        schema,
     )
-    .bind(schema)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -258,8 +250,7 @@ pub(super) async fn summary(
         lines.push(line(base, item, false)?);
     }
 
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM se_stock WHERE schema_id = $1 ORDER BY class_id, reference, id")
-        .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM se_stock WHERE schema_id = $1 ORDER BY class_id, reference, id", schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         let Some(item) = registers
             .get(&id)

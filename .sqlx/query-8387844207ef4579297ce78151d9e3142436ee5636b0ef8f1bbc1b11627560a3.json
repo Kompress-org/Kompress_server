@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND source_id = $2)\n                     OR EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND source_id = $2) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8387844207ef4579297ce78151d9e3142436ee5636b0ef8f1bbc1b11627560a3"
+}

@@ -124,11 +124,11 @@ impl Capability for PricingCapability {
             return Ok(());
         };
         if phase == DefinitionPhase::BeforeDelete {
-            let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM sources WHERE entry_table_id = $1 OR assignment_table_id = $1)
+            let used: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM sources WHERE entry_table_id = $1 OR assignment_table_id = $1)
                      OR EXISTS (SELECT 1 FROM price_links WHERE sale_table_id = $1)
-                     OR EXISTS (SELECT 1 FROM price_choices WHERE sale_table_id = $1)",
-            ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                     OR EXISTS (SELECT 1 FROM price_choices WHERE sale_table_id = $1) AS "exists!""#, table_id,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -137,10 +137,10 @@ impl Capability for PricingCapability {
             }
         }
         if phase == DefinitionPhase::AfterChange {
-            let sources: Vec<i64> = sqlx::query_scalar(
+            let sources: Vec<i64> = sqlx::query_scalar!(
                 "SELECT id FROM sources WHERE schema_id = $1 AND deleted = FALSE",
+                table.schema_id,
             )
-            .bind(table.schema_id)
             .fetch_all(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -150,10 +150,10 @@ impl Capability for PricingCapability {
                 super::assignments::AssignmentSource::load(&mut **tx, table.schema_id, &source)
                     .await?;
             }
-            let bindings: Vec<i64> = sqlx::query_scalar(
+            let bindings: Vec<i64> = sqlx::query_scalar!(
                 "SELECT id FROM price_links WHERE schema_id = $1 AND deleted = FALSE",
+                table.schema_id,
             )
-            .bind(table.schema_id)
             .fetch_all(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -169,10 +169,10 @@ impl Capability for PricingCapability {
         tx: &mut Transaction<'_, Postgres>,
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
-        let used: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND enabled = TRUE AND deleted = FALSE)
-                 OR EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND withdrawn_at IS NULL)",
-        ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let used: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND enabled = TRUE AND deleted = FALSE)
+                 OR EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND withdrawn_at IS NULL) AS "exists!""#, context.schema_id,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -187,10 +187,10 @@ impl Capability for PricingCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
-        let history: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM price_choices WHERE schema_id = $1)",
+        let history: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM price_choices WHERE schema_id = $1) AS "exists!""#,
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -223,7 +223,7 @@ async fn referenced_columns(
     connection: &mut PgConnection,
     table_id: i64,
 ) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
            AND (EXISTS (
@@ -238,6 +238,6 @@ async fn referenced_columns(
                    binding.item_column_id, binding.customer_link_column_id, binding.customer_column_id,
                    binding.quantity_column_id, binding.date_link_column_id, binding.date_column_id,
                    binding.price_column_id])
-           )) ORDER BY column_meta.id",
-    ).bind(table_id).fetch_all(connection).await.map_err(crate::error::internal)
+           )) ORDER BY column_meta.id", table_id,
+    ).fetch_all(connection).await.map_err(crate::error::internal)
 }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5eecd22acd85038deb33b49a25333287aac0ee080b897a198a20cdfb2e5c3f1e"
+}

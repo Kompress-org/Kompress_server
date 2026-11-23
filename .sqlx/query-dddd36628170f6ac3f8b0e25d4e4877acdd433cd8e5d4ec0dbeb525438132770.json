@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding.id, binding.schema_id, binding.name, binding.source_table_id, binding.result_column_id,\n                    binding.posting_column_id, result.physical_name AS result_column, posting.physical_name AS posting_column\n             FROM result_outputs binding\n             JOIN table_definition_columns result ON result.id = binding.result_column_id\n             JOIN table_definition_columns posting ON posting.id = binding.posting_column_id\n             WHERE binding.schema_id = $1 AND binding.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "result_outputs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "result_outputs",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "result_outputs",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "result_outputs",
+            "name": "source_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "result_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "result_outputs",
+            "name": "result_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "posting_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "result_outputs",
+            "name": "posting_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "result_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "posting_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "dddd36628170f6ac3f8b0e25d4e4877acdd433cd8e5d4ec0dbeb525438132770"
+}

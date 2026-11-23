@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sqlx::PgPool;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 pub(super) fn validate_accounting_columns(
@@ -52,18 +52,18 @@ pub async fn register_accounting_definition(
     )
     .map_err(crate::error::internal)?;
 
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO table_accounting_definitions (
                schema_id, table_definition_id, name_physical_column, account_physical_column,
                tax_point_date_physical_column, debit_physical_column, credit_physical_column
            ) VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1), $1, $2, $3, $4, $5, $6)"#,
+        table_definition_id,
+        name_physical_column,
+        account_physical_column,
+        tax_point_date_physical_column,
+        debit_physical_column,
+        credit_physical_column,
     )
-    .bind(table_definition_id)
-    .bind(name_physical_column)
-    .bind(account_physical_column)
-    .bind(tax_point_date_physical_column)
-    .bind(debit_physical_column)
-    .bind(credit_physical_column)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to save accounting definition: {error}")))?;
@@ -86,39 +86,26 @@ pub(crate) async fn accounting_columns(
     connection: &mut sqlx::PgConnection,
     table_definition_id: i64,
 ) -> Result<Option<AccountingColumns>, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT accounting.name_physical_column, accounting.account_physical_column,
                   accounting.tax_point_date_physical_column, accounting.debit_physical_column,
                   accounting.credit_physical_column
            FROM table_accounting_definitions accounting
            WHERE accounting.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(connection)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to load accounting definition: {error}"))
     })?;
-    row.map(|row| {
-        Ok(AccountingColumns {
-            name: row
-                .try_get("name_physical_column")
-                .map_err(crate::error::internal)?,
-            account: row
-                .try_get("account_physical_column")
-                .map_err(crate::error::internal)?,
-            tax_point_date: row
-                .try_get("tax_point_date_physical_column")
-                .map_err(crate::error::internal)?,
-            debit: row
-                .try_get("debit_physical_column")
-                .map_err(crate::error::internal)?,
-            credit: row
-                .try_get("credit_physical_column")
-                .map_err(crate::error::internal)?,
-        })
-    })
-    .transpose()
+    Ok(row.map(|row| AccountingColumns {
+        name: row.name_physical_column,
+        account: row.account_physical_column,
+        tax_point_date: row.tax_point_date_physical_column,
+        debit: row.debit_physical_column,
+        credit: row.credit_physical_column,
+    }))
 }
 
 /// Copies the accounting definitions of an entire profile.
@@ -128,14 +115,14 @@ pub async fn clone_accounting_definitions(
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
     for (source_id, target_id) in table_id_map {
-        let definition = sqlx::query(
+        let definition = sqlx::query!(
             r#"SELECT name_physical_column, account_physical_column,
                       tax_point_date_physical_column,
                       debit_physical_column, credit_physical_column
                FROM table_accounting_definitions
                WHERE table_definition_id = $1"#,
+            *source_id,
         )
-        .bind(*source_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
@@ -144,12 +131,11 @@ pub async fn clone_accounting_definitions(
         let Some(definition) = definition else {
             continue;
         };
-        let name_physical_column = definition.get::<String, _>("name_physical_column");
-        let account_physical_column = definition.get::<String, _>("account_physical_column");
-        let tax_point_date_physical_column =
-            definition.get::<String, _>("tax_point_date_physical_column");
-        let debit_physical_column = definition.get::<String, _>("debit_physical_column");
-        let credit_physical_column = definition.get::<String, _>("credit_physical_column");
+        let name_physical_column = definition.name_physical_column;
+        let account_physical_column = definition.account_physical_column;
+        let tax_point_date_physical_column = definition.tax_point_date_physical_column;
+        let debit_physical_column = definition.debit_physical_column;
+        let credit_physical_column = definition.credit_physical_column;
         validate_accounting_columns(
             &name_physical_column,
             &account_physical_column,
@@ -160,19 +146,19 @@ pub async fn clone_accounting_definitions(
         .map_err(|error| {
             crate::error::internal(format!("Copied accounting definition is invalid: {error}"))
         })?;
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO table_accounting_definitions (
                    schema_id, table_definition_id, name_physical_column, account_physical_column,
                    tax_point_date_physical_column, debit_physical_column, credit_physical_column
                )
                VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1), $1, $2, $3, $4, $5, $6)"#,
+            *target_id,
+            name_physical_column,
+            account_physical_column,
+            tax_point_date_physical_column,
+            debit_physical_column,
+            credit_physical_column,
         )
-        .bind(*target_id)
-        .bind(name_physical_column)
-        .bind(account_physical_column)
-        .bind(tax_point_date_physical_column)
-        .bind(debit_physical_column)
-        .bind(credit_physical_column)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

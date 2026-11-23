@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE table_id = $1)\n                     OR EXISTS (SELECT 1 FROM xml_mapping_nodes WHERE repeat_table_id = $1) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "09a1436447865bbe369dbbe1d3f7dc3f2ca7f05668724a4d80b8f85fcc43895a"
+}

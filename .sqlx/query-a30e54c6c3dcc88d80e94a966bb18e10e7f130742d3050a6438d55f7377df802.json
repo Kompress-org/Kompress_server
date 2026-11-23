@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id AS \"id!\", c.id = b.customer_column_id AS \"required!\"\n             FROM sales_rules b JOIN table_definition_columns c ON c.id = ANY(ARRAY[b.state_column_id, b.customer_column_id, b.total_column_id]) WHERE b.table_id = $1 AND NOT b.deleted\n             UNION SELECT l.link_column_id, FALSE FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1 AND NOT l.deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "required!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a30e54c6c3dcc88d80e94a966bb18e10e7f130742d3050a6438d55f7377df802"
+}

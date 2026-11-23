@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT posting.field_type FROM table_definition_columns result\n                 JOIN table_definition_links link ON link.column_id = result.id\n                 JOIN active_table_definitions target ON target.id = link.linked_table_id\n                 JOIN table_definition_columns posting ON posting.id = $4\n                 WHERE result.id = $3 AND result.table_definition_id = $2 AND posting.table_definition_id = $2\n                     AND target.schema_id = $1 AND target.canonical_table_name = 'stock_results'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "910b2f4ef21982d75ea0523ca9ed947fbb8568818b16c9391fd681de9d1fe4f0"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rate_sources SET is_default = FALSE, row_revision = row_revision + 1\n               WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE\n                 AND id IS DISTINCT FROM $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e649833ace23e6cd48d7a8912376710984663650e90ff29ac93149a8a56b96f"
+}

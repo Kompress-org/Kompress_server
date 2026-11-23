@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "unrestricted_transfers",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "transfer_settings",
+            "name": "unrestricted_transfers"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9571f92742869f7bd0c11805ce0532de51ad3b9e13e7bca6f7a048f04fb1fcfd"
+}

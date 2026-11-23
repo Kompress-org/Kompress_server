@@ -45,11 +45,11 @@ pub async fn create_custom_exchange_rates_table(
                 )
             })?;
 
-    let existing = sqlx::query_scalar::<_, i64>(
+    let existing = sqlx::query_scalar!(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        schema_id,
+        CUSTOM_EXCHANGE_RATES_TABLE_NAME,
     )
-    .bind(schema_id)
-    .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| {

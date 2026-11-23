@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM einvoicing_rules WHERE format_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c49f668ce4c4201099e1ccd982895694fcb6c7b6a3bbef9737e0ce1ada6bb732"
+}

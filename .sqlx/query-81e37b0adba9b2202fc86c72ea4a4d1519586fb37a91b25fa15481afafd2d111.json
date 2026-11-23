@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result)\n         VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "81e37b0adba9b2202fc86c72ea4a4d1519586fb37a91b25fa15481afafd2d111"
+}

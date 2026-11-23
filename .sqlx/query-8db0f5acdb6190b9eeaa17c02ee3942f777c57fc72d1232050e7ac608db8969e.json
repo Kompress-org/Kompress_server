@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_table_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "item_table_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8db0f5acdb6190b9eeaa17c02ee3942f777c57fc72d1232050e7ac608db8969e"
+}

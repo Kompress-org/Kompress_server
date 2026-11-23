@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_calculation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_pools",
+            "name": "active_calculation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "93a79887276a013ea4c6ce64742301e83f20cbe7aacecab47de1279e566f9ccd"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT allow_partial_roots FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allow_partial_roots",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "allow_partial_roots"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "51402f40930dae81ff92418936d341d919975c87ca78c2fa351398f09c2fe2ef"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ledger_name FROM stock_targets WHERE schema_id = $1 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ledger_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "ledger_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a9a074ea2bd055b89d86c5580cbae1b39b301f3085f21a28140172ead3803313"
+}

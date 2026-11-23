@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE successors AS (\n               SELECT id, status\n               FROM periods\n               WHERE previous_period_id = $1\n               UNION ALL\n               SELECT period.id, period.status\n               FROM periods period\n               JOIN successors previous ON period.previous_period_id = previous.id\n           )\n           SELECT id AS \"id!\", status AS \"status!: PeriodStatus\"\n           FROM successors\n           WHERE status <> 'open'\n           ORDER BY id\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "status!: PeriodStatus",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "ccd2d84fa60ab4c9458c8a781693bb17e7b8e559ae1626f62845b51d70404ce5"
+}

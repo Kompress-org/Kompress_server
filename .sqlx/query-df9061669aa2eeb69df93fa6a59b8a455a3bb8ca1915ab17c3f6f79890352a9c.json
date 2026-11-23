@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM se_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR issued_on <= $2) ORDER BY issued_on, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "df9061669aa2eeb69df93fa6a59b8a455a3bb8ca1915ab17c3f6f79890352a9c"
+}

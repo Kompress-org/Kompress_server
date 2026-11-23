@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM se_form_parts WHERE schema_id = $1 AND line_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "48b6d830247f501b5d7b83310d7ad57004e0b1085d9ae0404f70786e82a63685"
+}

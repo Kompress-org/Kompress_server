@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.physical_name, b.kind, b.customer_column_id, b.total_column_id FROM sales_rules b\n         JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.schema_id = $1 AND b.table_id = $2 AND NOT b.deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "customer_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "customer_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "total_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sales_rules",
+            "name": "total_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d810b60b27245129fec687697cd61a512a6debf0aa6466472a7aef53e55ec4b9"
+}

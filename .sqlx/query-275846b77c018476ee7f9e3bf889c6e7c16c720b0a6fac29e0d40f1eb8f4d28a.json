@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO single_entry_requests (schema_id, request_key, operation, fingerprint, result_id, actor_id) VALUES ($1, $2, $3, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "275846b77c018476ee7f9e3bf889c6e7c16c720b0a6fac29e0d40f1eb8f4d28a"
+}

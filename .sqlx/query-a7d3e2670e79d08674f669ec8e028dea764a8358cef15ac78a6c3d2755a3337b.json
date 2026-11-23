@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tax_point_date_physical_column FROM table_accounting_definitions WHERE schema_id = $1 AND table_definition_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tax_point_date_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_accounting_definitions",
+            "name": "tax_point_date_physical_column"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a7d3e2670e79d08674f669ec8e028dea764a8358cef15ac78a6c3d2755a3337b"
+}

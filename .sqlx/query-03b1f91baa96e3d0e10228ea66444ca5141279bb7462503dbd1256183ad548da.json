@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, currency, costing_policy, temporal_precision, cutover_date AS \"cutover_date: jiff_sqlx::Date\",\n                    cutover_instant AS \"cutover_instant: jiff_sqlx::Timestamp\", provisional_closure, closed_period_treatment, sales_enabled, accounting_enabled\n             FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "costing_policy",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "costing_policy"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "temporal_precision",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "temporal_precision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cutover_date: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "cutover_date"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "cutover_instant: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "cutover_instant"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "provisional_closure",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "provisional_closure"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "closed_period_treatment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "closed_period_treatment"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "sales_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "sales_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "accounting_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "accounting_enabled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "03b1f91baa96e3d0e10228ea66444ca5141279bb7462503dbd1256183ad548da"
+}

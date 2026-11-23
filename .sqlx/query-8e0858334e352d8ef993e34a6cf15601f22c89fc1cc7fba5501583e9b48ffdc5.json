@@ -1,0 +1,149 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.id, target.location_key, target.target_table_id, target.target_row_id, target.target_column_id,\n                target.ledger_name, target.quantity_type, target.unit, target.adopted_quantity AS \"adopted_quantity: stored_decimal::StoredDecimal\", target.opening_mode,\n                target.adoption_calculation_id\n         FROM stock_targets target\n         WHERE target.schema_id = $1 AND target.pool_id = $2 ORDER BY target.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "location_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "location_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "target_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "target_row_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "target_row_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "target_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ledger_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "ledger_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "quantity_type",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "quantity_type"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "unit"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "adopted_quantity: stored_decimal::StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "adopted_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "opening_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "opening_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "adoption_calculation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_targets",
+            "name": "adoption_calculation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "8e0858334e352d8ef993e34a6cf15601f22c89fc1cc7fba5501583e9b48ffdc5"
+}

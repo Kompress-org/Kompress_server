@@ -57,13 +57,14 @@ const POLICIES: &[SystemTablePolicy] = &[
 
 async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
     super::storage::lock(&mut **tx, schema).await?;
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1)
+    let exists: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM se_obligations WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_comparatives_history WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM se_stock_counts WHERE schema_id = $1)
-             OR EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND state = 'closed')",
-    ).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+             OR EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND state = 'closed') AS "exists!""#,
+        schema,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if exists {
         return Err(Status::failed_precondition(
             "This profile has single-entry accounting history; changing its accounting engine requires an explicit data transition",
@@ -77,11 +78,12 @@ async fn source_used(
     table: i64,
     record: Option<i64>,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2))
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2))
              OR EXISTS (SELECT 1 FROM se_postings WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
-             OR EXISTS (SELECT 1 FROM se_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))",
-    ).bind(table).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+             OR EXISTS (SELECT 1 FROM se_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2)) AS "exists!""#,
+        table, record,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)
 }
 
 impl Capability for SingleEntryAccountingCapability {
@@ -332,13 +334,11 @@ impl Capability for SingleEntryAccountingCapability {
         if phase == DefinitionPhase::BeforeDelete
             && let Some(table) = context.table_definition_id
         {
-            sqlx::query("DELETE FROM single_entry_workflow_history WHERE table_id = $1")
-                .bind(table)
+            sqlx::query!("DELETE FROM single_entry_workflow_history WHERE table_id = $1", table)
                 .execute(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
-            sqlx::query("DELETE FROM single_entry_table_workflows WHERE table_id = $1")
-                .bind(table)
+            sqlx::query!("DELETE FROM single_entry_table_workflows WHERE table_id = $1", table)
                 .execute(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -352,10 +352,10 @@ impl Capability for SingleEntryAccountingCapability {
         table: i64,
         physicals: &[&str],
     ) -> Result<(), Status> {
-        let workflow: Option<serde_json::Value> = sqlx::query_scalar(
+        let workflow: Option<serde_json::Value> = sqlx::query_scalar!(
             "SELECT definition FROM single_entry_table_workflows WHERE table_id = $1",
+            table,
         )
-        .bind(table)
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?;

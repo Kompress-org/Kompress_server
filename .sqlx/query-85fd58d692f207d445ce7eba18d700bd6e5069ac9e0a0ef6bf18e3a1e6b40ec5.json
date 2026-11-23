@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT company_search_fold($1) AS \"folded!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "folded!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "85fd58d692f207d445ce7eba18d700bd6e5069ac9e0a0ef6bf18e3a1e6b40ec5"
+}

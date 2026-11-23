@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT name_physical_column, tax_point_date_physical_column,\n               account_physical_column, debit_physical_column, credit_physical_column\n        FROM table_accounting_definitions\n        WHERE table_definition_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_accounting_definitions",
+            "name": "name_physical_column"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tax_point_date_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_accounting_definitions",
+            "name": "tax_point_date_physical_column"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_accounting_definitions",
+            "name": "account_physical_column"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "debit_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_accounting_definitions",
+            "name": "debit_physical_column"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "credit_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_accounting_definitions",
+            "name": "credit_physical_column"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "86649ecda0d4eb5a111ddf5ff49f6974ebfb0ef9431b902b12cce73edabd17d4"
+}

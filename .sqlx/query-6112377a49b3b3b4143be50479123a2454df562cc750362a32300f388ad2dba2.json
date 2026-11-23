@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM xml_mapping_nodes WHERE mapping_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6112377a49b3b3b4143be50479123a2454df562cc750362a32300f388ad2dba2"
+}

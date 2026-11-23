@@ -4,7 +4,7 @@ use common::proto::komp_ac::ecb::ecb_service_server::EcbService;
 use common::proto::komp_ac::ecb::{
     EcbCurrencyCoverage, EcbImportBatch, GetEcbPipelineStatusRequest, GetEcbPipelineStatusResponse,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use super::{EcbImportBatchRow, ecb_pipeline_status};
@@ -25,34 +25,27 @@ impl EcbService for EcbServiceImpl {
         let status = ecb_pipeline_status(&self.db_pool, request.into_inner().batch_limit)
             .await
             .map_err(|error| crate::error::internal(error.to_string()))?;
-        let rows = sqlx::query(
-            r#"SELECT foreign_currency AS currency, status, verified_from_date, verified_through_date
+        let rows = sqlx::query!(
+            r#"SELECT foreign_currency AS currency, status AS "status: super::status::CurrencyCoverageStatus",
+                      verified_from_date AS "verified_from_date: jiff_sqlx::Date",
+                      verified_through_date AS "verified_through_date: jiff_sqlx::Date"
                FROM exchange_rate_coverage WHERE source_id = $1 AND accounting_currency = $2
                ORDER BY foreign_currency"#,
+            super::ECB_SOURCE_ID,
+            "EUR",
         )
-        .bind(super::ECB_SOURCE_ID).bind("EUR")
         .fetch_all(&self.db_pool)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
         let currency_coverage = rows
             .into_iter()
-            .map(|row| {
-                Ok(EcbCurrencyCoverage {
-                    currency: row.get("currency"),
-                    status: common::proto::komp_ac::ecb::CurrencyCoverageStatus::from(
-                        row.try_get::<super::status::CurrencyCoverageStatus, _>("status")
-                            .map_err(crate::error::internal)?,
-                    )
-                    .into(),
-                    verified_from_date: row
-                        .get::<Option<jiff_sqlx::Date>, _>("verified_from_date")
-                        .map(|date| date.to_jiff().to_string()),
-                    verified_through_date: row
-                        .get::<Option<jiff_sqlx::Date>, _>("verified_through_date")
-                        .map(|date| date.to_jiff().to_string()),
-                })
+            .map(|row| EcbCurrencyCoverage {
+                currency: row.currency,
+                status: common::proto::komp_ac::ecb::CurrencyCoverageStatus::from(row.status).into(),
+                verified_from_date: row.verified_from_date.map(|date| date.to_jiff().to_string()),
+                verified_through_date: row.verified_through_date.map(|date| date.to_jiff().to_string()),
             })
-            .collect::<Result<Vec<_>, Status>>()?;
+            .collect();
         Ok(Response::new(GetEcbPipelineStatusResponse {
             verified_through_date: status.verified_through_date.map(|date| date.to_string()),
             latest_verifiable_date: status.latest_verifiable_date.to_string(),

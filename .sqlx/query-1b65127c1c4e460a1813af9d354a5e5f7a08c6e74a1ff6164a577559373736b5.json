@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT other.name FROM xml_mappings other\n         WHERE other.schema_id = $1 AND other.table_id = $2 AND lower(other.name) <> lower($3)\n         ORDER BY lower(other.name)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mappings",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1b65127c1c4e460a1813af9d354a5e5f7a08c6e74a1ff6164a577559373736b5"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT NOT EXISTS (\n               SELECT 1\n               FROM rate_sources enabled\n               JOIN schemas profile ON profile.id = enabled.schema_id\n               LEFT JOIN exchange_rate_coverage coverage\n                 ON coverage.source_id = enabled.source_id\n                AND coverage.accounting_currency = profile.accounting_currency\n                AND coverage.foreign_currency = enabled.foreign_currency\n               WHERE enabled.source_id = $2 AND enabled.deleted = FALSE\n                 AND (coverage.status IS DISTINCT FROM 'complete'\n                      OR coverage.verified_through_date < $1)\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "34d560596c03ac57b36419263201e0393319418c9cfacabedb58673680a1061e"
+}

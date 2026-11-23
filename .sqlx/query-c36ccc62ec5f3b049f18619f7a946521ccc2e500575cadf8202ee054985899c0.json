@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE exchange_rate_coverage coverage\n               SET status = 'complete',\n                   verified_from_date = observed.first_date,\n                   verified_through_date = $1,\n                   completed_at = CURRENT_TIMESTAMP\n               FROM (\n                   SELECT foreign_currency, MIN(rate_date) AS first_date\n                   FROM official_rates\n                   WHERE source_id = $2 AND accounting_currency = $3\n                     AND foreign_currency = ANY($4)\n                   GROUP BY foreign_currency\n               ) observed\n               WHERE coverage.source_id = $2 AND coverage.accounting_currency = $3\n                 AND coverage.foreign_currency = observed.foreign_currency",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Text",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c36ccc62ec5f3b049f18619f7a946521ccc2e500575cadf8202ee054985899c0"
+}

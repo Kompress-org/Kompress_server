@@ -1,6 +1,5 @@
 use crate::column_types::money::IsoMoney;
 use common::proto::komp_ac::exchange_rates::ExchangeRateSource;
-use sqlx::Row;
 use sqlx::{PgConnection, PgPool};
 
 use super::super::rates::conversion::convert_official_on_connection;
@@ -33,21 +32,22 @@ pub async fn convert_with_custom_rate(
     original_money: IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
-    let profile = sqlx::query("SELECT accounting_currency FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| ExchangeRateError::UnknownProfile {
-            profile: profile_name.to_string(),
-        })?;
+    let profile = sqlx::query_scalar!(
+        "SELECT accounting_currency FROM schemas WHERE name = $1",
+        profile_name,
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ExchangeRateError::UnknownProfile {
+        profile: profile_name.to_string(),
+    })?;
     let selected = crate::capabilities::for_profile(pool, profile_name)
         .await
         .map_err(|error| ExchangeRateError::Database(error.to_string()))?;
     if !selected.contains("exchange_rates") {
         return Err(ExchangeRateError::ModuleDisabled);
     }
-    let profile: String = profile.try_get("accounting_currency")?;
-    let accounting = CurrencyCode::from_stored_code(&profile)?;
+    let accounting = accounting_currency(profile)?;
     let foreign = CurrencyCode::from_iso(original_money.currency());
     if accounting == foreign {
         return Ok(DirectConversion {
@@ -81,6 +81,14 @@ pub async fn convert_with_custom_rate(
     .await
 }
 
+fn accounting_currency(value: Option<String>) -> Result<CurrencyCode, ExchangeRateError> {
+    let value = value.ok_or_else(|| sqlx::Error::ColumnDecode {
+        index: format!("{:?}", "accounting_currency"),
+        source: Box::new(sqlx::error::UnexpectedNullError),
+    })?;
+    CurrencyCode::from_stored_code(&value)
+}
+
 /// Rates are quoted against the accounting currency, so one side must be it.
 /// There are no chained rates.
 pub(crate) async fn convert_with_selection_on_connection(
@@ -90,18 +98,16 @@ pub(crate) async fn convert_with_selection_on_connection(
     target_currency: CurrencyCode,
     selection: ResolvedExchangeRateSelection,
 ) -> Result<DirectConversion, ExchangeRateError> {
-    let profile = sqlx::query("SELECT accounting_currency FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(&mut *connection)
-        .await?
-        .ok_or_else(|| ExchangeRateError::UnknownProfile {
-            profile: profile_name.to_string(),
-        })?;
-    let accounting_currency = CurrencyCode::from_stored_code(
-        profile
-            .try_get::<String, _>("accounting_currency")?
-            .as_str(),
-    )?;
+    let profile = sqlx::query_scalar!(
+        "SELECT accounting_currency FROM schemas WHERE name = $1",
+        profile_name,
+    )
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| ExchangeRateError::UnknownProfile {
+        profile: profile_name.to_string(),
+    })?;
+    let accounting_currency = accounting_currency(profile)?;
     let original_currency = CurrencyCode::from_iso(original_money.currency());
     if original_currency == target_currency {
         return Ok(DirectConversion {

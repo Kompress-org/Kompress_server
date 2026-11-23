@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE xml_mappings\n                 SET name = $2, table_id = $3, root_element = $4, namespaces = $5, updated_at = now()\n                 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b1856e281d9dafab6d13c6cc2fad469746d16491498b9e3a7eda94e0c6c33981"
+}

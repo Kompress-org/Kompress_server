@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source AS \"source!\" FROM company_directory WHERE schema_id = $1 AND id = $2 AND NOT deleted FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "company_directory",
+            "name": "source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "145b7b7cd49c043cc40fdfc52b2df2306e21e2a9638f8c4d24a1f7bd1e1f1265"
+}

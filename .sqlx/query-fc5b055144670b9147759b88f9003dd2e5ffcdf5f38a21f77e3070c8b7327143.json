@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE se_book_classes SET name = $3, book = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc5b055144670b9147759b88f9003dd2e5ffcdf5f38a21f77e3070c8b7327143"
+}

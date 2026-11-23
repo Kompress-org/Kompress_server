@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE carry_account_rows SET opening_reversal_id = $2 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "462e94ae5ad79dbe8b8929d4abb2f94716871b2fae3db0a67cf0a0f21a01d49f"
+}

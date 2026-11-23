@@ -1,0 +1,188 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT obligation.revision, obligation.kind, obligation.document_number, obligation.counterparty,\n                   obligation.issued_on AS \"issued_on: jiff_sqlx::Date\", obligation.due_on AS \"due_on: jiff_sqlx::Date\",\n                   obligation.description, obligation.currency, obligation.line_id, obligation.class_id,\n                   obligation.source_table_id, obligation.source_record_id, obligation.source_revision,\n                   COALESCE(SUM(line.amount), 0) AS \"outstanding!: StoredDecimal\",\n                   COALESCE(SUM(line.amount_accounting), 0) AS \"outstanding_accounting!: StoredDecimal\"\n         FROM se_obligations obligation\n         LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)\n           ON line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)\n         WHERE obligation.schema_id = $1 AND obligation.id = $2 GROUP BY obligation.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "document_number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "document_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "counterparty",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "counterparty"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "issued_on: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "issued_on"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "due_on: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "due_on"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "class_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "class_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "source_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "source_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "source_record_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "source_record_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "source_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_obligations",
+            "name": "source_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "outstanding!: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "outstanding_accounting!: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "e521a57c06f6b17de714a8a64a2dc7d3e0b100726f07497c8ac1845d00150130"
+}

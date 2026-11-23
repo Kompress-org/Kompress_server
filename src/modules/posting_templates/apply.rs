@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use common::proto::komp_ac::posting_templates as api;
 use prost::Message;
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
@@ -196,9 +196,7 @@ async fn apply_attempt(
         posting: Some(preview_proto(&template, &generated)),
         inserted_ids,
     };
-    sqlx::query("UPDATE post_runs SET response = $1 WHERE id = $2")
-        .bind(response.encode_to_vec())
-        .bind(application_id)
+    sqlx::query!("UPDATE post_runs SET response = $1 WHERE id = $2", response.encode_to_vec(), application_id)
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -257,17 +255,17 @@ async fn reserve(
     writer: &Writer,
     request_hash: Vec<u8>,
 ) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "INSERT INTO post_runs (schema_id, template_id, template_version, actor_id, idempotency_key, request_hash)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (actor_id, idempotency_key) DO NOTHING RETURNING id",
+        schema_id,
+        template.id,
+        template.version,
+        writer.actor,
+        writer.idempotency_key,
+        request_hash,
     )
-    .bind(schema_id)
-    .bind(template.id)
-    .bind(template.version)
-    .bind(writer.actor)
-    .bind(writer.idempotency_key)
-    .bind(request_hash)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)
@@ -281,35 +279,26 @@ async fn replay(
     writer: &Writer,
     request: &api::ApplyPostingTemplateRequest,
 ) -> Result<Option<api::ApplyPostingTemplateResponse>, Status> {
-    let Some(row) = sqlx::query(
+    let Some(row) = sqlx::query!(
         "SELECT schema_id, request_hash, response FROM post_runs
          WHERE actor_id = $1 AND idempotency_key = $2",
+        writer.actor,
+        writer.idempotency_key,
     )
-    .bind(writer.actor)
-    .bind(writer.idempotency_key)
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
     else {
         return Ok(None);
     };
-    let same_request = row
-        .try_get::<i64, _>("schema_id")
-        .map_err(crate::error::internal)?
-        == schema_id
-        && row
-            .try_get::<Vec<u8>, _>("request_hash")
-            .map_err(crate::error::internal)?
-            == request_hash(request);
+    let same_request = row.schema_id == schema_id && row.request_hash == request_hash(request);
     if !same_request {
         return Err(crate::i18n::status(
             Code::AlreadyExists,
             "server-dc841f32a3b8",
         ));
     }
-    let response = row
-        .try_get::<Option<Vec<u8>>, _>("response")
-        .map_err(crate::error::internal)?
+    let response = row.response
         .ok_or_else(|| {
             crate::error::internal("Committed posting template application has no response")
         })?;

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -88,9 +88,11 @@ impl Dependencies {
         schema_id: i64,
         pool_id: i64,
     ) -> Result<(), Status> {
-        let quantity_target_ids: Vec<i64> = sqlx::query_scalar(
+        let quantity_target_ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT id FROM stock_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id",
-        ).bind(schema_id).bind(pool_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+            schema_id,
+            pool_id,
+        ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         if quantity_target_ids != self.quantity_target_ids {
             return Err(stale("Inventory quantity target adoption changed"));
         }
@@ -116,9 +118,11 @@ impl Dependencies {
             }
         }
         for dependency in &self.bindings {
-            let revision: Option<i64> = sqlx::query_scalar(
+            let revision: Option<i64> = sqlx::query_scalar!(
                 "SELECT id FROM stock_input_versions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1",
-            ).bind(schema_id).bind(dependency.binding_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+                schema_id,
+                dependency.binding_id,
+            ).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
             let binding = Binding::load(&mut *connection, schema_id, dependency.binding_id).await?;
             if revision != Some(dependency.accepted_revision_id)
                 || binding.fingerprint()? != dependency.fingerprint
@@ -185,34 +189,30 @@ async fn pool_version(
     id: i64,
     pool: &Pool,
 ) -> Result<PoolVersion, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT item_table_id, item_row_id, base_unit, currency, generation, active_calculation_id
          FROM stock_pools WHERE schema_id = $1 AND id = $2 FOR UPDATE",
+        pool.profile_id,
+        id,
     )
-    .bind(pool.profile_id)
-    .bind(id)
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-f9a79c4f303a"))?;
     let item = RecordIdentity {
-        table_id: row
-            .try_get("item_table_id")
-            .map_err(crate::error::internal)?,
-        row_id: row.try_get("item_row_id").map_err(crate::error::internal)?,
+        table_id: row.item_table_id,
+        row_id: row.item_row_id,
     };
-    let unit: String = row.try_get("base_unit").map_err(crate::error::internal)?;
-    let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
+    let unit: String = row.base_unit;
+    let currency: String = row.currency;
     if item != pool.item || unit != pool.unit || currency != pool.currency.iso_alpha_code {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-abb8930cbe13",
         ));
     }
-    let generation: i64 = row.try_get("generation").map_err(crate::error::internal)?;
-    let active_id: Option<i64> = row
-        .try_get("active_calculation_id")
-        .map_err(crate::error::internal)?;
+    let generation: i64 = row.generation;
+    let active_id: Option<i64> = row.active_calculation_id;
     if generation < 0 || (generation == 0) != active_id.is_none() {
         return Err(crate::i18n::status(
             tonic::Code::DataLoss,
@@ -230,18 +230,20 @@ async fn policy_revision(connection: &mut PgConnection, pool: &Pool) -> Result<i
     if settings.currency != pool.currency.iso_alpha_code || settings.cutover != pool.cutover {
         return Err(stale("Inventory valuation currency or cutover changed"));
     }
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT id, snapshot FROM stock_policy_versions WHERE schema_id = $1 AND settings_id = $2 ORDER BY id DESC LIMIT 1",
-    ).bind(pool.profile_id).bind(settings.id).fetch_optional(connection).await.map_err(crate::error::internal)?
+        pool.profile_id,
+        settings.id,
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e278f636a79"))?;
-    let snapshot: Value = row.try_get("snapshot").map_err(crate::error::internal)?;
+    let snapshot: Value = row.snapshot;
     if snapshot != settings.snapshot() {
         return Err(crate::i18n::status(
             tonic::Code::DataLoss,
             "server-e57b27617d53",
         ));
     }
-    row.try_get("id").map_err(crate::error::internal)
+    Ok(row.id)
 }
 
 fn dependency_fingerprint(
@@ -274,18 +276,24 @@ pub(super) async fn stage(
     let after = snapshot.verify()?;
     dependencies.canonicalize()?;
     configuration::lock(tx, operation.schema_id).await?;
-    let owned_operation: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stock_jobs WHERE schema_id = $1 AND id = $2 AND actor_id = $3)",
-    ).bind(operation.schema_id).bind(operation.id).bind(operation.actor_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let owned_operation: bool = sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM stock_jobs WHERE schema_id = $1 AND id = $2 AND actor_id = $3) AS \"exists!\"",
+        operation.schema_id,
+        operation.id,
+        operation.actor_id,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !owned_operation {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,
             "server-49d99f8234fb",
         ));
     }
-    let existing: Option<i64> = sqlx::query_scalar(
+    let existing: Option<i64> = sqlx::query_scalar!(
         "SELECT id FROM stock_calcs WHERE schema_id = $1 AND pool_id = $2 AND operation_id = $3 ORDER BY id LIMIT 1",
-    ).bind(operation.schema_id).bind(pool_id).bind(operation.id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        operation.schema_id,
+        pool_id,
+        operation.id,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(id) = existing {
         let existing = load(&mut **tx, operation.schema_id, pool_id, id).await?;
         if existing.snapshot.input_fingerprint() != snapshot.input_fingerprint()
@@ -335,14 +343,24 @@ pub(super) async fn stage(
     let dependency_fingerprint =
         dependency_fingerprint(&snapshot, &version, policy, &dependencies)?;
     let (inputs, result) = snapshot.encode()?;
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO stock_calcs
              (schema_id, pool_id, operation_id, previous_calculation_id, expected_generation, policy_revision_id,
               calculation_policy_version, state, dependency_fingerprint, dependencies, inputs, result, impact)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, $9, $10, $11, $12) RETURNING id",
-    ).bind(operation.schema_id).bind(pool_id).bind(operation.id).bind(version.active_id).bind(version.generation)
-        .bind(policy).bind(i64::from(snapshot.inputs().policy_version())).bind(&dependency_fingerprint)
-        .bind(serde_json::to_value(&dependencies).map_err(crate::error::internal)?).bind(inputs).bind(result).bind(&impact)
+        operation.schema_id,
+        pool_id,
+        operation.id,
+        version.active_id,
+        version.generation,
+        policy,
+        i64::from(snapshot.inputs().policy_version()),
+        &dependency_fingerprint,
+        serde_json::to_value(&dependencies).map_err(crate::error::internal)?,
+        inputs,
+        result,
+        &impact,
+    )
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(Calculation {
         id,
@@ -365,27 +383,23 @@ pub(super) async fn load(
     pool_id: i64,
     id: i64,
 ) -> Result<Calculation, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT id, pool_id, operation_id, previous_calculation_id, expected_generation, policy_revision_id,
                 calculation_policy_version, state, dependency_fingerprint, dependencies, inputs, result, impact
          FROM stock_calcs WHERE schema_id = $1 AND pool_id = $2 AND id = $3",
-    ).bind(schema_id).bind(pool_id).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+        schema_id,
+        pool_id,
+        id,
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-eb0956c507a8"))?;
-    decode(&row, schema_id)
-}
-
-fn decode(row: &PgRow, schema_id: i64) -> Result<Calculation, Status> {
     let snapshot = Snapshot::decode(
-        row.try_get("inputs").map_err(crate::error::internal)?,
-        row.try_get::<Option<Value>, _>("result")
-            .map_err(crate::error::internal)?
+        row.inputs,
+        row.result
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::FailedPrecondition, "server-2fff925e4316")
             })?,
     )?;
-    let policy_version: i64 = row
-        .try_get("calculation_policy_version")
-        .map_err(crate::error::internal)?;
+    let policy_version: i64 = row.calculation_policy_version;
     if snapshot.inputs().pool().profile_id != schema_id
         || i64::from(snapshot.inputs().policy_version()) != policy_version
     {
@@ -394,43 +408,25 @@ fn decode(row: &PgRow, schema_id: i64) -> Result<Calculation, Status> {
             "server-39dc008d42aa",
         ));
     }
-    let mut dependencies: Dependencies = serde_json::from_value(
-        row.try_get("dependencies")
-            .map_err(crate::error::internal)?,
-    )
-    .map_err(|error| {
-        Status::data_loss(format!("Invalid retained inventory dependencies: {error}"))
-    })?;
+    let mut dependencies: Dependencies = serde_json::from_value(row.dependencies)
+        .map_err(|error| {
+            Status::data_loss(format!("Invalid retained inventory dependencies: {error}"))
+        })?;
     dependencies
         .canonicalize()
         .map_err(|error| Status::data_loss(error.message()))?;
     let result = Calculation {
-        id: row.try_get("id").map_err(crate::error::internal)?,
-        pool_id: row.try_get("pool_id").map_err(crate::error::internal)?,
-        operation_id: row
-            .try_get("operation_id")
-            .map_err(crate::error::internal)?,
-        previous_id: row
-            .try_get("previous_calculation_id")
-            .map_err(crate::error::internal)?,
-        expected_generation: row
-            .try_get("expected_generation")
-            .map_err(crate::error::internal)?,
-        policy_revision_id: row
-            .try_get("policy_revision_id")
-            .map_err(crate::error::internal)?,
-        state: state(
-            &row.try_get::<String, _>("state")
-                .map_err(crate::error::internal)?,
-        )?,
-        dependency_fingerprint: row
-            .try_get("dependency_fingerprint")
-            .map_err(crate::error::internal)?,
+        id: row.id,
+        pool_id: row.pool_id,
+        operation_id: row.operation_id,
+        previous_id: row.previous_calculation_id,
+        expected_generation: row.expected_generation,
+        policy_revision_id: row.policy_revision_id,
+        state: state(&row.state)?,
+        dependency_fingerprint: row.dependency_fingerprint,
         dependencies,
         snapshot,
-        impact: row
-            .try_get::<Option<Value>, _>("impact")
-            .map_err(crate::error::internal)?
+        impact: row.impact
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-684f64bb92cc"))?,
     };
     let expected = dependency_fingerprint(
@@ -505,11 +501,11 @@ pub(super) async fn historical(
 ) -> Result<(i64, ReplayResult), Status> {
     let id = match revision {
         HistoricalRevision::Recorded(id) => id,
-        HistoricalRevision::LatestCorrected => sqlx::query_scalar::<_, Option<i64>>(
+        HistoricalRevision::LatestCorrected => sqlx::query_scalar!(
             "SELECT active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
+            schema_id,
+            pool_id,
         )
-        .bind(schema_id)
-        .bind(pool_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?

@@ -1,0 +1,329 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_table_id, header_table_id, header_link_column_id, item_column_id, quantity_column_id,\n                    date_column_id, location_column_id, destination_column_id, amount_column_id, original_column_id,\n                    posting_column_id, ownership_column_id, provisional_column_id, estimate_reason_column_id,\n                    estimate_date_column_id, accounting_date_column_id, effect, posting_trigger, amount_semantics,\n                    ownership, base_unit, input_unit, unit_numerator AS \"unit_numerator: stored_decimal::StoredDecimal\",\n                    unit_denominator AS \"unit_denominator: stored_decimal::StoredDecimal\", enabled, preflight_fingerprint\n             FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "source_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "header_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "header_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "header_link_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "header_link_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "item_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "item_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "quantity_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "quantity_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "date_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "date_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "location_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "location_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "destination_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "destination_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "amount_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "amount_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "original_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "original_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "posting_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "posting_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "ownership_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "ownership_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "provisional_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "provisional_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "estimate_reason_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "estimate_reason_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "estimate_date_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "estimate_date_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "accounting_date_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "accounting_date_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "effect",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "effect"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "posting_trigger",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "posting_trigger"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "amount_semantics",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "amount_semantics"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "ownership",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "ownership"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "base_unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "base_unit"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "input_unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "input_unit"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "unit_numerator: stored_decimal::StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "unit_numerator"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "unit_denominator: stored_decimal::StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "unit_denominator"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "preflight_fingerprint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_inputs",
+            "name": "preflight_fingerprint"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "73a3486b779d77a1ae5ae387b0824d9cf1c57ba59036bbbe5810be9a087bfe00"
+}

@@ -110,10 +110,10 @@ impl Capability for PostingTemplatesCapability {
             return Ok(());
         };
         if phase == DefinitionPhase::BeforeDelete {
-            let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM post_templates WHERE target_table_id = $1 AND deleted = FALSE)",
+            let used: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM post_templates WHERE target_table_id = $1 AND deleted = FALSE) AS "exists!""#,
+                table_id,
             )
-            .bind(table_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -156,14 +156,14 @@ async fn referenced_columns(
     connection: &mut PgConnection,
     table_id: i64,
 ) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT column_meta.id FROM table_definition_columns column_meta
          WHERE column_meta.table_definition_id = $1
            AND (EXISTS (SELECT 1 FROM post_inputs input WHERE input.target_column_id = column_meta.id)
                 OR EXISTS (SELECT 1 FROM post_values value WHERE value.column_id = column_meta.id))
          ORDER BY column_meta.id",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use serde::Serialize;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
@@ -146,35 +146,44 @@ pub(super) struct Binding {
     pub preflight_fingerprint: Option<String>,
 }
 
+pub(super) fn parse_stored_field_type(value: &str) -> Result<FieldType, sqlx::Error> {
+    FieldType::parse(value).map_err(|error| sqlx::Error::ColumnDecode {
+        index: "field_type".to_string(),
+        source: Box::new(error),
+    })
+}
+
 impl Binding {
     pub async fn load(
         connection: &mut PgConnection,
         schema_id: i64,
         id: i64,
     ) -> Result<Self, Status> {
-        let row = sqlx::query(
-            "SELECT * FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+        let row = sqlx::query!(
+            "SELECT source_table_id, header_table_id, header_link_column_id, item_column_id, quantity_column_id,
+                    date_column_id, location_column_id, destination_column_id, amount_column_id, original_column_id,
+                    posting_column_id, ownership_column_id, provisional_column_id, estimate_reason_column_id,
+                    estimate_date_column_id, accounting_date_column_id, effect, posting_trigger, amount_semantics,
+                    ownership, base_unit, input_unit, unit_numerator AS \"unit_numerator: stored_decimal::StoredDecimal\",
+                    unit_denominator AS \"unit_denominator: stored_decimal::StoredDecimal\", enabled, preflight_fingerprint
+             FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+            schema_id,
+            id,
         )
-        .bind(schema_id)
-        .bind(id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4abc9cd74965"))?;
-        let source_table_id: i64 = row
-            .try_get("source_table_id")
-            .map_err(crate::error::internal)?;
-        let header_table_id: Option<i64> = row
-            .try_get("header_table_id")
-            .map_err(crate::error::internal)?;
+        let source_table_id: i64 = row.source_table_id;
+        let header_table_id: Option<i64> = row.header_table_id;
         let mut tables = vec![source_table_id];
         tables.extend(header_table_id);
         tables.sort_unstable();
         tables.dedup();
-        let available: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM active_table_definitions WHERE id = ANY($1) ORDER BY id",
+        let available: Vec<i64> = sqlx::query_scalar!(
+            "SELECT id AS \"id!\" FROM active_table_definitions WHERE id = ANY($1) ORDER BY id",
+            tables.as_slice(),
         )
-        .bind(&tables)
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -193,37 +202,44 @@ impl Binding {
                 ));
             }
         }
-        let rows = sqlx::query(
-            "SELECT column_meta.id, column_meta.table_definition_id, column_meta.physical_name,
-                    column_meta.field_type, column_meta.currency, link.linked_table_id
+        let rows = sqlx::query!(
+            r#"SELECT column_meta.id, column_meta.table_definition_id, column_meta.physical_name,
+                    column_meta.field_type, column_meta.currency, link.linked_table_id AS "linked_table_id?"
              FROM table_definition_columns column_meta
              LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-             WHERE column_meta.table_definition_id = ANY($1) AND column_meta.child_link_column_id IS NULL ORDER BY column_meta.id",
+             WHERE column_meta.table_definition_id = ANY($1) AND column_meta.child_link_column_id IS NULL ORDER BY column_meta.id"#,
+            tables.as_slice(),
         )
-        .bind(&tables)
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-        let ids = super::tables::BINDING_COLUMNS
-            .iter()
-            .map(|name| {
-                row.try_get::<Option<i64>, _>(*name)
-                    .map_err(crate::error::internal)
-            })
-            .collect::<Result<Vec<_>, Status>>()?
-            .into_iter()
-            .flatten()
-            .collect::<BTreeSet<_>>();
+        let ids = [
+            row.header_link_column_id,
+            Some(row.item_column_id),
+            Some(row.quantity_column_id),
+            Some(row.date_column_id),
+            row.location_column_id,
+            row.destination_column_id,
+            row.amount_column_id,
+            row.original_column_id,
+            row.posting_column_id,
+            row.ownership_column_id,
+            row.provisional_column_id,
+            row.estimate_reason_column_id,
+            row.estimate_date_column_id,
+            row.accounting_date_column_id,
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>();
         let mut columns = BTreeMap::new();
         for row in rows {
-            let id = row.try_get("id").map_err(crate::error::internal)?;
+            let id = row.id;
             if !ids.contains(&id) {
                 continue;
             }
-            let target_table_id: Option<i64> = row
-                .try_get("linked_table_id")
-                .map_err(crate::error::internal)?;
-            let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
+            let target_table_id: Option<i64> = row.linked_table_id;
+            let field_type = parse_stored_field_type(&row.field_type).map_err(crate::error::internal)?;
             let declared_link = field_type.link_target().is_some();
             if declared_link != target_table_id.is_some() {
                 return Err(crate::i18n::status(
@@ -255,73 +271,51 @@ impl Binding {
                 id,
                 Column {
                     id,
-                    table_id: row
-                        .try_get("table_definition_id")
-                        .map_err(crate::error::internal)?,
-                    physical: row
-                        .try_get("physical_name")
-                        .map_err(crate::error::internal)?,
+                    table_id: row.table_definition_id,
+                    physical: row.physical_name,
                     kind,
-                    currency: row.try_get("currency").map_err(crate::error::internal)?,
+                    currency: row.currency,
                     target_table_id,
                 },
             );
         }
-        let required = |name: &str| -> Result<Column, Status> {
-            let id: i64 = row.try_get(name).map_err(crate::error::internal)?;
+        let required = |id: i64| -> Result<Column, Status> {
             columns.get(&id).cloned().ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-81e07ceb01ae")
             })
         };
-        let optional = |name: &str| -> Result<Option<Column>, Status> {
-            row.try_get::<Option<i64>, _>(name)
-                .map_err(crate::error::internal)?
-                .map(|id| {
-                    columns.get(&id).cloned().ok_or_else(|| {
-                        crate::i18n::status(tonic::Code::InvalidArgument, "server-81e07ceb01ae")
-                    })
-                })
-                .transpose()
-        };
-        let text = |name: &str| {
-            row.try_get::<String, _>(name)
-                .map_err(crate::error::internal)
-        };
+        let optional = |id: Option<i64>| id.map(required).transpose();
         let binding = Self {
             id,
             schema_id,
             source_table_id,
             header_table_id,
-            header_link: optional("header_link_column_id")?,
-            item: required("item_column_id")?,
-            quantity: required("quantity_column_id")?,
-            date: required("date_column_id")?,
-            location: optional("location_column_id")?,
-            destination: optional("destination_column_id")?,
-            amount: optional("amount_column_id")?,
-            original: optional("original_column_id")?,
-            posting: optional("posting_column_id")?,
-            owned: optional("ownership_column_id")?,
-            provisional: optional("provisional_column_id")?,
-            estimate_reason: optional("estimate_reason_column_id")?,
-            estimate_date: optional("estimate_date_column_id")?,
-            accounting_date: optional("accounting_date_column_id")?,
-            effect: BindingEffect::parse(&text("effect")?)?,
-            trigger: PostingTrigger::parse(&text("posting_trigger")?)?,
-            amount_semantics: AmountSemantics::parse(&text("amount_semantics")?)?,
-            ownership: Ownership::parse(&text("ownership")?)?,
+            header_link: optional(row.header_link_column_id)?,
+            item: required(row.item_column_id)?,
+            quantity: required(row.quantity_column_id)?,
+            date: required(row.date_column_id)?,
+            location: optional(row.location_column_id)?,
+            destination: optional(row.destination_column_id)?,
+            amount: optional(row.amount_column_id)?,
+            original: optional(row.original_column_id)?,
+            posting: optional(row.posting_column_id)?,
+            owned: optional(row.ownership_column_id)?,
+            provisional: optional(row.provisional_column_id)?,
+            estimate_reason: optional(row.estimate_reason_column_id)?,
+            estimate_date: optional(row.estimate_date_column_id)?,
+            accounting_date: optional(row.accounting_date_column_id)?,
+            effect: BindingEffect::parse(&row.effect)?,
+            trigger: PostingTrigger::parse(&row.posting_trigger)?,
+            amount_semantics: AmountSemantics::parse(&row.amount_semantics)?,
+            ownership: Ownership::parse(&row.ownership)?,
             units: UnitConversion {
-                base: text("base_unit")?,
-                input: text("input_unit")?,
-                numerator: stored_decimal::read(&row, "unit_numerator")
-                    .map_err(crate::error::internal)?,
-                denominator: stored_decimal::read(&row, "unit_denominator")
-                    .map_err(crate::error::internal)?,
+                base: row.base_unit,
+                input: row.input_unit,
+                numerator: row.unit_numerator.0,
+                denominator: row.unit_denominator.0,
             },
-            enabled: row.try_get("enabled").map_err(crate::error::internal)?,
-            preflight_fingerprint: row
-                .try_get("preflight_fingerprint")
-                .map_err(crate::error::internal)?,
+            enabled: row.enabled,
+            preflight_fingerprint: row.preflight_fingerprint,
         };
         binding.validate()?;
         for column in columns

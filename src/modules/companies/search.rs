@@ -19,8 +19,7 @@ pub(crate) struct CompanySearch {
 impl CompanySearch {
     /// Folds the query in Postgres, so typed text and stored names can never fold differently.
     pub(crate) async fn new(pool: &PgPool, query: &str) -> Result<Self, Status> {
-        let folded: String = sqlx::query_scalar("SELECT company_search_fold($1)")
-            .bind(query)
+        let folded: String = sqlx::query_scalar!(r#"SELECT company_search_fold($1) AS "folded!""#, query)
             .fetch_one(pool)
             .await
             .map_err(crate::error::internal)?;

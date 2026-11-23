@@ -146,16 +146,16 @@ impl Capability for ExchangeRatesCapability {
         connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
     ) -> Result<Vec<(i64, crate::capabilities::contracts::ColumnRestrictions)>, Status> {
-        let columns = sqlx::query_as::<_, (i64, String)>(
+        let columns = sqlx::query!(
             r#"SELECT column_definition.id, column_definition.physical_name
                    FROM table_definition_columns column_definition
                    JOIN table_definitions definition
                      ON definition.id = column_definition.table_definition_id
                    WHERE definition.id = $1
                      AND definition.table_name = $2"#,
+            table_definition_id,
+            crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME,
         )
-        .bind(table_definition_id)
-        .bind(crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
         .fetch_all(connection)
         .await
         .map_err(|error| {
@@ -165,9 +165,10 @@ impl Capability for ExchangeRatesCapability {
         })?;
         Ok(columns
             .into_iter()
-            .map(|(id, name)| {
+            .map(|row| {
+                let name = row.physical_name;
                 (
-                    id,
+                    row.id,
                     crate::capabilities::contracts::ColumnRestrictions {
                         required: name != "note",
                         rename_error: matches!(

@@ -73,11 +73,11 @@ pub(super) async fn binding(
             ));
         }
         if context.mutation == RowMutation::Delete {
-            let has_sources: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM bank_sources WHERE schema_id = $1 AND binding_id = $2 AND NOT deleted)",
+            let has_sources: bool = sqlx::query_scalar!(
+                "SELECT EXISTS (SELECT 1 FROM bank_sources WHERE schema_id = $1 AND binding_id = $2 AND NOT deleted) AS \"exists!\"",
+                schema,
+                record_id(context)?,
             )
-            .bind(schema)
-            .bind(record_id(context)?)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -92,9 +92,7 @@ pub(super) async fn binding(
     }
     let id = record_id(context)?;
     if context.mutation == RowMutation::Delete {
-        sqlx::query("DELETE FROM bank_binding_accounts WHERE schema_id = $1 AND binding_id = $2")
-            .bind(schema)
-            .bind(id)
+        sqlx::query!("DELETE FROM bank_binding_accounts WHERE schema_id = $1 AND binding_id = $2", schema, id)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -128,14 +126,14 @@ pub(super) async fn binding(
             "server-9c22df4e4b8e",
         ));
     }
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO bank_binding_accounts (binding_id, schema_id, iban, currency) VALUES ($1, $2, $3, $4)
          ON CONFLICT (binding_id) DO UPDATE SET iban = EXCLUDED.iban, currency = EXCLUDED.currency",
+        id,
+        schema,
+        &binding.iban,
+        &binding.currency,
     )
-    .bind(id)
-    .bind(schema)
-    .bind(&binding.iban)
-    .bind(&binding.currency)
     .execute(&mut **tx)
     .await
     .map_err(|error| match error.as_database_error() {
@@ -171,11 +169,11 @@ pub(super) async fn source(
     if context.mutation != RowMutation::Insert {
         guard_matched_source(tx, context, id).await?;
     }
-    let owner: i64 = sqlx::query_scalar(
+    let owner: i64 = sqlx::query_scalar!(
         "SELECT binding_id FROM bank_sources WHERE schema_id = $1 AND id = $2",
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -206,11 +204,11 @@ pub(super) async fn source(
         bindings::validate_source(&mut **tx, schema, None, &binding, &mapping).await?;
     }
     // The revision trigger advances `row_revision` on every update.
-    sqlx::query(
+    sqlx::query!(
         "UPDATE bank_links SET row_revision = row_revision WHERE schema_id = $1 AND id = ANY($2)",
+        schema,
+        &owners,
     )
-    .bind(schema)
-    .bind(&owners)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -230,32 +228,26 @@ async fn guard_matched_source(
     id: i64,
 ) -> Result<(), Status> {
     let schema = context.table.schema_id;
-    let (binding, table, kind, amount, credit, currency, flow): (
-        i64,
-        i64,
-        String,
-        i64,
-        Option<i64>,
-        Option<i64>,
-        String,
-    ) = sqlx::query_as(
+    let source = sqlx::query!(
         "SELECT binding_id, table_id, kind, amount_column_id, credit_column_id, currency_column_id, flow
          FROM bank_sources WHERE schema_id = $1 AND id = $2",
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    let binding = source.binding_id;
+    let table = source.table_id;
     let optional = |value: Option<i64>| value.map_or(Cell::Empty, Cell::Integer);
     let current = [
         ("binding_id", Cell::Link { id: binding, version: None }),
         ("table_id", Cell::Integer(table)),
-        ("kind", Cell::Text(kind)),
-        ("amount_column_id", Cell::Integer(amount)),
-        ("credit_column_id", optional(credit)),
-        ("currency_column_id", optional(currency)),
-        ("flow", Cell::Text(flow)),
+        ("kind", Cell::Text(source.kind)),
+        ("amount_column_id", Cell::Integer(source.amount_column_id)),
+        ("credit_column_id", optional(source.credit_column_id)),
+        ("currency_column_id", optional(source.currency_column_id)),
+        ("flow", Cell::Text(source.flow)),
     ];
     let previous = |column: &str| context.previous.and_then(|previous| previous.get(column));
     let changed = context.mutation == RowMutation::Delete
@@ -271,16 +263,16 @@ async fn guard_matched_source(
         Some(_) => Err(crate::error::internal(format!("Bank source {column} is not a row id"))),
         None => Ok(current),
     };
-    let matched: bool = sqlx::query_scalar(
+    let matched: bool = sqlx::query_scalar!(
         "SELECT EXISTS (SELECT 1 FROM bank_allocations allocation
             JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
             JOIN bank_entries entry ON entry.id = matching.entry_id
-            WHERE allocation.schema_id = $1 AND entry.binding_id = $2 AND allocation.table_id = $3 AND matching.state = $4)",
+            WHERE allocation.schema_id = $1 AND entry.binding_id = $2 AND allocation.table_id = $3 AND matching.state = $4) AS \"exists!\"",
+        schema,
+        id_before("binding_id", binding)?,
+        id_before("table_id", table)?,
+        api::MatchState::Confirmed as i32,
     )
-    .bind(schema)
-    .bind(id_before("binding_id", binding)?)
-    .bind(id_before("table_id", table)?)
-    .bind(api::MatchState::Confirmed as i32)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -308,11 +300,11 @@ pub(super) async fn rows_written(
         std::mem::take(&mut *bindings)
     };
     for ((schema, id), actor) in touched {
-        let live: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bank_links WHERE schema_id = $1 AND id = $2 AND NOT deleted)",
+        let live: bool = sqlx::query_scalar!(
+            "SELECT EXISTS (SELECT 1 FROM bank_links WHERE schema_id = $1 AND id = $2 AND NOT deleted) AS \"exists!\"",
+            schema,
+            id,
         )
-        .bind(schema)
-        .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -325,9 +317,7 @@ pub(super) async fn rows_written(
             bindings::validate_source(&mut **tx, schema, None, &binding, mapping).await?;
         }
         // The revision trigger advances `row_revision` on every update.
-        sqlx::query("UPDATE bank_links SET row_revision = row_revision WHERE schema_id = $1 AND id = $2")
-            .bind(schema)
-            .bind(id)
+        sqlx::query!("UPDATE bank_links SET row_revision = row_revision WHERE schema_id = $1 AND id = $2", schema, id)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -343,12 +333,12 @@ pub(super) async fn rows_written(
 /// Imports and reconciliation runs are kept for the bound account, so a binding
 /// with either can neither be deleted nor moved to another account.
 async fn has_history(connection: &mut PgConnection, schema: i64, id: i64) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)
-         OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1 AND binding_id = $2)",
+    sqlx::query_scalar!(
+        "SELECT (EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)
+         OR EXISTS (SELECT 1 FROM bank_runs WHERE schema_id = $1 AND binding_id = $2)) AS \"exists!\"",
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)

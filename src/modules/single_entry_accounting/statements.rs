@@ -147,8 +147,7 @@ pub(super) async fn comparatives(
     schema: i64,
     period: i64,
 ) -> Result<Option<api::Comparatives>, Status> {
-    let value: Option<serde_json::Value> = sqlx::query_scalar("SELECT balances FROM single_entry_comparatives_history WHERE schema_id = $1 AND period_id = $2 ORDER BY revision DESC LIMIT 1")
-        .bind(schema).bind(period).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    let value: Option<serde_json::Value> = sqlx::query_scalar!("SELECT balances FROM single_entry_comparatives_history WHERE schema_id = $1 AND period_id = $2 ORDER BY revision DESC LIMIT 1", schema, period).fetch_optional(connection).await.map_err(crate::error::internal)?;
     value
         .map(serde_json::from_value)
         .transpose()
@@ -255,8 +254,7 @@ pub(super) async fn save_comparatives(
     use jiff_sqlx::ToSqlx;
     let period =
         storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
-    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2)")
-        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let earlier: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2) AS "exists!""#, schema, period.starts_on.to_sqlx() as _).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if earlier {
         return Err(Status::failed_precondition(
             "Later periods use this profile's closed statements as comparative figures",
@@ -287,8 +285,10 @@ pub(super) async fn save_comparatives(
         .checked_add(1)
         .ok_or_else(|| Status::out_of_range("Comparatives revision exhausted"))?;
     input.revision = revision.to_string();
-    sqlx::query("INSERT INTO single_entry_comparatives_history (schema_id, period_id, revision, balances, changed_by) VALUES ($1, $2, $3, $4, $5)")
-        .bind(schema).bind(period.id).bind(revision).bind(serde_json::to_value(&input).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO single_entry_comparatives_history (schema_id, period_id, revision, balances, changed_by) VALUES ($1, $2, $3, $4, $5)",
+        schema, period.id, revision, serde_json::to_value(&input).map_err(crate::error::internal)?, actor,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(input)
 }
@@ -301,11 +301,11 @@ pub(super) async fn preview(
     use jiff_sqlx::ToSqlx;
     let period = storage::period(connection, schema, period_id).await?;
     if period.state == api::PeriodState::Closed {
-        let snapshot: Option<serde_json::Value> = sqlx::query_scalar(
+        let snapshot: Option<serde_json::Value> = sqlx::query_scalar!(
             "SELECT statements FROM se_periods WHERE schema_id = $1 AND id = $2",
+            schema,
+            period_id,
         )
-        .bind(schema)
-        .bind(period_id)
         .fetch_one(connection)
         .await
         .map_err(crate::error::internal)?;
@@ -316,15 +316,16 @@ pub(super) async fn preview(
         .map_err(crate::error::internal);
     }
     let workspace = books::workspace(connection, schema, &period_id.to_string()).await?;
-    let row = sqlx::query(
-        "SELECT COALESCE(SUM(line.amount_accounting), 0) AS transit FROM se_posting_lines line
+    let transit = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(line.amount_accounting), 0) AS "transit!: crate::column_types::stored_decimal::StoredDecimal" FROM se_posting_lines line
          JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
-         WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2",
-    ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+         WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2"#,
+        schema, period.ends_on.to_sqlx() as _,
+    ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let accounting = workspace.accounting_currency.as_str();
-    let transit = crate::column_types::stored_money::read_money(&row, "transit", accounting)?;
-    let previous: Option<serde_json::Value> = sqlx::query_scalar("SELECT statements FROM se_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1")
-        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?.flatten();
+    let transit = crate::column_types::money::money_from_decimal(transit.0, accounting)
+        .map_err(crate::error::internal)?;
+    let previous: Option<serde_json::Value> = sqlx::query_scalar!("SELECT statements FROM se_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1", schema, period.starts_on.to_sqlx() as _).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?.flatten();
     let mut previous: Option<api::Statements> = previous
         .map(serde_json::from_value)
         .transpose()

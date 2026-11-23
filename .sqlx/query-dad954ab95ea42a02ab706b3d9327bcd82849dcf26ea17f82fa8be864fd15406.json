@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM sources WHERE schema_id = $1 AND deleted = FALSE\n           AND (entry_table_id = ANY($2) OR assignment_table_id = ANY($2)\n                OR id IN (SELECT source_id FROM price_links WHERE schema_id = $1 AND sale_table_id = ANY($2) AND deleted = FALSE)) ORDER BY name, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dad954ab95ea42a02ab706b3d9327bcd82849dcf26ea17f82fa8be864fd15406"
+}

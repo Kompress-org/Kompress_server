@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.transfer_reference AS \"transfer_reference!\" FROM se_posting_lines line\n         JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id\n         WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2\n         GROUP BY line.transfer_reference HAVING SUM(line.amount_accounting) <> 0\n         ORDER BY line.transfer_reference",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "transfer_reference!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "transfer_reference"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "db721d95a9ae366ad67623259a4c9e749ac823e9516cd424283db1cb33eeb02d"
+}

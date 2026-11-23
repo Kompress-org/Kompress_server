@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request_fingerprint, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request_fingerprint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "request_fingerprint"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "result",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "result"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "726e01c93939a5115dda0f57e407a30edafc9220997d3348efbcee94bfa7dbff"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.table_name, account_column.physical_name\n           FROM profile_account_definitions account_catalogue\n           JOIN table_definitions definition\n             ON definition.id = account_catalogue.table_definition_id\n           JOIN table_definition_columns account_column\n             ON account_column.id = account_catalogue.account_column_id\n           WHERE account_catalogue.table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ee51d2a407618dbd08c53c4ead52f337cdfad2a53854130611f6d0d0069113f4"
+}

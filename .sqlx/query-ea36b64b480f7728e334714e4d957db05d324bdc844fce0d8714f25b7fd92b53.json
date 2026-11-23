@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM active_table_definitions definition\n                   JOIN schemas profile ON profile.id = definition.schema_id\n                   WHERE definition.id = $1 AND profile.name = $2\n               ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ea36b64b480f7728e334714e4d957db05d324bdc844fce0d8714f25b7fd92b53"
+}

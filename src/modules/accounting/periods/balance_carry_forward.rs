@@ -907,16 +907,17 @@ pub(crate) async fn load_period_context(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
 ) -> Result<PeriodContext, Status> {
-    let row = sqlx::query(
-        r#"SELECT period.id, period.schema_id, period.period_start, period.period_end,
-                  period.status, period.previous_period_id, schema_meta.name AS profile_name,
+    let row = sqlx::query!(
+        r#"SELECT period.id, period.schema_id, period.period_start AS "period_start: jiff_sqlx::Date",
+                  period.period_end AS "period_end: jiff_sqlx::Date",
+                  period.status AS "status: PeriodStatus", period.previous_period_id, schema_meta.name AS profile_name,
                   schema_meta.accounting_currency,
                   period.denomination_balances_frozen
            FROM periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
+        period_id,
     )
-    .bind(period_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
@@ -928,13 +929,12 @@ pub(crate) async fn load_period_context(
         )
     })?;
     let currency = row
-        .try_get::<Option<String>, _>("accounting_currency")
-        .map_err(row_error)?
+        .accounting_currency
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-eb7e445f716e")
         })?;
     require_iso_currency_code(&currency).map_err(crate::error::internal)?;
-    let profile_name: String = row.try_get("profile_name").map_err(row_error)?;
+    let profile_name = row.profile_name;
     crate::capabilities::runtime::selection::require_enabled_on(
         &mut **tx,
         &profile_name,
@@ -942,23 +942,15 @@ pub(crate) async fn load_period_context(
     )
     .await?;
     Ok(PeriodContext {
-        id: row.try_get("id").map_err(row_error)?,
-        schema_id: row.try_get("schema_id").map_err(row_error)?,
-        start: row
-            .try_get::<jiff_sqlx::Date, _>("period_start")
-            .map_err(row_error)?
-            .to_jiff(),
-        end: row
-            .try_get::<jiff_sqlx::Date, _>("period_end")
-            .map_err(row_error)?
-            .to_jiff(),
-        status: row.try_get("status").map_err(row_error)?,
-        previous_period_id: row.try_get("previous_period_id").map_err(row_error)?,
+        id: row.id,
+        schema_id: row.schema_id,
+        start: row.period_start.to_jiff(),
+        end: row.period_end.to_jiff(),
+        status: row.status,
+        previous_period_id: row.previous_period_id,
         profile_name,
         currency,
-        denomination_balances_frozen: row
-            .try_get("denomination_balances_frozen")
-            .map_err(row_error)?,
+        denomination_balances_frozen: row.denomination_balances_frozen,
     })
 }
 
@@ -981,8 +973,7 @@ pub(crate) async fn lock_carry_forward_rules(
     let period = load_period_context(tx, target_period_id).await?;
     if !crate::modules::carry_manual::enabled(tx, period.schema_id).await? { return Ok(()); }
     let lock_name = format!("carry-forward-rules:{target_period_id}");
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(lock_name)
+    sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_name)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

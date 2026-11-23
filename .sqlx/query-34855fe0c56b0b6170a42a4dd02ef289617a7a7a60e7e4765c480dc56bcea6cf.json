@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.id FROM table_definition_columns column_meta\n         WHERE column_meta.table_definition_id = $1\n           AND (EXISTS (SELECT 1 FROM post_inputs input WHERE input.target_column_id = column_meta.id)\n                OR EXISTS (SELECT 1 FROM post_values value WHERE value.column_id = column_meta.id))\n         ORDER BY column_meta.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "34855fe0c56b0b6170a42a4dd02ef289617a7a7a60e7e4765c480dc56bcea6cf"
+}

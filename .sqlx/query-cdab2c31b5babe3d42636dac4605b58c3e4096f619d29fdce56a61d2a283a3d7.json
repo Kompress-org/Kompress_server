@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.id FROM periods target\n         JOIN schemas profile ON profile.id = target.schema_id\n         JOIN profile_modules selection ON selection.scope_name = profile.name\n             AND selection.module_id IN ('carry_basic', 'carry_exact')\n         WHERE target.previous_period_id = $1 AND target.financial_year_id IS NULL\n         ORDER BY target.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cdab2c31b5babe3d42636dac4605b58c3e4096f619d29fdce56a61d2a283a3d7"
+}

@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id,\n                COALESCE(account.currency, obligation.currency, $4) AS \"currency!\",\n                line.amount AS \"amount: StoredDecimal\", line.amount_accounting AS \"amount_accounting: StoredDecimal\",\n                COALESCE(line.quantity, 0) AS \"quantity!: StoredDecimal\",\n                (posting.booked_on < $2 OR posting.kind = 'opening'\n                    OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)) AS \"opening!\"\n         FROM se_posting_lines line\n         JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id\n         LEFT JOIN se_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id\n         LEFT JOIN se_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id\n         LEFT JOIN se_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id\n         WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cash_account_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "cash_account_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "transfer_reference",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "transfer_reference"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "obligation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "obligation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "register_item_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "register_item_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "currency!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "amount: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "amount_accounting: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_posting_lines",
+            "name": "amount_accounting"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "quantity!: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "opening!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date",
+        "Date",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      null,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "4073ce59421279ddbb19e920c8a55b93c121eff9c33960c9e4c329c135ef97eb"
+}

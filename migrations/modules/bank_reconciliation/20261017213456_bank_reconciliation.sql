@@ -11,6 +11,8 @@ CREATE TABLE bank_links (
     ledger_start_date DATE NOT NULL,
     ledger_opening_balance NUMERIC NOT NULL DEFAULT 0,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -135,7 +137,10 @@ CREATE TABLE bank_sources (
     account_column_id BIGINT REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     currency_column_id BIGINT REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     flow TEXT NOT NULL DEFAULT 'signed',
-    deleted BOOLEAN NOT NULL DEFAULT FALSE
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX bank_binding_sources_binding ON bank_sources (schema_id, binding_id);

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO carryover_allocations (\n                       schema_id, transfer_id, line_id, source_account, source_amount, share,\n                       target_account, amount, quantity, quantity_currency, is_counter\n                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Numeric",
+        "Text",
+        "Text",
+        "Numeric",
+        "Numeric",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03f82dc942507ff3e5df53458b124e3671b22802477bcf50b8918176f55b5f8d"
+}

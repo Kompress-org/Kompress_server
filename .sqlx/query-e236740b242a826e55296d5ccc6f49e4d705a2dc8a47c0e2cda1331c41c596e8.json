@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_definition.display_name AS \"public_name!\", column_definition.display_name AS \"mapped_name!\",\n                  column_definition.physical_name AS \"physical_name!\", FALSE AS \"defines_account!\", column_definition.field_type AS \"field_type!\"\n           FROM table_accounting_definitions accounting\n           JOIN table_definition_columns column_definition\n             ON column_definition.table_definition_id = accounting.table_definition_id\n            AND column_definition.physical_name = accounting.account_physical_column\n           WHERE accounting.table_definition_id = $1\n           UNION ALL\n           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE, column_definition.field_type\n           FROM table_definitions definition\n           JOIN table_definition_columns column_definition\n             ON column_definition.table_definition_id = definition.id\n            AND column_definition.physical_name = 'account_ref'\n           WHERE definition.id = $1\n             AND definition.table_kind <> 'dynamic'\n             AND definition.table_name = $2\n           UNION ALL\n           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, TRUE, column_definition.field_type\n           FROM profile_account_definitions account_definition\n           JOIN table_definition_columns column_definition\n             ON column_definition.id = account_definition.account_column_id\n           WHERE account_definition.table_definition_id = $1\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "mapped_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "physical_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "defines_account!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "field_type!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e236740b242a826e55296d5ccc6f49e4d705a2dc8a47c0e2cda1331c41c596e8"
+}

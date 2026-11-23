@@ -1,0 +1,148 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT decision.id, decision.binding_id, binding.price_column_id, decision.sale_revision,\n                decision.origin, decision.accepted_amount AS \"accepted_amount: StoredDecisionAmount\",\n                decision.currency, decision.reason,\n                decision.evidence, decision.created_at AS \"created_at: jiff_sqlx::Timestamp\",\n                decision.selected_by::TEXT AS \"selected_by!\"\n         FROM price_choices decision\n         JOIN price_links binding ON binding.id = decision.binding_id AND binding.schema_id = decision.schema_id\n         WHERE decision.schema_id = $1 AND decision.sale_table_id = $2 AND decision.sale_row_id = $3\n           AND ($4::BIGINT IS NULL OR decision.id < $4) AND ($5::BIGINT = 0 OR decision.sale_revision <= $5)\n         ORDER BY decision.id DESC LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "binding_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "binding_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "price_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "price_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "sale_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "sale_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "accepted_amount: StoredDecisionAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "accepted_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "evidence",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "evidence"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "price_choices",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "selected_by!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "191a7b605a085f4abdad6879fb45fcaec17151cec19ab8521887fb342fd368da"
+}

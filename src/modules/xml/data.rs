@@ -41,8 +41,7 @@ async fn column_mappings(
     table_id: i64,
 ) -> Result<Vec<TableColumnMapping>, Status> {
     let stored: serde_json::Value =
-        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-            .bind(table_id)
+        sqlx::query_scalar!("SELECT columns FROM table_definitions WHERE id = $1", table_id)
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;

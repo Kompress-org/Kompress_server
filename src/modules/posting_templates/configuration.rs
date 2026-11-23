@@ -47,11 +47,11 @@ pub(super) async fn row<O>(
         }
     }
     for template_id in templates {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM post_templates WHERE schema_id = $1 AND id = $2 AND deleted = FALSE)",
+        let exists: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM post_templates WHERE schema_id = $1 AND id = $2 AND deleted = FALSE) AS "exists!""#,
+            schema,
+            template_id,
         )
-        .bind(schema)
-        .bind(template_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;

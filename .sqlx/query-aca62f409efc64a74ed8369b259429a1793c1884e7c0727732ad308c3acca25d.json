@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.table_name AS \"table_name!\"\n               FROM active_table_definitions definition\n               JOIN table_accounting_definitions accounting\n                 ON accounting.table_definition_id = definition.id\n               WHERE definition.schema_id = $1\n               ORDER BY definition.canonical_table_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "table_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "aca62f409efc64a74ed8369b259429a1793c1884e7c0727732ad308c3acca25d"
+}

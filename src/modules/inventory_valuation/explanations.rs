@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use common::proto::komp_ac::inventory_valuation as api;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::calculation::SourceDependency;
@@ -19,28 +19,22 @@ pub(super) async fn load(
     prepared: Option<(&[PreparedEvent], i64, &str)>,
 ) -> Result<BTreeMap<EventId, api::MovementEvidence>, Status> {
     let ids: Vec<i64> = events.iter().map(|event| event.id.0).collect();
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT id, operation_id, external_identity, source_snapshot FROM stock_moves
          WHERE schema_id = $1 AND pool_id = $2 AND id = ANY($3)",
+        schema,
+        pool,
+        ids.as_slice(),
     )
-    .bind(schema)
-    .bind(pool)
-    .bind(&ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     let mut saved = BTreeMap::new();
     for row in rows {
-        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-        let operation: i64 = row
-            .try_get("operation_id")
-            .map_err(crate::error::internal)?;
-        let reference: Option<String> = row
-            .try_get("external_identity")
-            .map_err(crate::error::internal)?;
-        let snapshot: serde_json::Value = row
-            .try_get("source_snapshot")
-            .map_err(crate::error::internal)?;
+        let id: i64 = row.id;
+        let operation: i64 = row.operation_id;
+        let reference: Option<String> = row.external_identity;
+        let snapshot: serde_json::Value = row.source_snapshot;
         let source: Option<SourceEvidence> =
             serde_json::from_value(snapshot.get("source").cloned().ok_or_else(|| {
                 crate::i18n::status(tonic::Code::DataLoss, "server-7479649697cc")
@@ -113,13 +107,13 @@ async fn record(
     let id = source.source.table_id;
     if !tables.contains_key(&id) {
         rbac::authorize_catalogue_read_on(&mut **tx, role, id).await?;
-        let (profile_name, name): (String, String) = sqlx::query_as(
-            "SELECT profile.name, definition.table_name FROM active_table_definitions definition
+        let table = sqlx::query!(
+            "SELECT profile.name, definition.table_name AS \"table_name!\" FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              WHERE definition.id = $1 AND definition.schema_id = $2",
+            id,
+            schema,
         )
-        .bind(id)
-        .bind(schema)
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?
@@ -128,8 +122,8 @@ async fn record(
             id,
             api::TableReference {
                 id: id.to_string(),
-                profile_name,
-                name,
+                profile_name: table.name,
+                name: table.table_name,
             },
         );
     }

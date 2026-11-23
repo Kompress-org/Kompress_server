@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM table_accounting_definitions accounting_definition\n                   JOIN active_table_definitions definition\n                     ON definition.id = accounting_definition.table_definition_id\n                   WHERE definition.schema_id = $1\n               ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9e477675a725b5f0eef55bb5221b3c495d9eba50d32d771abf804017860bff52"
+}

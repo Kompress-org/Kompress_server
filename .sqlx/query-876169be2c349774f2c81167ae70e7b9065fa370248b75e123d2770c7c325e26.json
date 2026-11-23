@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id AS \"id!\", t.table_name AS \"table_name!\" FROM active_table_definitions t\n             LEFT JOIN table_storage_bindings b ON b.table_definition_id = t.id\n             WHERE t.schema_id = $1 AND t.table_kind = 'dynamic' AND b.table_definition_id IS NULL ORDER BY t.table_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "table_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "876169be2c349774f2c81167ae70e7b9065fa370248b75e123d2770c7c325e26"
+}

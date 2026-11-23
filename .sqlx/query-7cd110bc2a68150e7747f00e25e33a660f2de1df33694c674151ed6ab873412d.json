@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM periods\n         WHERE schema_id = $1 AND $2 BETWEEN period_start AND period_end\n           AND (financial_year_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM periods child WHERE child.schema_id = $1 AND child.financial_year_id IS NOT NULL))\n         ORDER BY (financial_year_id IS NOT NULL) DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7cd110bc2a68150e7747f00e25e33a660f2de1df33694c674151ed6ab873412d"
+}

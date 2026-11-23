@@ -68,11 +68,11 @@ pub(super) fn storage_error(error: &sqlx::Error) -> Option<Status> {
 /// Serializes source edits of one profile, so the default checks below see
 /// every committed change for that profile.
 async fn lock(connection: &mut PgConnection, schema_id: i64) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "SELECT pg_advisory_xact_lock(hashtextextended('exchange-rate-sources:' || $1::TEXT, 0))",
+        schema_id.to_string(),
     )
-    .bind(schema_id.to_string())
-    .execute(connection)
+    .fetch_one(connection)
     .await
     .map_err(crate::error::internal)?;
     Ok(())
@@ -101,12 +101,12 @@ pub(super) async fn prepare_write<O>(
     let Some(currency) = text(input.data, "foreign_currency") else {
         return Ok(());
     };
-    let has_default = sqlx::query_scalar::<_, bool>(
+    let has_default = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM rate_sources
-           WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE)"#,
+           WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE) AS "exists!""#,
+        input.table.schema_id,
+        currency,
     )
-    .bind(input.table.schema_id)
-    .bind(currency)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -148,11 +148,11 @@ async fn before_write<O>(
     let stored = match (context.mutation, context.record_id) {
         (RowMutation::Insert, _) | (_, None) => None,
         (_, Some(id)) => Some(
-            sqlx::query_as::<_, (String, bool)>(
+            sqlx::query!(
                 "SELECT foreign_currency, is_default FROM rate_sources WHERE schema_id = $1 AND id = $2",
+                schema_id,
+                id,
             )
-            .bind(schema_id)
-            .bind(id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?,
@@ -161,21 +161,22 @@ async fn before_write<O>(
     let changes = context.changes;
     let currency = changes
         .and_then(|row| text(row, "foreign_currency"))
-        .or(stored.as_ref().map(|row| row.0.as_str()));
+        .or(stored.as_ref().map(|row| row.foreign_currency.as_str()));
     let is_default = context.mutation != RowMutation::Delete
         && changes
             .and_then(requested_default)
-            .or(stored.as_ref().map(|row| row.1))
+            .or(stored.as_ref().map(|row| row.is_default))
             .unwrap_or(false);
-    if let Some((previous_currency, true)) = &stored {
+    if let Some(previous) = stored.as_ref().filter(|row| row.is_default) {
+        let previous_currency = &previous.foreign_currency;
         if !is_default || currency != Some(previous_currency.as_str()) {
-            let others_remain = sqlx::query_scalar::<_, bool>(
+            let others_remain = sqlx::query_scalar!(
                 r#"SELECT EXISTS (SELECT 1 FROM rate_sources
-                   WHERE schema_id = $1 AND foreign_currency = $2 AND id <> $3 AND deleted = FALSE)"#,
+                   WHERE schema_id = $1 AND foreign_currency = $2 AND id <> $3 AND deleted = FALSE) AS "exists!""#,
+                schema_id,
+                previous_currency,
+                context.record_id,
             )
-            .bind(schema_id)
-            .bind(previous_currency)
-            .bind(context.record_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -185,14 +186,14 @@ async fn before_write<O>(
         }
     }
     if let (true, Some(currency)) = (is_default, currency) {
-        sqlx::query(
+        sqlx::query!(
             r#"UPDATE rate_sources SET is_default = FALSE, row_revision = row_revision + 1
                WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE
                  AND id IS DISTINCT FROM $3"#,
+            schema_id,
+            currency,
+            context.record_id,
         )
-        .bind(schema_id)
-        .bind(currency)
-        .bind(context.record_id)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -205,36 +206,36 @@ async fn validate_stored(
     schema_id: i64,
     id: i64,
 ) -> Result<(), Status> {
-    let (currency, source_id, accounting) = sqlx::query_as::<_, (String, String, Option<String>)>(
+    let row = sqlx::query!(
         r#"SELECT binding.foreign_currency, binding.source_id, profile.accounting_currency
            FROM rate_sources binding
            JOIN schemas profile ON profile.id = binding.schema_id
            WHERE binding.schema_id = $1 AND binding.id = $2"#,
+        schema_id,
+        id,
     )
-    .bind(schema_id)
-    .bind(id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let accounting = accounting.ok_or_else(|| {
+    let accounting = row.accounting_currency.ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-62867ef06f8c")
     })?;
     let accounting = CurrencyCode::from_stored_code(&accounting)
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    let foreign = CurrencyCode::from_user_input(&currency).map_err(|_| {
+    let foreign = CurrencyCode::from_user_input(&row.foreign_currency).map_err(|_| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-c729efccbf2f",
             &[("v0", "foreign_currency".to_string())],
         )
     })?;
-    super::settings::prepare_currency_source(accounting, foreign, &source_id)?;
-    let defaults = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM rate_sources
+    super::settings::prepare_currency_source(accounting, foreign, &row.source_id)?;
+    let defaults = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM rate_sources
            WHERE schema_id = $1 AND foreign_currency = $2 AND is_default AND deleted = FALSE"#,
+        schema_id,
+        foreign.code(),
     )
-    .bind(schema_id)
-    .bind(foreign.code())
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -243,7 +244,7 @@ async fn validate_stored(
     }
     super::settings::ensure_coverage_requested(
         &mut **tx,
-        &source_id,
+        &row.source_id,
         accounting.code(),
         foreign.code(),
     )

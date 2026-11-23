@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period_end AS \"period_end: jiff_sqlx::Date\", status AS \"status: PeriodStatus\"\n               FROM periods\n               WHERE id = $1\n               FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "period_end: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_end"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status: PeriodStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2f6cc54c985d87796fb1edc07568d89f447504d7f654167c114dc9f3540213dc"
+}

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3)) OR EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1) AS \"relevant!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "relevant!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "645413d2c3e936855f1c52c0a307dacce64eab05813e903d7bc607412231179d"
+}

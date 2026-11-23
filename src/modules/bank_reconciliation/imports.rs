@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::bank_reconciliation as api;
 use prost::Message;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -56,22 +56,15 @@ async fn validate(
     statements: &mut [api::PreviewStatement],
 ) -> Result<(), Status> {
     let id = model::id(&binding.id)?;
-    let rows = sqlx::query("SELECT id, bank_reference, fingerprint, entry FROM bank_entries WHERE schema_id = $1 AND binding_id = $2 ORDER BY id")
-        .bind(schema).bind(id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!("SELECT id, bank_reference, entry FROM bank_entries WHERE schema_id = $1 AND binding_id = $2 ORDER BY id",
+        schema, id)
+        .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut references = HashMap::new();
     let mut weak = HashMap::new();
     for row in rows {
-        let entry: api::Entry = storage::decode(
-            &row.try_get::<Vec<u8>, _>("entry")
-                .map_err(crate::error::internal)?,
-        )?;
-        let record_id = row
-            .try_get::<i64, _>("id")
-            .map_err(crate::error::internal)?
-            .to_string();
-        let reference: Option<String> = row
-            .try_get("bank_reference")
-            .map_err(crate::error::internal)?;
+        let entry: api::Entry = storage::decode(&row.entry)?;
+        let record_id = row.id.to_string();
+        let reference: Option<String> = row.bank_reference;
         if let Some(reference) = reference {
             references.insert(reference, (fingerprint(&entry), record_id.clone()));
         }
@@ -101,8 +94,9 @@ async fn validate(
                 true,
             ));
         }
-        let existing: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND bank_reference = $3)")
-            .bind(schema).bind(id).bind(&statement.bank_reference).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let existing: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND bank_reference = $3) AS \"exists!\"",
+            schema, id, &statement.bank_reference)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if existing {
             preview.issues.push(model::issue(
                 api::IssueKind::DuplicateStatement,
@@ -110,8 +104,12 @@ async fn validate(
                 true,
             ));
         }
-        let overlap: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date <= $3 AND to_date >= $4)")
-            .bind(schema).bind(id).bind(model::date(&statement.to_date)?.to_sqlx()).bind(model::date(&statement.from_date)?.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let overlap: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date <= $3 AND to_date >= $4) AS \"exists!\"",
+            schema,
+            id,
+            model::date(&statement.to_date)?.to_sqlx() as _,
+            model::date(&statement.from_date)?.to_sqlx() as _)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         let staged_overlap = periods
             .iter()
             .any(|(from, to)| from <= &statement.to_date && to >= &statement.from_date);
@@ -211,12 +209,12 @@ pub(super) async fn preview(
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-b2e2a02d5a83")
             })?;
-        let id: Option<i64> = sqlx::query_scalar(
+        let id: Option<i64> = sqlx::query_scalar!(
             "SELECT binding_id FROM bank_binding_accounts WHERE schema_id = $1 AND iban = $2 AND currency = $3",
+            schema,
+            &statement.iban,
+            &statement.currency,
         )
-        .bind(schema)
-        .bind(&statement.iban)
-        .bind(&statement.currency)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -231,22 +229,17 @@ pub(super) async fn preview(
     bindings::authorize(connection, schema, role, &binding).await?;
     storage::lock(connection, schema).await?;
     let hash = crate::digest::sha256_hex(&input.contents);
-    let old = sqlx::query("SELECT id, committed, token, actor FROM bank_imports
+    let old = sqlx::query!("SELECT id, committed, token FROM bank_imports
         WHERE schema_id = $1 AND binding_id = $2 AND sha256 = $3 AND (committed = TRUE OR actor = $4)
-        ORDER BY committed DESC LIMIT 1")
-        .bind(schema).bind(model::id(&binding.id)?).bind(&hash).bind(actor).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+        ORDER BY committed DESC LIMIT 1",
+        schema, model::id(&binding.id)?, &hash, actor)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     if let Some(old) = &old {
-        if old
-            .try_get::<bool, _>("committed")
-            .map_err(crate::error::internal)?
-        {
+        if old.committed {
             return Ok(api::ImportPreview {
                 file_sha256: hash,
                 binding_id: binding.id.clone(),
-                existing_import_id: old
-                    .try_get::<i64, _>("id")
-                    .map_err(crate::error::internal)?
-                    .to_string(),
+                existing_import_id: old.id.to_string(),
                 issues: vec![model::issue(
                     api::IssueKind::DuplicateFile,
                     crate::i18n::text("server-048e7acf43d4"),
@@ -264,11 +257,7 @@ pub(super) async fn preview(
         }
     }
     let token = old
-        .map(|row| {
-            row.try_get::<Uuid, _>("token")
-                .map_err(crate::error::internal)
-        })
-        .transpose()?
+        .map(|row| row.token)
         .unwrap_or_else(Uuid::new_v4);
     let preview = api::ImportPreview {
         token: token.to_string(),
@@ -281,11 +270,19 @@ pub(super) async fn preview(
         binding_id: binding.id.clone(),
         existing_import_id: String::new(),
     };
-    sqlx::query("INSERT INTO bank_imports (schema_id, binding_id, binding_revision, token, actor, filename, sha256, contents, preview)
+    sqlx::query!("INSERT INTO bank_imports (schema_id, binding_id, binding_revision, token, actor, filename, sha256, contents, preview)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                  ON CONFLICT (schema_id, binding_id, sha256, actor) WHERE NOT committed
-                 DO UPDATE SET binding_revision = EXCLUDED.binding_revision, preview = EXCLUDED.preview, filename = EXCLUDED.filename")
-        .bind(schema).bind(model::id(&binding.id)?).bind(model::id(&binding.revision)?).bind(token).bind(actor).bind(&input.filename).bind(hash).bind(input.contents).bind(preview.encode_to_vec())
+                 DO UPDATE SET binding_revision = EXCLUDED.binding_revision, preview = EXCLUDED.preview, filename = EXCLUDED.filename",
+        schema,
+        model::id(&binding.id)?,
+        model::id(&binding.revision)?,
+        token,
+        actor,
+        &input.filename,
+        hash,
+        input.contents,
+        preview.encode_to_vec())
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(preview)
 }
@@ -301,22 +298,20 @@ pub(super) async fn commit(
     let token = Uuid::parse_str(token)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-3d631ee5969f"))?;
     storage::lock(connection, schema).await?;
-    let row = sqlx::query("SELECT id, binding_id, binding_revision, committed, preview FROM bank_imports WHERE schema_id = $1 AND token = $2 AND actor = $3 FOR UPDATE")
-        .bind(schema).bind(token).bind(actor).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+    let row = sqlx::query!("SELECT id, binding_id, binding_revision, committed, preview FROM bank_imports WHERE schema_id = $1 AND token = $2 AND actor = $3 FOR UPDATE",
+        schema, token, actor)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-47f459b19305"))?;
-    let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-    let binding_id: i64 = row.try_get("binding_id").map_err(crate::error::internal)?;
+    let id: i64 = row.id;
+    let binding_id: i64 = row.binding_id;
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
-    if row
-        .try_get::<bool, _>("committed")
-        .map_err(crate::error::internal)?
-    {
-        let ids: Vec<i64> = sqlx::query_scalar(
+    if row.committed {
+        let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT id FROM bank_statements WHERE schema_id = $1 AND import_id = $2 ORDER BY id",
+            schema,
+            id,
         )
-        .bind(schema)
-        .bind(id)
         .fetch_all(connection)
         .await
         .map_err(crate::error::internal)?;
@@ -325,20 +320,13 @@ pub(super) async fn commit(
             statement_ids: ids.into_iter().map(|id| id.to_string()).collect(),
         });
     }
-    if row
-        .try_get::<i64, _>("binding_revision")
-        .map_err(crate::error::internal)?
-        != model::id(&binding.revision)?
-    {
+    if row.binding_revision != model::id(&binding.revision)? {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-ad05d1d1cb01",
         ));
     }
-    let mut preview: api::ImportPreview = storage::decode(
-        &row.try_get::<Vec<u8>, _>("preview")
-            .map_err(crate::error::internal)?,
-    )?;
+    let mut preview: api::ImportPreview = storage::decode(&row.preview)?;
     validate(connection, schema, &binding, &mut preview.statements).await?;
     let mut staged_candidates = HashMap::new();
     let mut statement_order = HashMap::new();
@@ -494,16 +482,20 @@ pub(super) async fn commit(
             .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-907f04da2873"))?;
         statement.import_id = id.to_string();
         statement.imported_at = imported_at.clone();
-        let statement_id: i64 = sqlx::query_scalar("INSERT INTO bank_statements (schema_id, binding_id, import_id, bank_reference, from_date, to_date, statement, issues)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id")
-            .bind(schema).bind(binding_id).bind(id).bind(&statement.bank_reference).bind(model::date(&statement.from_date)?.to_sqlx()).bind(model::date(&statement.to_date)?.to_sqlx()).bind(statement.encode_to_vec())
-            .bind(api::ImportPreview { issues: preview.issues, ..Default::default() }.encode_to_vec())
+        let statement_id: i64 = sqlx::query_scalar!("INSERT INTO bank_statements (schema_id, binding_id, import_id, bank_reference, from_date, to_date, statement, issues)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+            schema,
+            binding_id,
+            id,
+            &statement.bank_reference,
+            model::date(&statement.from_date)?.to_sqlx() as _,
+            model::date(&statement.to_date)?.to_sqlx() as _,
+            statement.encode_to_vec(),
+            api::ImportPreview { issues: preview.issues, ..Default::default() }.encode_to_vec())
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         statement.id = statement_id.to_string();
-        sqlx::query("UPDATE bank_statements SET statement = $2 WHERE id = $1 AND schema_id = $3")
-            .bind(statement_id)
-            .bind(statement.encode_to_vec())
-            .bind(schema)
+        sqlx::query!("UPDATE bank_statements SET statement = $2 WHERE id = $1 AND schema_id = $3",
+            statement_id, statement.encode_to_vec(), schema)
             .execute(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
@@ -511,8 +503,9 @@ pub(super) async fn commit(
         for (ordinal, entry) in preview.entries.into_iter().enumerate() {
             let bank_reference =
                 (!entry.bank_reference.is_empty()).then_some(entry.bank_reference.as_str());
-            let by_reference: Option<i64> = sqlx::query_scalar("SELECT id FROM bank_entries WHERE schema_id = $1 AND binding_id = $2 AND bank_reference = $3")
-                .bind(schema).bind(binding_id).bind(bank_reference).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+            let by_reference: Option<i64> = sqlx::query_scalar!("SELECT id FROM bank_entries WHERE schema_id = $1 AND binding_id = $2 AND bank_reference = $3",
+                schema, binding_id, bank_reference)
+                .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
             let existing = match resolved.get(&(statement.bank_reference.clone(), ordinal as u32)) {
                 Some(DuplicateTarget::Stored(id)) => Some(*id),
                 Some(DuplicateTarget::Staged(reference, index)) => Some(
@@ -527,8 +520,13 @@ pub(super) async fn commit(
             let entry_id = if let Some(id) = existing {
                 id
             } else {
-                sqlx::query_scalar::<_, i64>("INSERT INTO bank_entries (schema_id, binding_id, bank_reference, fingerprint, entry) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-                    .bind(schema).bind(binding_id).bind(bank_reference).bind(fingerprint(&entry)).bind(entry.encode_to_vec()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?
+                sqlx::query_scalar!("INSERT INTO bank_entries (schema_id, binding_id, bank_reference, fingerprint, entry) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                    schema,
+                    binding_id,
+                    bank_reference,
+                    fingerprint(&entry),
+                    entry.encode_to_vec())
+                    .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
             };
             if !selected_entries.insert(entry_id) {
                 return Err(crate::i18n::status(
@@ -537,13 +535,15 @@ pub(super) async fn commit(
                 ));
             }
             inserted_entries.insert((statement.bank_reference.clone(), ordinal as u32), entry_id);
-            sqlx::query("INSERT INTO bank_statement_entries (statement_id, entry_id, ordinal) VALUES ($1, $2, $3)")
-                .bind(statement_id).bind(entry_id).bind(ordinal as i32).execute(&mut *connection).await.map_err(crate::error::internal)?;
+            sqlx::query!("INSERT INTO bank_statement_entries (statement_id, entry_id, ordinal) VALUES ($1, $2, $3)",
+                statement_id, entry_id, ordinal as i32)
+                .execute(&mut *connection).await.map_err(crate::error::internal)?;
         }
         ids.push(statement_id.to_string());
     }
-    sqlx::query("UPDATE bank_imports SET committed = TRUE, committed_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE bank_imports SET committed = TRUE, committed_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND id = $2",
+        schema, id)
+        .execute(&mut *connection).await.map_err(crate::error::internal)?;
     let result = api::ImportResult {
         import_id: id.to_string(),
         statement_ids: ids,

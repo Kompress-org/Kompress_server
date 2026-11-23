@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT refresh_snapshot, refresh_reason AS \"refresh_reason: WarningReason\", refresh_records FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "refresh_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "refresh_snapshot"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "refresh_reason: WarningReason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "refresh_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "refresh_records",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_settings",
+            "name": "refresh_records"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "2de1791aaaf4cbb2247986f72abd05fcd366363d7a3f4b0a9bda7876998fe10e"
+}

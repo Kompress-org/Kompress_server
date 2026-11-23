@@ -9,7 +9,7 @@ use common::proto::komp_ac::{
     common::{CellValue, cell_value::Kind},
     tables_data::PutTableDataRequest,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
@@ -24,23 +24,20 @@ pub async fn copy_closing_rules(
     let mut batch = RowBatch::begin(
         pool, indexer, crate::capabilities::RowOptions::new(Default::default(), Vec::new()),
     ).await?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT target.schema_id, profile.name, settings.id, settings.row_revision, source.schema_id AS source_schema
          FROM periods target JOIN schemas profile ON profile.id = target.schema_id
          JOIN carry_account_settings settings ON settings.schema_id = target.schema_id AND NOT settings.deleted
          JOIN periods source ON source.id = target.previous_period_id
          WHERE target.id = $1 AND target.financial_year_id IS NULL",
-    ).bind(request.target_period_id).fetch_optional(batch.connection()).await.map_err(crate::error::internal)?
+        request.target_period_id,
+    ).fetch_optional(batch.connection()).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::failed_precondition("Configure current and previous year's carry settings first"))?;
-    let schema: i64 = row.try_get("schema_id").map_err(crate::error::internal)?;
-    let previous: i64 = row
-        .try_get("source_schema")
-        .map_err(crate::error::internal)?;
-    let profile: String = row.try_get("name").map_err(crate::error::internal)?;
-    let settings: i64 = row.try_get("id").map_err(crate::error::internal)?;
-    let revision: i64 = row
-        .try_get("row_revision")
-        .map_err(crate::error::internal)?;
+    let schema: i64 = row.schema_id;
+    let previous: i64 = row.source_schema;
+    let profile: String = row.name;
+    let settings: i64 = row.id;
+    let revision: i64 = row.row_revision;
     let selected: bool = crate::catalog::repo::profile_modules::profile_selects_any(
         batch.connection(),
         &profile,
@@ -53,25 +50,25 @@ pub async fn copy_closing_rules(
             "Select carry_basic or carry_exact in the target profile",
         ));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted)")
-        .bind(schema).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
+    let exists: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted) AS "exists!""#, schema).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
     if exists {
         return Err(Status::failed_precondition(
             "Current settings already have closing selection rules",
         ));
     }
-    let partial: bool = sqlx::query_scalar("SELECT allow_partial_roots FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted")
-        .bind(previous).fetch_optional(batch.connection()).await.map_err(crate::error::internal)?
+    let partial: bool = sqlx::query_scalar!("SELECT allow_partial_roots FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted", previous).fetch_optional(batch.connection()).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::failed_precondition("Previous year has no carry settings"))?;
-    let rules: Vec<(Option<String>, Option<String>, String)> = sqlx::query_as(
+    let rules = sqlx::query!(
         "SELECT account_number, account_type, action FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id",
-    ).bind(previous).fetch_all(batch.connection()).await.map_err(crate::error::internal)?;
-    let alias: String = sqlx::query_scalar(
+        previous,
+    ).fetch_all(batch.connection()).await.map_err(crate::error::internal)?;
+    let alias: String = sqlx::query_scalar!(
         "SELECT column_definition.display_name FROM table_definition_columns column_definition
          JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
          WHERE definition.schema_id = $1 AND definition.canonical_table_name = 'carry_account_settings'
            AND column_definition.physical_name = 'allow_partial_roots'",
-    ).bind(schema).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
+        schema,
+    ).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
     batch
         .update(
             PutTableDataRequest {
@@ -95,15 +92,15 @@ pub async fn copy_closing_rules(
         )
         .await?;
     let count = rules.len() as u32;
-    for (number, class, action) in rules {
+    for rule in rules {
         let mut data = std::collections::HashMap::from([
             ("settings_id".into(), Cell::Integer(settings)),
-            ("action".into(), Cell::Text(action)),
+            ("action".into(), Cell::Text(rule.action)),
         ]);
-        if let Some(number) = number {
+        if let Some(number) = rule.account_number {
             data.insert("account_number".into(), Cell::Text(number));
         }
-        if let Some(class) = class {
+        if let Some(class) = rule.account_type {
             data.insert("account_type".into(), Cell::Text(class));
         }
         batch

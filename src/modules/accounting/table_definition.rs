@@ -231,9 +231,7 @@ pub(crate) async fn definition(
             provision_journal_system_table(tx, schema_id, &profile_name, None).await?;
             provision_accounts_system_table(tx, schema_id, &profile_name).await?;
         }
-        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
-            .bind(PROFILE_ACCOUNTING_LOCK_NAMESPACE)
-            .bind(&profile_name)
+        sqlx::query!("SELECT pg_advisory_xact_lock($1, hashtext($2))", PROFILE_ACCOUNTING_LOCK_NAMESPACE, profile_name)
             .execute(&mut **tx)
             .await
             .map_err(|error| {
@@ -245,15 +243,15 @@ pub(crate) async fn definition(
             crate::modules::accounting::require_account_catalog(tx, schema_id).await?;
         }
         if definition.accounting {
-            let exists = sqlx::query_scalar::<_, bool>(
+            let exists = sqlx::query_scalar!(
                 r#"SELECT EXISTS (
                    SELECT 1 FROM table_accounting_definitions accounting_definition
                    JOIN active_table_definitions definition
                      ON definition.id = accounting_definition.table_definition_id
                    WHERE definition.schema_id = $1
-               )"#,
+               ) AS "exists!""#,
+                schema_id,
             )
-            .bind(schema_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
@@ -328,21 +326,18 @@ async fn before_delete(
     tx: &mut Transaction<'_, Postgres>,
     context: DefinitionContext<'_>,
 ) -> Result<(), Status> {
-    use sqlx::Row;
     let table_def_id = stored_id(context)?;
     let schema_id = context.schema_id;
     let profile_name = context.profile_name;
-    let is_account_catalog = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
+    let is_account_catalog = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1) AS "exists!""#,
+        table_def_id,
     )
-    .bind(table_def_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
     if is_account_catalog {
-        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
-            .bind(PROFILE_ACCOUNTING_LOCK_NAMESPACE)
-            .bind(&profile_name)
+        sqlx::query!("SELECT pg_advisory_xact_lock($1, hashtext($2))", PROFILE_ACCOUNTING_LOCK_NAMESPACE, profile_name)
             .execute(&mut **tx)
             .await
             .map_err(|error| {
@@ -351,15 +346,15 @@ async fn before_delete(
                 ))
             })?;
 
-        let dependencies = sqlx::query(
-            r#"SELECT definition.table_name
+        let dependencies = sqlx::query_scalar!(
+            r#"SELECT definition.table_name AS "table_name!"
                FROM active_table_definitions definition
                JOIN table_accounting_definitions accounting
                  ON accounting.table_definition_id = definition.id
                WHERE definition.schema_id = $1
                ORDER BY definition.canonical_table_name"#,
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
@@ -368,10 +363,7 @@ async fn before_delete(
         if !dependencies.is_empty() {
             let dependencies = dependencies
                 .into_iter()
-                .map(|dependency| {
-                    let table_name: String = dependency.get("table_name");
-                    format!("{table_name} (ACCOUNTING)")
-                })
+                .map(|table_name| format!("{table_name} (ACCOUNTING)"))
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(crate::i18n::status_args(
@@ -384,8 +376,7 @@ async fn before_delete(
 
     // An empty ACCOUNT catalogue can be removed safely. Its registration must
     // be deleted first because it intentionally restricts definition deletion.
-    sqlx::query("DELETE FROM profile_account_definitions WHERE table_definition_id = $1")
-        .bind(table_def_id)
+    sqlx::query!("DELETE FROM profile_account_definitions WHERE table_definition_id = $1", table_def_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

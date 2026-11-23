@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE e_inbox\n         SET import_id = $2, record_id = $3, import_error = $4, archive_id = $5,\n             settled_at = CURRENT_TIMESTAMP\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "17fb414c4960f900abd9a2004d73abf32cbefa2c6814d835eda96937c009ab28"
+}

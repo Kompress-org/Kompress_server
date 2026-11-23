@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE se_fx_rules SET mode = $3, reason = $4, rate_policy = $5, rate_source = $6, gain_category_id = $7, loss_category_id = $8\n             WHERE schema_id = $1 AND id = $2 AND row_revision = $9",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "762957d4b35562e569cc128239f6418324205226dff9d9669bd9a88af3318411"
+}

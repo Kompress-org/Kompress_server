@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT allocation.amount AS \"amount: StoredAmount\", allocation.currency FROM bank_allocations allocation\n        JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id\n        WHERE allocation.schema_id = $1 AND allocation.table_id = $2 AND allocation.row_id = $3 AND matching.kind = $4 AND matching.state = $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "amount: StoredAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "bank_allocations",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_allocations",
+            "name": "currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2b2379b971072901ee9ed2d497ad1e858bdf1da68cd48f484fefb3f4f4618e25"
+}

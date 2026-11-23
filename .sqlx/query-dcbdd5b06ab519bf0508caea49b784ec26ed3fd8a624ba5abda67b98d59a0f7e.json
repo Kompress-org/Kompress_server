@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM carry_account_rows row\n               JOIN carry_account_runs run ON run.id = row.run_id\n               WHERE (run.schema_id = $1 AND (row.opening_journal_id = $2 OR row.opening_reversal_id = $2))\n                  OR (run.source_schema_id = $1 AND (row.closing_journal_id = $2 OR row.closing_reversal_id = $2))\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dcbdd5b06ab519bf0508caea49b784ec26ed3fd8a624ba5abda67b98d59a0f7e"
+}

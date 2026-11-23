@@ -13,17 +13,18 @@ use uuid::Uuid;
 use super::model;
 use super::storage::{self, Operation, RequestKey};
 use crate::column_types::money::{self as amounts, format_decimal};
+use crate::column_types::stored_decimal::StoredDecimal;
 
 pub(super) async fn counts(
     connection: &mut PgConnection,
     schema: i64,
     period: i64,
 ) -> Result<Vec<api::InventoryCount>, Status> {
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         "SELECT id FROM se_stock_counts WHERE schema_id = $1 AND period_id = $2 ORDER BY id",
+        schema,
+        period,
     )
-    .bind(schema)
-    .bind(period)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -40,52 +41,49 @@ async fn count(
     id: i64,
 ) -> Result<api::InventoryCount, Status> {
     let accounting = storage::accounting_currency(&mut *connection, schema).await?;
-    let row =
-        sqlx::query("SELECT * FROM se_stock_counts WHERE schema_id = $1 AND id = $2")
-            .bind(schema)
-            .bind(id)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("Inventory count not found"))?;
-    let lines = sqlx::query(
-        "SELECT item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting
-         FROM se_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id",
+    let row = sqlx::query!(
+        r#"SELECT period_id, counted_on AS "counted_on: jiff_sqlx::Date", document_number,
+                  responsible, note, created_at AS "created_at: jiff_sqlx::Timestamp"
+           FROM se_stock_counts WHERE schema_id = $1 AND id = $2"#,
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| Status::not_found("Inventory count not found"))?;
+    let lines = sqlx::query!(
+        r#"SELECT item_id, book_quantity AS "book_quantity: StoredDecimal",
+                  book_value_accounting AS "book_value_accounting: StoredDecimal",
+                  counted_quantity AS "counted_quantity: StoredDecimal",
+                  counted_value_accounting AS "counted_value_accounting: StoredDecimal"
+           FROM se_count_lines WHERE schema_id = $1 AND count_id = $2 ORDER BY id"#,
+        schema,
+        id,
+    )
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .iter()
     .map(|line| {
-        let number = |name| Ok::<_, Status>(format_decimal(&storage::amount(line, name)?));
         Ok(api::InventoryCountLine {
-            item_id: storage::field::<i64>(line, "item_id")?.to_string(),
-            book_quantity: number("book_quantity")?,
-            book_value_accounting: storage::money_field(line, "book_value_accounting", &accounting)?,
-            counted_quantity: number("counted_quantity")?,
-            counted_value_accounting: storage::money_field(
-                line,
-                "counted_value_accounting",
-                &accounting,
-            )?,
+            item_id: line.item_id.to_string(),
+            book_quantity: format_decimal(&line.book_quantity.0),
+            book_value_accounting: storage::money_field(line.book_value_accounting, &accounting)?,
+            counted_quantity: format_decimal(&line.counted_quantity.0),
+            counted_value_accounting: storage::money_field(line.counted_value_accounting, &accounting)?,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;
     Ok(api::InventoryCount {
         id: id.to_string(),
-        period_id: storage::field::<i64>(&row, "period_id")?.to_string(),
-        counted_on: storage::field::<jiff_sqlx::Date>(&row, "counted_on")?
-            .to_jiff()
-            .to_string(),
-        document_number: storage::field(&row, "document_number")?,
-        responsible: storage::field(&row, "responsible")?,
-        note: storage::field(&row, "note")?,
+        period_id: row.period_id.to_string(),
+        counted_on: row.counted_on.to_jiff().to_string(),
+        document_number: row.document_number,
+        responsible: row.responsible,
+        note: row.note,
         lines,
-        created_at: storage::field::<jiff_sqlx::Timestamp>(&row, "created_at")?
-            .to_jiff()
-            .to_string(),
+        created_at: row.created_at.to_jiff().to_string(),
     })
 }
 
@@ -157,33 +155,33 @@ pub(super) async fn save(
             counted_value,
         ));
     }
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO se_stock_counts (schema_id, period_id, counted_on, document_number, responsible, note, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        schema,
+        period.id,
+        counted_on.to_sqlx() as _,
+        document,
+        responsible,
+        note,
+        actor,
     )
-    .bind(schema)
-    .bind(period.id)
-    .bind(counted_on.to_sqlx())
-    .bind(document)
-    .bind(responsible)
-    .bind(note)
-    .bind(actor)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     for (item, book_quantity, book_value, counted_quantity, counted_value) in lines {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO se_count_lines
                  (schema_id, count_id, item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            schema,
+            id,
+            item,
+            book_quantity,
+            *book_value.amount(),
+            counted_quantity,
+            *counted_value.amount(),
         )
-        .bind(schema)
-        .bind(id)
-        .bind(item)
-        .bind(book_quantity)
-        .bind(*book_value.amount())
-        .bind(counted_quantity)
-        .bind(*counted_value.amount())
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;

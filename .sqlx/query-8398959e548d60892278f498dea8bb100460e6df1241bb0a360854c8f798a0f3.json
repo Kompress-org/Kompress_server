@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, prepared FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "prepared",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_jobs",
+            "name": "prepared"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "8398959e548d60892278f498dea8bb100460e6df1241bb0a360854c8f798a0f3"
+}

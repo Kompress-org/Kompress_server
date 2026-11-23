@@ -1,8 +1,23 @@
 use sqlx::PgConnection;
-use sqlx::Row;
 use tonic::Status;
 
 use super::{CurrencyCode, ExchangeRateError};
+
+#[derive(Debug)]
+struct CoverageDate(Option<jiff_sqlx::Date>);
+
+impl sqlx::Type<sqlx::Postgres> for CoverageDate {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        <jiff_sqlx::Date as sqlx::Type<sqlx::Postgres>>::type_info()
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for CoverageDate {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        // This settings view omits dates outside Jiff's supported range.
+        Ok(Self(<jiff_sqlx::Date as sqlx::Decode<sqlx::Postgres>>::decode(value).ok()))
+    }
+}
 
 pub(crate) async fn resolve_profile_source(
     connection: &mut PgConnection,
@@ -11,23 +26,23 @@ pub(crate) async fn resolve_profile_source(
     foreign_currency: CurrencyCode,
     requested_source_id: Option<&str>,
 ) -> Result<(String, bool), ExchangeRateError> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT profile.id,
                   (SELECT defaults.source_id
                    FROM rate_sources defaults
                    WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = $2
-                     AND defaults.is_default AND defaults.deleted = FALSE) AS default_source_id
+                     AND defaults.is_default AND defaults.deleted = FALSE) AS "default_source_id?"
            FROM schemas profile WHERE profile.name = $1"#,
+        profile_name,
+        foreign_currency.code(),
     )
-    .bind(profile_name)
-    .bind(foreign_currency.code())
     .fetch_optional(&mut *connection)
     .await?
     .ok_or_else(|| ExchangeRateError::UnknownProfile {
         profile: profile_name.to_string(),
     })?;
-    let schema_id: i64 = row.try_get("id")?;
-    let default_source: Option<String> = row.try_get("default_source_id")?;
+    let schema_id: i64 = row.id;
+    let default_source: Option<String> = row.default_source_id;
     let chosen = requested_source_id
         .map(str::to_string)
         .or_else(|| default_source.clone())
@@ -40,13 +55,13 @@ pub(crate) async fn resolve_profile_source(
                 ],
             ))
         })?;
-    let enabled = sqlx::query_scalar::<_, bool>(
+    let enabled = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM rate_sources
-           WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE)"#,
+           WHERE schema_id = $1 AND foreign_currency = $2 AND source_id = $3 AND deleted = FALSE) AS "exists!""#,
+        schema_id,
+        foreign_currency.code(),
+        &chosen,
     )
-    .bind(schema_id)
-    .bind(foreign_currency.code())
-    .bind(&chosen)
     .fetch_one(&mut *connection)
     .await?;
     if !enabled {
@@ -115,14 +130,14 @@ pub async fn require_enabled_currency(
             .await
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
     if require_coverage {
-        let complete = sqlx::query_scalar::<_, bool>(
+        let complete = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM exchange_rate_coverage
                WHERE source_id = $1 AND accounting_currency = $2
-                 AND foreign_currency = $3 AND status = 'complete')"#,
+                 AND foreign_currency = $3 AND status = 'complete') AS "exists!""#,
+            &source_id,
+            accounting.code(),
+            currency.code(),
         )
-        .bind(&source_id)
-        .bind(accounting.code())
-        .bind(currency.code())
         .fetch_one(connection)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
@@ -145,12 +160,13 @@ async fn profile_currencies(
     profile_name: &str,
 ) -> Result<Vec<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency>, Status> {
     use common::proto::komp_ac::exchange_rates::{ProfileCurrencySource, ProfileForeignCurrency};
-    let rows = sqlx::query(
-        r#"SELECT binding.foreign_currency, binding.source_id, coverage.status, coverage.verified_from_date,
-                  coverage.verified_through_date,
+    let rows = sqlx::query!(
+        r#"SELECT binding.foreign_currency, binding.source_id, coverage.status AS "status?",
+                  coverage.verified_from_date AS "verified_from_date?: CoverageDate",
+                  coverage.verified_through_date AS "verified_through_date?: CoverageDate",
                   (SELECT defaults.source_id FROM rate_sources defaults
                    WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = binding.foreign_currency
-                     AND defaults.is_default AND defaults.deleted = FALSE) AS default_source_id
+                     AND defaults.is_default AND defaults.deleted = FALSE) AS "default_source_id?"
            FROM schemas profile
            JOIN rate_sources binding ON binding.schema_id = profile.id AND binding.deleted = FALSE
            LEFT JOIN exchange_rate_coverage coverage
@@ -159,33 +175,22 @@ async fn profile_currencies(
             AND coverage.foreign_currency = binding.foreign_currency
            WHERE profile.name = $1
            ORDER BY binding.foreign_currency, binding.source_id"#,
+        profile_name,
     )
-    .bind(profile_name)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;
     let mut currencies: Vec<ProfileForeignCurrency> = Vec::new();
     for row in rows {
-        let currency: String = row
-            .try_get("foreign_currency")
-            .map_err(|error| crate::error::internal(error.to_string()))?;
+        let currency: String = row.foreign_currency;
         let source = ProfileCurrencySource {
-            source_id: row.try_get("source_id").unwrap_or_default(),
-            coverage_complete: row
-                .try_get::<Option<String>, _>("status")
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("complete"),
-            verified_from_date: row
-                .try_get::<Option<jiff_sqlx::Date>, _>("verified_from_date")
-                .ok()
-                .flatten()
+            source_id: row.source_id,
+            coverage_complete: row.status.as_deref() == Some("complete"),
+            verified_from_date: row.verified_from_date
+                .and_then(|date| date.0)
                 .map(|date| date.to_jiff().to_string()),
-            verified_through_date: row
-                .try_get::<Option<jiff_sqlx::Date>, _>("verified_through_date")
-                .ok()
-                .flatten()
+            verified_through_date: row.verified_through_date
+                .and_then(|date| date.0)
                 .map(|date| date.to_jiff().to_string()),
         };
         if let Some(previous) = currencies
@@ -196,11 +201,7 @@ async fn profile_currencies(
         } else {
             currencies.push(ProfileForeignCurrency {
                 currency,
-                default_source_id: row
-                    .try_get::<Option<String>, _>("default_source_id")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
+                default_source_id: row.default_source_id.unwrap_or_default(),
                 sources: vec![source],
             });
         }
@@ -228,12 +229,12 @@ pub async fn get_profile_settings(
             &[("v0", format!("{}", profile_name))],
         )
     })?;
-    let enabled_source_ids = sqlx::query_scalar::<_, String>(
+    let enabled_source_ids = sqlx::query_scalar!(
         r#"SELECT DISTINCT binding.source_id FROM rate_sources binding
            JOIN schemas profile ON profile.id = binding.schema_id
            WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.source_id"#,
+        profile_name,
     )
-    .bind(profile_name)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;

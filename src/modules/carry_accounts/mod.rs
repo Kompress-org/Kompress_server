@@ -55,6 +55,5 @@ pub(crate) async fn has_dependents(
     if mode(tx, schema).await?.is_none() && !touches_source(tx, schema).await? {
         return Ok(false);
     }
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM carry_account_runs WHERE source_period_id = $1 OR target_period_id = $1)")
-        .bind(period).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+    sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM carry_account_runs WHERE source_period_id = $1 OR target_period_id = $1) AS "exists!""#, period).fetch_one(&mut **tx).await.map_err(crate::error::internal)
 }

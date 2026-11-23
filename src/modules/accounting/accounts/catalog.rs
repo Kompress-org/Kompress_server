@@ -1,6 +1,6 @@
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::modules::accounting::accounts::AccountNumber;
@@ -9,10 +9,10 @@ pub(crate) async fn require_account_catalog(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<(), Status> {
-    let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)",
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1) AS "exists!""#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
@@ -33,32 +33,28 @@ pub(crate) async fn register_account_catalog(
     table_name: &str,
     account_display_name: &str,
 ) -> Result<(), Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT id, physical_name
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND display_name = $2"#,
+        table_definition_id,
+        account_display_name,
     )
-    .bind(table_definition_id)
-    .bind(account_display_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Account column lookup failed: {error}")))?
     .ok_or_else(|| crate::error::internal("ACCOUNT column mapping is missing"))?;
-    let account_column_id: i64 = row
-        .try_get("id")
-        .map_err(|error| crate::error::internal(format!("Invalid account column id: {error}")))?;
-    let physical_name: String = row.try_get("physical_name").map_err(|error| {
-        crate::error::internal(format!("Invalid account physical column: {error}"))
-    })?;
+    let account_column_id = row.id;
+    let physical_name = row.physical_name;
 
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO profile_account_definitions
            (schema_id, table_definition_id, account_column_id)
            VALUES ($1, $2, $3)"#,
+        schema_id,
+        table_definition_id,
+        account_column_id,
     )
-    .bind(schema_id)
-    .bind(table_definition_id)
-    .bind(account_column_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -111,14 +107,14 @@ pub(crate) async fn account_column_physical_name(
     executor: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Option<String>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         r#"SELECT column_definition.physical_name
            FROM profile_account_definitions account_definition
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
            WHERE account_definition.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Account column lookup failed: {error}")))
@@ -130,15 +126,15 @@ pub(crate) async fn resolve_account_definition_input(
     table_definition_id: i64,
     data: &mut crate::catalog::shared::row_data::PhysicalRow<Cell>,
 ) -> Result<Option<String>, Status> {
-    let metadata = sqlx::query(
+    let metadata = sqlx::query!(
         r#"SELECT column_definition.physical_name, profile.accounting_currency
            FROM profile_account_definitions account_definition
            JOIN schemas profile ON profile.id = account_definition.schema_id
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
            WHERE account_definition.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
@@ -147,10 +143,9 @@ pub(crate) async fn resolve_account_definition_input(
     let Some(metadata) = metadata else {
         return Ok(None);
     };
-    let physical_name: String = metadata.try_get("physical_name").map_err(row_error)?;
-    let currency: Option<String> = metadata.try_get("accounting_currency").map_err(row_error)?;
+    let physical_name = metadata.physical_name;
     let currency =
-        currency.ok_or_else(|| crate::error::internal("Profile accounting currency is missing"))?;
+        metadata.accounting_currency.ok_or_else(|| crate::error::internal("Profile accounting currency is missing"))?;
     let currency = crate::modules::accounting::periods::revaluation::input_currency(
         tx,
         table_definition_id,
@@ -218,8 +213,8 @@ pub(crate) async fn account_source_for_profile(
     executor: impl sqlx::PgExecutor<'_>,
     profile_name: &str,
 ) -> Result<Option<(String, String)>, Status> {
-    sqlx::query_as(
-        r#"SELECT definition.table_name, column_definition.physical_name
+    sqlx::query!(
+        r#"SELECT definition.table_name AS "table_name!", column_definition.physical_name
            FROM profile_account_definitions account_definition
            JOIN schemas profile ON profile.id = account_definition.schema_id
            JOIN active_table_definitions definition
@@ -227,10 +222,11 @@ pub(crate) async fn account_source_for_profile(
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
            WHERE profile.name = $1"#,
+        profile_name,
     )
-    .bind(profile_name)
     .fetch_optional(executor)
     .await
+    .map(|row| row.map(|row| (row.table_name, row.physical_name)))
     .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))
 }
 
@@ -253,25 +249,26 @@ pub(crate) async fn guard_account_edit(
     if account_column_physical_name(&mut **tx, table_definition_id).await?.is_none() {
         return Ok(());
     }
-    let columns = sqlx::query(
+    let columns = sqlx::query!(
         "SELECT field_type, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(row_error)?;
     let mut changed = false;
     let mut currency = None;
     for column in columns {
-        let kind = crate::table_definition::models::read_field_type(&column, "field_type")
-            .map_err(row_error)?;
+        let kind = FieldType::parse(&column.field_type).map_err(|error| {
+            crate::error::internal(format!("Invalid account catalogue metadata: {error}"))
+        })?;
         if !matches!(
             kind,
             FieldType::Accounting(AccountingField::AccountCurrency | AccountingField::StatementClass)
         ) {
             continue;
         }
-        let physical: String = column.try_get("physical_name").map_err(row_error)?;
+        let physical = column.physical_name;
         let Some(value) = changes.get(&physical) else {
             continue;
         };
@@ -354,7 +351,7 @@ pub(crate) async fn remove_account_row(
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<(), Status> {
-    let metadata = sqlx::query_as::<_, (String, String)>(
+    let metadata = sqlx::query!(
         r#"SELECT definition.table_name, column_definition.physical_name
            FROM profile_account_definitions account_definition
            JOIN table_definitions definition
@@ -362,15 +359,16 @@ pub(crate) async fn remove_account_row(
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
            WHERE account_definition.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))?;
-    let Some((table_name, physical_name)) = metadata else {
+    let Some(metadata) = metadata else {
         return Ok(());
     };
-    let source = format!("{}.{}", quote(profile_name), quote(&table_name));
+    let physical_name = metadata.physical_name;
+    let source = format!("{}.{}", quote(profile_name), quote(&metadata.table_name));
     let account_id_sql = format!(
         "SELECT {} FROM {} WHERE id = $1 AND deleted = FALSE FOR UPDATE",
         quote(&physical_name),

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT schema_id, period_start AS \"period_start: jiff_sqlx::Date\", period_end AS \"period_end: jiff_sqlx::Date\", previous_period_id, status AS \"status: PeriodStatus\" FROM periods WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "period_start: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_start"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "period_end: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "period_end"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "previous_period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "previous_period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "status: PeriodStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "periods",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "948c40c6a900d88216803619b8a3cce3816d4dd5fffcfa252cf0259245e5c8ff"
+}

@@ -2,7 +2,7 @@ use common::proto::komp_ac::exchange_rates::{
     ListWaitingConversionsResponse, WaitingConversion, WaitingConversionsRequest,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool};
 use tonic::{Request, Status};
 
 use crate::auth::rbac;
@@ -30,20 +30,19 @@ async fn tables(
     crate::capabilities::runtime::selection::require_enabled(pool, profile, "exchange_rates")
         .await?;
     let role = rbac::role_of(pool, request).await?;
-    let definitions = sqlx::query(
-        "SELECT definition.id, definition.table_name, definition.columns
+    let definitions = sqlx::query!(
+        r#"SELECT definition.id AS "id!", definition.table_name AS "table_name!", definition.columns AS "columns!"
          FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE profile.name = $1
            AND EXISTS (SELECT 1 FROM table_definition_conversions conversion
                        JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
                        WHERE amount.table_definition_id = definition.id)
-         ORDER BY definition.id",
-    ).bind(profile).fetch_all(pool).await.map_err(crate::error::internal)?;
+         ORDER BY definition.id"#,
+        profile,
+    ).fetch_all(pool).await.map_err(crate::error::internal)?;
     let mut tables = Vec::new();
     for definition in definitions {
-        let name: String = definition
-            .try_get("table_name")
-            .map_err(crate::error::internal)?;
+        let name: String = definition.table_name;
         match rbac::authorize_table_for_role(pool, &role, profile, &name, rbac::action::UPDATE)
             .await
         {
@@ -51,12 +50,8 @@ async fn tables(
             Err(error) if error.code() == tonic::Code::PermissionDenied => continue,
             Err(error) => return Err(error),
         }
-        let id = definition.try_get("id").map_err(crate::error::internal)?;
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(
-            definition
-                .try_get("columns")
-                .map_err(crate::error::internal)?,
-        )
+        let id = definition.id;
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(definition.columns)
         .map_err(crate::error::internal)?;
         let mappings = load_table_column_mappings(pool, id, &columns)
             .await

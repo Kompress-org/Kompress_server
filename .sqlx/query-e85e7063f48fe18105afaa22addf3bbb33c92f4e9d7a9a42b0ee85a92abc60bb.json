@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM periods target\n               JOIN periods source ON source.id = target.previous_period_id\n               JOIN schemas profile ON profile.id = target.schema_id\n               JOIN profile_modules selection ON selection.scope_name = profile.name\n                   AND selection.module_id IN ('carry_basic', 'carry_exact')\n               WHERE source.schema_id = $1\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e85e7063f48fe18105afaa22addf3bbb33c92f4e9d7a9a42b0ee85a92abc60bb"
+}

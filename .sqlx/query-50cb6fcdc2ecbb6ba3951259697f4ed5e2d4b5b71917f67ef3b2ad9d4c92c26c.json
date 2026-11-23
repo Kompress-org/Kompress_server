@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO se_fx_history (schema_id, rule_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50cb6fcdc2ecbb6ba3951259697f4ed5e2d4b5b71917f67ef3b2ad9d4c92c26c"
+}

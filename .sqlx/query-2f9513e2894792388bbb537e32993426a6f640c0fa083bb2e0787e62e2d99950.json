@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT binding.price_column_id FROM price_links binding\n         JOIN schemas profile ON profile.id = binding.schema_id\n         WHERE profile.name = $1 AND binding.deleted = FALSE ORDER BY binding.price_column_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "price_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "price_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2f9513e2894792388bbb537e32993426a6f640c0fa083bb2e0787e62e2d99950"
+}

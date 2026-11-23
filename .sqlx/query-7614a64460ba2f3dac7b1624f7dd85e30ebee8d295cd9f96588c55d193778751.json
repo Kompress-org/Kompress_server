@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_definition.id FROM table_definition_columns column_definition\n         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id\n         WHERE definition.id = $1 AND definition.canonical_table_name IN ('transfer_settings', 'rounding_rules')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7614a64460ba2f3dac7b1624f7dd85e30ebee8d295cd9f96588c55d193778751"
+}

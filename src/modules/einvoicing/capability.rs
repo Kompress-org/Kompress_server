@@ -113,10 +113,10 @@ impl Capability for EinvoicingCapability {
         tx: &mut Transaction<'_, Postgres>,
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
-        let used: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1)",
+        let used: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1) AS "exists!""#,
+            context.schema_id,
         )
-        .bind(context.schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -134,8 +134,7 @@ impl Capability for EinvoicingCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
-        sqlx::query("DELETE FROM einvoicing_channels WHERE schema_id = $1")
-            .bind(schema_id)
+        sqlx::query!("DELETE FROM einvoicing_channels WHERE schema_id = $1", schema_id)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;

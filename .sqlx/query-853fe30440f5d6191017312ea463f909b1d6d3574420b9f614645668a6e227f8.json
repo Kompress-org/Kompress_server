@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, target_period_id, closing_account, opening_account, root_level, allow_partial_roots,\n                  conversion_rate AS \"conversion_rate?: ConversionRate\", conversion_reason\n           FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "target_period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "target_period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "closing_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "closing_account"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "opening_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "opening_account"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "root_level",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "root_level"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "allow_partial_roots",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "allow_partial_roots"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "conversion_rate?: ConversionRate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "conversion_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "conversion_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "conversion_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "853fe30440f5d6191017312ea463f909b1d6d3574420b9f614645668a6e227f8"
+}

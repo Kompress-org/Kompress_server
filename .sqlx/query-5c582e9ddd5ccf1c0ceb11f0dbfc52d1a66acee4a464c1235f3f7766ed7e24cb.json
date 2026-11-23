@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sources (schema_id, name, entry_table_id, assignment_table_id,\n                 list_column_id, item_column_id, quantity_column_id, price_column_id, customer_column_id,\n                 valid_from_column_id, valid_until_column_id, assignment_customer_column_id,\n                 assignment_list_column_id, assignment_from_column_id, assignment_until_column_id)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5c582e9ddd5ccf1c0ceb11f0dbfc52d1a66acee4a464c1235f3f7766ed7e24cb"
+}

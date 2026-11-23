@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT assignment_table_id, assignment_customer_column_id, assignment_list_column_id,\n                    assignment_from_column_id, assignment_until_column_id\n             FROM sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "assignment_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "assignment_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "assignment_customer_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "assignment_customer_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "assignment_list_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "assignment_list_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "assignment_from_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "assignment_from_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "assignment_until_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "assignment_until_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3063ec1880c33af823de8e4ab1ae0574d2f1e5e8accd85bca6128d9a6cb2013d"
+}

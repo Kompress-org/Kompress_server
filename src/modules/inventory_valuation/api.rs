@@ -1,5 +1,5 @@
 use common::proto::komp_ac::inventory_valuation as api;
-use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
+use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::api_contract as contract;
@@ -40,12 +40,9 @@ pub(super) async fn pool_description(
     role: &str,
     id: i64,
 ) -> Result<api::Pool, Status> {
-    let row = sqlx::query("SELECT item_table_id, item_row_id, base_unit, currency, generation, active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+    let row = sqlx::query!("SELECT item_table_id, item_row_id, base_unit, currency, generation, active_calculation_id FROM stock_pools WHERE schema_id = $1 AND id = $2", schema, id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4e487988372b"))?;
-    let table: i64 = row
-        .try_get("item_table_id")
-        .map_err(crate::error::internal)?;
+    let table: i64 = row.item_table_id;
     rbac::authorize_catalogue_read_on(&mut **tx, role, table).await?;
     let source = table_source::load(&mut **tx, table).await?;
     let targets = quantity_target::load(tx, schema, id).await?;
@@ -85,21 +82,13 @@ pub(super) async fn pool_description(
         id: id.to_string(),
         item: Some(api::RecordReference {
             table_id: table.to_string(),
-            row_id: row
-                .try_get::<i64, _>("item_row_id")
-                .map_err(crate::error::internal)?
-                .to_string(),
+            row_id: row.item_row_id.to_string(),
         }),
         item_table_name: source.relation,
-        unit: row.try_get("base_unit").map_err(crate::error::internal)?,
-        currency: row.try_get("currency").map_err(crate::error::internal)?,
-        generation: row
-            .try_get::<i64, _>("generation")
-            .map_err(crate::error::internal)?
-            .to_string(),
-        calculation_id: row
-            .try_get::<Option<i64>, _>("active_calculation_id")
-            .map_err(crate::error::internal)?
+        unit: row.base_unit,
+        currency: row.currency,
+        generation: row.generation.to_string(),
+        calculation_id: row.active_calculation_id
             .map(|id| id.to_string())
             .unwrap_or_default(),
         ledger_name: unlocated
@@ -130,22 +119,28 @@ pub(super) async fn workspace(
     operations::authorize(pool, context, None).await?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
-    let rows = sqlx::query("SELECT definition.id, definition.table_name, definition.table_kind, profile.name AS profile FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE (definition.schema_id = $1 OR profile.name = $2) ORDER BY profile.name, definition.table_name")
-        .bind(schema).bind(table_resolution::GLOBAL_SCHEMA_NAME).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!(
+        "SELECT definition.id AS \"id!\", definition.table_name AS \"table_name!\",
+                definition.table_kind AS \"table_kind!: ManagedTableKind\", profile.name AS profile
+         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE (definition.schema_id = $1 OR profile.name = $2) ORDER BY profile.name, definition.table_name",
+        schema,
+        table_resolution::GLOBAL_SCHEMA_NAME,
+    ).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     let mut output = api::Workspace::default();
     let (state, warnings) = refresh_status(&mut tx, context, schema).await?;
     output.refresh_state = state as i32;
     output.warnings = warnings;
     for row in rows {
-        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+        let id: i64 = row.id;
         if !readable(&mut tx, context.role, id).await? {
             continue;
         }
-        let name: String = row.try_get("table_name").map_err(crate::error::internal)?;
-        let kind: ManagedTableKind = row.try_get("table_kind").map_err(crate::error::internal)?;
+        let name: String = row.table_name;
+        let kind: ManagedTableKind = row.table_kind;
         let reference = api::TableReference {
             id: id.to_string(),
-            profile_name: row.try_get("profile").map_err(crate::error::internal)?,
+            profile_name: row.profile,
             name: name.clone(),
         };
         if tables::EDITABLE.contains(&name.as_str())
@@ -165,8 +160,7 @@ pub(super) async fn workspace(
         .iter()
         .any(|table| table.name == tables::BINDINGS)
     {
-        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
-            .bind(schema).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        let ids: Vec<i64> = sqlx::query_scalar!("SELECT id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE ORDER BY id", schema).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         for id in ids {
             let mut read = tx.begin().await.map_err(crate::error::internal)?;
             match super::binding_api::read(&mut read, schema, context.role, id).await {
@@ -194,10 +188,10 @@ pub(super) async fn workspace(
             }
         }
     }
-    let configured: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE)",
+    let configured: bool = sqlx::query_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE) AS \"exists!\"",
+        schema,
     )
-    .bind(schema)
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -226,14 +220,16 @@ pub(super) async fn workspace(
                 output.warnings.push(visible_warning(error.reason, records));
             }
         }
-        let pools: Vec<(i64, i64)> = sqlx::query_as(
+        let pools = sqlx::query!(
             "SELECT id, item_table_id FROM stock_pools WHERE schema_id = $1 ORDER BY id",
+            schema,
         )
-        .bind(schema)
         .fetch_all(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-        for (id, table) in pools {
+        for row in pools {
+            let id = row.id;
+            let table = row.item_table_id;
             if readable(&mut tx, context.role, table).await? {
                 let mut read = tx.begin().await.map_err(crate::error::internal)?;
                 match pool_description(&mut read, schema, context.role, id).await {
@@ -261,19 +257,25 @@ pub(super) async fn workspace(
             }
         }
     }
-    let recent = sqlx::query("SELECT id, state, prepared FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND operation_kind <> $3 AND state IN ('ready', 'applied', 'cancelled') ORDER BY id DESC LIMIT 50")
-        .bind(schema).bind(context.actor_id).bind(OperationKind::AdoptPool.storage()).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+    let recent = sqlx::query!(
+        "SELECT id, state, prepared AS \"prepared!\" FROM stock_jobs
+         WHERE schema_id = $1 AND actor_id = $2 AND operation_kind <> $3
+           AND state IN ('ready', 'applied', 'cancelled') ORDER BY id DESC LIMIT 50",
+        schema,
+        context.actor_id,
+        OperationKind::AdoptPool.storage(),
+    ).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     for row in recent {
         let prepared: PreparedOperation =
-            serde_json::from_value(row.try_get("prepared").map_err(crate::error::internal)?)
+            serde_json::from_value(row.prepared)
                 .map_err(crate::error::internal)?;
         let mut allowed = true;
         for plan in &prepared.pools {
-            let item_table: i64 = sqlx::query_scalar(
+            let item_table: i64 = sqlx::query_scalar!(
                 "SELECT item_table_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
+                schema,
+                plan.pool_id,
             )
-            .bind(schema)
-            .bind(plan.pool_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
@@ -294,15 +296,9 @@ pub(super) async fn workspace(
         }
         if allowed {
             output.operations.push(api::OperationSummary {
-                operation_id: row
-                    .try_get::<i64, _>("id")
-                    .map_err(crate::error::internal)?
-                    .to_string(),
+                operation_id: row.id.to_string(),
                 reason: prepared.reason,
-                state: match OperationState::parse(
-                    &row.try_get::<String, _>("state")
-                        .map_err(crate::error::internal)?,
-                )? {
+                state: match OperationState::parse(&row.state)? {
                     OperationState::Ready => api::OperationState::Ready,
                     OperationState::Applied => api::OperationState::Applied,
                     OperationState::Cancelled => api::OperationState::Cancelled,
@@ -377,10 +373,9 @@ pub(super) async fn create_pool(
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
     rbac::authorize_catalogue_read_on(&mut *tx, context.role, identity.table_id).await?;
-    if let Some(row) = sqlx::query("SELECT request_fingerprint, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3")
-        .bind(schema).bind(context.actor_id).bind(request_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)? {
-        if row.try_get::<String, _>("request_fingerprint").map_err(crate::error::internal)? != request_fingerprint { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f33f07f67c43")); }
-        let applied: AppliedOperation = serde_json::from_value(row.try_get("result").map_err(crate::error::internal)?).map_err(crate::error::internal)?;
+    if let Some(row) = sqlx::query!("SELECT request_fingerprint, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3", schema, context.actor_id, request_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)? {
+        if row.request_fingerprint != request_fingerprint { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f33f07f67c43")); }
+        let applied: AppliedOperation = serde_json::from_value(row.result).map_err(crate::error::internal)?;
         let first = applied.pools.first().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-eb6ee50fb678"))?;
         let result = pool_description(&mut tx, schema, context.role, first.pool_id).await?;
         tx.commit().await.map_err(crate::error::internal)?;
@@ -395,8 +390,7 @@ pub(super) async fn create_pool(
         ));
     }
     let kind: ManagedTableKind =
-        sqlx::query_scalar("SELECT table_kind FROM table_definitions WHERE id = $1")
-            .bind(identity.table_id)
+        sqlx::query_scalar!("SELECT table_kind AS \"table_kind: ManagedTableKind\" FROM table_definitions WHERE id = $1", identity.table_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
@@ -415,18 +409,15 @@ pub(super) async fn create_pool(
             "server-f946f771df7c",
         ));
     }
-    let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stock_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3)")
-        .bind(schema).bind(identity.table_id).bind(identity.row_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    let duplicate: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM stock_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3) AS \"exists!\"", schema, identity.table_id, identity.row_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if duplicate {
         return Err(crate::i18n::status(
             tonic::Code::AlreadyExists,
             "server-728b040771be",
         ));
     }
-    let operation_id: i64 = sqlx::query_scalar("INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
-        .bind(schema).bind(context.actor_id).bind(request_key).bind(request_fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO stock_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-        .bind(schema).bind(identity.table_id).bind(identity.row_id).bind(&input.unit).bind(&settings.currency).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    let operation_id: i64 = sqlx::query_scalar!("INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id", schema, context.actor_id, request_key, request_fingerprint, OperationKind::AdoptPool.storage(), &input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    let id: i64 = sqlx::query_scalar!("INSERT INTO stock_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, identity.table_id, identity.row_id, &input.unit, &settings.currency).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if let quantity_target::TargetSpec::Column(column) = &target {
         rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::READ)
             .await?;
@@ -463,8 +454,7 @@ pub(super) async fn create_pool(
             generation: 0,
         }],
     };
-    sqlx::query("UPDATE stock_jobs SET state = 'applied', prepared = $1, result = $2, applied_at = now() WHERE schema_id = $3 AND id = $4")
-        .bind(serde_json::to_value(prepared).map_err(crate::error::internal)?).bind(serde_json::to_value(applied).map_err(crate::error::internal)?).bind(schema).bind(operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE stock_jobs SET state = 'applied', prepared = $1, result = $2, applied_at = now() WHERE schema_id = $3 AND id = $4", serde_json::to_value(prepared).map_err(crate::error::internal)?, serde_json::to_value(applied).map_err(crate::error::internal)?, schema, operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
     let result = pool_description(&mut tx, schema, context.role, id).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(result)
@@ -817,12 +807,13 @@ async fn erp_snapshot(
     context: &OperationContext<'_>,
     schema: i64,
 ) -> Result<serde_json::Value, Status> {
-    let tables: Vec<i64> = sqlx::query_scalar(
-        "SELECT source_table_id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE
+    let tables: Vec<i64> = sqlx::query_scalar!(
+        "SELECT source_table_id AS \"source_table_id!\" FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE
          UNION SELECT header_table_id FROM stock_inputs WHERE schema_id = $1 AND deleted = FALSE AND header_table_id IS NOT NULL
          UNION SELECT item_table_id FROM stock_pools WHERE schema_id = $1
          UNION SELECT target_table_id FROM stock_targets WHERE schema_id = $1 AND target_table_id IS NOT NULL ORDER BY 1",
-    ).bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        schema,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut documents = Vec::new();
     let mut postings = Vec::new();
     for table in tables {
@@ -836,10 +827,10 @@ async fn erp_snapshot(
         }
         documents.push((table, rows));
     }
-    let targets: Vec<String> = sqlx::query_scalar(
+    let targets: Vec<String> = sqlx::query_scalar!(
         "SELECT ledger_name FROM stock_targets WHERE schema_id = $1 ORDER BY id",
+        schema,
     )
-    .bind(schema)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -856,13 +847,17 @@ async fn erp_snapshot(
             entry.map(|entry| (entry.id, format_decimal(&entry.balance), entry.unit)),
         ));
     }
-    let bindings: Vec<(i64, i64)> = sqlx::query_as(
+    let bindings = sqlx::query!(
         "SELECT id, row_revision FROM stock_inputs WHERE schema_id = $1 ORDER BY id",
+        schema,
     )
-    .bind(schema)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    let bindings: Vec<_> = bindings
+        .into_iter()
+        .map(|row| (row.id, row.row_revision))
+        .collect();
     let settings = Settings::load(&mut **tx, schema).await?;
     let accounting_revisions = if settings.accounting_enabled {
         let selected = crate::capabilities::for_schema_on(&mut **tx, schema).await?;
@@ -887,20 +882,22 @@ async fn refresh_status(
     context: &OperationContext<'_>,
     schema: i64,
 ) -> Result<(api::RefreshState, Vec<api::RefreshWarning>), Status> {
-    let saved: Option<(Option<serde_json::Value>, Option<WarningReason>, serde_json::Value)> = sqlx::query_as(
-        "SELECT refresh_snapshot, refresh_reason, refresh_records FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE",
-    ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let Some((snapshot, warning, records)) = saved else {
+    let saved = sqlx::query!(
+        "SELECT refresh_snapshot, refresh_reason AS \"refresh_reason: WarningReason\", refresh_records FROM stock_settings WHERE schema_id = $1 AND deleted = FALSE",
+        schema,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(saved) = saved else {
         return Ok((api::RefreshState::Incomplete, Vec::new()));
     };
+    let snapshot = saved.refresh_snapshot;
     let state = if snapshot.is_some() {
         api::RefreshState::Stale
     } else {
         api::RefreshState::Incomplete
     };
-    if let Some(reason) = warning {
+    if let Some(reason) = saved.refresh_reason {
         let targets: Vec<WarningTarget> =
-            serde_json::from_value(records).map_err(crate::error::internal)?;
+            serde_json::from_value(saved.refresh_records).map_err(crate::error::internal)?;
         let records = warning_targets(tx, context.role, &targets).await?;
         return Ok((state, vec![visible_warning(reason, records)]));
     }
@@ -943,9 +940,10 @@ pub(super) async fn refresh(
         Settings::load_attributed(&mut *attempt, schema).await
             .map_err(|mut error| { error.targets = settings_targets; error })?;
         super::documents::refresh_sources(&mut attempt, context, schema).await?;
-        let pools: Vec<(i64, Option<i64>)> = sqlx::query_as("SELECT id, active_calculation_id FROM stock_pools WHERE schema_id = $1 ORDER BY id")
-            .bind(schema).fetch_all(&mut *attempt).await.map_err(crate::error::internal)?;
-        for (pool_id, calculation_id) in pools {
+        let pools = sqlx::query!("SELECT id, active_calculation_id FROM stock_pools WHERE schema_id = $1 ORDER BY id", schema).fetch_all(&mut *attempt).await.map_err(crate::error::internal)?;
+        for row in pools {
+            let pool_id = row.id;
+            let calculation_id = row.active_calculation_id;
             let calculation_id = calculation_id.ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6e3483d463a9", &[("v0", format!("{}", pool_id))]))?;
             let calculation = calculation::load(&mut *attempt, schema, pool_id, calculation_id).await?;
             let result = calculation.snapshot.verify()?;
@@ -970,13 +968,11 @@ pub(super) async fn refresh(
     match result {
         Ok(snapshot) => {
             attempt.commit().await.map_err(crate::error::internal)?;
-            sqlx::query("UPDATE stock_settings SET refresh_snapshot = $1, refresh_reason = NULL, refresh_records = '[]', refreshed_at = CURRENT_TIMESTAMP WHERE schema_id = $2 AND deleted = FALSE")
-                .bind(snapshot).bind(schema).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("UPDATE stock_settings SET refresh_snapshot = $1, refresh_reason = NULL, refresh_records = '[]', refreshed_at = CURRENT_TIMESTAMP WHERE schema_id = $2 AND deleted = FALSE", snapshot, schema).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
         Err(error) => {
             attempt.rollback().await.map_err(crate::error::internal)?;
-            sqlx::query("UPDATE stock_settings SET refresh_reason = $1, refresh_records = $3 WHERE schema_id = $2 AND deleted = FALSE")
-                .bind(error.reason).bind(schema).bind(serde_json::to_value(&error.targets).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("UPDATE stock_settings SET refresh_reason = $1, refresh_records = $3 WHERE schema_id = $2 AND deleted = FALSE", error.reason as _, schema, serde_json::to_value(&error.targets).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
     }
     tx.commit().await.map_err(crate::error::internal)?;

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE periods SET status = 'open', closed_at = NULL, closed_by = NULL, denomination_balances_frozen = FALSE WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2da96e061fa1bb282255e811aab84fb56c4af9f06f7a06fa270f60206a78ff01"
+}

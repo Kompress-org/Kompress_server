@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use common::proto::komp_ac::xml as api;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 
 use super::invalid_mapping;
@@ -78,10 +78,10 @@ impl Catalog {
         connection: &mut PgConnection,
         id: i64,
     ) -> Result<ColumnRef, Status> {
-        let table_id: i64 = sqlx::query_scalar(
+        let table_id: i64 = sqlx::query_scalar!(
             "SELECT table_definition_id FROM table_definition_columns WHERE id = $1",
+            id,
         )
-        .bind(id)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -95,44 +95,35 @@ impl Catalog {
 }
 
 async fn load_table(connection: &mut PgConnection, id: i64) -> Result<TableInfo, Status> {
-    let name: String = sqlx::query_scalar("SELECT table_name FROM table_definitions WHERE id = $1")
-        .bind(id)
+    let name: String = sqlx::query_scalar!("SELECT table_name FROM table_definitions WHERE id = $1", id)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-    let rows = sqlx::query(
-        "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
-                link.linked_table_id, target.table_name AS linked_table_name
+    let rows = sqlx::query!(
+        r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
+                link.linked_table_id AS "linked_table_id?", target.table_name AS "linked_table_name?"
          FROM table_definition_columns column_meta
          LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
          LEFT JOIN table_definitions target ON target.id = link.linked_table_id
          WHERE column_meta.table_definition_id = $1
-         ORDER BY column_meta.ordinal",
+         ORDER BY column_meta.ordinal"#,
+        id,
     )
-    .bind(id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     let mut names = ColumnNames::default();
     let mut columns = HashMap::new();
     for row in rows {
-        let physical: String = row
-            .try_get("physical_name")
-            .map_err(crate::error::internal)?;
-        let alias: String = row
-            .try_get("display_name")
-            .map_err(crate::error::internal)?;
-        let linked: Option<i64> = row
-            .try_get("linked_table_id")
-            .map_err(crate::error::internal)?;
-        let linked_name: Option<String> = row
-            .try_get("linked_table_name")
-            .map_err(crate::error::internal)?;
+        let physical: String = row.physical_name;
+        let alias: String = row.display_name;
+        let linked: Option<i64> = row.linked_table_id;
+        let linked_name: Option<String> = row.linked_table_name;
         names.insert(&alias, &physical)?;
         columns.insert(
             physical.clone(),
             ColumnRef {
-                id: row.try_get("id").map_err(crate::error::internal)?,
+                id: row.id,
                 table_id: id,
                 physical,
                 name: alias,
@@ -272,11 +263,11 @@ pub(crate) async fn exists(
     schema_id: i64,
     name: &str,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2))",
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)) AS "exists!""#,
+        schema_id,
+        name.trim(),
     )
-    .bind(schema_id)
-    .bind(name.trim())
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)
@@ -288,45 +279,44 @@ pub(crate) async fn save(
     mapping: &Mapping,
 ) -> Result<(), Status> {
     let namespaces = serde_json::to_value(&mapping.namespaces).map_err(crate::error::internal)?;
-    let existing: Option<i64> = sqlx::query_scalar(
+    let existing: Option<i64> = sqlx::query_scalar!(
         "SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2) FOR UPDATE",
+        schema_id,
+        &mapping.name,
     )
-    .bind(schema_id)
-    .bind(&mapping.name)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     let id: i64 = match existing {
         Some(id) => {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE xml_mappings
                  SET name = $2, table_id = $3, root_element = $4, namespaces = $5, updated_at = now()
                  WHERE id = $1",
+                id,
+                &mapping.name,
+                mapping.table.id,
+                mapping.root.to_string(),
+                &namespaces,
             )
-            .bind(id)
-            .bind(&mapping.name)
-            .bind(mapping.table.id)
-            .bind(mapping.root.to_string())
-            .bind(&namespaces)
             .execute(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
-            sqlx::query("DELETE FROM xml_mapping_nodes WHERE mapping_id = $1")
-                .bind(id)
+            sqlx::query!("DELETE FROM xml_mapping_nodes WHERE mapping_id = $1", id)
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::error::internal)?;
             id
         }
-        None => sqlx::query_scalar(
+        None => sqlx::query_scalar!(
             "INSERT INTO xml_mappings (schema_id, name, table_id, root_element, namespaces)
              VALUES ($1, $2, $3, $4, $5) RETURNING id",
+            schema_id,
+            &mapping.name,
+            mapping.table.id,
+            mapping.root.to_string(),
+            &namespaces,
         )
-        .bind(schema_id)
-        .bind(&mapping.name)
-        .bind(mapping.table.id)
-        .bind(mapping.root.to_string())
-        .bind(&namespaces)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?,
@@ -342,19 +332,19 @@ pub(crate) async fn save(
             Source::Constant(value) => (None, None, None, Some(value.clone())),
             Source::Repeat { table, link } => (Some(link.id), None, Some(table.id), None),
         };
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO xml_mapping_nodes
                 (mapping_id, ordinal, path, column_id, via_column_id, repeat_table_id, value, direction)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            id,
+            ordinal as i32,
+            node.path.to_string(),
+            column,
+            via,
+            repeat,
+            value,
+            node.direction as _,
         )
-        .bind(id)
-        .bind(ordinal as i32)
-        .bind(node.path.to_string())
-        .bind(column)
-        .bind(via)
-        .bind(repeat)
-        .bind(value)
-        .bind(node.direction)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -367,12 +357,12 @@ pub(crate) async fn load(
     catalog: &mut Catalog,
     name: &str,
 ) -> Result<(Mapping, Template), Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT id, name, table_id, root_element, namespaces FROM xml_mappings
          WHERE schema_id = $1 AND lower(name) = lower($2)",
+        catalog.schema_id,
+        name.trim(),
     )
-    .bind(catalog.schema_id)
-    .bind(name.trim())
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
@@ -383,40 +373,33 @@ pub(crate) async fn load(
             &[("v0", name.to_string())],
         )
     })?;
-    let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-    let table_id: i64 = row.try_get("table_id").map_err(crate::error::internal)?;
-    let root: String = row
-        .try_get("root_element")
-        .map_err(crate::error::internal)?;
-    let namespaces: serde_json::Value =
-        row.try_get("namespaces").map_err(crate::error::internal)?;
-    let nodes = sqlx::query(
-        "SELECT path, column_id, via_column_id, repeat_table_id, value, direction
-         FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal",
+    let id: i64 = row.id;
+    let table_id: i64 = row.table_id;
+    let root: String = row.root_element;
+    let namespaces = row.namespaces;
+    let nodes = sqlx::query!(
+        r#"SELECT path, column_id, via_column_id, repeat_table_id, value, direction AS "direction: Direction"
+         FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal"#,
+        id,
     )
-    .bind(id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     let table = catalog.table(connection, table_id).await?.table.clone();
     let mut mapping = Mapping {
-        name: row.try_get("name").map_err(crate::error::internal)?,
+        name: row.name,
         table,
         root: Name::parse(&root).map_err(crate::error::internal)?,
         namespaces: serde_json::from_value(namespaces).map_err(crate::error::internal)?,
         nodes: Vec::with_capacity(nodes.len()),
     };
     for node in nodes {
-        let path: String = node.try_get("path").map_err(crate::error::internal)?;
-        let column: Option<i64> = node.try_get("column_id").map_err(crate::error::internal)?;
-        let via: Option<i64> = node
-            .try_get("via_column_id")
-            .map_err(crate::error::internal)?;
-        let repeat: Option<i64> = node
-            .try_get("repeat_table_id")
-            .map_err(crate::error::internal)?;
-        let value: Option<String> = node.try_get("value").map_err(crate::error::internal)?;
-        let direction: Direction = node.try_get("direction").map_err(crate::error::internal)?;
+        let path: String = node.path;
+        let column: Option<i64> = node.column_id;
+        let via: Option<i64> = node.via_column_id;
+        let repeat: Option<i64> = node.repeat_table_id;
+        let value: Option<String> = node.value;
+        let direction: Direction = node.direction;
         let source = match (column, via, repeat) {
             (Some(link), None, Some(table)) => Source::Repeat {
                 table: catalog.table(connection, table).await?.table.clone(),
@@ -452,27 +435,23 @@ pub(crate) async fn list(
     connection: &mut PgConnection,
     schema_id: i64,
 ) -> Result<Vec<api::XmlMappingSummary>, Status> {
-    let rows = sqlx::query(
-        "SELECT mapping.name, definition.table_name, mapping.root_element
+    let rows = sqlx::query!(
+        r#"SELECT mapping.name, definition.table_name AS "table_name!", mapping.root_element
          FROM xml_mappings mapping
          JOIN active_table_definitions definition ON definition.id = mapping.table_id
-         WHERE mapping.schema_id = $1 ORDER BY lower(mapping.name)",
+         WHERE mapping.schema_id = $1 ORDER BY lower(mapping.name)"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(api::XmlMappingSummary {
-                name: row.try_get("name").map_err(crate::error::internal)?,
-                table_name: row.try_get("table_name").map_err(crate::error::internal)?,
-                root_element: row
-                    .try_get("root_element")
-                    .map_err(crate::error::internal)?,
-            })
+    Ok(rows.into_iter()
+        .map(|row| api::XmlMappingSummary {
+            name: row.name,
+            table_name: row.table_name,
+            root_element: row.root_element,
         })
-        .collect()
+        .collect())
 }
 
 pub(crate) async fn delete(
@@ -481,9 +460,7 @@ pub(crate) async fn delete(
     name: &str,
 ) -> Result<(), Status> {
     let deleted =
-        sqlx::query("DELETE FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)")
-            .bind(schema_id)
-            .bind(name.trim())
+        sqlx::query!("DELETE FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)", schema_id, name.trim())
             .execute(&mut *connection)
             .await
             .map_err(|error| match &error {

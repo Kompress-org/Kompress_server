@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CASE WHEN child.period_start = parent.period_start THEN parent.id ELSE child.id END AS \"id!\"\n         FROM periods child LEFT JOIN periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ca9ffc80afddccc5f554971d1de039e6736e57a12da2b51c5553bd184c33ba6a"
+}

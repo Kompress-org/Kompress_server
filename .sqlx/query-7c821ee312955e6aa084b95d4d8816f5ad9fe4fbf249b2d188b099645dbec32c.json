@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT result_column_id AS \"result_column_id!\" FROM result_outputs WHERE source_table_id = $1\n             UNION SELECT posting_column_id FROM result_outputs WHERE source_table_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "result_column_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7c821ee312955e6aa084b95d4d8816f5ad9fe4fbf249b2d188b099645dbec32c"
+}

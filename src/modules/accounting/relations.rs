@@ -105,15 +105,15 @@ pub(crate) async fn journal_lines_definition_id(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(
-        r#"SELECT id
+    sqlx::query_scalar!(
+        r#"SELECT id AS "id!"
            FROM active_table_definitions
            WHERE schema_id = $1
              AND table_name = $2
              AND table_kind <> 'dynamic'"#,
+        relations.schema_id(),
+        JOURNAL_LINES_TABLE_NAME,
     )
-    .bind(relations.schema_id())
-    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
@@ -134,7 +134,7 @@ pub(super) async fn resolve_accounting_relations(
 ) -> Result<AccountingRelations, Status> {
     crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "accounting")
         .await?;
-    let profile = sqlx::query_as::<_, (i64, String, String)>(
+    let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
@@ -146,10 +146,10 @@ pub(super) async fn resolve_accounting_relations(
              AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
+        profile_name,
+        JOURNAL_BOOKS_TABLE_NAME,
+        JOURNAL_LINES_TABLE_NAME,
     )
-    .bind(profile_name)
-    .bind(JOURNAL_BOOKS_TABLE_NAME)
-    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
@@ -160,7 +160,7 @@ pub(super) async fn resolve_accounting_relations(
             &[("v0", format!("{}", profile_name))],
         )
     })?;
-    Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
+    Ok(AccountingRelations::new(profile.id, profile.name, profile.nspname))
 }
 
 pub(crate) async fn resolve_accounting_relations_in_transaction(
@@ -188,7 +188,7 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     {
         return Ok(None);
     }
-    let profile = sqlx::query_as::<_, (i64, String, String)>(
+    let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
@@ -200,15 +200,15 @@ pub(crate) async fn find_accounting_relations_in_transaction(
              AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
+        profile_name,
+        JOURNAL_BOOKS_TABLE_NAME,
+        JOURNAL_LINES_TABLE_NAME,
     )
-    .bind(profile_name)
-    .bind(JOURNAL_BOOKS_TABLE_NAME)
-    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?;
-    Ok(profile.map(|(schema_id, profile_name, control_schema)| {
-        AccountingRelations::new(schema_id, profile_name, control_schema)
+    Ok(profile.map(|profile| {
+        AccountingRelations::new(profile.id, profile.name, profile.nspname)
     }))
 }
 
@@ -216,7 +216,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
-    let profile = sqlx::query_as::<_, (i64, String, String)>(
+    let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
@@ -228,19 +228,19 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
              AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
+        schema_id,
+        JOURNAL_BOOKS_TABLE_NAME,
+        JOURNAL_LINES_TABLE_NAME,
     )
-    .bind(schema_id)
-    .bind(JOURNAL_BOOKS_TABLE_NAME)
-    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-441d755b675f"))?;
     crate::capabilities::runtime::selection::require_enabled_on(
         &mut **tx,
-        &profile.1,
+        &profile.name,
         "accounting",
     )
     .await?;
-    Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
+    Ok(AccountingRelations::new(profile.id, profile.name, profile.nspname))
 }

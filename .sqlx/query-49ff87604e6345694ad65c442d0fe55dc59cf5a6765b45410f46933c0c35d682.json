@@ -1,0 +1,197 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period_id, booked_on AS \"booked_on: jiff_sqlx::Date\", document_number, description, kind,\n                  exchange_rate AS \"exchange_rate: StoredDecimal\", exchange_rate_evidence, conversion_evidence_id,\n                  conversion_table_definition_id, reverses_posting_id, closes_posting_id, source_table_id,\n                  source_record_id, source_revision, created_at AS \"created_at: jiff_sqlx::Timestamp\"\n           FROM se_postings WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "booked_on: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "booked_on"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "document_number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "document_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "exchange_rate: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "exchange_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "exchange_rate_evidence",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "exchange_rate_evidence"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "conversion_evidence_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "conversion_evidence_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "conversion_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "conversion_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "reverses_posting_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "reverses_posting_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "closes_posting_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "closes_posting_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "source_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "source_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "source_record_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "source_record_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "source_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "source_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "se_postings",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "49ff87604e6345694ad65c442d0fe55dc59cf5a6765b45410f46933c0c35d682"
+}

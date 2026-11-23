@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE price_lists SET publication = $3 WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3fcb2167cd9f5a71d519f4702c4fe1292dd8fbc16dceb2c0e6058f7c3bd5b7a1"
+}

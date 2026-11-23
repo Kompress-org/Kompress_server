@@ -4,7 +4,7 @@
 use common::proto::komp_ac::accounting::financial_reports_server::FinancialReports;
 use common::proto::komp_ac::accounting::*;
 use prost::Message;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
@@ -57,15 +57,15 @@ impl FinancialReportsService {
         profile: &str,
         id: i64,
     ) -> Result<(), Status> {
-        let exists: bool = sqlx::query_scalar(
+        let exists: bool = sqlx::query_scalar!(
             r#"SELECT EXISTS (
                    SELECT 1 FROM active_table_definitions definition
                    JOIN schemas profile ON profile.id = definition.schema_id
                    WHERE definition.id = $1 AND profile.name = $2
-               )"#,
+               ) AS "exists!""#,
+            id,
+            profile,
         )
-        .bind(id)
-        .bind(profile)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -167,21 +167,21 @@ impl FinancialReports for FinancialReportsService {
             .period
             .as_ref()
             .ok_or_else(|| crate::error::internal("Report period is missing"))?;
-        let row = sqlx::query(
+        let row = sqlx::query!(
             r#"INSERT INTO financial_report_snapshots
                (schema_id, period_id, account_catalogue_id, period_start, period_end, calculation_version, report_bytes, created_by)
                SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM schemas WHERE name = $1
-               RETURNING id, created_at"#,
-        ).bind(&body.profile_name).bind(body.period_id).bind(source.account_catalogue_id)
-            .bind(&period.period_start).bind(&period.period_end).bind(report.calculation_version as i32)
-            .bind(report.encode_to_vec()).bind(actor).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+               RETURNING id, created_at AS "created_at: jiff_sqlx::Timestamp""#,
+            &body.profile_name, body.period_id, source.account_catalogue_id,
+            &period.period_start, &period.period_end, report.calculation_version as i32,
+            report.encode_to_vec(), actor,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
         let saved = SavedFinancialReport {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            created_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("created_at")
-                .map_err(crate::error::internal)?
-                .to_jiff()
-                .to_string(),
+            id: row.id,
+            created_at: row.created_at.to_jiff().to_string(),
             created_by_user_id: actor.to_string(),
             report: Some(report),
             period_state: FinancialReportPeriodState::SameClosedPeriod.into(),
@@ -204,25 +204,26 @@ impl FinancialReports for FinancialReportsService {
         let role = self.authorize(&request, &body.profile_name).await?;
         let mut tx = self.begin(true).await?;
         require_source_access(&mut tx, &body.profile_name).await?;
-        let row = sqlx::query(
-            r#"SELECT report.id, report.account_catalogue_id, report.report_bytes, report.created_at, report.created_by
+        let row = sqlx::query!(
+            r#"SELECT report.id, report.account_catalogue_id, report.report_bytes,
+                      report.created_at AS "created_at: jiff_sqlx::Timestamp", report.created_by
                FROM financial_report_snapshots report JOIN schemas profile ON profile.id = report.schema_id
                WHERE profile.name = $1 AND report.id = $2"#,
-        ).bind(&body.profile_name).bind(body.report_id).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d16da4bdc5ea"))?;
+            &body.profile_name, body.report_id,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d16da4bdc5ea"))?;
         self.authorize_catalogue(
             &mut tx,
             &role,
             &body.profile_name,
-            row.try_get("account_catalogue_id")
-                .map_err(crate::error::internal)?,
+            row.account_catalogue_id,
         )
         .await?;
-        let bytes: Vec<u8> = row
-            .try_get("report_bytes")
+        let report = FinancialReportBundle::decode(row.report_bytes.as_slice())
             .map_err(crate::error::internal)?;
-        let report =
-            FinancialReportBundle::decode(bytes.as_slice()).map_err(crate::error::internal)?;
         let source = report
             .source
             .as_ref()
@@ -259,15 +260,8 @@ impl FinancialReports for FinancialReportsService {
         }
         let saved = SavedFinancialReport {
             id: body.report_id,
-            created_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("created_at")
-                .map_err(crate::error::internal)?
-                .to_jiff()
-                .to_string(),
-            created_by_user_id: row
-                .try_get::<uuid::Uuid, _>("created_by")
-                .map_err(crate::error::internal)?
-                .to_string(),
+            created_at: row.created_at.to_jiff().to_string(),
+            created_by_user_id: row.created_by.to_string(),
             report: Some(report),
             period_state: state.into(),
         };
@@ -290,27 +284,27 @@ impl FinancialReports for FinancialReportsService {
         let role = self.authorize(&request, &body.profile_name).await?;
         let mut tx = self.begin(true).await?;
         require_source_access(&mut tx, &body.profile_name).await?;
-        let rows = sqlx::query(
+        let rows = sqlx::query!(
             r#"SELECT report.id, report.period_id, report.account_catalogue_id, report.period_start, report.period_end,
-                      report.calculation_version, report.created_at, report.created_by
+                      report.calculation_version, report.created_at AS "created_at: jiff_sqlx::Timestamp", report.created_by
                FROM financial_report_snapshots report JOIN schemas profile ON profile.id = report.schema_id
-               WHERE profile.name = $1 AND ($2 = 0 OR report.id < $2)
+               WHERE profile.name = $1 AND ($2::BIGINT = 0 OR report.id < $2)
                ORDER BY report.id DESC LIMIT $3"#,
-        ).bind(&body.profile_name).bind(body.before_id).bind(i64::from(limit) + 1)
-            .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+            &body.profile_name, body.before_id, i64::from(limit) + 1,
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
         let has_more = rows.len() > limit as usize;
         let mut next_before_id = 0;
         let mut reports = Vec::new();
         for row in rows.into_iter().take(limit as usize) {
-            let id = row.try_get("id").map_err(crate::error::internal)?;
+            let id = row.id;
             if has_more {
                 next_before_id = id;
             }
-            let catalogue_id = row
-                .try_get("account_catalogue_id")
-                .map_err(crate::error::internal)?;
             match self
-                .authorize_catalogue(&mut tx, &role, &body.profile_name, catalogue_id)
+                .authorize_catalogue(&mut tx, &role, &body.profile_name, row.account_catalogue_id)
                 .await
             {
                 Err(error) if error.code() == tonic::Code::PermissionDenied => continue,
@@ -318,25 +312,13 @@ impl FinancialReports for FinancialReportsService {
             }
             reports.push(FinancialReportSummary {
                 id,
-                period_id: row.try_get("period_id").map_err(crate::error::internal)?,
-                period_start: row
-                    .try_get("period_start")
+                period_id: row.period_id,
+                period_start: row.period_start,
+                period_end: row.period_end,
+                calculation_version: u32::try_from(row.calculation_version)
                     .map_err(crate::error::internal)?,
-                period_end: row.try_get("period_end").map_err(crate::error::internal)?,
-                calculation_version: u32::try_from(
-                    row.try_get::<i32, _>("calculation_version")
-                        .map_err(crate::error::internal)?,
-                )
-                .map_err(crate::error::internal)?,
-                created_at: row
-                    .try_get::<jiff_sqlx::Timestamp, _>("created_at")
-                    .map_err(crate::error::internal)?
-                    .to_jiff()
-                    .to_string(),
-                created_by_user_id: row
-                    .try_get::<uuid::Uuid, _>("created_by")
-                    .map_err(crate::error::internal)?
-                    .to_string(),
+                created_at: row.created_at.to_jiff().to_string(),
+                created_by_user_id: row.created_by.to_string(),
             });
         }
         tx.commit().await.map_err(crate::error::internal)?;

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                     SELECT 1 FROM sources other JOIN sources current ON current.id = $2\n                     WHERE other.schema_id = $1 AND other.id <> $2 AND other.deleted = FALSE\n                       AND (other.entry_table_id = current.entry_table_id\n                            OR other.assignment_table_id = current.entry_table_id\n                            OR other.entry_table_id = current.assignment_table_id\n                            OR other.assignment_table_id = current.assignment_table_id)\n                 ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2d59184a30814359d933965535db4a4760d1ad454bad8eed08e9e9f0a8a035b7"
+}

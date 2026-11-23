@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding_id, table_id, kind, amount_column_id, credit_column_id, currency_column_id, flow\n         FROM bank_sources WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "binding_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "binding_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "amount_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "amount_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "credit_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "credit_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "currency_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "flow",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "flow"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "ebc675cc167e5ece503a9a8a148ff17fd606b5a4e4257f5471b13cc62e3f3b67"
+}

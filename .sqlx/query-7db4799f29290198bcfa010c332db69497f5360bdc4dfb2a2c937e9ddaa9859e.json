@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT ON (root) id, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "evidence",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "evidence"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "opening_journal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_rows",
+            "name": "opening_journal_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "7db4799f29290198bcfa010c332db69497f5360bdc4dfb2a2c937e9ddaa9859e"
+}

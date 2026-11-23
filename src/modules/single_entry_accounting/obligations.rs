@@ -87,8 +87,7 @@ pub(super) async fn save(
                 "This obligation has changed; reload it before saving",
             ));
         }
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND obligation_id = $2)")
-            .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND obligation_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         // The issue date places the obligation in the books of each period,
         // and its class decides its valuation and statement line.
         if used
@@ -101,15 +100,16 @@ pub(super) async fn save(
                 "A receivable or payable with postings must retain its kind, currency, issue date and class; record a separate document",
             ));
         }
-        sqlx::query(
+        sqlx::query!(
             "UPDATE se_obligations SET kind = $3, document_number = $4, counterparty = $5, issued_on = $6, due_on = $7,
                 description = $8, currency = $9, source_table_id = $10, source_record_id = $11, source_revision = $12,
                 class_id = $13, line_id = $14, revision = revision + 1
              WHERE schema_id = $1 AND id = $2",
-        ).bind(schema).bind(id).bind(kind.storage()).bind(document).bind(counterparty).bind(issued.to_sqlx()).bind(due.to_sqlx())
-            .bind(description).bind(&input.currency)
-            .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision))
-            .bind(class).bind(line)
+            schema, id, kind.storage(), document, counterparty, issued.to_sqlx() as _, due.to_sqlx() as _,
+            description, &input.currency,
+            source.map(|value| value.table), source.map(|value| value.record), source.map(|value| value.revision),
+            class, line,
+        )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
@@ -118,15 +118,16 @@ pub(super) async fn save(
                 "A new obligation cannot specify an existing revision",
             ));
         }
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "INSERT INTO se_obligations
                 (schema_id, kind, document_number, counterparty, issued_on, due_on, description, currency,
                  source_table_id, source_record_id, source_revision, created_by, class_id, line_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
-        ).bind(schema).bind(kind.storage()).bind(document).bind(counterparty).bind(issued.to_sqlx()).bind(due.to_sqlx())
-            .bind(description).bind(&input.currency)
-            .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-            .bind(class).bind(line)
+            schema, kind.storage(), document, counterparty, issued.to_sqlx() as _, due.to_sqlx() as _,
+            description, &input.currency,
+            source.map(|value| value.table), source.map(|value| value.record), source.map(|value| value.revision), actor,
+            class, line,
+        )
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     record_revision(connection, schema, id, actor).await?;
@@ -143,8 +144,10 @@ pub(super) async fn record_revision(
     actor: Uuid,
 ) -> Result<(), Status> {
     let current = storage::obligation(connection, schema, id, None).await?;
-    sqlx::query("INSERT INTO single_entry_obligation_revisions (schema_id, obligation_id, revision, snapshot, changed_by) VALUES ($1, $2, $3, $4, $5)")
-        .bind(schema).bind(id).bind(model::id(&current.revision, "revision")?).bind(serde_json::to_value(current).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO single_entry_obligation_revisions (schema_id, obligation_id, revision, snapshot, changed_by) VALUES ($1, $2, $3, $4, $5)",
+        schema, id, model::id(&current.revision, "revision")?, serde_json::to_value(current).map_err(crate::error::internal)?, actor,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(())
 }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE periods SET status = 'open', closed_at = NULL, closed_by = NULL, denomination_balances_frozen = FALSE, updated_at = CURRENT_TIMESTAMP WHERE financial_year_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "07e37fb5fd3e2908937c60c96f80db421b2e99535c70b79a71b22deaaf298e8e"
+}

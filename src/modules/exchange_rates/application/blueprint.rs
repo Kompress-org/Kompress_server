@@ -79,8 +79,8 @@ impl ProfileBlueprint for RateBlueprint {
             }
         }
         let target = if let Some(schema_id) = context.target_schema_id {
-            let installed: bool = sqlx::query_scalar(
-                "SELECT to_regclass('rate_sources') IS NOT NULL",
+            let installed: bool = sqlx::query_scalar!(
+                r#"SELECT to_regclass('rate_sources') IS NOT NULL AS "exists!""#,
             )
             .fetch_one(&mut **tx)
             .await

@@ -296,14 +296,33 @@ impl Companies for CompaniesService {
         } else if let Some(company) = slovak.or(czech) {
             company
         } else {
-            let row = sqlx::query("SELECT name, registration_number, country_code, address,
-                    street, postal_code, city, vat_id, tax_id, legal_form, status, established_on, terminated_on,
+            let row = sqlx::query!(
+                r#"SELECT name, registration_number, country_code, address,
+                    street, postal_code, city, vat_id, tax_id, legal_form, status,
+                    established_on AS "established_on: jiff_sqlx::Date", terminated_on AS "terminated_on: jiff_sqlx::Date",
                     headquarters_address, registration_authority FROM company_directory
-                WHERE id = $1 AND schema_id = $2 AND COALESCE(source, 2) = $3 AND deleted = FALSE FOR SHARE")
-                .bind(key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?)
-                .bind(schema_id).bind(CompanySource::Manual as i32).fetch_optional(&mut *tx).await.map_err(db)?
+                WHERE id = $1 AND schema_id = $2 AND COALESCE(source, 2) = $3 AND deleted = FALSE FOR SHARE"#,
+                key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?,
+                schema_id, CompanySource::Manual as i32)
+                .fetch_optional(&mut *tx).await.map_err(db)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
-            details(&row)?
+            CompanyDetails {
+                name: row.name,
+                registration_number: row.registration_number.unwrap_or_default(),
+                country_code: row.country_code,
+                address: row.address.unwrap_or_default(),
+                street: row.street.unwrap_or_default(),
+                postal_code: row.postal_code.unwrap_or_default(),
+                city: row.city.unwrap_or_default(),
+                vat_id: row.vat_id.unwrap_or_default(),
+                tax_id: row.tax_id.unwrap_or_default(),
+                legal_form: row.legal_form.unwrap_or_default(),
+                status: row.status.unwrap_or_default(),
+                established_on: date_text(row.established_on),
+                terminated_on: date_text(row.terminated_on),
+                headquarters_address: row.headquarters_address.unwrap_or_default(),
+                registration_authority: row.registration_authority.unwrap_or_default(),
+            }
         };
         // The DIČ comes only from ARES, never from the client, so confirming without it is enough.
         let confirmed = input.preview.as_ref() == Some(&company)
@@ -380,8 +399,9 @@ impl Companies for CompaniesService {
         let id = if let Some(id) = inserted {
             id
         } else {
-            sqlx::query_scalar("SELECT id FROM company_directory WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND content_hash = $4")
-                .bind(schema_id).bind(source as i32).bind(&key.id).bind(&hash)
+            sqlx::query_scalar!(
+                "SELECT id FROM company_directory WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND content_hash = $4",
+                schema_id, source as i32, &key.id, &hash)
                 .fetch_one(&mut *tx).await.map_err(db)?
         };
         tx.commit().await.map_err(db)?;

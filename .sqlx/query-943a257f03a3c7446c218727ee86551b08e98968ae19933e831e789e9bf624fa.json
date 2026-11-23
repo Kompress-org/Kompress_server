@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, operation_id, external_identity, source_snapshot FROM stock_moves\n         WHERE schema_id = $1 AND pool_id = $2 AND id = ANY($3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_moves",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "operation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "stock_moves",
+            "name": "operation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "external_identity",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stock_moves",
+            "name": "external_identity"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "stock_moves",
+            "name": "source_snapshot"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "943a257f03a3c7446c218727ee86551b08e98968ae19933e831e789e9bf624fa"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line_id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_postings",
+            "name": "line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "journal_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_postings",
+            "name": "journal_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "f56cfb0da993477da53006d845eb746047ba0a723ab1cec2efe30707e8197886"
+}

@@ -1,7 +1,6 @@
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use rust_decimal::Decimal;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 use uuid::Uuid;
@@ -11,8 +10,7 @@ use super::posting::{self, Flow, Line, Target};
 use crate::column_types::money::{
     format_decimal, money_from_decimal, money_to_proto, optional_money_to_proto,
 };
-use crate::column_types::stored_decimal;
-use crate::column_types::stored_money::read_money;
+use crate::column_types::stored_decimal::StoredDecimal;
 
 pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result<i64, Status> {
     let schema =
@@ -58,17 +56,11 @@ where
     row.try_get(name).map_err(crate::error::internal)
 }
 
-pub(super) fn amount(row: &PgRow, name: &str) -> Result<Decimal, Status> {
-    stored_decimal::read(row, name).map_err(crate::error::internal)
-}
-
-/// The money amount in `name`, padded to `currency`'s decimals.
 pub(super) fn money_field(
-    row: &PgRow,
-    name: &str,
+    amount: StoredDecimal,
     currency: &str,
 ) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
-    money_from_decimal(amount(row, name)?, currency)
+    money_from_decimal(amount.0, currency)
         .map(|money| Some(money_to_proto(&money)))
         .map_err(crate::error::internal)
 }
@@ -81,21 +73,12 @@ fn optional_id_text(row: &PgRow, name: &str) -> Result<String, Status> {
         .map(|value| value.to_string())
         .unwrap_or_default())
 }
-fn date_text(row: &PgRow, name: &str) -> Result<String, Status> {
-    Ok(field::<jiff_sqlx::Date>(row, name)?.to_jiff().to_string())
-}
-fn timestamp_text(row: &PgRow, name: &str) -> Result<String, Status> {
-    Ok(field::<jiff_sqlx::Timestamp>(row, name)?
-        .to_jiff()
-        .to_string())
-}
-
-pub(super) fn source(row: &PgRow) -> Result<Option<api::SourceRecord>, Status> {
-    match (
-        field::<Option<i64>>(row, "source_table_id")?,
-        field::<Option<i64>>(row, "source_record_id")?,
-        field::<Option<i64>>(row, "source_revision")?,
-    ) {
+fn source(
+    table: Option<i64>,
+    record: Option<i64>,
+    revision: Option<i64>,
+) -> Result<Option<api::SourceRecord>, Status> {
+    match (table, record, revision) {
         (None, None, None) => Ok(None),
         (Some(table), Some(record), Some(revision)) => Ok(Some(api::SourceRecord {
             table_id: table.to_string(),
@@ -163,14 +146,13 @@ pub(super) async fn period(
     schema: i64,
     id: i64,
 ) -> Result<Period, Status> {
-    let row = sqlx::query("SELECT id, starts_on, ends_on, state FROM se_periods WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+    let row = sqlx::query!(r#"SELECT starts_on AS "starts_on: jiff_sqlx::Date", ends_on AS "ends_on: jiff_sqlx::Date", state FROM se_periods WHERE schema_id = $1 AND id = $2"#, schema, id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Single-entry period not found"))?;
     Ok(Period {
         id,
-        starts_on: field::<jiff_sqlx::Date>(&row, "starts_on")?.to_jiff(),
-        ends_on: field::<jiff_sqlx::Date>(&row, "ends_on")?.to_jiff(),
-        state: api::PeriodState::from_storage(&field::<String>(&row, "state")?)?,
+        starts_on: row.starts_on.to_jiff(),
+        ends_on: row.ends_on.to_jiff(),
+        state: api::PeriodState::from_storage(&row.state)?,
     })
 }
 
@@ -193,8 +175,7 @@ pub(super) async fn require_open_date(
     schema: i64,
     date: Date,
 ) -> Result<Period, Status> {
-    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM se_periods WHERE schema_id = $1 AND starts_on <= $2 AND ends_on >= $2")
-        .bind(schema).bind(date.to_sqlx()).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    let id: Option<i64> = sqlx::query_scalar!("SELECT id FROM se_periods WHERE schema_id = $1 AND starts_on <= $2 AND ends_on >= $2", schema, date.to_sqlx() as _).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     open_period(
         connection,
         schema,
@@ -209,11 +190,11 @@ pub(super) async fn periods(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::Period>, Status> {
-    sqlx::query("SELECT id, starts_on, ends_on, state, closed_at FROM se_periods WHERE schema_id = $1 ORDER BY starts_on")
-        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| {
-            Ok(api::Period { id: id_text(row, "id")?, starts_on: date_text(row, "starts_on")?, ends_on: date_text(row, "ends_on")?,
-                state: api::PeriodState::from_storage(&field::<String>(row, "state")?)? as i32,
-                closed_at: field::<Option<jiff_sqlx::Timestamp>>(row, "closed_at")?.map(|value| value.to_jiff().to_string()).unwrap_or_default() })
+    sqlx::query!(r#"SELECT id, starts_on AS "starts_on: jiff_sqlx::Date", ends_on AS "ends_on: jiff_sqlx::Date",
+                  state, closed_at AS "closed_at: jiff_sqlx::Timestamp" FROM se_periods WHERE schema_id = $1 ORDER BY starts_on"#, schema).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| {
+            Ok(api::Period { id: row.id.to_string(), starts_on: row.starts_on.to_jiff().to_string(), ends_on: row.ends_on.to_jiff().to_string(),
+                state: api::PeriodState::from_storage(&row.state)? as i32,
+                closed_at: row.closed_at.map(|value| value.to_jiff().to_string()).unwrap_or_default() })
         }).collect()
 }
 
@@ -224,36 +205,47 @@ pub(super) async fn cash_account(
     as_of: Option<Date>,
 ) -> Result<api::CashAccount, Status> {
     let accounting = accounting_currency(&mut *connection, schema).await?;
-    let row = sqlx::query(
-        "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.line_id, account.overdraft_line_id,
-                COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_accounting), 0) AS balance_accounting
+    let row = sqlx::query!(
+        r#"SELECT account.id, account.name, account.kind, account.currency, account.iban, account.line_id, account.overdraft_line_id,
+                   COALESCE(SUM(line.amount), 0) AS "balance!: StoredDecimal",
+                   COALESCE(SUM(line.amount_accounting), 0) AS "balance_accounting!: StoredDecimal"
          FROM se_cash_accounts account
          LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = account.schema_id AND line.cash_account_id = account.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
-         WHERE account.schema_id = $1 AND account.id = $2 GROUP BY account.id",
-    ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
+         WHERE account.schema_id = $1 AND account.id = $2 GROUP BY account.id"#,
+        schema, id, as_of.map(|date| date.to_sqlx()) as _,
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Cash or bank account not found"))?;
     Ok(api::CashAccount {
-        line_id: id_text(&row, "line_id")?,
-        overdraft_line_id: optional_id_text(&row, "overdraft_line_id")?,
-        id: id_text(&row, "id")?,
-        name: field(&row, "name")?,
-        kind: api::CashAccountKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
-        currency: field(&row, "currency")?,
-        iban: field(&row, "iban")?,
-        balance: money_field(&row, "balance", &field::<String>(&row, "currency")?)?,
-        balance_accounting: money_field(&row, "balance_accounting", &accounting)?,
+        line_id: row.line_id.to_string(),
+        overdraft_line_id: row.overdraft_line_id.map(|value| value.to_string()).unwrap_or_default(),
+        id: row.id.to_string(),
+        name: row.name,
+        kind: api::CashAccountKind::from_storage(&row.kind)? as i32,
+        iban: row.iban,
+        balance: money_field(row.balance, &row.currency)?,
+        balance_accounting: money_field(row.balance_accounting, &accounting)?,
+        currency: row.currency,
     })
 }
 
-pub(super) fn category_from_row(row: &PgRow) -> Result<api::Category, Status> {
+struct CategoryRow {
+    id: i64,
+    name: String,
+    kind: String,
+    line_id: Option<i64>,
+    archived: bool,
+    row_revision: i64,
+}
+
+fn category_from_row(row: CategoryRow) -> Result<api::Category, Status> {
     Ok(api::Category {
-        id: id_text(row, "id")?,
-        name: field(row, "name")?,
-        kind: api::CategoryKind::from_storage(&field::<String>(row, "kind")?)? as i32,
-        line_id: optional_id_text(row, "line_id")?,
-        archived: field(row, "archived")?,
-        revision: id_text(row, "row_revision")?,
+        id: row.id.to_string(),
+        name: row.name,
+        kind: api::CategoryKind::from_storage(&row.kind)? as i32,
+        line_id: row.line_id.map(|value| value.to_string()).unwrap_or_default(),
+        archived: row.archived,
+        revision: row.row_revision.to_string(),
     })
 }
 
@@ -262,29 +254,36 @@ pub(super) async fn category(
     schema: i64,
     id: i64,
 ) -> Result<api::Category, Status> {
-    let row = sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+    let row = sqlx::query_as!(CategoryRow, "SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 AND id = $2", schema, id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
-    category_from_row(&row)
+    category_from_row(row)
 }
 
 pub(super) async fn categories(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::Category>, Status> {
-    sqlx::query("SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
-        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
-        .iter().map(category_from_row).collect()
+    sqlx::query_as!(CategoryRow, "SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id", schema).fetch_all(connection).await.map_err(crate::error::internal)?
+        .into_iter().map(category_from_row).collect()
 }
 
-pub(super) fn book_class_from_row(row: &PgRow) -> Result<api::BookClass, Status> {
+struct BookClassRow {
+    id: i64,
+    name: String,
+    book: String,
+    line_id: i64,
+    archived: bool,
+    row_revision: i64,
+}
+
+fn book_class_from_row(row: BookClassRow) -> Result<api::BookClass, Status> {
     Ok(api::BookClass {
-        id: id_text(row, "id")?,
-        name: field(row, "name")?,
-        book: api::ClassBook::from_storage(&field::<String>(row, "book")?)? as i32,
-        line_id: id_text(row, "line_id")?,
-        archived: field(row, "archived")?,
-        revision: id_text(row, "row_revision")?,
+        id: row.id.to_string(),
+        name: row.name,
+        book: api::ClassBook::from_storage(&row.book)? as i32,
+        line_id: row.line_id.to_string(),
+        archived: row.archived,
+        revision: row.row_revision.to_string(),
     })
 }
 
@@ -293,35 +292,17 @@ pub(super) async fn book_class(
     schema: i64,
     id: i64,
 ) -> Result<api::BookClass, Status> {
-    let row = sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+    let row = sqlx::query_as!(BookClassRow, "SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 AND id = $2", schema, id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Register, receivable or payable class not found"))?;
-    book_class_from_row(&row)
+    book_class_from_row(row)
 }
 
 pub(super) async fn book_classes(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::BookClass>, Status> {
-    sqlx::query("SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
-        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
-        .iter().map(book_class_from_row).collect()
-}
-
-fn form_line_from_row(row: &PgRow) -> Result<api::FormLine, Status> {
-    Ok(api::FormLine {
-        id: id_text(row, "id")?,
-        revision: id_text(row, "row_revision")?,
-        statement: api::Statement::from_storage(&field::<String>(row, "statement")?)? as i32,
-        form_row: field(row, "form_row")?,
-        label: field(row, "label")?,
-        section: field::<Option<String>>(row, "section")?
-            .map(|value| api::LineSection::from_storage(&value))
-            .transpose()?
-            .map_or(0, |value| value as i32),
-        parts: Vec::new(),
-        archived: field(row, "archived")?,
-    })
+    sqlx::query_as!(BookClassRow, "SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 ORDER BY book, name, id", schema).fetch_all(connection).await.map_err(crate::error::internal)?
+        .into_iter().map(book_class_from_row).collect()
 }
 
 /// The lines of the statement form with their total parts, in form order.
@@ -329,20 +310,39 @@ pub(super) async fn form_lines(
     connection: &mut PgConnection,
     schema: i64,
 ) -> Result<Vec<api::FormLine>, Status> {
-    let mut lines: Vec<api::FormLine> = sqlx::query(
+    let mut lines: Vec<api::FormLine> = sqlx::query!(
         "SELECT id, row_revision, statement, form_row, label, section, archived FROM se_form_lines WHERE schema_id = $1 ORDER BY statement DESC, archived, form_row, id",
-    ).bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?
-        .iter().map(form_line_from_row).collect::<Result<_, _>>()?;
-    let parts: Vec<(i64, i64, bool)> = sqlx::query_as("SELECT line_id, part_id, subtract FROM se_form_parts WHERE schema_id = $1 ORDER BY line_id, part_id")
-        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?;
-    for (line, part, subtract) in parts {
+        schema,
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|row| {
+        Ok(api::FormLine {
+            id: row.id.to_string(),
+            revision: row.row_revision.to_string(),
+            statement: api::Statement::from_storage(&row.statement)? as i32,
+            form_row: row.form_row,
+            label: row.label,
+            section: row.section
+                .map(|value| api::LineSection::from_storage(&value))
+                .transpose()?
+                .map_or(0, |value| value as i32),
+            parts: Vec::new(),
+            archived: row.archived,
+        })
+    })
+    .collect::<Result<_, Status>>()?;
+    let parts = sqlx::query!("SELECT line_id, part_id, subtract FROM se_form_parts WHERE schema_id = $1 ORDER BY line_id, part_id", schema).fetch_all(connection).await.map_err(crate::error::internal)?;
+    for part in parts {
         let line = lines
             .iter_mut()
-            .find(|value| value.id == line.to_string())
+            .find(|value| value.id == part.line_id.to_string())
             .ok_or_else(|| Status::data_loss("A statement form total part has no line"))?;
         line.parts.push(api::FormLinePart {
-            line_id: part.to_string(),
-            subtract,
+            line_id: part.part_id.to_string(),
+            subtract: part.subtract,
         });
     }
     Ok(lines)
@@ -419,9 +419,12 @@ pub(super) async fn lines(
     schema: i64,
     posting_id: i64,
 ) -> Result<Vec<Line>, Status> {
-    let rows = sqlx::query(
-        "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id, line.category_id,
-                category.kind AS category_kind, line.amount, line.amount_accounting, line.quantity,
+    let rows = sqlx::query!(
+        r#"SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id, line.category_id,
+                category.kind AS "category_kind?",
+                CASE WHEN COALESCE(account.currency, obligation.currency, profile.accounting_currency) <> profile.accounting_currency
+                     THEN line.amount END AS "foreign_amount?: StoredDecimal",
+                line.amount_accounting AS "amount_accounting: StoredDecimal", line.quantity AS "quantity: StoredDecimal",
                 COALESCE(account.currency, obligation.currency, profile.accounting_currency) AS currency,
                 profile.accounting_currency
          FROM se_posting_lines line
@@ -429,24 +432,26 @@ pub(super) async fn lines(
          LEFT JOIN se_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
          LEFT JOIN se_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
          LEFT JOIN se_categories category ON category.schema_id = line.schema_id AND category.id = line.category_id
-         WHERE line.schema_id = $1 AND line.posting_id = $2 ORDER BY line.id",
-    ).bind(schema).bind(posting_id).fetch_all(connection).await.map_err(crate::error::internal)?;
-    rows.iter()
+         WHERE line.schema_id = $1 AND line.posting_id = $2 ORDER BY line.id"#,
+        schema, posting_id,
+    ).fetch_all(connection).await.map_err(crate::error::internal)?;
+    rows.into_iter()
         .map(|row| {
             let target = match (
-                field::<Option<i64>>(row, "cash_account_id")?,
-                field::<Option<String>>(row, "transfer_reference")?,
-                field::<Option<i64>>(row, "obligation_id")?,
-                field::<Option<i64>>(row, "register_item_id")?,
-                field::<Option<i64>>(row, "category_id")?,
+                row.cash_account_id,
+                row.transfer_reference,
+                row.obligation_id,
+                row.register_item_id,
+                row.category_id,
             ) {
                 (Some(id), None, None, None, None) => Target::Cash(id),
                 (None, Some(reference), None, None, None) => Target::Transit(reference),
                 (None, None, Some(id), None, None) => Target::Obligation(id),
                 (None, None, None, Some(id), None) => Target::Register(id),
                 (None, None, None, None, Some(id)) => {
-                    let kind =
-                        api::CategoryKind::from_storage(&field::<String>(row, "category_kind")?)?;
+                    let kind = row.category_kind.as_deref()
+                        .ok_or_else(|| crate::error::internal(sqlx::error::UnexpectedNullError))?;
+                    let kind = api::CategoryKind::from_storage(kind)?;
                     Target::Category(id, Flow::from_api(kind)?)
                 }
                 _ => {
@@ -455,19 +460,20 @@ pub(super) async fn lines(
                     ));
                 }
             };
-            let accounting: Option<String> = field(row, "accounting_currency")?;
-            let accounting = accounting.ok_or_else(|| {
+            let accounting = row.accounting_currency.ok_or_else(|| {
                 Status::data_loss("Single-entry books have no accounting currency")
             })?;
-            let mut line = Line::new(target, read_money(row, "amount_accounting", &accounting)?)?;
-            let currency: String = field(row, "currency")?;
-            if currency != accounting {
-                line = line.with_foreign(read_money(row, "amount", &currency)?)?;
+            let amount = money_from_decimal(row.amount_accounting.0, &accounting)
+                .map_err(crate::error::internal)?;
+            let mut line = Line::new(target, amount)?;
+            if let Some(amount) = row.foreign_amount {
+                let currency = row.currency
+                    .ok_or_else(|| crate::error::internal(sqlx::error::UnexpectedNullError))?;
+                let amount = money_from_decimal(amount.0, &currency).map_err(crate::error::internal)?;
+                line = line.with_foreign(amount)?;
             }
-            if let Some(quantity) =
-                stored_decimal::read_optional(row, "quantity").map_err(crate::error::internal)?
-            {
-                line = line.with_quantity(quantity)?;
+            if let Some(quantity) = row.quantity {
+                line = line.with_quantity(quantity.0)?;
             }
             Ok(line)
         })
@@ -514,9 +520,15 @@ pub(super) async fn posting(
     schema: i64,
     id: i64,
 ) -> Result<api::Posting, Status> {
-    let row = sqlx::query("SELECT * FROM se_postings WHERE schema_id = $1 AND id = $2")
-        .bind(schema)
-        .bind(id)
+    let row = sqlx::query!(
+        r#"SELECT period_id, booked_on AS "booked_on: jiff_sqlx::Date", document_number, description, kind,
+                  exchange_rate AS "exchange_rate: StoredDecimal", exchange_rate_evidence, conversion_evidence_id,
+                  conversion_table_definition_id, reverses_posting_id, closes_posting_id, source_table_id,
+                  source_record_id, source_revision, created_at AS "created_at: jiff_sqlx::Timestamp"
+           FROM se_postings WHERE schema_id = $1 AND id = $2"#,
+        schema,
+        id,
+    )
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
@@ -524,23 +536,21 @@ pub(super) async fn posting(
     let lines = lines(connection, schema, id).await?;
     Ok(api::Posting {
         id: id.to_string(),
-        period_id: id_text(&row, "period_id")?,
-        booked_on: date_text(&row, "booked_on")?,
-        document_number: field(&row, "document_number")?,
-        description: field(&row, "description")?,
-        kind: posting::Kind::from_storage(&field::<String>(&row, "kind")?)?.to_api() as i32,
+        period_id: row.period_id.to_string(),
+        booked_on: row.booked_on.to_jiff().to_string(),
+        document_number: row.document_number,
+        description: row.description,
+        kind: posting::Kind::from_storage(&row.kind)?.to_api() as i32,
         lines: lines.iter().map(line_to_proto).collect(),
-        exchange_rate: stored_decimal::read_optional(&row, "exchange_rate")
-            .map_err(crate::error::internal)?
-            .map(|rate| format_decimal(&rate))
+        exchange_rate: row.exchange_rate.map(|rate| format_decimal(&rate.0))
             .unwrap_or_default(),
-        exchange_rate_evidence: field(&row, "exchange_rate_evidence")?,
-        conversion_evidence_id: field::<Option<i64>>(&row, "conversion_evidence_id")?.unwrap_or_default(),
-        conversion_table_definition_id: field::<Option<i64>>(&row, "conversion_table_definition_id")?.unwrap_or_default(),
-        reverses_posting_id: optional_id_text(&row, "reverses_posting_id")?,
-        closes_posting_id: optional_id_text(&row, "closes_posting_id")?,
-        source: source(&row)?,
-        created_at: timestamp_text(&row, "created_at")?,
+        exchange_rate_evidence: row.exchange_rate_evidence,
+        conversion_evidence_id: row.conversion_evidence_id.unwrap_or_default(),
+        conversion_table_definition_id: row.conversion_table_definition_id.unwrap_or_default(),
+        reverses_posting_id: row.reverses_posting_id.map(|value| value.to_string()).unwrap_or_default(),
+        closes_posting_id: row.closes_posting_id.map(|value| value.to_string()).unwrap_or_default(),
+        source: source(row.source_table_id, row.source_record_id, row.source_revision)?,
+        created_at: row.created_at.to_jiff().to_string(),
     })
 }
 
@@ -551,12 +561,13 @@ pub(super) async fn linked_closing(
     schema: i64,
     id: &str,
 ) -> Result<Option<String>, Status> {
-    let linked: Option<i64> = sqlx::query_scalar(
+    let linked: Option<i64> = sqlx::query_scalar!(
         "SELECT id FROM se_postings WHERE schema_id = $1 AND (closes_posting_id = $2
              OR reverses_posting_id IN (SELECT closing.id FROM se_postings closing JOIN se_postings reversal
                  ON reversal.schema_id = closing.schema_id AND reversal.reverses_posting_id = closing.closes_posting_id
                  WHERE closing.schema_id = $1 AND reversal.id = $2))",
-    ).bind(schema).bind(model::id(id, "posting")?).fetch_optional(connection).await.map_err(crate::error::internal)?;
+        schema, model::id(id, "posting")?,
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?;
     Ok(linked.map(|id| id.to_string()))
 }
 
@@ -567,29 +578,35 @@ pub(super) async fn obligation(
     as_of: Option<Date>,
 ) -> Result<api::Obligation, Status> {
     let accounting = accounting_currency(&mut *connection, schema).await?;
-    let row = sqlx::query(
-        "SELECT obligation.*, COALESCE(SUM(line.amount), 0) AS outstanding, COALESCE(SUM(line.amount_accounting), 0) AS outstanding_accounting
+    let row = sqlx::query!(
+        r#"SELECT obligation.revision, obligation.kind, obligation.document_number, obligation.counterparty,
+                   obligation.issued_on AS "issued_on: jiff_sqlx::Date", obligation.due_on AS "due_on: jiff_sqlx::Date",
+                   obligation.description, obligation.currency, obligation.line_id, obligation.class_id,
+                   obligation.source_table_id, obligation.source_record_id, obligation.source_revision,
+                   COALESCE(SUM(line.amount), 0) AS "outstanding!: StoredDecimal",
+                   COALESCE(SUM(line.amount_accounting), 0) AS "outstanding_accounting!: StoredDecimal"
          FROM se_obligations obligation
          LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
-         WHERE obligation.schema_id = $1 AND obligation.id = $2 GROUP BY obligation.id",
-    ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
+         WHERE obligation.schema_id = $1 AND obligation.id = $2 GROUP BY obligation.id"#,
+        schema, id, as_of.map(|date| date.to_sqlx()) as _,
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Receivable or payable not found"))?;
     Ok(api::Obligation {
         id: id.to_string(),
-        revision: id_text(&row, "revision")?,
-        kind: api::ObligationKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
-        document_number: field(&row, "document_number")?,
-        counterparty: field(&row, "counterparty")?,
-        issued_on: date_text(&row, "issued_on")?,
-        due_on: date_text(&row, "due_on")?,
-        description: field(&row, "description")?,
-        currency: field(&row, "currency")?,
-        outstanding: money_field(&row, "outstanding", &field::<String>(&row, "currency")?)?,
-        outstanding_accounting: money_field(&row, "outstanding_accounting", &accounting)?,
-        line_id: optional_id_text(&row, "line_id")?,
-        class_id: id_text(&row, "class_id")?,
-        source: source(&row)?,
+        revision: row.revision.to_string(),
+        kind: api::ObligationKind::from_storage(&row.kind)? as i32,
+        document_number: row.document_number,
+        counterparty: row.counterparty,
+        issued_on: row.issued_on.to_jiff().to_string(),
+        due_on: row.due_on.to_jiff().to_string(),
+        description: row.description,
+        outstanding: money_field(row.outstanding, &row.currency)?,
+        outstanding_accounting: money_field(row.outstanding_accounting, &accounting)?,
+        currency: row.currency,
+        line_id: row.line_id.map(|value| value.to_string()).unwrap_or_default(),
+        class_id: row.class_id.to_string(),
+        source: source(row.source_table_id, row.source_record_id, row.source_revision)?,
     })
 }
 
@@ -600,24 +617,26 @@ pub(super) async fn register_item(
     as_of: Option<Date>,
 ) -> Result<api::RegisterItem, Status> {
     let accounting = accounting_currency(&mut *connection, schema).await?;
-    let row = sqlx::query(
-        "SELECT item.id, item.class_id, item.name, item.reference, item.description, item.quantity_unit,
-                COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_accounting), 0) AS value_accounting
+    let row = sqlx::query!(
+        r#"SELECT item.class_id, item.name, item.reference, item.description, item.quantity_unit,
+                   COALESCE(SUM(line.quantity), 0) AS "quantity!: StoredDecimal",
+                   COALESCE(SUM(line.amount_accounting), 0) AS "value_accounting!: StoredDecimal"
          FROM se_stock item
          LEFT JOIN (se_posting_lines line JOIN se_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
            ON line.schema_id = item.schema_id AND line.register_item_id = item.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
-         WHERE item.schema_id = $1 AND item.id = $2 GROUP BY item.id",
-    ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
+         WHERE item.schema_id = $1 AND item.id = $2 GROUP BY item.id"#,
+        schema, id, as_of.map(|date| date.to_sqlx()) as _,
+    ).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Auxiliary register item not found"))?;
     Ok(api::RegisterItem {
         id: id.to_string(),
-        class_id: id_text(&row, "class_id")?,
-        name: field(&row, "name")?,
-        reference: field(&row, "reference")?,
-        description: field(&row, "description")?,
-        quantity_unit: field(&row, "quantity_unit")?,
-        quantity: format_decimal(&amount(&row, "quantity")?),
-        value_accounting: money_field(&row, "value_accounting", &accounting)?,
+        class_id: row.class_id.to_string(),
+        name: row.name,
+        reference: row.reference,
+        description: row.description,
+        quantity_unit: row.quantity_unit,
+        quantity: format_decimal(&row.quantity.0),
+        value_accounting: money_field(row.value_accounting, &accounting)?,
     })
 }
 
@@ -675,20 +694,19 @@ impl RequestKey {
         connection: &mut PgConnection,
         schema: i64,
     ) -> Result<Option<i64>, Status> {
-        let row = sqlx::query("SELECT operation, fingerprint, actor_id, result_id FROM single_entry_requests WHERE schema_id = $1 AND request_key = $2")
-            .bind(schema).bind(self.key).fetch_optional(connection).await.map_err(crate::error::internal)?;
+        let row = sqlx::query!("SELECT operation, fingerprint, actor_id, result_id FROM single_entry_requests WHERE schema_id = $1 AND request_key = $2", schema, self.key).fetch_optional(connection).await.map_err(crate::error::internal)?;
         let Some(row) = row else {
             return Ok(None);
         };
-        if field::<String>(&row, "operation")? != self.operation.storage()
-            || field::<String>(&row, "fingerprint")? != self.fingerprint
-            || field::<Uuid>(&row, "actor_id")? != self.actor
+        if row.operation != self.operation.storage()
+            || row.fingerprint != self.fingerprint
+            || row.actor_id != self.actor
         {
             return Err(Status::already_exists(
                 "The request key was already used for another operation",
             ));
         }
-        Ok(Some(field(&row, "result_id")?))
+        Ok(Some(row.result_id))
     }
 
     pub(super) async fn complete(
@@ -697,8 +715,10 @@ impl RequestKey {
         schema: i64,
         id: i64,
     ) -> Result<(), Status> {
-        sqlx::query("INSERT INTO single_entry_requests (schema_id, request_key, operation, fingerprint, result_id, actor_id) VALUES ($1, $2, $3, $4, $5, $6)")
-            .bind(schema).bind(self.key).bind(self.operation.storage()).bind(&self.fingerprint).bind(id).bind(self.actor)
+        sqlx::query!(
+            "INSERT INTO single_entry_requests (schema_id, request_key, operation, fingerprint, result_id, actor_id) VALUES ($1, $2, $3, $4, $5, $6)",
+            schema, self.key, self.operation.storage(), &self.fingerprint, id, self.actor,
+        )
             .execute(connection).await.map_err(crate::error::internal)?;
         Ok(())
     }

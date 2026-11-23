@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO se_cash_history (schema_id, cash_account_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b468c3c6bacc62d35a1da0e561c67d67c700086304f9a8bd48b20bd6d4b2723"
+}

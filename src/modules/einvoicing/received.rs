@@ -125,21 +125,21 @@ async fn current_names(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Names, Status> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT definition.table_name, column_meta.physical_name, column_meta.display_name
+    let rows = sqlx::query!(
+        r#"SELECT definition.table_name AS "table_name!", column_meta.physical_name, column_meta.display_name
          FROM table_definition_columns column_meta
          JOIN active_table_definitions definition ON definition.id = column_meta.table_definition_id
          WHERE definition.schema_id = $1
-           AND definition.table_name = ANY($2) AND column_meta.child_link_column_id IS NULL",
+           AND definition.table_name = ANY($2::text[]) AND column_meta.child_link_column_id IS NULL"#,
+        schema_id,
+        &RESERVED[1..] as &[&str],
     )
-    .bind(schema_id)
-    .bind(&RESERVED[1..])
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     Ok(rows
         .into_iter()
-        .map(|(table, stored, shown)| ((table, stored), shown))
+        .map(|row| ((row.table_name, row.physical_name), row.display_name))
         .collect())
 }
 

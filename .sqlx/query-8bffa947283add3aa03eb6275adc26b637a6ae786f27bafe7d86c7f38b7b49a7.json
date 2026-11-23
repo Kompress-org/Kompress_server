@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT currency.id AS \"id!\", FALSE AS \"follow_link!\" FROM table_definition_columns amount\n             JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id\n               AND currency.physical_name = amount.currency_column\n             WHERE amount.id = $1\n             UNION\n             SELECT link.id, TRUE FROM table_definition_columns amount\n             JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id\n               AND (currency.id = amount.id OR currency.physical_name = amount.currency_column)\n             JOIN table_definition_columns link ON link.table_definition_id = currency.table_definition_id\n               AND link.physical_name = currency.currency_source_link\n             WHERE amount.id = $1 AND currency.currency_fill IS DISTINCT FROM 'locked_to_source'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "follow_link!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "8bffa947283add3aa03eb6275adc26b637a6ae786f27bafe7d86c7f38b7b49a7"
+}

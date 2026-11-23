@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account FROM closing_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "closing_accounts",
+            "name": "account"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e4d687f9aa7258c307d5ebc198ae7efe5a739d402b6a21637de2d05b2b5a8760"
+}

@@ -1,6 +1,6 @@
 use common::field_type::FieldType;
 use common::proto::komp_ac::{inventory_valuation as api, table_definition as td};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::auth::rbac;
@@ -47,12 +47,11 @@ pub(super) async fn read(
     {
         rbac::authorize_catalogue_read_on(&mut **tx, role, table).await?;
     }
-    let (name, revision): (String, i64) = sqlx::query_as("SELECT name, row_revision FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE")
-        .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let row = sqlx::query!("SELECT name, row_revision FROM stock_inputs WHERE schema_id = $1 AND id = $2 AND deleted = FALSE", schema, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(api::DocumentBinding {
         id: id.to_string(),
-        revision: revision.to_string(),
-        name,
+        revision: row.row_revision.to_string(),
+        name: row.name,
         source_table_id: binding.source_table_id.to_string(),
         header_table_id: binding
             .header_table_id
@@ -89,8 +88,7 @@ pub(super) async fn fields(
     table: i64,
 ) -> Result<Vec<api::DocumentField>, Status> {
     let metadata: serde_json::Value =
-        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-            .bind(table)
+        sqlx::query_scalar!("SELECT columns FROM table_definitions WHERE id = $1", table)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -99,17 +97,12 @@ pub(super) async fn fields(
         .into_iter()
         .map(crate::table_definition::models::ColumnDeclaration::from_request)
         .collect::<Result<Vec<_>, _>>()?;
-    let rows = sqlx::query("SELECT column_meta.id, column_meta.display_name, column_meta.field_type, column_meta.currency, link.linked_table_id FROM table_definition_columns column_meta LEFT JOIN table_definition_links link ON link.column_id = column_meta.id WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.id")
-        .bind(table).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!(r#"SELECT column_meta.id, column_meta.display_name, column_meta.field_type, column_meta.currency, link.linked_table_id AS "linked_table_id?" FROM table_definition_columns column_meta LEFT JOIN table_definition_links link ON link.column_id = column_meta.id WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.id"#, table).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut fields = Vec::new();
     for row in rows {
-        let name: String = row
-            .try_get("display_name")
-            .map_err(crate::error::internal)?;
-        let linked: Option<i64> = row
-            .try_get("linked_table_id")
-            .map_err(crate::error::internal)?;
-        let stored = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
+        let name: String = row.display_name;
+        let linked: Option<i64> = row.linked_table_id;
+        let stored = super::binding::parse_stored_field_type(&row.field_type).map_err(crate::error::internal)?;
         let kind = if linked.is_some() {
             api::FieldKind::Link
         } else {
@@ -136,16 +129,12 @@ pub(super) async fn fields(
             .find(|column| column.name == name)
             .is_some_and(|column| column.quantity_ledger);
         fields.push(api::DocumentField {
-            id: row
-                .try_get::<i64, _>("id")
-                .map_err(crate::error::internal)?
+            id: row.id
                 .to_string(),
             name,
             kind: kind as i32,
             linked_table_id: linked.map(|id| id.to_string()).unwrap_or_default(),
-            currency: row
-                .try_get::<Option<String>, _>("currency")
-                .map_err(crate::error::internal)?
+            currency: row.currency
                 .unwrap_or_default(),
             boolean_ledger: ledger,
             quantity_ledger,

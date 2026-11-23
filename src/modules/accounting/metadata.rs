@@ -109,7 +109,7 @@ pub(super) async fn column_metadata(
     pool: &PgPool,
     table_definition_ids: &[i64],
 ) -> Result<Vec<(i64, String, ColumnSemantics)>, Status> {
-    let columns = sqlx::query_as::<_, (i64, String)>(
+    let columns = sqlx::query!(
         r#"
         SELECT column_definition.table_definition_id, column_definition.physical_name
         FROM table_accounting_definitions accounting
@@ -124,8 +124,8 @@ pub(super) async fn column_metadata(
          )
         WHERE accounting.table_definition_id = ANY($1)
         "#,
+        table_definition_ids,
     )
-    .bind(table_definition_ids)
     .fetch_all(pool)
     .await
     .map_err(|error| {
@@ -135,10 +135,10 @@ pub(super) async fn column_metadata(
     })?;
     Ok(columns
         .into_iter()
-        .map(|(table_id, physical)| {
+        .map(|column| {
             (
-                table_id,
-                physical,
+                column.table_definition_id,
+                column.physical_name,
                 ColumnSemantics {
                     generated: true,
                     read_only: false,

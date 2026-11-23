@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM rounding_accounts settings JOIN schemas profile ON profile.id = settings.schema_id\n         WHERE profile.name = $1 AND NOT settings.deleted AND $2 IN (gain_account, loss_account)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0ed9d2063bad160f6053f0441127d9ade90fd3e929786134b281e1dedafe50f0"
+}

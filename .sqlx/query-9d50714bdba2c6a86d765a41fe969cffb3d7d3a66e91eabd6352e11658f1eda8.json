@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding.foreign_currency, binding.source_id, profile.accounting_currency\n           FROM rate_sources binding\n           JOIN schemas profile ON profile.id = binding.schema_id\n           WHERE binding.schema_id = $1 AND binding.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "foreign_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "accounting_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "accounting_currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "9d50714bdba2c6a86d765a41fe969cffb3d7d3a66e91eabd6352e11658f1eda8"
+}

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT foreign_currency\n           FROM official_rates\n           WHERE source_id = $1 AND accounting_currency = $2 AND rate_date = $3\n           ORDER BY foreign_currency",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "foreign_currency"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7b55a0a139e68f789185f4409af565331c21e896f6fd2ca50075cc8ceef4d100"
+}

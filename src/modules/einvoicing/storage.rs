@@ -15,7 +15,7 @@ pub(crate) async fn save_format(
     format: &Format,
 ) -> Result<(), Status> {
     let namespaces = serde_json::to_value(&format.namespaces).map_err(crate::error::internal)?;
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO einvoicing_formats (name, description, root_element, namespaces, deadline_path, deadline_days)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT ((lower(name))) DO UPDATE SET
@@ -24,33 +24,32 @@ pub(crate) async fn save_format(
              deadline_path = EXCLUDED.deadline_path, deadline_days = EXCLUDED.deadline_days,
              updated_at = CURRENT_TIMESTAMP
          RETURNING id",
+        &format.name,
+        &format.description,
+        format.root.to_string(),
+        namespaces,
+        &format.deadline_path,
+        format.deadline_days,
     )
-    .bind(&format.name)
-    .bind(&format.description)
-    .bind(format.root.to_string())
-    .bind(namespaces)
-    .bind(&format.deadline_path)
-    .bind(format.deadline_days)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM einvoicing_rules WHERE format_id = $1")
-        .bind(id)
+    sqlx::query!("DELETE FROM einvoicing_rules WHERE format_id = $1", id)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
     for (ordinal, rule) in format.rules.iter().enumerate() {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO einvoicing_rules (format_id, ordinal, path, required, allowed_values, severity, message)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            id,
+            ordinal as i32,
+            &rule.path,
+            rule.required,
+            rule.allowed_values.as_slice(),
+            rule.severity.as_str(),
+            &rule.message,
         )
-        .bind(id)
-        .bind(ordinal as i32)
-        .bind(&rule.path)
-        .bind(rule.required)
-        .bind(&rule.allowed_values)
-        .bind(rule.severity.as_str())
-        .bind(&rule.message)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -63,62 +62,61 @@ pub(crate) async fn load_format(
     connection: &mut PgConnection,
     name: &str,
 ) -> Result<(i64, Format), Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT id, name, description, root_element, namespaces, deadline_path, deadline_days
          FROM einvoicing_formats WHERE lower(name) = lower($1)",
+        name.trim(),
     )
-    .bind(name.trim())
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| format_not_found(name))?;
-    let id: i64 = row.get("id");
+    let id: i64 = row.id;
     let namespaces: Vec<(String, String)> =
-        serde_json::from_value(row.get("namespaces")).map_err(crate::error::internal)?;
-    let rules = sqlx::query(
+        serde_json::from_value(row.namespaces).map_err(crate::error::internal)?;
+    let rules = sqlx::query!(
         "SELECT path, required, allowed_values, severity, message
          FROM einvoicing_rules WHERE format_id = $1 ORDER BY ordinal",
+        id,
     )
-    .bind(id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
     .into_iter()
     .map(|rule| {
         Ok(api::Rule {
-            path: rule.get("path"),
-            required: rule.get("required"),
-            allowed_values: rule.get("allowed_values"),
-            severity: Severity::parse(rule.get("severity"))?.to_proto() as i32,
-            message: rule.get("message"),
+            path: rule.path,
+            required: rule.required,
+            allowed_values: rule.allowed_values,
+            severity: Severity::parse(&rule.severity)?.to_proto() as i32,
+            message: rule.message,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;
     let format = Format::from_proto(&api::Format {
-        name: row.get("name"),
-        description: row.get("description"),
-        root_element: row.get("root_element"),
+        name: row.name,
+        description: row.description,
+        root_element: row.root_element,
         namespaces: namespaces
             .into_iter()
             .map(|(prefix, uri)| api::Namespace { prefix, uri })
             .collect(),
         rules,
-        deadline_path: row.get("deadline_path"),
-        deadline_days: row.get("deadline_days"),
+        deadline_path: row.deadline_path,
+        deadline_days: row.deadline_days,
     })?;
     Ok((id, format))
 }
 
 pub(crate) async fn format_names(connection: &mut PgConnection) -> Result<Vec<String>, Status> {
-    sqlx::query_scalar("SELECT name FROM einvoicing_formats ORDER BY lower(name)")
+    sqlx::query_scalar!("SELECT name FROM einvoicing_formats ORDER BY lower(name)")
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)
 }
 
 pub(crate) async fn delete_format(connection: &mut PgConnection, name: &str) -> Result<(), Status> {
-    let deleted = sqlx::query("DELETE FROM einvoicing_formats WHERE lower(name) = lower($1)")
-        .bind(name.trim())
+    let deleted = sqlx::query!("DELETE FROM einvoicing_formats WHERE lower(name) = lower($1)", name.trim())
         .execute(&mut *connection)
         .await
         .map_err(|error| match &error {
@@ -195,11 +193,11 @@ async fn find_mapping_id(
     schema_id: i64,
     mapping: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT id FROM xml_mappings WHERE schema_id = $1 AND lower(name) = lower($2)",
+        schema_id,
+        mapping.trim(),
     )
-    .bind(schema_id)
-    .bind(mapping.trim())
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
@@ -308,7 +306,7 @@ pub(crate) async fn save_channel(
             (name.to_string(), value)
         })
         .collect::<BTreeMap<_, _>>();
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO einvoicing_channels
              (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, inbound_mapping_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -317,17 +315,17 @@ pub(crate) async fn save_channel(
              endpoint = EXCLUDED.endpoint, headers = EXCLUDED.headers, protocol = EXCLUDED.protocol,
              credentials = EXCLUDED.credentials, participant_id = EXCLUDED.participant_id,
              inbound_mapping_id = EXCLUDED.inbound_mapping_id, updated_at = CURRENT_TIMESTAMP",
+        schema_id,
+        name,
+        format_id,
+        mapping_id,
+        endpoint,
+        serde_json::to_value(&headers).map_err(crate::error::internal)?,
+        protocol.as_str(),
+        serde_json::to_value(&credentials).map_err(crate::error::internal)?,
+        participant_id,
+        inbound_mapping_id,
     )
-    .bind(schema_id)
-    .bind(name)
-    .bind(format_id)
-    .bind(mapping_id)
-    .bind(endpoint)
-    .bind(serde_json::to_value(&headers).map_err(crate::error::internal)?)
-    .bind(protocol.as_str())
-    .bind(serde_json::to_value(&credentials).map_err(crate::error::internal)?)
-    .bind(participant_id)
-    .bind(inbound_mapping_id)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -408,11 +406,11 @@ pub(crate) async fn delete_channel(
     schema_id: i64,
     name: &str,
 ) -> Result<(), Status> {
-    let deleted = sqlx::query(
+    let deleted = sqlx::query!(
         "DELETE FROM einvoicing_channels WHERE schema_id = $1 AND lower(name) = lower($2)",
+        schema_id,
+        name.trim(),
     )
-    .bind(schema_id)
-    .bind(name.trim())
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -477,18 +475,18 @@ pub(crate) async fn record_delivery(
     connection: &mut PgConnection,
     delivery: NewDelivery<'_>,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "INSERT INTO einvoicing_deliveries
              (channel_id, record_id, status, http_status, response, document_sha256, provider_document_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        delivery.channel_id,
+        delivery.record_id,
+        delivery.status.as_str(),
+        delivery.http_status,
+        delivery.response,
+        delivery.document_sha256,
+        delivery.provider_document_id,
     )
-    .bind(delivery.channel_id)
-    .bind(delivery.record_id)
-    .bind(delivery.status.as_str())
-    .bind(delivery.http_status)
-    .bind(delivery.response)
-    .bind(delivery.document_sha256)
-    .bind(delivery.provider_document_id)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)
@@ -501,12 +499,12 @@ pub(crate) async fn already_sent(
     channel_id: i64,
     record_id: i64,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = $1 AND record_id = $2 AND status = ANY($3))",
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = $1 AND record_id = $2 AND status = ANY($3::text[])) AS "exists!""#,
+        channel_id,
+        record_id,
+        &[DeliveryStatus::Accepted.as_str(), DeliveryStatus::Unconfirmed.as_str()] as &[&str],
     )
-    .bind(channel_id)
-    .bind(record_id)
-    .bind(&[DeliveryStatus::Accepted.as_str(), DeliveryStatus::Unconfirmed.as_str()][..])
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)
@@ -517,30 +515,30 @@ pub(crate) async fn deliveries(
     channel: &Channel,
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
-    let rows = sqlx::query(
-        "SELECT id, record_id, status, http_status, response, document_sha256, provider_document_id, created_at
+    let rows = sqlx::query!(
+        r#"SELECT id, record_id, status, http_status, response, document_sha256, provider_document_id,
+                created_at AS "created_at: jiff_sqlx::Timestamp"
          FROM einvoicing_deliveries
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
-         ORDER BY id DESC",
+         ORDER BY id DESC"#,
+        channel.id,
+        record_id,
     )
-    .bind(channel.id)
-    .bind(record_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
-            let created_at: jiff_sqlx::Timestamp = row.get("created_at");
             Ok(api::Delivery {
-                id: row.get("id"),
+                id: row.id,
                 channel: channel.name.clone(),
-                record_id: row.get("record_id"),
-                status: DeliveryStatus::parse(row.get("status"))?.to_proto() as i32,
-                http_status: row.get("http_status"),
-                response: row.get("response"),
-                document_sha256: row.get("document_sha256"),
-                created_at: created_at.to_jiff().to_string(),
-                provider_document_id: row.get("provider_document_id"),
+                record_id: row.record_id,
+                status: DeliveryStatus::parse(&row.status)?.to_proto() as i32,
+                http_status: row.http_status,
+                response: row.response,
+                document_sha256: row.document_sha256,
+                created_at: row.created_at.to_jiff().to_string(),
+                provider_document_id: row.provider_document_id,
             })
         })
         .collect()
@@ -560,18 +558,18 @@ pub(crate) async fn keep_received(
     connection: &mut PgConnection,
     received: NewReceived<'_>,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, archive_requested)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (channel_id, provider_document_id) DO NOTHING",
+        received.schema_id,
+        received.channel_id,
+        received.provider_document_id,
+        received.metadata,
+        received.xml,
+        crate::digest::sha256_hex(received.xml.as_bytes()),
+        received.archive,
     )
-    .bind(received.schema_id)
-    .bind(received.channel_id)
-    .bind(received.provider_document_id)
-    .bind(received.metadata)
-    .bind(received.xml)
-    .bind(crate::digest::sha256_hex(received.xml.as_bytes()))
-    .bind(received.archive)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -594,18 +592,18 @@ pub(crate) async fn received_progress(
     channel_id: i64,
     provider_document_id: &str,
 ) -> Result<Progress, Status> {
-    let row: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT id, settled_at IS NOT NULL FROM e_inbox WHERE channel_id = $1 AND provider_document_id = $2",
+    let row = sqlx::query!(
+        r#"SELECT id, settled_at IS NOT NULL AS "settled!" FROM e_inbox WHERE channel_id = $1 AND provider_document_id = $2"#,
+        channel_id,
+        provider_document_id,
     )
-    .bind(channel_id)
-    .bind(provider_document_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     Ok(match row {
         None => Progress::New,
-        Some((_, true)) => Progress::Settled,
-        Some((id, false)) => Progress::Kept(id),
+        Some(row) if row.settled => Progress::Settled,
+        Some(row) => Progress::Kept(row.id),
     })
 }
 
@@ -625,19 +623,18 @@ pub(crate) async fn claim_received(
     id: i64,
     archive: bool,
 ) -> Result<Option<Claimed>, Status> {
-    let row = sqlx::query(
-        "SELECT provider_document_id, metadata, xml, archive_requested FROM e_inbox
+    let row = sqlx::query_as!(
+        Claimed,
+        "SELECT provider_document_id, metadata, xml, archive_requested AS archive FROM e_inbox
          WHERE id = $1 AND settled_at IS NULL FOR UPDATE SKIP LOCKED",
+        id,
     )
-    .bind(id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(row.map(|row| Claimed {
-        provider_document_id: row.get("provider_document_id"),
-        metadata: row.get("metadata"),
-        xml: row.get("xml"),
-        archive: archive || row.get::<bool, _>("archive_requested"),
+    Ok(row.map(|mut row| {
+        row.archive |= archive;
+        row
     }))
 }
 
@@ -656,17 +653,17 @@ pub(crate) async fn settle_received(
     connection: &mut PgConnection,
     settled: Settled<'_>,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE e_inbox
          SET import_id = $2, record_id = $3, import_error = $4, archive_id = $5,
              settled_at = CURRENT_TIMESTAMP
          WHERE id = $1",
+        settled.id,
+        settled.import_id,
+        settled.record_id,
+        settled.import_error,
+        settled.archive_id,
     )
-    .bind(settled.id)
-    .bind(settled.import_id)
-    .bind(settled.record_id)
-    .bind(settled.import_error)
-    .bind(settled.archive_id)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;

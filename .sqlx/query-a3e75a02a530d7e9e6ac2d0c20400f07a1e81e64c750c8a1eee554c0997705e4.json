@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE((SELECT evidence->'source' FROM stock_move_versions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source') AS \"source!\"\n         FROM stock_moves event WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a3e75a02a530d7e9e6ac2d0c20400f07a1e81e64c750c8a1eee554c0997705e4"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND enabled = TRUE AND deleted = FALSE)\n                 OR EXISTS (SELECT 1 FROM list_versions WHERE schema_id = $1 AND withdrawn_at IS NULL) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "af224adcd4e4cf7af18f787b7db3a6cfeb122c0a8072edaa3a2caa946e29ab3f"
+}

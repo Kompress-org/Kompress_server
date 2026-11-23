@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO single_entry_period_history (schema_id, period_id, statements, statement_fingerprint, reason, reopened_by)\n        SELECT schema_id, id, statements, statement_fingerprint, $3, $4 FROM se_periods WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "47e52b6658ddb67c0e47c540e4948eaa2fbf1f8a67e2c3019482246d6ba1ba2f"
+}

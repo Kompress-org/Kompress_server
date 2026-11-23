@@ -86,8 +86,8 @@ pub(super) async fn optional_line(
 }
 
 async fn referenced(connection: &mut PgConnection, schema: i64, id: i64) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1 AND line_id = $2)
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1 AND line_id = $2)
              OR EXISTS (SELECT 1 FROM se_book_classes WHERE schema_id = $1 AND line_id = $2)
              OR EXISTS (SELECT 1 FROM se_cash_accounts WHERE schema_id = $1 AND $2 IN (line_id, overdraft_line_id))
              OR EXISTS (SELECT 1 FROM se_obligations WHERE schema_id = $1 AND line_id = $2)
@@ -95,10 +95,10 @@ async fn referenced(connection: &mut PgConnection, schema: i64, id: i64) -> Resu
                         JOIN se_form_lines total ON total.schema_id = part.schema_id AND total.id = part.line_id
                         WHERE part.schema_id = $1 AND part.part_id = $2 AND NOT total.archived)
              OR EXISTS (SELECT 1 FROM single_entry_settings_history WHERE schema_id = $1 AND transit_line_id = $2
-                        AND revision = (SELECT MAX(revision) FROM single_entry_settings_history WHERE schema_id = $1))",
+                        AND revision = (SELECT MAX(revision) FROM single_entry_settings_history WHERE schema_id = $1)) AS "exists!""#,
+        schema,
+        id,
     )
-    .bind(schema)
-    .bind(id)
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)
@@ -237,42 +237,43 @@ pub(super) async fn save_form_line(
     let section = section.map(|value| value.storage());
     let id = if let Some(id) = id {
         // The revision is compared in the update itself so concurrent saves cannot both pass.
-        let updated = sqlx::query(
+        let updated = sqlx::query!(
             "UPDATE se_form_lines SET statement = $3, form_row = $4, label = $5, section = $6, archived = $7
              WHERE schema_id = $1 AND id = $2 AND row_revision = $8",
+            schema, id, statement.storage(), input.form_row, &label, section, input.archived,
+            model::id(&input.revision, "revision")?,
         )
-        .bind(schema).bind(id).bind(statement.storage()).bind(input.form_row).bind(&label).bind(section).bind(input.archived)
-        .bind(model::id(&input.revision, "revision")?)
         .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
                 "This statement form line has changed; reload it before saving".into(),
             ));
         }
-        sqlx::query(
+        sqlx::query!(
             "DELETE FROM se_form_parts WHERE schema_id = $1 AND line_id = $2",
+            schema,
+            id,
         )
-        .bind(schema)
-        .bind(id)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
         id
     } else {
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "INSERT INTO se_form_lines (schema_id, statement, form_row, label, section, archived) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            schema, statement.storage(), input.form_row, &label, section, input.archived,
         )
-        .bind(schema).bind(statement.storage()).bind(input.form_row).bind(&label).bind(section).bind(input.archived)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     for (part, subtract) in parts {
-        sqlx::query("INSERT INTO se_form_parts (schema_id, line_id, part_id, subtract) VALUES ($1, $2, $3, $4)")
-            .bind(schema).bind(id).bind(part).bind(subtract)
+        sqlx::query!("INSERT INTO se_form_parts (schema_id, line_id, part_id, subtract) VALUES ($1, $2, $3, $4)", schema, id, part, subtract)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     let line = storage::form_line(connection, schema, id).await?;
-    sqlx::query("INSERT INTO se_form_history (schema_id, line_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
-        .bind(schema).bind(id).bind(serde_json::to_value(&line).map_err(crate::error::internal)?).bind(actor)
+    sqlx::query!(
+        "INSERT INTO se_form_history (schema_id, line_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
+        schema, id, serde_json::to_value(&line).map_err(crate::error::internal)?, actor,
+    )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(line)
 }

@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_book_classes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_book_classes",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "book",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_book_classes",
+            "name": "book"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_book_classes",
+            "name": "line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "archived",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "se_book_classes",
+            "name": "archived"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_book_classes",
+            "name": "row_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "590e9abf7b680e9e818e4718e3a6f7a4d5957e33dd006fcda8750ac52d2c98d4"
+}

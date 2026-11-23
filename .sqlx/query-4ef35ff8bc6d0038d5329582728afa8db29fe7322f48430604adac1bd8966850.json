@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mapping.name, definition.table_name AS \"table_name!\", mapping.root_element\n         FROM xml_mappings mapping\n         JOIN active_table_definitions definition ON definition.id = mapping.table_id\n         WHERE mapping.schema_id = $1 ORDER BY lower(mapping.name)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mappings",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "active_table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "root_element",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mappings",
+            "name": "root_element"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "4ef35ff8bc6d0038d5329582728afa8db29fe7322f48430604adac1bd8966850"
+}

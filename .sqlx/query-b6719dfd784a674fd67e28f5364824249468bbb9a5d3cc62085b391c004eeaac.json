@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT foreign_currency, source_id, is_default\n        FROM rate_sources\n        WHERE schema_id = $1 AND deleted = FALSE\n        ORDER BY foreign_currency, source_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "foreign_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_default",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "is_default"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b6719dfd784a674fd67e28f5364824249468bbb9a5d3cc62085b391c004eeaac"
+}

@@ -1,0 +1,161 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, row_revision, kind, table_id, amount_column_id, credit_column_id, date_column_id,\n                reference_column_id, counterparty_column_id, account_column_id, currency_column_id, flow\n         FROM bank_sources WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "amount_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "amount_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "credit_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "credit_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "date_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "date_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "reference_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "reference_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "counterparty_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "counterparty_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "account_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "account_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "currency_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "currency_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "flow",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "bank_sources",
+            "name": "flow"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "4b78783cd120a74d41dd41050c42906ed12f7691336f36185be6e7218728d3c2"
+}

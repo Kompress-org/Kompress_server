@@ -4,7 +4,9 @@ use std::time::Duration;
 use jiff::{ToSpan, civil::Date};
 use jiff_sqlx::ToSqlx;
 use reqwest::Client;
-use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Transaction};
+
+use crate::column_types::stored_decimal::StoredDecimal;
 
 use super::{
     EcbImportOutcome, ExchangeRateError, ParsedEcbPayload, ecb_history_start,
@@ -78,12 +80,12 @@ impl EcbImporter {
         connection: &mut PgConnection,
         through: Date,
     ) -> Result<EcbImportOutcome, ExchangeRateError> {
-        let pending_currency = sqlx::query_scalar::<_, bool>(
+        let pending_currency = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM exchange_rate_coverage
-               WHERE source_id = $1 AND accounting_currency = $2 AND status = 'pending')"#,
+               WHERE source_id = $1 AND accounting_currency = $2 AND status = 'pending') AS "exists!""#,
+            super::ECB_SOURCE_ID,
+            "EUR",
         )
-        .bind(super::ECB_SOURCE_ID)
-        .bind("EUR")
         .fetch_one(&mut *connection)
         .await?;
         if pending_currency {
@@ -91,12 +93,12 @@ impl EcbImporter {
                 .import_range_locked(connection, ecb_history_start(), through)
                 .await;
         }
-        let verified_through = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
-            r#"SELECT MAX(verified_through_date)
+        let verified_through = sqlx::query_scalar!(
+            r#"SELECT MAX(verified_through_date) AS "max: jiff_sqlx::Date"
                FROM rate_imports
                WHERE source_id = $1 AND status = 'succeeded'"#,
+            super::ECB_SOURCE_ID,
         )
-        .bind(super::ECB_SOURCE_ID)
         .fetch_one(&mut *connection)
         .await?
         .map(|date| date.to_jiff());
@@ -173,16 +175,14 @@ impl EcbImporter {
 }
 
 async fn acquire_import_lock(connection: &mut PgConnection) -> Result<bool, ExchangeRateError> {
-    sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
-        .bind(ECB_IMPORT_ADVISORY_LOCK)
+    sqlx::query_scalar!(r#"SELECT pg_try_advisory_lock($1) AS "locked!""#, ECB_IMPORT_ADVISORY_LOCK)
         .fetch_one(connection)
         .await
         .map_err(ExchangeRateError::from)
 }
 
 async fn release_import_lock(connection: &mut PgConnection) {
-    if let Err(error) = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
-        .bind(ECB_IMPORT_ADVISORY_LOCK)
+    if let Err(error) = sqlx::query_scalar!(r#"SELECT pg_advisory_unlock($1) AS "locked!""#, ECB_IMPORT_ADVISORY_LOCK)
         .fetch_one(connection)
         .await
     {
@@ -217,31 +217,31 @@ async fn persist_successful_batch_in_transaction(
     through: Date,
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, ExchangeRateError> {
-    let batch_id = sqlx::query_scalar::<_, i64>(
+    let batch_id = sqlx::query_scalar!(
         r#"INSERT INTO rate_imports
            (source_id, requested_from, requested_through, endpoint)
            VALUES ($1, $2, $3, $4)
            RETURNING id"#,
+        super::ECB_SOURCE_ID,
+        from.to_sqlx() as _,
+        through.to_sqlx() as _,
+        ECB_DATA_ENDPOINT,
     )
-    .bind(super::ECB_SOURCE_ID)
-    .bind(from.to_sqlx())
-    .bind(through.to_sqlx())
-    .bind(ECB_DATA_ENDPOINT)
     .fetch_one(&mut **transaction)
     .await?;
-    let had_existing_observations = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM official_rates WHERE source_id = $1 LIMIT 1)",
+    let had_existing_observations = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM official_rates WHERE source_id = $1 LIMIT 1) AS "exists!""#,
+        super::ECB_SOURCE_ID,
     )
-    .bind(super::ECB_SOURCE_ID)
     .fetch_one(&mut **transaction)
     .await?;
-    let enabled_currencies = sqlx::query_scalar::<_, String>(
+    let enabled_currencies = sqlx::query_scalar!(
         r#"SELECT DISTINCT binding.foreign_currency
            FROM rate_sources binding
            WHERE binding.source_id = $1 AND binding.deleted = FALSE
            ORDER BY binding.foreign_currency"#,
+        super::ECB_SOURCE_ID,
     )
-    .bind(super::ECB_SOURCE_ID)
     .fetch_all(&mut **transaction)
     .await?;
     let enabled_currencies = enabled_currencies.into_iter().collect::<HashSet<_>>();
@@ -295,10 +295,10 @@ async fn persist_successful_batch_in_transaction(
     let inserted_count = i32::try_from(inserted_observation_count).map_err(|_| {
         ExchangeRateError::ProviderData(crate::i18n::text("server-final-ffc2bf74c2e2").to_string())
     })?;
-    let stored_inserted_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM official_rates WHERE import_batch_id = $1",
+    let stored_inserted_count = sqlx::query_scalar!(
+        r#"SELECT COUNT(*)::BIGINT AS "count!" FROM official_rates WHERE import_batch_id = $1"#,
+        batch_id,
     )
-    .bind(batch_id)
     .fetch_one(&mut **transaction)
     .await?;
     if stored_inserted_count != i64::from(inserted_count) {
@@ -306,7 +306,7 @@ async fn persist_successful_batch_in_transaction(
             crate::i18n::text("server-final-f391db7532fe").to_string(),
         ));
     }
-    let completion = sqlx::query(
+    let completion = sqlx::query!(
         r#"UPDATE rate_imports
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
@@ -316,12 +316,12 @@ async fn persist_successful_batch_in_transaction(
                observation_count = $4,
                inserted_observation_count = $5
            WHERE id = $1 AND status = 'running'"#,
+        batch_id,
+        &payload.source_payload,
+        &payload.source_payload_hash,
+        observation_count,
+        inserted_count,
     )
-    .bind(batch_id)
-    .bind(&payload.source_payload)
-    .bind(&payload.source_payload_hash)
-    .bind(observation_count)
-    .bind(inserted_count)
     .execute(&mut **transaction)
     .await?;
     if completion.rows_affected() != 1 {
@@ -331,7 +331,7 @@ async fn persist_successful_batch_in_transaction(
     }
 
     if from == ecb_history_start() {
-        sqlx::query(
+        sqlx::query!(
             r#"UPDATE exchange_rate_coverage coverage
                SET status = 'complete',
                    verified_from_date = observed.first_date,
@@ -346,24 +346,24 @@ async fn persist_successful_batch_in_transaction(
                ) observed
                WHERE coverage.source_id = $2 AND coverage.accounting_currency = $3
                  AND coverage.foreign_currency = observed.foreign_currency"#,
+            through.to_sqlx() as _,
+            super::ECB_SOURCE_ID,
+            "EUR",
+            &enabled_currencies.iter().cloned().collect::<Vec<_>>(),
         )
-        .bind(through.to_sqlx())
-        .bind(super::ECB_SOURCE_ID)
-        .bind("EUR")
-        .bind(enabled_currencies.iter().cloned().collect::<Vec<_>>())
         .execute(&mut **transaction)
         .await?;
     } else {
-        sqlx::query(
+        sqlx::query!(
             r#"UPDATE exchange_rate_coverage
                SET verified_through_date = GREATEST(verified_through_date, $1)
                WHERE source_id = $2 AND accounting_currency = $3
                  AND status = 'complete' AND foreign_currency = ANY($4)"#,
+            through.to_sqlx() as _,
+            super::ECB_SOURCE_ID,
+            "EUR",
+            &enabled_currencies.iter().cloned().collect::<Vec<_>>(),
         )
-        .bind(through.to_sqlx())
-        .bind(super::ECB_SOURCE_ID)
-        .bind("EUR")
-        .bind(enabled_currencies.iter().cloned().collect::<Vec<_>>())
         .execute(&mut **transaction)
         .await?;
     }
@@ -444,15 +444,15 @@ async fn log_corrections(
     transaction: &mut Transaction<'_, Postgres>,
     batch_id: i64,
 ) -> Result<usize, ExchangeRateError> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT current_observation.id AS new_id,
-                  current_observation.rate_date,
+                  current_observation.rate_date AS "rate_date: jiff_sqlx::Date",
                   current_observation.foreign_currency AS currency,
-                  current_observation.foreign_units AS new_units_per_eur,
+                  current_observation.foreign_units AS "new_units_per_eur: StoredDecimal",
                   current_observation.observation_hash AS new_hash,
-                  previous_observation.id AS previous_id,
-                  previous_observation.foreign_units AS previous_units_per_eur,
-                  previous_observation.observation_hash AS previous_hash
+                  previous_observation.id AS "previous_id!",
+                  previous_observation.foreign_units AS "previous_units_per_eur!: StoredDecimal",
+                  previous_observation.observation_hash AS "previous_hash!"
            FROM official_rates current_observation
            JOIN LATERAL (
                SELECT previous.id, previous.foreign_units, previous.observation_hash
@@ -467,21 +467,21 @@ async fn log_corrections(
            ) previous_observation ON TRUE
            WHERE current_observation.import_batch_id = $1
            ORDER BY current_observation.rate_date, current_observation.foreign_currency"#,
+        batch_id,
     )
-    .bind(batch_id)
     .fetch_all(&mut **transaction)
     .await?;
     for row in &rows {
         tracing::warn!(
             batch_id,
-            rate_date = %row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
-            currency = %row.try_get::<String, _>("currency")?,
-            previous_observation_id = row.try_get::<i64, _>("previous_id")?,
-            new_observation_id = row.try_get::<i64, _>("new_id")?,
-            previous_units_per_eur = %crate::column_types::stored_decimal::read(&row, "previous_units_per_eur")?,
-            new_units_per_eur = %crate::column_types::stored_decimal::read(&row, "new_units_per_eur")?,
-            previous_hash = %row.try_get::<String, _>("previous_hash")?,
-            new_hash = %row.try_get::<String, _>("new_hash")?,
+            rate_date = %row.rate_date.to_jiff(),
+            currency = %row.currency,
+            previous_observation_id = row.previous_id,
+            new_observation_id = row.new_id,
+            previous_units_per_eur = %row.previous_units_per_eur.0,
+            new_units_per_eur = %row.new_units_per_eur.0,
+            previous_hash = %row.previous_hash,
+            new_hash = %row.new_hash,
             "ECB reference-rate correction imported"
         );
     }
@@ -505,19 +505,19 @@ async fn record_failed_batch(
             .unwrap_or_default();
         message.truncate(boundary);
     }
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO rate_imports (
                source_id, requested_from, requested_through, endpoint, status,
                completed_at, source_payload_hash, error_message
            )
            VALUES ($1, $2, $3, $4, 'failed', CURRENT_TIMESTAMP, $5, $6)"#,
+        super::ECB_SOURCE_ID,
+        from.to_sqlx() as _,
+        through.to_sqlx() as _,
+        ECB_DATA_ENDPOINT,
+        payload_hash,
+        message,
     )
-    .bind(super::ECB_SOURCE_ID)
-    .bind(from.to_sqlx())
-    .bind(through.to_sqlx())
-    .bind(ECB_DATA_ENDPOINT)
-    .bind(payload_hash)
-    .bind(message)
     .execute(connection)
     .await?;
     Ok(())

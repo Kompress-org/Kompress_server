@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rate_imports (\n               source_id, requested_from, requested_through, endpoint, status,\n               completed_at, source_payload_hash, error_message\n           )\n           VALUES ($1, $2, $3, $4, 'failed', CURRENT_TIMESTAMP, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Date",
+        "Date",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc0f66dba6d6496a9c9185719a7dc84cd1a701e40f557396ebc9118a20795680"
+}

@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period_id, account_number AS \"account_number: AccountNumber\", currency,\n                  opening_balance AS \"opening_balance: StoredDecimal\",\n                  period_debit AS \"period_debit: StoredDecimal\",\n                  period_credit AS \"period_credit: StoredDecimal\",\n                  closing_balance AS \"closing_balance: StoredDecimal\"\n           FROM period_balances\n           WHERE period_id = $1\n           ORDER BY account_number, currency",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "period_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "period_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "account_number: AccountNumber",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "account_number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "opening_balance: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "opening_balance"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "period_debit: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "period_debit"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "period_credit: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "period_credit"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "closing_balance: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "closing_balance"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8299d7e36db01e2183fe303e00f1492829dc478b58abf440087f4c07500b43a7"
+}

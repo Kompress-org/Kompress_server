@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT settings.allow_partial_roots, settings.root_level, rule.account_number\n             FROM carry_account_settings settings\n             JOIN carry_account_closing_rules rule ON rule.settings_id = settings.id AND NOT rule.deleted\n             WHERE settings.schema_id = $1 AND NOT settings.deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allow_partial_roots",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "allow_partial_roots"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root_level",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "carry_account_settings",
+            "name": "root_level"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account_number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_closing_rules",
+            "name": "account_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "41921057f8eea5d0369fb465bffbaffcf4681a4019cee4a256faeb021a4c7f71"
+}

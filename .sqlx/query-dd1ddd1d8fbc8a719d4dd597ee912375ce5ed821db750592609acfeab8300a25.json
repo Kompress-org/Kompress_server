@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO einvoicing_formats (name, description, root_element, namespaces, deadline_path, deadline_days)\n         VALUES ($1, $2, $3, $4, $5, $6)\n         ON CONFLICT ((lower(name))) DO UPDATE SET\n             name = EXCLUDED.name, description = EXCLUDED.description,\n             root_element = EXCLUDED.root_element, namespaces = EXCLUDED.namespaces,\n             deadline_path = EXCLUDED.deadline_path, deadline_days = EXCLUDED.deadline_days,\n             updated_at = CURRENT_TIMESTAMP\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "einvoicing_formats",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dd1ddd1d8fbc8a719d4dd597ee912375ce5ed821db750592609acfeab8300a25"
+}

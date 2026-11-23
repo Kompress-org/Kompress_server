@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO xml_mapping_nodes\n                (mapping_id, ordinal, path, column_id, via_column_id, repeat_table_id, value, direction)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1bf3da3c8cb68976c0f0727c7bcd1abbeb3a3123ed1140caf2bc235b544997de"
+}

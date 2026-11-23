@@ -1,7 +1,7 @@
 use common::field_type::{AccountingField, FieldType};
 use crate::capabilities::contracts::BlueprintActionKind;
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::schema::{
@@ -211,12 +211,12 @@ impl ProfileBlueprint for AccountingBlueprint {
         if !contract_requires_account_catalog(table)? {
             return Ok(Vec::new());
         }
-        let catalog_id = sqlx::query_scalar::<_, i64>(
+        let catalog_id = sqlx::query_scalar!(
             "SELECT table_definition_id
                 FROM profile_account_definitions
                 WHERE schema_id = $1",
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(internal(
@@ -246,22 +246,22 @@ async fn export_table(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<BlueprintSettings, Status> {
-    let accounting = sqlx::query(
+    let accounting = sqlx::query!(
         r#"SELECT name_physical_column, account_physical_column, tax_point_date_physical_column,
                   debit_physical_column, credit_physical_column
            FROM table_accounting_definitions
            WHERE table_definition_id = $1"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("Failed to load accounting contract"))?
     .map(|row| AccountingContract {
-        name: row.get("name_physical_column"),
-        account: row.get("account_physical_column"),
-        tax_point_date: row.get("tax_point_date_physical_column"),
-        debit: row.get("debit_physical_column"),
-        credit: row.get("credit_physical_column"),
+        name: row.name_physical_column,
+        account: row.account_physical_column,
+        tax_point_date: row.tax_point_date_physical_column,
+        debit: row.debit_physical_column,
+        credit: row.credit_physical_column,
     });
     encode(TableSettings { accounting })
 }
@@ -279,21 +279,21 @@ async fn plan(
         .iter()
         .any(|table| !table.global && table.has_column_type(&ACCOUNT));
     let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('profile_account_definitions') IS NOT NULL")
+        sqlx::query_scalar!(r#"SELECT to_regclass('profile_account_definitions') IS NOT NULL AS "installed!""#)
             .fetch_one(&mut **tx)
             .await
             .map_err(internal("Failed to inspect accounting storage"))?;
     let existing_catalog = match context.target_schema_id {
-        Some(schema_id) if installed => sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (
+        Some(schema_id) if installed => sqlx::query_scalar!(
+            r#"SELECT EXISTS (
                 SELECT 1
                 FROM profile_account_definitions account_catalog
                 JOIN active_table_definitions definition
                   ON definition.id = account_catalog.table_definition_id
                 WHERE account_catalog.schema_id = $1
-            )",
+            ) AS "exists!""#,
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(internal("Failed to inspect destination account catalogue"))?,

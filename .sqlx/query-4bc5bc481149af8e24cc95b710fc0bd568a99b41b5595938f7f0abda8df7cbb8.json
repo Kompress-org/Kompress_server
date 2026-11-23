@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM fx_runs run\n               JOIN schemas profile ON profile.id = run.schema_id\n               WHERE profile.name = $1\n                 AND (run.journal_id = ANY($2) OR run.reversal_journal_id = ANY($2))\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4bc5bc481149af8e24cc95b710fc0bd568a99b41b5595938f7f0abda8df7cbb8"
+}

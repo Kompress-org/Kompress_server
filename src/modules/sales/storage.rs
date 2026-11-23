@@ -1,7 +1,7 @@
 use common::field_type::FieldType;
 pub(super) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use common::proto::komp_ac::sales::DocumentKind;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use tonic::Status;
 
 /// A live Sales binding and its line links, identified by catalog IDs.
@@ -39,30 +39,22 @@ async fn load(
     schema: i64,
     id: Option<i64>,
 ) -> Result<Vec<Binding>, Status> {
-    let rows = sqlx::query(
-        "SELECT b.id, b.table_id, b.kind, b.state_column_id, b.customer_column_id, b.total_column_id,
-                ARRAY(SELECT l.link_column_id FROM sales_line_rules l WHERE l.binding_id = b.id AND NOT l.deleted ORDER BY l.link_column_id) AS links
-         FROM sales_rules b WHERE b.schema_id = $1 AND NOT b.deleted AND ($2::BIGINT IS NULL OR b.id = $2) ORDER BY b.table_id")
-        .bind(schema).bind(id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query!(
+        r#"SELECT b.id, b.table_id, b.kind, b.state_column_id, b.customer_column_id, b.total_column_id,
+                ARRAY(SELECT l.link_column_id FROM sales_line_rules l WHERE l.binding_id = b.id AND NOT l.deleted ORDER BY l.link_column_id) AS "links!"
+         FROM sales_rules b WHERE b.schema_id = $1 AND NOT b.deleted AND ($2::BIGINT IS NULL OR b.id = $2) ORDER BY b.table_id"#,
+        schema, id)
+        .fetch_all(connection).await.map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
             Ok(Binding {
-                id: row.try_get("id").map_err(crate::error::internal)?,
-                table_id: row.try_get("table_id").map_err(crate::error::internal)?,
-                kind: super::model::kind(
-                    &row.try_get::<String, _>("kind")
-                        .map_err(crate::error::internal)?,
-                )?,
-                state_column_id: row
-                    .try_get("state_column_id")
-                    .map_err(crate::error::internal)?,
-                customer_column_id: row
-                    .try_get("customer_column_id")
-                    .map_err(crate::error::internal)?,
-                total_column_id: row
-                    .try_get("total_column_id")
-                    .map_err(crate::error::internal)?,
-                line_link_column_ids: row.try_get("links").map_err(crate::error::internal)?,
+                id: row.id,
+                table_id: row.table_id,
+                kind: super::model::kind(&row.kind)?,
+                state_column_id: row.state_column_id,
+                customer_column_id: row.customer_column_id,
+                total_column_id: row.total_column_id,
+                line_link_column_ids: row.links,
             })
         })
         .collect()
@@ -75,8 +67,7 @@ pub(super) async fn ordinary(
 ) -> Result<crate::catalog::shared::table_source::TableSource, Status> {
     let source = crate::catalog::shared::table_source::load(&mut *connection, table).await?;
     let dynamic: bool =
-        sqlx::query_scalar("SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1")
-            .bind(table)
+        sqlx::query_scalar!(r#"SELECT table_kind = 'dynamic' AS "dynamic!" FROM table_definitions WHERE id = $1"#, table)
             .fetch_one(connection)
             .await
             .map_err(crate::error::internal)?;
@@ -93,10 +84,14 @@ pub(super) async fn column(
     connection: &mut PgConnection,
     id: i64,
 ) -> Result<(i64, String, FieldType), Status> {
-    let (table, physical, kind): (i64, String, String) = sqlx::query_as("SELECT table_definition_id, physical_name, field_type FROM table_definition_columns WHERE id = $1")
-        .bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+    let row = sqlx::query!("SELECT table_definition_id, physical_name, field_type FROM table_definition_columns WHERE id = $1", id)
+        .fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-06e7531e3a1e"))?;
-    Ok((table, physical, crate::table_definition::models::parse_field_type(&kind)?))
+    Ok((
+        row.table_definition_id,
+        row.physical_name,
+        crate::table_definition::models::parse_field_type(&row.field_type)?,
+    ))
 }
 
 pub(super) async fn business_columns(
@@ -106,10 +101,10 @@ pub(super) async fn business_columns(
     total: i64,
 ) -> Result<(String, String), Status> {
     let (owner, customer_name, _) = column(connection, customer).await?;
-    let customer_link: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = $1)",
+    let customer_link: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = $1) AS "exists!""#,
+        customer,
     )
-    .bind(customer)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -119,11 +114,11 @@ pub(super) async fn business_columns(
             "server-72a7e6cdf91d",
         ));
     }
-    let config: Option<serde_json::Value> = sqlx::query_scalar(
+    let config: Option<serde_json::Value> = sqlx::query_scalar!(
         "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2",
+        table,
+        &customer_name,
     )
-    .bind(table)
-    .bind(&customer_name)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -151,8 +146,7 @@ pub(super) async fn business_columns(
         ));
     }
     let currency: Option<String> =
-        sqlx::query_scalar("SELECT currency FROM table_definition_columns WHERE id = $1")
-            .bind(total)
+        sqlx::query_scalar!("SELECT currency FROM table_definition_columns WHERE id = $1", total)
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
@@ -190,9 +184,10 @@ pub(super) async fn validate_binding(
             "server-37c16b701fde",
         ));
     }
-    let is_line: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2)")
-        .bind(schema).bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    let is_line: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2) AS "exists!""#,
+        schema, table)
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if is_line {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -209,10 +204,10 @@ pub(super) async fn validate_binding(
                 "server-7453f1de2747",
             ));
         }
-        let target: Option<i64> = sqlx::query_scalar(
+        let target: Option<i64> = sqlx::query_scalar!(
             "SELECT linked_table_id FROM table_definition_links WHERE column_id = $1",
+            link,
         )
-        .bind(link)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -223,21 +218,22 @@ pub(super) async fn validate_binding(
             ));
         }
         // A line table belongs to one binding through one parent link.
-        let owners: Vec<i64> = sqlx::query_scalar(
+        let owners: Vec<i64> = sqlx::query_scalar!(
             "SELECT l.binding_id FROM sales_line_rules l JOIN table_definition_columns c ON c.id = l.link_column_id
-             WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2 AND l.link_column_id <> $3")
-            .bind(schema).bind(line_table).bind(link).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+             WHERE l.schema_id = $1 AND NOT l.deleted AND c.table_definition_id = $2 AND l.link_column_id <> $3",
+            schema, line_table, link)
+            .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         if owners.contains(&binding.id) {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
                 "server-7453f1de2747",
             ));
         }
-        let document: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM sales_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted)",
+        let document: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM sales_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted) AS "exists!""#,
+            schema,
+            line_table,
         )
-        .bind(schema)
-        .bind(line_table)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -255,9 +251,8 @@ pub(super) async fn validate_binding(
     tables.sort_unstable();
     tables.push(table);
     for id in tables {
-        sqlx::query("SELECT id FROM table_definitions WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .execute(&mut *connection)
+        sqlx::query_scalar!("SELECT id FROM table_definitions WHERE id = $1 FOR UPDATE", id)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
         let locked = ordinary(connection, schema, id).await?;
@@ -331,15 +326,15 @@ pub(super) async fn insert(
     name: &str,
     binding: &Binding,
 ) -> Result<i64, Status> {
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO sales_rules (schema_id, name, table_id, kind, state_column_id, customer_column_id, total_column_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
-        .bind(schema).bind(name).bind(binding.table_id).bind(super::model::stored_kind(binding.kind)?)
-        .bind(binding.state_column_id).bind(binding.customer_column_id).bind(binding.total_column_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        schema, name, binding.table_id, super::model::stored_kind(binding.kind)?,
+        binding.state_column_id, binding.customer_column_id, binding.total_column_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for link in &binding.line_link_column_ids {
-        sqlx::query("INSERT INTO sales_line_rules (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3)")
-            .bind(schema).bind(id).bind(link).execute(&mut *connection).await.map_err(crate::error::internal)?;
+        sqlx::query!("INSERT INTO sales_line_rules (schema_id, binding_id, link_column_id) VALUES ($1, $2, $3)", schema, id, link)
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(id)
 }

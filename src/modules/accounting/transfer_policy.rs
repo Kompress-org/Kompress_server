@@ -66,9 +66,10 @@ pub(crate) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
 ) -> Result<TransferPolicy, Status> {
-    let unrestricted_transfers: Option<bool> = sqlx::query_scalar(
+    let unrestricted_transfers: Option<bool> = sqlx::query_scalar!(
         "SELECT unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted",
-    ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        schema,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(TransferPolicy {
         unrestricted_transfers: unrestricted_transfers.unwrap_or(false),
     })
@@ -80,10 +81,10 @@ pub(crate) async fn copy(
     target_schema: i64,
 ) -> Result<(), Status> {
     super::periods::lifecycle::lock_schema_periods_shared(tx, source_schema).await?;
-    sqlx::query("INSERT INTO transfer_settings (schema_id, unrestricted_transfers) SELECT $2, unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted")
-        .bind(source_schema).bind(target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
-    sqlx::query("INSERT INTO transfer_policy_history (schema_id, policy, changed_by, changed_at) SELECT $2, policy, changed_by, changed_at FROM transfer_policy_history WHERE schema_id = $1 ORDER BY id")
-        .bind(source_schema).bind(target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("INSERT INTO transfer_settings (schema_id, unrestricted_transfers) SELECT $2, unrestricted_transfers FROM transfer_settings WHERE schema_id = $1 AND NOT deleted",
+        source_schema, target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("INSERT INTO transfer_policy_history (schema_id, policy, changed_by, changed_at) SELECT $2, policy, changed_by, changed_at FROM transfer_policy_history WHERE schema_id = $1 ORDER BY id",
+        source_schema, target_schema).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -102,8 +103,7 @@ pub(crate) async fn row<O>(
     context: &RowContext<'_, O>,
 ) -> Result<(), Status> {
     if phase == RowPhase::BeforeWrite {
-        let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(context.actor_id)
+        let role: Option<String> = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", context.actor_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -121,8 +121,8 @@ pub(crate) async fn row<O>(
             "reconfigured",
         )
         .await?;
-        let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed')")
-            .bind(context.table.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let closed: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed') AS "exists!""#,
+            context.table.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if closed {
             return Err(Status::failed_precondition(
                 "Reopen the profile's closed periods before changing its accounting transfer policy",
@@ -130,9 +130,9 @@ pub(crate) async fn row<O>(
         }
     } else {
         let policy = load(tx, context.table.schema_id).await?;
-        sqlx::query("INSERT INTO transfer_policy_history (schema_id, policy, changed_by) VALUES ($1, $2, $3)")
-            .bind(context.table.schema_id).bind(serde_json::to_value(policy).map_err(crate::error::internal)?)
-            .bind(context.actor_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("INSERT INTO transfer_policy_history (schema_id, policy, changed_by) VALUES ($1, $2, $3)",
+            context.table.schema_id, serde_json::to_value(policy).map_err(crate::error::internal)?,
+            context.actor_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(())
 }

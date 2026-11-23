@@ -52,22 +52,22 @@ pub(crate) struct Kept<'a> {
 }
 
 pub(crate) async fn keep(connection: &mut PgConnection, kept: Kept<'_>) -> Result<i64, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "INSERT INTO xml_imports
              (schema_id, table_id, mapping_name, outcome, record_id, problems, problem_count, error, xml, imported_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING id",
+        kept.schema_id,
+        kept.table_id,
+        kept.mapping_name,
+        kept.outcome as _,
+        kept.record_id,
+        sqlx::types::Json(&kept.misfits.listed) as _,
+        i32::try_from(kept.misfits.total).unwrap_or(i32::MAX),
+        kept.error,
+        kept.xml,
+        kept.imported_by,
     )
-    .bind(kept.schema_id)
-    .bind(kept.table_id)
-    .bind(kept.mapping_name)
-    .bind(kept.outcome)
-    .bind(kept.record_id)
-    .bind(sqlx::types::Json(&kept.misfits.listed))
-    .bind(i32::try_from(kept.misfits.total).unwrap_or(i32::MAX))
-    .bind(kept.error)
-    .bind(kept.xml)
-    .bind(kept.imported_by)
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)
@@ -144,8 +144,7 @@ pub(crate) async fn get(
 }
 
 pub(crate) async fn xml(connection: &mut PgConnection, id: i64) -> Result<String, Status> {
-    sqlx::query_scalar("SELECT xml FROM xml_imports WHERE id = $1")
-        .bind(id)
+    sqlx::query_scalar!("SELECT xml FROM xml_imports WHERE id = $1", id)
         .fetch_one(connection)
         .await
         .map_err(crate::error::internal)
@@ -185,12 +184,12 @@ pub(crate) async fn revise(
     id: i64,
     revised_by: Uuid,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE xml_imports SET revised_by = $2, revised_at = CURRENT_TIMESTAMP
          WHERE id = $1 AND revised_at IS NULL",
+        id,
+        revised_by,
     )
-    .bind(id)
-    .bind(revised_by)
     .execute(connection)
     .await
     .map_err(crate::error::internal)?;

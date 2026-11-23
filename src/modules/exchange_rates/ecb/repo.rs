@@ -1,6 +1,8 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool};
+
+use crate::column_types::stored_decimal::StoredDecimal;
 
 use super::{
     CurrencyCode, ECB_SOURCE_ID, ecb_history_start, is_target_business_day,
@@ -64,11 +66,11 @@ pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<Date>, Exc
 async fn latest_verified_coverage_on_connection(
     connection: &mut PgConnection,
 ) -> Result<Option<Date>, ExchangeRateError> {
-    sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
-        r#"SELECT MAX(verified_through_date)
+    sqlx::query_scalar!(
+        r#"SELECT MAX(verified_through_date) AS "max: jiff_sqlx::Date"
         FROM rate_imports WHERE source_id = $1 AND status = 'succeeded'"#,
+        ECB_SOURCE_ID,
     )
-    .bind(ECB_SOURCE_ID)
     .fetch_one(connection)
     .await
     .map(|date| date.map(|date| date.to_jiff()))
@@ -82,10 +84,11 @@ pub(crate) async fn ecb_observation_on_connection(
     basis_date: Date,
 ) -> Result<OfficialRateObservation, ExchangeRateError> {
     require_coverage(connection, currency, rate_date).await?;
-    let row = sqlx::query(
-        r#"SELECT observation.id, observation.rate_date,
-        observation.accounting_currency, observation.accounting_units,
-        observation.foreign_currency, observation.foreign_units, observation.fetched_at,
+    let row = sqlx::query!(
+        r#"SELECT observation.id, observation.rate_date AS "rate_date: jiff_sqlx::Date",
+        observation.accounting_currency, observation.accounting_units AS "accounting_units: StoredDecimal",
+        observation.foreign_currency, observation.foreign_units AS "foreign_units: StoredDecimal",
+        observation.fetched_at AS "fetched_at: jiff_sqlx::Timestamp",
         observation.source_record_key, observation.source_payload_hash,
         observation.observation_hash, observation.import_batch_id, batch.endpoint
         FROM official_rates observation
@@ -93,18 +96,35 @@ pub(crate) async fn ecb_observation_on_connection(
         WHERE observation.source_id = $1 AND observation.accounting_currency = $2
           AND observation.foreign_currency = $3 AND observation.rate_date = $4
         ORDER BY observation.fetched_at DESC, observation.id DESC LIMIT 1"#,
+        ECB_SOURCE_ID,
+        "EUR",
+        currency.code(),
+        rate_date.to_sqlx() as _,
     )
-    .bind(ECB_SOURCE_ID)
-    .bind("EUR")
-    .bind(currency.code())
-    .bind(rate_date.to_sqlx())
     .fetch_optional(connection)
     .await?;
-    row.map(row_to_observation).transpose()?.ok_or_else(|| {
-        ExchangeRateError::UnsupportedCurrencyForDate {
-            currency: currency.code().to_string(),
-            date: basis_date,
-        }
+    let row = row.ok_or_else(|| ExchangeRateError::UnsupportedCurrencyForDate {
+        currency: currency.code().to_string(),
+        date: basis_date,
+    })?;
+    let accounting = CurrencyCode::from_stored_code(&row.accounting_currency)?;
+    let foreign = CurrencyCode::from_stored_code(&row.foreign_currency)?;
+    Ok(OfficialRateObservation {
+        id: row.id,
+        source_id: ECB_SOURCE_ID.to_string(),
+        rate_date: row.rate_date.to_jiff(),
+        quote: DirectQuote::new(
+            accounting,
+            row.accounting_units.0,
+            foreign,
+            row.foreign_units.0,
+        )?,
+        fetched_at: row.fetched_at.to_jiff(),
+        source_record_key: row.source_record_key,
+        source_payload_hash: row.source_payload_hash,
+        observation_hash: row.observation_hash,
+        import_batch_id: row.import_batch_id,
+        source_endpoint: row.endpoint,
     })
 }
 
@@ -124,19 +144,19 @@ async fn require_coverage(
     currency: CurrencyCode,
     date: Date,
 ) -> Result<(), ExchangeRateError> {
-    let covered = sqlx::query_scalar::<_, bool>(
+    let covered = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1
         FROM exchange_rate_coverage WHERE source_id = $1 AND accounting_currency = $2
           AND foreign_currency = $3 AND status = 'complete'
           AND verified_from_date <= $4 AND verified_through_date >= $4)
         AND EXISTS (SELECT 1 FROM rate_imports
           WHERE source_id = $1 AND status = 'succeeded'
-            AND requested_from <= $4 AND requested_through >= $4)"#,
+            AND requested_from <= $4 AND requested_through >= $4) AS "exists!""#,
+        ECB_SOURCE_ID,
+        "EUR",
+        currency.code(),
+        date.to_sqlx() as _,
     )
-    .bind(ECB_SOURCE_ID)
-    .bind("EUR")
-    .bind(currency.code())
-    .bind(date.to_sqlx())
     .fetch_one(&mut *connection)
     .await?;
     if !covered {
@@ -146,31 +166,4 @@ async fn require_coverage(
         });
     }
     Ok(())
-}
-
-fn row_to_observation(
-    row: sqlx::postgres::PgRow,
-) -> Result<OfficialRateObservation, ExchangeRateError> {
-    let accounting =
-        CurrencyCode::from_stored_code(&row.try_get::<String, _>("accounting_currency")?)?;
-    let foreign = CurrencyCode::from_stored_code(&row.try_get::<String, _>("foreign_currency")?)?;
-    Ok(OfficialRateObservation {
-        id: row.try_get("id")?,
-        source_id: ECB_SOURCE_ID.to_string(),
-        rate_date: row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
-        quote: DirectQuote::new(
-            accounting,
-            crate::column_types::stored_decimal::read(&row, "accounting_units")?,
-            foreign,
-            crate::column_types::stored_decimal::read(&row, "foreign_units")?,
-        )?,
-        fetched_at: row
-            .try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?
-            .to_jiff(),
-        source_record_key: row.try_get("source_record_key")?,
-        source_payload_hash: row.try_get("source_payload_hash")?,
-        observation_hash: row.try_get("observation_hash")?,
-        import_batch_id: row.try_get("import_batch_id")?,
-        source_endpoint: row.try_get("endpoint")?,
-    })
 }

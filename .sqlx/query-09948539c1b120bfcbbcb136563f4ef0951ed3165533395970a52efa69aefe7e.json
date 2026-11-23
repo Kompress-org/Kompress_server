@@ -1,0 +1,185 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, row_revision, source_id, policy_id, policy_version, default_list_id,\n                    sale_table_id, item_column_id, customer_link_column_id, customer_column_id,\n                    quantity_column_id, date_link_column_id, date_column_id, price_column_id\n             FROM price_links WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "policy_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "policy_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "policy_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "policy_version"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "default_list_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "default_list_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "sale_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "sale_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "item_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "item_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "customer_link_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "customer_link_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "customer_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "customer_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "quantity_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "quantity_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "date_link_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "date_link_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "date_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "date_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "price_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "price_links",
+            "name": "price_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "09948539c1b120bfcbbcb136563f4ef0951ed3165533395970a52efa69aefe7e"
+}

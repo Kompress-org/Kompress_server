@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT statements FROM se_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "statements",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "se_periods",
+            "name": "statements"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "aa0d0ed0927fcef46e06963e3f72a41527e3e62ce2cfc2339c5ce6e7286a7046"
+}

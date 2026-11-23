@@ -1,0 +1,163 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT observation.id, observation.rate_date AS \"rate_date: jiff_sqlx::Date\",\n        observation.accounting_currency, observation.accounting_units AS \"accounting_units: StoredDecimal\",\n        observation.foreign_currency, observation.foreign_units AS \"foreign_units: StoredDecimal\",\n        observation.fetched_at AS \"fetched_at: jiff_sqlx::Timestamp\",\n        observation.source_record_key, observation.source_payload_hash,\n        observation.observation_hash, observation.import_batch_id, batch.endpoint\n        FROM official_rates observation\n        JOIN rate_imports batch ON batch.id = observation.import_batch_id\n        WHERE observation.source_id = $1 AND observation.accounting_currency = $2\n          AND observation.foreign_currency = $3 AND observation.rate_date = $4\n        ORDER BY observation.fetched_at DESC, observation.id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rate_date: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "rate_date"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "accounting_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "accounting_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "accounting_units: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "accounting_units"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "foreign_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "foreign_units: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "foreign_units"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "fetched_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "fetched_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "source_record_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "source_record_key"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "source_payload_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "source_payload_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "observation_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "observation_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "import_batch_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "import_batch_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "endpoint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_imports",
+            "name": "endpoint"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "74bc56a1be6627d56cf71a9c98e10a4edf9f1ebc964dcc210325be10b7105651"
+}

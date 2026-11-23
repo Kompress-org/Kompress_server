@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE se_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6, line_id = $7, overdraft_line_id = $8 WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "795d4bd4e243e2f129adb1974d12d191acb9db3aa335eeb18988e112599a9726"
+}

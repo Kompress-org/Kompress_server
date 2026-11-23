@@ -1,7 +1,7 @@
 use common::proto::komp_ac::bank_reconciliation::{
     self as api, bank_reconciliation_server::BankReconciliation,
 };
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -62,7 +62,7 @@ impl BankReconciliationService {
 
     async fn begin(&self, profile: &str) -> Result<(Transaction<'_, Postgres>, i64), Status> {
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        sqlx::query!("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             .execute(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
@@ -165,10 +165,10 @@ impl BankReconciliation for BankReconciliationService {
                 .await?;
         }
         let result = serializable!(self, profile, |tx, schema| {
-        let ids: Vec<i64> = sqlx::query_scalar(
+        let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT id FROM bank_links WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
+            schema,
         )
-        .bind(schema)
         .fetch_all(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -181,10 +181,11 @@ impl BankReconciliation for BankReconciliationService {
                 Err(error) => return Err(error),
             }
         }
-        let ids: Vec<i64> = sqlx::query_scalar("SELECT definition.id FROM active_table_definitions definition
+        let ids: Vec<i64> = sqlx::query_scalar!("SELECT definition.id AS \"id!\" FROM active_table_definitions definition
             LEFT JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
-            WHERE definition.schema_id = $1 AND storage.table_definition_id IS NULL ORDER BY definition.id")
-            .bind(schema).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+            WHERE definition.schema_id = $1 AND storage.table_definition_id IS NULL ORDER BY definition.id",
+            schema)
+            .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         for id in ids {
             match rbac::authorize_catalogue_read_on(&mut *tx, &role, id).await {
                 Ok(()) => {}
@@ -214,8 +215,9 @@ impl BankReconciliation for BankReconciliationService {
             .iter()
             .map(|binding| model::id(&binding.id))
             .collect::<Result<_, _>>()?;
-        let statements: Vec<Vec<u8>> = sqlx::query_scalar("SELECT statement FROM bank_statements WHERE schema_id = $1 AND binding_id = ANY($2) ORDER BY to_date DESC, id DESC")
-            .bind(schema).bind(visible).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        let statements: Vec<Vec<u8>> = sqlx::query_scalar!("SELECT statement FROM bank_statements WHERE schema_id = $1 AND binding_id = ANY($2) ORDER BY to_date DESC, id DESC",
+            schema, &visible)
+            .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         result.statements = statements
             .iter()
             .map(|bytes| storage::decode(bytes))
@@ -303,10 +305,10 @@ impl BankReconciliation for BankReconciliationService {
             storage::statement(&mut tx, schema, &request.get_ref().statement_id).await?;
         let binding = storage::binding(&mut tx, schema, &statement.binding_id).await?;
         bindings::authorize_tables(&mut tx, schema, &role, &binding).await?;
-        let ids: Vec<i64> = sqlx::query_scalar(
+        let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT entry_id FROM bank_statement_entries WHERE statement_id = $1 ORDER BY ordinal",
+            model::id(&statement.id)?,
         )
-        .bind(model::id(&statement.id)?)
         .fetch_all(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -321,34 +323,22 @@ impl BankReconciliation for BankReconciliationService {
             result.entries.push(entry);
             result.matches.extend(matches);
         }
-        let rows = sqlx::query("SELECT id, actor::TEXT, action, reason, match_id,
-            created_at
-            FROM bank_audit_events WHERE schema_id = $1 AND binding_id = $2 AND (entry_id = ANY($3) OR entry_id IS NULL) ORDER BY id")
-            .bind(schema).bind(model::id(&binding.id)?).bind(ids).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        let rows = sqlx::query!("SELECT id, actor::TEXT AS \"actor!\", action, reason, match_id,
+            created_at AS \"created_at: jiff_sqlx::Timestamp\"
+            FROM bank_audit_events WHERE schema_id = $1 AND binding_id = $2 AND (entry_id = ANY($3) OR entry_id IS NULL) ORDER BY id",
+            schema, model::id(&binding.id)?, &ids)
+            .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         result.history = rows
-            .iter()
-            .map(|row| {
-                Ok(api::AuditEvent {
-                    id: row
-                        .try_get::<i64, _>("id")
-                        .map_err(crate::error::internal)?
-                        .to_string(),
-                    actor: row.try_get("actor").map_err(crate::error::internal)?,
-                    action: row.try_get("action").map_err(crate::error::internal)?,
-                    reason: row.try_get("reason").map_err(crate::error::internal)?,
-                    created_at: row
-                        .try_get::<jiff_sqlx::Timestamp, _>("created_at")
-                        .map_err(crate::error::internal)?
-                        .to_jiff()
-                        .to_string(),
-                    match_id: row
-                        .try_get::<Option<i64>, _>("match_id")
-                        .map_err(crate::error::internal)?
-                        .map(|id| id.to_string())
-                        .unwrap_or_default(),
-                })
+            .into_iter()
+            .map(|row| api::AuditEvent {
+                id: row.id.to_string(),
+                actor: row.actor,
+                action: row.action,
+                reason: row.reason,
+                created_at: row.created_at.to_jiff().to_string(),
+                match_id: row.match_id.map(|id| id.to_string()).unwrap_or_default(),
             })
-            .collect::<Result<_, Status>>()?;
+            .collect();
         result
         })?;
         Ok(Response::new(result))
@@ -368,22 +358,21 @@ impl BankReconciliation for BankReconciliationService {
             .await?;
         let input = request.into_inner();
         let file = serializable!(self, &input.profile_name, |tx, schema| {
-        let row = sqlx::query("SELECT binding_id, filename, contents, sha256 FROM bank_imports WHERE schema_id = $1 AND id = $2 AND committed = TRUE")
-            .bind(schema).bind(model::id(&input.import_id)?).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
+        let row = sqlx::query!("SELECT binding_id, filename, contents, sha256 FROM bank_imports WHERE schema_id = $1 AND id = $2 AND committed = TRUE",
+            schema, model::id(&input.import_id)?)
+            .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-073118a11f9e"))?;
         let binding = storage::binding(
             &mut tx,
             schema,
-            &row.try_get::<i64, _>("binding_id")
-                .map_err(crate::error::internal)?
-                .to_string(),
+            &row.binding_id.to_string(),
         )
         .await?;
         bindings::authorize_tables(&mut tx, schema, &role, &binding).await?;
         let file = api::SourceFile {
-            filename: row.try_get("filename").map_err(crate::error::internal)?,
-            contents: row.try_get("contents").map_err(crate::error::internal)?,
-            sha256: row.try_get("sha256").map_err(crate::error::internal)?,
+            filename: row.filename,
+            contents: row.contents,
+            sha256: row.sha256,
         };
         file
         })?;

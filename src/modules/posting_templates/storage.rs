@@ -1,6 +1,7 @@
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::modules::accounting::posting::AccountNumber;
 
 use super::model::{
@@ -34,11 +35,11 @@ pub(super) async fn target_table(
     schema_id: i64,
     table_id: i64,
 ) -> Result<TargetTable, Status> {
-    let name: String = sqlx::query_scalar(
-        "SELECT table_name FROM active_table_definitions WHERE id = $1 AND schema_id = $2",
+    let name: String = sqlx::query_scalar!(
+        r#"SELECT table_name AS "table_name!" FROM active_table_definitions WHERE id = $1 AND schema_id = $2"#,
+        table_id,
+        schema_id,
     )
-    .bind(table_id)
-    .bind(schema_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
@@ -128,12 +129,12 @@ pub(super) async fn load(
     template_id: i64,
     scripts: Scripts,
 ) -> Result<Template, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT name, target_table_id, active, version FROM post_templates
          WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+        schema_id,
+        template_id,
     )
-    .bind(schema_id)
-    .bind(template_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
@@ -141,82 +142,73 @@ pub(super) async fn load(
     let target = target_table(
         &mut *connection,
         schema_id,
-        row.try_get("target_table_id")
-            .map_err(crate::error::internal)?,
+        row.target_table_id,
     )
     .await?;
 
-    let inputs = sqlx::query(
+    let inputs = sqlx::query!(
         "SELECT key, label, kind, required, target_column_id FROM post_inputs
          WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id",
+        schema_id,
+        template_id,
     )
-    .bind(schema_id)
-    .bind(template_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .iter()
+    .into_iter()
     .map(|row| {
-        let target_column = row
-            .try_get::<Option<i64>, _>("target_column_id")
-            .map_err(crate::error::internal)?
+        let target_column = row.target_column_id
             .map(|id| target.column(id).cloned())
             .transpose()?;
         Ok(InputDef {
-            key: InputKey::parse(
-                &row.try_get::<String, _>("key")
-                    .map_err(crate::error::internal)?,
-            )?,
-            label: row.try_get("label").map_err(crate::error::internal)?,
-            kind: InputKind::parse(
-                &row.try_get::<String, _>("kind")
-                    .map_err(crate::error::internal)?,
-            )?,
-            required: row.try_get("required").map_err(crate::error::internal)?,
+            key: InputKey::parse(&row.key)?,
+            label: row.label,
+            kind: InputKind::parse(&row.kind)?,
+            required: row.required,
             target_column,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;
 
-    let lines = sqlx::query(
-        "SELECT id, account, account_input, side, amount_kind, amount_input, amount_rate, amount_script, when_input FROM post_lines
-         WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id",
+    let lines = sqlx::query_as!(
+        StoredLine,
+        r#"SELECT id, account, account_input, side, amount_kind, amount_input,
+                amount_rate AS "amount_rate: StoredDecimal", amount_script, when_input FROM post_lines
+         WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY ordinal, id"#,
+        schema_id,
+        template_id,
     )
-    .bind(schema_id)
-    .bind(template_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .iter()
-    .map(|row| line(row, scripts))
+    .into_iter()
+    .map(|row| line(&row, scripts))
     .collect::<Result<Vec<_>, Status>>()?;
 
-    let values = sqlx::query(
+    let values = sqlx::query!(
         "SELECT line_id, column_id, value FROM post_values
          WHERE schema_id = $1 AND template_id = $2 AND deleted = FALSE ORDER BY id",
+        schema_id,
+        template_id,
     )
-    .bind(schema_id)
-    .bind(template_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .iter()
+    .into_iter()
     .map(|row| {
         Ok(ConstantValue {
-            line: row.try_get("line_id").map_err(crate::error::internal)?,
-            column: target
-                .column(row.try_get("column_id").map_err(crate::error::internal)?)?
-                .clone(),
-            value: row.try_get("value").map_err(crate::error::internal)?,
+            line: row.line_id,
+            column: target.column(row.column_id)?.clone(),
+            value: row.value,
         })
     })
     .collect::<Result<Vec<_>, Status>>()?;
 
     Ok(Template {
         id: template_id,
-        version: row.try_get("version").map_err(crate::error::internal)?,
-        name: row.try_get("name").map_err(crate::error::internal)?,
-        active: row.try_get("active").map_err(crate::error::internal)?,
+        version: row.version,
+        name: row.name,
+        active: row.active,
         target,
         inputs,
         lines,
@@ -224,15 +216,20 @@ pub(super) async fn load(
     })
 }
 
-fn line(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineDef, Status> {
-    let text = |name: &str| -> Result<Option<String>, Status> {
-        Ok(row
-            .try_get::<Option<String>, _>(name)
-            .map_err(crate::error::internal)?
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()))
-    };
-    let account = match (text("account")?, text("account_input")?) {
+struct StoredLine {
+    id: i64,
+    account: Option<String>,
+    account_input: Option<String>,
+    side: String,
+    amount_kind: String,
+    amount_input: Option<String>,
+    amount_rate: Option<StoredDecimal>,
+    amount_script: Option<String>,
+    when_input: Option<String>,
+}
+
+fn line(row: &StoredLine, scripts: Scripts) -> Result<LineDef, Status> {
+    let account = match (optional_text(row.account.as_deref()), optional_text(row.account_input.as_deref())) {
         (Some(account), None) => {
             LineAccount::Fixed(AccountNumber::parse(&account).map_err(Status::invalid_argument)?)
         }
@@ -245,14 +242,11 @@ fn line(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineDef, Status
         }
     };
     Ok(LineDef {
-        id: row.try_get("id").map_err(crate::error::internal)?,
+        id: row.id,
         account,
-        side: parse_side(
-            &row.try_get::<String, _>("side")
-                .map_err(crate::error::internal)?,
-        )?,
+        side: parse_side(&row.side)?,
         amount: amount(row, scripts)?,
-        when: text("when_input")?
+        when: optional_text(row.when_input.as_deref())
             .map(|key| InputKey::parse(&key))
             .transpose()?,
     })
@@ -260,15 +254,11 @@ fn line(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineDef, Status
 
 /// Reads the amount columns of a line. Only the columns of the line's kind may
 /// be filled, so a stale value cannot stay hidden behind another kind.
-fn amount(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineAmount, Status> {
-    let kind = AmountKind::parse(
-        &row.try_get::<String, _>("amount_kind")
-            .map_err(crate::error::internal)?,
-    )?;
-    let input = optional_text(row, "amount_input")?;
-    let rate = crate::column_types::stored_decimal::read_optional(row, "amount_rate")
-        .map_err(crate::error::internal)?;
-    let script = optional_text(row, "amount_script")?;
+fn amount(row: &StoredLine, scripts: Scripts) -> Result<LineAmount, Status> {
+    let kind = AmountKind::parse(&row.amount_kind)?;
+    let input = optional_text(row.amount_input.as_deref());
+    let rate = row.amount_rate.map(|value| value.0);
+    let script = optional_text(row.amount_script.as_deref());
     let filled = [
         ("amount_input", input.is_some()),
         ("amount_rate", rate.is_some()),
@@ -309,10 +299,8 @@ fn amount(row: &sqlx::postgres::PgRow, scripts: Scripts) -> Result<LineAmount, S
     })
 }
 
-fn optional_text(row: &sqlx::postgres::PgRow, name: &str) -> Result<Option<String>, Status> {
-    Ok(row
-        .try_get::<Option<String>, _>(name)
-        .map_err(crate::error::internal)?
+fn optional_text(value: Option<&str>) -> Option<String> {
+    value
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty()))
+        .filter(|value| !value.is_empty())
 }

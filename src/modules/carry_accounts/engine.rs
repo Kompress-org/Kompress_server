@@ -20,7 +20,7 @@ use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
 use tonic::Status;
 use uuid::Uuid;
@@ -94,13 +94,29 @@ pub(crate) async fn touches_source(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM periods target JOIN periods source ON source.id = target.previous_period_id JOIN schemas profile ON profile.id = target.schema_id JOIN profile_modules selection ON selection.scope_name = profile.name AND selection.module_id IN ('carry_basic', 'carry_exact') WHERE source.schema_id = $1)")
-        .bind(schema).fetch_one(&mut **tx).await.map_err(db)
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM periods target
+               JOIN periods source ON source.id = target.previous_period_id
+               JOIN schemas profile ON profile.id = target.schema_id
+               JOIN profile_modules selection ON selection.scope_name = profile.name
+                   AND selection.module_id IN ('carry_basic', 'carry_exact')
+               WHERE source.schema_id = $1
+           ) AS "exists!""#,
+        schema,
+    ).fetch_one(&mut **tx).await.map_err(db)
 }
 
 async fn targets(tx: &mut Transaction<'_, Postgres>, source: i64) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar("SELECT target.id FROM periods target JOIN schemas profile ON profile.id = target.schema_id JOIN profile_modules selection ON selection.scope_name = profile.name AND selection.module_id IN ('carry_basic', 'carry_exact') WHERE target.previous_period_id = $1 AND target.financial_year_id IS NULL ORDER BY target.id")
-        .bind(source).fetch_all(&mut **tx).await.map_err(db)
+    sqlx::query_scalar!(
+        "SELECT target.id FROM periods target
+         JOIN schemas profile ON profile.id = target.schema_id
+         JOIN profile_modules selection ON selection.scope_name = profile.name
+             AND selection.module_id IN ('carry_basic', 'carry_exact')
+         WHERE target.previous_period_id = $1 AND target.financial_year_id IS NULL
+         ORDER BY target.id",
+        source,
+    ).fetch_all(&mut **tx).await.map_err(db)
 }
 
 pub(super) async fn source_balances(
@@ -371,11 +387,12 @@ async fn post(
     };
     let journal: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.journal_books_storage())))
         .bind(spec.schema).bind(format!("C{}", &Uuid::new_v4().simple().to_string()[..9])).bind(currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
-    let table: i64 = sqlx::query_scalar(
-        "SELECT definition.id FROM active_table_definitions definition
+    let table: i64 = sqlx::query_scalar!(
+        r#"SELECT definition.id AS "id!" FROM active_table_definitions definition
          JOIN carry_account_runs run ON run.schema_id = definition.schema_id
-         WHERE run.id = $1 AND definition.canonical_table_name = 'carry_account_runs'",
-    ).bind(run).fetch_one(&mut **tx).await.map_err(db)?;
+         WHERE run.id = $1 AND definition.canonical_table_name = 'carry_account_runs'"#,
+        run,
+    ).fetch_one(&mut **tx).await.map_err(db)?;
     for (index, line) in spec.lines.iter().enumerate() {
         let side = Side::for_balance(*line.amount.amount(), *line.quantity.amount());
         let quantity = if side == Side::Credit {
@@ -439,11 +456,10 @@ pub(super) async fn refresh(
     if target.status != periods::PeriodStatus::Open {
         return Err(Status::failed_precondition("Target carry period is closed"));
     }
-    let active = sqlx::query("SELECT id, settings_snapshot FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL FOR UPDATE")
-        .bind(target.id).fetch_optional(&mut **tx).await.map_err(db)?;
+    let active = sqlx::query!("SELECT id, settings_snapshot FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL FOR UPDATE", target.id).fetch_optional(&mut **tx).await.map_err(db)?;
     if let Some(active) = active {
-        let run: i64 = active.try_get("id").map_err(db)?;
-        let old: Settings = decode(active.try_get("settings_snapshot").map_err(db)?)?;
+        let run: i64 = active.id;
+        let old: Settings = decode(active.settings_snapshot)?;
         if Some(&old) == settings {
             return Ok(());
         }
@@ -451,12 +467,12 @@ pub(super) async fn refresh(
             if old.closing == settings.closing && old.level == settings.level
                 && old.allow_partial_roots == settings.allow_partial_roots
                 && old.closing_rules == settings.closing_rules {
-                let rows = sqlx::query("SELECT DISTINCT ON (root) id, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC").bind(run).fetch_all(&mut **tx).await.map_err(db)?;
+                let rows = sqlx::query!("SELECT DISTINCT ON (root) id, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC", run).fetch_all(&mut **tx).await.map_err(db)?;
                 let mode = super::mode(tx, target.schema_id)
                     .await?
                     .ok_or_else(|| Status::failed_precondition("Year carry is disabled"))?;
                 for row in rows {
-                    let mut evidence: Evidence = decode(row.try_get("evidence").map_err(db)?)?;
+                    let mut evidence: Evidence = decode(row.evidence)?;
                     let (opening, root, missing) =
                         opening_spec(tx, target, settings, &evidence.balance, mode).await?;
                     if evidence.opening == opening
@@ -465,20 +481,19 @@ pub(super) async fn refresh(
                     {
                         continue;
                     }
-                    let previous_journal: Option<i64> =
-                        row.try_get("opening_journal_id").map_err(db)?;
+                    let previous_journal: Option<i64> = row.opening_journal_id;
                     if previous_journal.is_some() {
                         let previous = evidence
                             .opening
                             .as_ref()
                             .ok_or_else(|| crate::error::internal("Opening evidence missing"))?;
                         let reversal = post(tx, run, previous, actor, true).await?;
-                        let row_id: i64 = row.try_get("id").map_err(db)?;
-                        sqlx::query(
+                        let row_id: i64 = row.id;
+                        sqlx::query!(
                             "UPDATE carry_account_rows SET opening_reversal_id = $2 WHERE id = $1",
+                            row_id,
+                            reversal,
                         )
-                        .bind(row_id)
-                        .bind(reversal)
                         .execute(&mut **tx)
                         .await
                         .map_err(db)?;
@@ -492,12 +507,13 @@ pub(super) async fn refresh(
                         None
                     };
                     // Keep superseded rows so every generated journal remains guarded and classified.
-                    sqlx::query("INSERT INTO carry_account_rows (run_id, root, evidence, opening_journal_id) VALUES ($1, $2, $3, $4)")
-                        .bind(run).bind(&evidence.balance.root).bind(json(&evidence)?).bind(journal).execute(&mut **tx).await.map_err(db)?;
+                    sqlx::query!(
+                        "INSERT INTO carry_account_rows (run_id, root, evidence, opening_journal_id)
+                         VALUES ($1, $2, $3, $4)",
+                        run, &evidence.balance.root, json(&evidence)?, journal,
+                    ).execute(&mut **tx).await.map_err(db)?;
                 }
-                sqlx::query("UPDATE carry_account_runs SET settings_snapshot = $2 WHERE id = $1")
-                    .bind(run)
-                    .bind(json(settings)?)
+                sqlx::query!("UPDATE carry_account_runs SET settings_snapshot = $2 WHERE id = $1", run, json(settings)?)
                     .execute(&mut **tx)
                     .await
                     .map_err(db)?;
@@ -505,8 +521,7 @@ pub(super) async fn refresh(
             }
         }
         reverse_rows(tx, run, actor, true).await?;
-        sqlx::query("UPDATE carry_account_runs SET reversed_at = CURRENT_TIMESTAMP WHERE id = $1")
-            .bind(run)
+        sqlx::query!("UPDATE carry_account_runs SET reversed_at = CURRENT_TIMESTAMP WHERE id = $1", run)
             .execute(&mut **tx)
             .await
             .map_err(db)?;
@@ -518,8 +533,12 @@ pub(super) async fn refresh(
         .await?
         .ok_or_else(|| Status::failed_precondition("Year carry is disabled"))?;
     let (preview, balances) = super::preview::calculate(tx, source, settings).await?;
-    let run: i64 = sqlx::query_scalar("INSERT INTO carry_account_runs (schema_id, source_schema_id, target_period_id, source_period_id, settings_snapshot, preview_snapshot, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
-        .bind(target.schema_id).bind(source.schema_id).bind(target.id).bind(source.id).bind(json(settings)?).bind(json(&preview)?).bind(actor).fetch_one(&mut **tx).await.map_err(db)?;
+    let run: i64 = sqlx::query_scalar!(
+        "INSERT INTO carry_account_runs
+             (schema_id, source_schema_id, target_period_id, source_period_id, settings_snapshot, preview_snapshot, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        target.schema_id, source.schema_id, target.id, source.id, json(settings)?, json(&preview)?, actor,
+    ).fetch_one(&mut **tx).await.map_err(db)?;
     for balance in balances {
         let evidence = evidence(tx, source, target, settings, balance, mode).await?;
         let closing_id = post(tx, run, &evidence.closing, actor, false).await?;
@@ -528,8 +547,11 @@ pub(super) async fn refresh(
         } else {
             None
         };
-        sqlx::query("INSERT INTO carry_account_rows (run_id, root, evidence, closing_journal_id, opening_journal_id) VALUES ($1, $2, $3, $4, $5)")
-            .bind(run).bind(&evidence.balance.root).bind(json(&evidence)?).bind(closing_id).bind(opening_id).execute(&mut **tx).await.map_err(db)?;
+        sqlx::query!(
+            "INSERT INTO carry_account_rows (run_id, root, evidence, closing_journal_id, opening_journal_id)
+             VALUES ($1, $2, $3, $4, $5)",
+            run, &evidence.balance.root, json(&evidence)?, closing_id, opening_id,
+        ).execute(&mut **tx).await.map_err(db)?;
     }
     Ok(())
 }
@@ -540,33 +562,28 @@ async fn reverse_rows(
     actor: Uuid,
     closing: bool,
 ) -> Result<(), Status> {
-    let rows = sqlx::query("SELECT id, evidence, closing_journal_id, opening_journal_id, closing_reversal_id, opening_reversal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY id")
-        .bind(run).fetch_all(&mut **tx).await.map_err(db)?;
+    let rows = sqlx::query!("SELECT id, evidence, closing_journal_id, opening_journal_id, closing_reversal_id, opening_reversal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY id", run).fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
-        let id: i64 = row.try_get("id").map_err(db)?;
-        let evidence: Evidence = decode(row.try_get("evidence").map_err(db)?)?;
-        let opening_id: Option<i64> = row.try_get("opening_journal_id").map_err(db)?;
-        let opening_reversal: Option<i64> = row.try_get("opening_reversal_id").map_err(db)?;
+        let id: i64 = row.id;
+        let evidence: Evidence = decode(row.evidence)?;
+        let opening_id: Option<i64> = row.opening_journal_id;
+        let opening_reversal: Option<i64> = row.opening_reversal_id;
         if opening_id.is_some() && opening_reversal.is_none() {
             let spec = evidence
                 .opening
                 .as_ref()
                 .ok_or_else(|| crate::error::internal("Opening evidence missing"))?;
             let journal = post(tx, run, spec, actor, true).await?;
-            sqlx::query("UPDATE carry_account_rows SET opening_reversal_id = $2 WHERE id = $1")
-                .bind(id)
-                .bind(journal)
+            sqlx::query!("UPDATE carry_account_rows SET opening_reversal_id = $2 WHERE id = $1", id, journal)
                 .execute(&mut **tx)
                 .await
                 .map_err(db)?;
         }
-        let closing_id: Option<i64> = row.try_get("closing_journal_id").map_err(db)?;
-        let closing_reversal: Option<i64> = row.try_get("closing_reversal_id").map_err(db)?;
+        let closing_id: Option<i64> = row.closing_journal_id;
+        let closing_reversal: Option<i64> = row.closing_reversal_id;
         if closing && closing_id.is_some() && closing_reversal.is_none() {
             let journal = post(tx, run, &evidence.closing, actor, true).await?;
-            sqlx::query("UPDATE carry_account_rows SET closing_reversal_id = $2 WHERE id = $1")
-                .bind(id)
-                .bind(journal)
+            sqlx::query!("UPDATE carry_account_rows SET closing_reversal_id = $2 WHERE id = $1", id, journal)
                 .execute(&mut **tx)
                 .await
                 .map_err(db)?;
@@ -594,13 +611,13 @@ pub(crate) async fn reverse_on_reopen(
                 "Reopen the successor year first",
             ));
         }
-        let runs: Vec<i64> = sqlx::query_scalar("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL FOR UPDATE").bind(id).fetch_all(&mut **tx).await.map_err(db)?;
+        let runs: Vec<i64> = sqlx::query_scalar!("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL FOR UPDATE", id).fetch_all(&mut **tx).await.map_err(db)?;
         for run in runs {
             reverse_rows(tx, run, actor, true).await?;
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE carry_account_runs SET reversed_at = CURRENT_TIMESTAMP WHERE id = $1",
+                run,
             )
-            .bind(run)
             .execute(&mut **tx)
             .await
             .map_err(db)?;
@@ -617,8 +634,15 @@ pub(crate) async fn ensure_not_generated(
     if super::mode(tx, schema).await?.is_none() && !touches_source(tx, schema).await? {
         return Ok(());
     }
-    let generated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM carry_account_rows row JOIN carry_account_runs run ON run.id = row.run_id WHERE (run.schema_id = $1 AND (row.opening_journal_id = $2 OR row.opening_reversal_id = $2)) OR (run.source_schema_id = $1 AND (row.closing_journal_id = $2 OR row.closing_reversal_id = $2)))")
-        .bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(db)?;
+    let generated: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM carry_account_rows row
+               JOIN carry_account_runs run ON run.id = row.run_id
+               WHERE (run.schema_id = $1 AND (row.opening_journal_id = $2 OR row.opening_reversal_id = $2))
+                  OR (run.source_schema_id = $1 AND (row.closing_journal_id = $2 OR row.closing_reversal_id = $2))
+           ) AS "exists!""#,
+        schema, journal,
+    ).fetch_one(&mut **tx).await.map_err(db)?;
     if generated {
         return Err(Status::failed_precondition(
             "Generated year carry journals cannot be changed",
@@ -704,21 +728,24 @@ pub async fn list_carry_accounts(
             })
             .collect(),
     });
-    let run: Option<i64> = sqlx::query_scalar("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL ORDER BY id DESC LIMIT 1").bind(target.id).fetch_optional(&mut *tx).await.map_err(db)?;
+    let run: Option<i64> = sqlx::query_scalar!("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL ORDER BY id DESC LIMIT 1", target.id).fetch_optional(&mut *tx).await.map_err(db)?;
     let source = load_period_context(&mut tx, settings.source).await?;
     // Without a run, the rows show what closing the source year now would post.
     let mut roots = Vec::new();
     if let Some(run) = run {
-        let value = sqlx::query_scalar("SELECT preview_snapshot FROM carry_account_runs WHERE id = $1")
-            .bind(run).fetch_one(&mut *tx).await.map_err(db)?;
+        let value = sqlx::query_scalar!("SELECT preview_snapshot FROM carry_account_runs WHERE id = $1", run).fetch_one(&mut *tx).await.map_err(db)?;
         super::preview::apply(&mut report, decode(value)?);
-        let rows = sqlx::query("SELECT DISTINCT ON (root) root, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC").bind(run).fetch_all(&mut *tx).await.map_err(db)?;
-        let closing: BTreeMap<String, i64> = sqlx::query_as::<_, (String, i64)>("SELECT root, closing_journal_id FROM carry_account_rows WHERE run_id = $1 AND closing_journal_id IS NOT NULL AND closing_reversal_id IS NULL").bind(run).fetch_all(&mut *tx).await.map_err(db)?.into_iter().collect();
+        let rows = sqlx::query!("SELECT DISTINCT ON (root) root, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC", run).fetch_all(&mut *tx).await.map_err(db)?;
+        let closing: BTreeMap<String, i64> = sqlx::query!(r#"SELECT root, closing_journal_id AS "closing_journal_id!" FROM carry_account_rows
+               WHERE run_id = $1 AND closing_journal_id IS NOT NULL AND closing_reversal_id IS NULL"#,
+            run,
+        ).fetch_all(&mut *tx).await.map_err(db)?.into_iter()
+            .map(|row| (row.root, row.closing_journal_id)).collect();
         report.closing_journal_ids = closing.values().copied().collect();
         for row in rows {
-            let evidence: Evidence = decode(row.try_get("evidence").map_err(db)?)?;
+            let evidence: Evidence = decode(row.evidence)?;
             let closing_id = closing.get(&evidence.balance.root).copied().unwrap_or_default();
-            let opening_id: Option<i64> = row.try_get("opening_journal_id").map_err(db)?;
+            let opening_id: Option<i64> = row.opening_journal_id;
             roots.push((evidence, closing_id, opening_id));
         }
     } else {

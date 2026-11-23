@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO book_approvals (schema_id, approved_by_user_id)\n           VALUES ($1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0288b42bfdf7de3aef9843b476d1b23ae024a6d35d7f8e551c0ca2ed63f9a9ee"
+}

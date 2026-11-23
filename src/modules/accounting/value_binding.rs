@@ -66,8 +66,9 @@ pub(crate) async fn load_account_binding(
     executor: impl PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Option<AccountBinding>, Status> {
-    let binding = sqlx::query_as::<_, (String, String, String, bool, String)>(
-        r#"SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE, column_definition.field_type
+    let binding = sqlx::query!(
+        r#"SELECT column_definition.display_name AS "public_name!", column_definition.display_name AS "mapped_name!",
+                  column_definition.physical_name AS "physical_name!", FALSE AS "defines_account!", column_definition.field_type AS "field_type!"
            FROM table_accounting_definitions accounting
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = accounting.table_definition_id
@@ -89,20 +90,20 @@ pub(crate) async fn load_account_binding(
              ON column_definition.id = account_definition.account_column_id
            WHERE account_definition.table_definition_id = $1
            LIMIT 1"#,
+        table_definition_id,
+        JOURNAL_LINES_TABLE_NAME,
     )
-    .bind(table_definition_id)
-    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))?;
     binding
-        .map(|(public_name, mapped_name, physical_name, defines_account, field_type)| {
-            let field_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
+        .map(|binding| {
+            let field_type = FieldType::parse(&binding.field_type).map_err(crate::error::internal)?;
             Ok(AccountBinding {
-                public_name,
-                mapped_name,
-                physical_name,
-                defines_account,
+                public_name: binding.public_name,
+                mapped_name: binding.mapped_name,
+                physical_name: binding.physical_name,
+                defines_account: binding.defines_account,
                 link: field_type.link_target().is_some(),
             })
         })
@@ -690,18 +691,18 @@ pub(crate) async fn load_value_bindings(
     if let Some(binding) = load_account_binding(&mut *connection, table_definition_id).await? {
         bindings.push(AccountValueBinding::Account(binding));
     }
-    let managed_accounts = sqlx::query_scalar::<_, bool>(
+    let managed_accounts = sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
             SELECT 1
             FROM table_definitions
             WHERE id = $1
               AND table_name = $2
-        )
+        ) AS "exists!"
         "#,
+        table_definition_id,
+        super::LEDGER_ACCOUNTS_TABLE_NAME,
     )
-    .bind(table_definition_id)
-    .bind(super::LEDGER_ACCOUNTS_TABLE_NAME)
     .fetch_one(connection)
     .await
     .map_err(|error| {

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT gain_account, loss_account FROM rounding_accounts WHERE schema_id = $1 AND NOT deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "gain_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rounding_accounts",
+            "name": "gain_account"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "loss_account",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "rounding_accounts",
+            "name": "loss_account"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "a7f05fd644d47493349c8560db9a83e2f905cd325cf28a9c63420fadc2f9d345"
+}

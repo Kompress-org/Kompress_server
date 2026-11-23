@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT path, column_id, via_column_id, repeat_table_id, value, direction AS \"direction: Direction\"\n         FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "via_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "via_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "repeat_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "repeat_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "direction: Direction",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "direction"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "1ed576c778edd5fe8056ead4245570c3b8aed3fd8c4558f707b8e460798740c7"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2))\n             OR EXISTS (SELECT 1 FROM se_postings WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))\n             OR EXISTS (SELECT 1 FROM se_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6bb8ededb18e6a66589b487842e74927eb0b1bf756d58a66051ccb372a2109dd"
+}

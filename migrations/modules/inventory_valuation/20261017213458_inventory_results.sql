@@ -33,7 +33,11 @@ CREATE TABLE result_outputs (
     name TEXT NOT NULL,
     source_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
     result_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
-    posting_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id)
+    posting_column_id BIGINT NOT NULL REFERENCES table_definition_columns(id),
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE result_uses (

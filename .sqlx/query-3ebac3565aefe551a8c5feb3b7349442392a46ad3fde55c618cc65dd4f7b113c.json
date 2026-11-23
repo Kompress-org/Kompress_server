@@ -1,0 +1,161 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT observation.source_id, observation.accounting_currency,\n                      observation.accounting_units AS \"accounting_units: StoredDecimal\", observation.foreign_currency,\n                      observation.foreign_units AS \"foreign_units: StoredDecimal\", observation.source_record_key,\n                      observation.source_payload_hash, observation.observation_hash,\n                      observation.import_batch_id, batch.source_id AS batch_source_id,\n                      batch.endpoint, batch.status AS \"status: super::status::ImportBatchStatus\"\n               FROM official_rates observation\n               JOIN rate_imports batch ON batch.id = observation.import_batch_id\n               WHERE observation.id = $1 AND observation.rate_date = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "accounting_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "accounting_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "accounting_units: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "accounting_units"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "foreign_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "foreign_units: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "foreign_units"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "source_record_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "source_record_key"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "source_payload_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "source_payload_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "observation_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "observation_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "import_batch_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "official_rates",
+            "name": "import_batch_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "batch_source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_imports",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "endpoint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_imports",
+            "name": "endpoint"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "status: super::status::ImportBatchStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_imports",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3ebac3565aefe551a8c5feb3b7349442392a46ad3fde55c618cc65dd4f7b113c"
+}

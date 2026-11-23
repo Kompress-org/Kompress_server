@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, transit_line_id, changed_by) VALUES ($1, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "616c75fe4923373bb8018227f409e84fa3bf87cadd7bbb1bd44cbddf8c33a1ae"
+}

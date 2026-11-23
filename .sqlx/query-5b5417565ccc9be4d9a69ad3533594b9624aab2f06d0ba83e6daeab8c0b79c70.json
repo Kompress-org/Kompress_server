@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding.foreign_currency, binding.source_id, coverage.status AS \"status?\",\n                  coverage.verified_from_date AS \"verified_from_date?: CoverageDate\",\n                  coverage.verified_through_date AS \"verified_through_date?: CoverageDate\",\n                  (SELECT defaults.source_id FROM rate_sources defaults\n                   WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = binding.foreign_currency\n                     AND defaults.is_default AND defaults.deleted = FALSE) AS \"default_source_id?\"\n           FROM schemas profile\n           JOIN rate_sources binding ON binding.schema_id = profile.id AND binding.deleted = FALSE\n           LEFT JOIN exchange_rate_coverage coverage\n             ON coverage.source_id = binding.source_id\n            AND coverage.accounting_currency = profile.accounting_currency\n            AND coverage.foreign_currency = binding.foreign_currency\n           WHERE profile.name = $1\n           ORDER BY binding.foreign_currency, binding.source_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "foreign_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "foreign_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_sources",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "status?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "exchange_rate_coverage",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "verified_from_date?: CoverageDate",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "exchange_rate_coverage",
+            "name": "verified_from_date"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "verified_through_date?: CoverageDate",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "exchange_rate_coverage",
+            "name": "verified_through_date"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "default_source_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "5b5417565ccc9be4d9a69ad3533594b9624aab2f06d0ba83e6daeab8c0b79c70"
+}

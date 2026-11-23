@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "statement_fingerprint",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "se_periods",
+            "name": "statement_fingerprint"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "af078bb70ea706453a7aca4a3929735f914e792d254be41d94c7c03bc1d13a4d"
+}

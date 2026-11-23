@@ -23,31 +23,21 @@ impl AssignmentSource {
         schema_id: i64,
         source: &PriceSource,
     ) -> Result<Option<Self>, Status> {
-        let row = sqlx::query(
+        let row = sqlx::query!(
             "SELECT assignment_table_id, assignment_customer_column_id, assignment_list_column_id,
                     assignment_from_column_id, assignment_until_column_id
              FROM sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+            schema_id,
+            source.id,
         )
-        .bind(schema_id)
-        .bind(source.id)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-        let table_id: Option<i64> = row
-            .try_get("assignment_table_id")
-            .map_err(crate::error::internal)?;
-        let customer_id: Option<i64> = row
-            .try_get("assignment_customer_column_id")
-            .map_err(crate::error::internal)?;
-        let list_id: Option<i64> = row
-            .try_get("assignment_list_column_id")
-            .map_err(crate::error::internal)?;
-        let from_id: Option<i64> = row
-            .try_get("assignment_from_column_id")
-            .map_err(crate::error::internal)?;
-        let until_id: Option<i64> = row
-            .try_get("assignment_until_column_id")
-            .map_err(crate::error::internal)?;
+        let table_id: Option<i64> = row.assignment_table_id;
+        let customer_id: Option<i64> = row.assignment_customer_column_id;
+        let list_id: Option<i64> = row.assignment_list_column_id;
+        let from_id: Option<i64> = row.assignment_from_column_id;
+        let until_id: Option<i64> = row.assignment_until_column_id;
         let Some(table_id) = table_id else {
             if [customer_id, list_id, from_id, until_id]
                 .iter()

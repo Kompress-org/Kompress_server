@@ -155,11 +155,11 @@ impl Capability for CompanyDirectoryCapability {
         }
         if phase == RowPhase::BeforeWrite && context.mutation != RowMutation::Insert {
             // The platform already locks the row before this hook, including deletes.
-            let source: i32 = sqlx::query_scalar(
-                "SELECT COALESCE(source, 2) FROM company_directory WHERE schema_id = $1 AND id = $2 FOR UPDATE",
+            let source: i32 = sqlx::query_scalar!(
+                r#"SELECT COALESCE(source, 2) AS "source!" FROM company_directory WHERE schema_id = $1 AND id = $2 FOR UPDATE"#,
+                context.table.schema_id,
+                context.record_id,
             )
-            .bind(context.table.schema_id)
-            .bind(context.record_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -274,10 +274,12 @@ pub(crate) async fn check_company_sources(
         let linked = match value(parent) {
             None | Some(Cell::Empty) => None,
             Some(Cell::Link { id, .. }) => {
-                let source = sqlx::query_scalar::<_, i32>(
-                    "SELECT source FROM company_directory WHERE schema_id = $1 AND id = $2 AND NOT deleted FOR SHARE",
+                let source = sqlx::query_scalar!(
+                    r#"SELECT source AS "source!" FROM company_directory WHERE schema_id = $1 AND id = $2 AND NOT deleted FOR SHARE"#,
+                    schema_id,
+                    id,
                 )
-                .bind(schema_id).bind(id).fetch_optional(&mut **tx).await
+                .fetch_optional(&mut **tx).await
                 .map_err(crate::error::internal)?
                 .ok_or_else(|| source_error("server-company-source-invalid-link"))?;
                 Some(CompanySource::try_from(source).ok().and_then(CompanyDirectory::from_source)

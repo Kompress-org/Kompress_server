@@ -14,7 +14,11 @@ CREATE TABLE stock_settings (
     refresh_snapshot JSONB,
     refresh_reason TEXT,
     refresh_records JSONB NOT NULL DEFAULT '[]',
-    refreshed_at TIMESTAMPTZ
+    refreshed_at TIMESTAMPTZ,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX inventory_settings_profile ON stock_settings (schema_id);
@@ -48,7 +52,11 @@ CREATE TABLE stock_inputs (
     unit_numerator NUMERIC NOT NULL DEFAULT 1,
     unit_denominator NUMERIC NOT NULL DEFAULT 1,
     enabled BOOLEAN NOT NULL DEFAULT FALSE,
-    preflight_fingerprint TEXT
+    preflight_fingerprint TEXT,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX inventory_bindings_source ON stock_inputs (schema_id, source_table_id);

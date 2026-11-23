@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, settings_id, account_number, account_type, action FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_closing_rules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "settings_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carry_account_closing_rules",
+            "name": "settings_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account_number",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_closing_rules",
+            "name": "account_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "account_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_closing_rules",
+            "name": "account_type"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "action",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carry_account_closing_rules",
+            "name": "action"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "586108f30f723ce942eb7466c46a9e1dad96639c52e79c6be66903c17d1bd86d"
+}

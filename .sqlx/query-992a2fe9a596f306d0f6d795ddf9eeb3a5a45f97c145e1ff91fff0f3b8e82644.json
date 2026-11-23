@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line_id, part_id, subtract FROM se_form_parts WHERE schema_id = $1 ORDER BY line_id, part_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_form_parts",
+            "name": "line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "part_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "se_form_parts",
+            "name": "part_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "subtract",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "se_form_parts",
+            "name": "subtract"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "992a2fe9a596f306d0f6d795ddf9eeb3a5a45f97c145e1ff91fff0f3b8e82644"
+}

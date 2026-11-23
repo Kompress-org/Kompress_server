@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.id FROM table_definition_columns column_meta\n         WHERE column_meta.table_definition_id = $1\n           AND (EXISTS (\n               SELECT 1 FROM bank_links binding WHERE NOT binding.deleted AND column_meta.id = ANY(ARRAY[\n                   binding.iban_column_id, binding.currency_column_id, binding.account_link_column_id])\n           ) OR EXISTS (\n               SELECT 1 FROM bank_sources source JOIN bank_links binding ON binding.id = source.binding_id\n               WHERE NOT source.deleted AND NOT binding.deleted AND column_meta.id = ANY(ARRAY[\n                   source.amount_column_id, source.credit_column_id, source.date_column_id,\n                   source.reference_column_id, source.counterparty_column_id,\n                   source.account_column_id, source.currency_column_id])\n           )) ORDER BY column_meta.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2b7d90fc7acf38ac2e457a509c25661e24abb8e126cecde15b090e06a35290a6"
+}

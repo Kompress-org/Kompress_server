@@ -20,7 +20,10 @@ CREATE TABLE company_directory (
     terminated_on DATE,
     headquarters_address TEXT DEFAULT '',
     registration_authority TEXT DEFAULT '',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    version BIGINT NOT NULL DEFAULT 1,
     content_hash TEXT NOT NULL DEFAULT ''
 );
 

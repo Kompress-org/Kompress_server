@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT xml FROM xml_imports WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "xml",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_imports",
+            "name": "xml"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d7ae65a791d185c443fffca05ec3eb152185222db08fba0c28ebd66f1734c733"
+}

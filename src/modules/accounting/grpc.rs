@@ -86,15 +86,15 @@ fn unknown_period(period_id: i64) -> Status {
 /// when no such period exists.
 async fn profile_of_period(db_pool: &PgPool, period_id: i64) -> Result<Option<String>, Status> {
     super::require_enabled_anywhere(db_pool).await?;
-    sqlx::query_scalar::<_, String>(
+    sqlx::query_scalar!(
         r#"
         SELECT schema.name
         FROM periods period
         JOIN schemas schema ON schema.id = period.schema_id
         WHERE period.id = $1
         "#,
+        period_id,
     )
-    .bind(period_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting period lookup failed: {error}")))

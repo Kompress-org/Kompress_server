@@ -1036,18 +1036,18 @@ pub async fn correct_journal(
         .await
         .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
         record_journal_lines(&mut tx, &relations, &[replacement_line_id]).await?;
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO journal_line_corrections
                (schema_id, journal_id, original_line_id, replacement_line_id, reason,
                 corrected_by_user_id)
                VALUES ($1, $2, $3, $4, $5, $6)"#,
+            relations.schema_id(),
+            journal_id,
+            original_line_id,
+            replacement_line_id,
+            correction_reason,
+            corrected_by_user_id,
         )
-        .bind(relations.schema_id())
-        .bind(journal_id)
-        .bind(original_line_id)
-        .bind(replacement_line_id)
-        .bind(correction_reason)
-        .bind(corrected_by_user_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("record journal line correction", error))?;

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM se_stock WHERE schema_id = $1 AND class_id = $2)\n                     OR EXISTS (SELECT 1 FROM se_obligations WHERE schema_id = $1 AND class_id = $2)\n                     OR EXISTS (SELECT 1 FROM se_fx_rules WHERE schema_id = $1 AND class_id = $2) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "47d672927e8bb61aa2bfb4e755a01958cfe28c7082a58c462e5068487fabb1a5"
+}

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO se_count_lines\n                 (schema_id, count_id, item_id, book_quantity, book_value_accounting, counted_quantity, counted_value_accounting)\n             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b0c74169e73c1698e453b1406068434656734372ba0b7726f4c82b0673902f40"
+}

@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT entry_table_id, list_column_id, item_column_id, customer_column_id,\n                    quantity_column_id, price_column_id, valid_from_column_id, valid_until_column_id\n             FROM sources WHERE schema_id = $1 AND id = $2 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entry_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "entry_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "list_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "list_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "item_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "item_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "customer_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "customer_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "quantity_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "quantity_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "price_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "price_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "valid_from_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "valid_from_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "valid_until_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "valid_until_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2286dd0e4704b126042d2f98f1a74b504b022b96e1726b2e721da5bffa827ab9"
+}

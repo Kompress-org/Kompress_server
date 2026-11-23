@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line_id, source_account,\n                  source_amount AS \"source_amount!: OptionalStoredAmount\", share, target_account,\n                  amount AS \"amount: StoredValue<stored_decimal::StoredDecimal>\",\n                  quantity AS \"quantity!: OptionalStoredAmount\", quantity_currency, is_counter,\n                  stored_at AS \"stored_at: StoredValue<jiff_sqlx::Timestamp>\"\n           FROM carryover_allocations WHERE transfer_id = $1 ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "line_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "line_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "source_account"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_amount!: OptionalStoredAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "source_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "share",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "share"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target_account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "target_account"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "amount: StoredValue<stored_decimal::StoredDecimal>",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "quantity!: OptionalStoredAmount",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "quantity_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "quantity_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "is_counter",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "is_counter"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "stored_at: StoredValue<jiff_sqlx::Timestamp>",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "carryover_allocations",
+            "name": "stored_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "2986bbe933582ef435dd2c525e1997bf81a7228a2e635ad1e0d12fdd82b806c3"
+}

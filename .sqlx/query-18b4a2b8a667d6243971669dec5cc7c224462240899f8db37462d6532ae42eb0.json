@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM carryover_allocations\n           WHERE transfer_id IN (\n               SELECT transfer.id FROM carryovers transfer\n               JOIN schemas profile ON profile.id = transfer.schema_id\n               JOIN profile_modules selection ON selection.scope_name = profile.name AND selection.module_id = 'carry_manual'\n               WHERE transfer.source_period_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "18b4a2b8a667d6243971669dec5cc7c224462240899f8db37462d6532ae42eb0"
+}
