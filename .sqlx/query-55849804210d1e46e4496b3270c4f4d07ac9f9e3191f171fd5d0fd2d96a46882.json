@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT schema_meta.id AS schema_id, schema_meta.name AS schema_name,\n                  definition.id AS \"table_definition_id!\", definition.table_name AS \"table_name!\",\n                  definition.is_global AS \"is_global!\"\n           FROM active_table_definitions definition\n           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id\n           WHERE definition.canonical_table_name = $2\n             AND (schema_meta.name = $1 OR definition.is_global = TRUE)\n           ORDER BY definition.is_global ASC\n           LIMIT 1",
+  "query": "SELECT schema_meta.id AS schema_id, schema_meta.name AS schema_name,\n                definition.id AS table_definition_id, definition.table_name,\n                definition.is_global\n         FROM table_definitions definition\n         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id\n         WHERE definition.deleted = FALSE\n           AND definition.canonical_table_name = $2\n           AND (schema_meta.name = $1 OR definition.is_global = TRUE)\n         ORDER BY definition.is_global ASC\n         LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -27,33 +27,33 @@
       },
       {
         "ordinal": 2,
-        "name": "table_definition_id!",
+        "name": "table_definition_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "active_table_definitions",
+            "table": "table_definitions",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "table_name!",
+        "name": "table_name",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "active_table_definitions",
+            "table": "table_definitions",
             "name": "table_name"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "is_global!",
+        "name": "is_global",
         "type_info": "Bool",
         "origin": {
           "Table": {
-            "table": "active_table_definitions",
+            "table": "table_definitions",
             "name": "is_global"
           }
         }
@@ -68,10 +68,10 @@
     "nullable": [
       false,
       false,
-      true,
-      true,
-      true
+      false,
+      false,
+      false
     ]
   },
-  "hash": "adec849ccefe366d4e675c841367472048dbb805dd29375d3a3d4bf63ebb90e9"
+  "hash": "55849804210d1e46e4496b3270c4f4d07ac9f9e3191f171fd5d0fd2d96a46882"
 }

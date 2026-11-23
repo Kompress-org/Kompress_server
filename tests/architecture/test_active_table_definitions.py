@@ -16,7 +16,9 @@ RAW_TABLE_READ = re.compile(
 
 # Files that intentionally read raw `table_definitions` (including retired rows)
 # for lifecycle/reactivation, profile copy/export/deletion, historical archive
-# lookups, permission family-root joins, or module re-registration guards.
+# lookups, permission family-root joins, module re-registration guards, or the
+# centralized `catalog/repo/tables.rs` active-only gateway (which enforces
+# `deleted = FALSE` directly so compile-time SQLx retains `NOT NULL` metadata).
 RAW_READ_ALLOWLIST = {
     "auth/rbac/guard.rs",
     "capabilities/configuration_tests.rs",
@@ -25,6 +27,7 @@ RAW_READ_ALLOWLIST = {
     "capabilities/storage_contract_tests.rs",
     "catalog/module_tables/processing.rs",
     "catalog/module_tables/registration.rs",
+    "catalog/repo/tables.rs",
     "catalog/shared/link_paths/mod.rs",
     "db/migrations.rs",
     "documents/blueprint.rs",

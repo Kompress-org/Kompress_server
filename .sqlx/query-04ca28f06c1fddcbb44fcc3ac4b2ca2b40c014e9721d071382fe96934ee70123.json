@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\" FROM active_table_definitions WHERE schema_id = $1 ORDER BY id",
+  "query": "SELECT schema_id FROM table_definitions WHERE id = $1 AND deleted = FALSE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id!",
+        "name": "schema_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "active_table_definitions",
-            "name": "id"
+            "table": "table_definitions",
+            "name": "schema_id"
           }
         }
       }
@@ -21,8 +21,8 @@
       ]
     },
     "nullable": [
-      true
+      false
     ]
   },
-  "hash": "28c4da6437f61cf0c16c17875e5c127c217018a7b5c5c324a3ef938530848995"
+  "hash": "04ca28f06c1fddcbb44fcc3ac4b2ca2b40c014e9721d071382fe96934ee70123"
 }

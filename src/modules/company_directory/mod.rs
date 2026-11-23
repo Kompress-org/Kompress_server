@@ -275,12 +275,13 @@ pub(crate) async fn check_company_sources(
             None | Some(Cell::Empty) => None,
             Some(Cell::Link { id, .. }) => {
                 let source = sqlx::query_scalar!(
-                    r#"SELECT source AS "source!" FROM company_directory WHERE schema_id = $1 AND id = $2 AND NOT deleted FOR SHARE"#,
+                    "SELECT source FROM company_directory WHERE schema_id = $1 AND id = $2 AND NOT deleted FOR SHARE",
                     schema_id,
                     id,
                 )
                 .fetch_optional(&mut **tx).await
                 .map_err(crate::error::internal)?
+                .flatten()
                 .ok_or_else(|| source_error("server-company-source-invalid-link"))?;
                 Some(CompanySource::try_from(source).ok().and_then(CompanyDirectory::from_source)
                     .ok_or_else(|| source_error("server-company-source-invalid-link"))?)

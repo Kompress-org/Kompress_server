@@ -573,14 +573,15 @@ pub(super) async fn reopen(
             "A subsequent period exists; use a dated correction in the open period",
         ));
     }
-    let fingerprint: String = sqlx::query_scalar!(
-        r#"SELECT statement_fingerprint AS "statement_fingerprint!" FROM se_periods WHERE schema_id = $1 AND id = $2"#,
+    let fingerprint = sqlx::query_scalar!(
+        "SELECT statement_fingerprint FROM se_periods WHERE schema_id = $1 AND id = $2",
         schema,
         id,
     )
     .fetch_one(&mut *connection)
     .await
-    .map_err(crate::error::internal)?;
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::error::internal("Closed period missing statement fingerprint"))?;
     preview_matches(&request.expected_fingerprint, &fingerprint)?;
     sqlx::query!(
         "INSERT INTO single_entry_period_history (schema_id, period_id, statements, statement_fingerprint, reason, reopened_by)

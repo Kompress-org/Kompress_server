@@ -1,15 +1,15 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT row_revision AS \"row_revision!\" FROM active_table_definitions WHERE id = $1 FOR UPDATE",
+  "query": "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "row_revision!",
+        "name": "row_revision",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "active_table_definitions",
+            "table": "table_definitions",
             "name": "row_revision"
           }
         }
@@ -21,8 +21,8 @@
       ]
     },
     "nullable": [
-      true
+      false
     ]
   },
-  "hash": "f09307f89e94457e05c730709ef5dc81cd22e5ef6d5321be9f8963565be58420"
+  "hash": "e24db1281e59fdc1affdcc8701de42181d5285d5de06d1cb043f21014dd6435e"
 }

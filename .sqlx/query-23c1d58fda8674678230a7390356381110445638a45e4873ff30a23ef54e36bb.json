@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT 1 AS one FROM active_table_definitions WHERE id = $1 FOR SHARE",
+  "query": "SELECT 1 AS one FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "f359a265b4015fc7b975aa8c0c678fa437803fd99437692f31021175fd847672"
+  "hash": "23c1d58fda8674678230a7390356381110445638a45e4873ff30a23ef54e36bb"
 }

@@ -1,15 +1,15 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT columns AS \"columns!\" FROM active_table_definitions WHERE id = $1",
+  "query": "SELECT columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "columns!",
+        "name": "columns",
         "type_info": "Jsonb",
         "origin": {
           "Table": {
-            "table": "active_table_definitions",
+            "table": "table_definitions",
             "name": "columns"
           }
         }
@@ -21,8 +21,8 @@
       ]
     },
     "nullable": [
-      true
+      false
     ]
   },
-  "hash": "e6d7b6ee67e3a1b2e57ad921d93b894660d7d1f1f86316f3fbd0ed112d8d2dda"
+  "hash": "0b97f54f4f9257cccc6ee7f7d56133f25daffb2f6a6214fd892e94012197488a"
 }

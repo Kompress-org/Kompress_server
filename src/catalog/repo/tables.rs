@@ -1,4 +1,5 @@
-//! Live table definitions, read through the `active_table_definitions` view.
+//! Live table definitions (`deleted = FALSE`), queried directly against
+//! `table_definitions` so compile-time SQLx checks retain real `NOT NULL` metadata.
 //!
 //! Table names are canonicalized here, so callers pass names as given.
 
@@ -37,15 +38,16 @@ pub async fn find_visible(
     let canonical = canonical_table_name(table_name);
     sqlx::query_as!(
         VisibleTable,
-        r#"SELECT schema_meta.id AS schema_id, schema_meta.name AS schema_name,
-                  definition.id AS "table_definition_id!", definition.table_name AS "table_name!",
-                  definition.is_global AS "is_global!"
-           FROM active_table_definitions definition
-           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-           WHERE definition.canonical_table_name = $2
-             AND (schema_meta.name = $1 OR definition.is_global = TRUE)
-           ORDER BY definition.is_global ASC
-           LIMIT 1"#,
+        "SELECT schema_meta.id AS schema_id, schema_meta.name AS schema_name,
+                definition.id AS table_definition_id, definition.table_name,
+                definition.is_global
+         FROM table_definitions definition
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+         WHERE definition.deleted = FALSE
+           AND definition.canonical_table_name = $2
+           AND (schema_meta.name = $1 OR definition.is_global = TRUE)
+         ORDER BY definition.is_global ASC
+         LIMIT 1",
         profile_name,
         canonical,
     )
@@ -61,7 +63,7 @@ pub async fn id_in_schema(
 ) -> sqlx::Result<Option<i64>> {
     let canonical = canonical_table_name(table_name);
     sqlx::query_scalar!(
-        r#"SELECT id AS "id!" FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2"#,
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND deleted = FALSE",
         schema_id,
         canonical,
     )
@@ -77,8 +79,8 @@ pub async fn local_id_in_schema(
 ) -> sqlx::Result<Option<i64>> {
     let canonical = canonical_table_name(table_name);
     sqlx::query_scalar!(
-        r#"SELECT id AS "id!" FROM active_table_definitions
-         WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE"#,
+        "SELECT id FROM table_definitions
+         WHERE schema_id = $1 AND canonical_table_name = $2 AND is_global = FALSE AND deleted = FALSE",
         schema_id,
         canonical,
     )
@@ -92,7 +94,7 @@ pub async fn ids_in_schema(
     schema_id: i64,
 ) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar!(
-        r#"SELECT id AS "id!" FROM active_table_definitions WHERE schema_id = $1 ORDER BY id"#,
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
         schema_id,
     )
     .fetch_all(executor)
@@ -106,7 +108,7 @@ pub async fn list_in_schema(
 ) -> sqlx::Result<Vec<TableRef>> {
     sqlx::query_as!(
         TableRef,
-        r#"SELECT id AS "id!", table_name AS "table_name!" FROM active_table_definitions WHERE schema_id = $1 ORDER BY table_name"#,
+        "SELECT id, table_name FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE ORDER BY table_name",
         schema_id,
     )
     .fetch_all(executor)
@@ -115,7 +117,7 @@ pub async fn list_in_schema(
 
 pub async fn name_by_id(executor: impl PgExecutor<'_>, id: i64) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar!(
-        r#"SELECT table_name AS "table_name!" FROM active_table_definitions WHERE id = $1"#,
+        "SELECT table_name FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         id,
     )
     .fetch_optional(executor)
@@ -128,10 +130,10 @@ pub async fn qualified_name_by_id(
 ) -> sqlx::Result<Option<QualifiedName>> {
     sqlx::query_as!(
         QualifiedName,
-        r#"SELECT profile.name AS schema_name, definition.table_name AS "table_name!"
-         FROM active_table_definitions definition
+        "SELECT profile.name AS schema_name, definition.table_name
+         FROM table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE definition.id = $1"#,
+         WHERE definition.id = $1 AND definition.deleted = FALSE",
         id,
     )
     .fetch_optional(executor)
@@ -140,7 +142,7 @@ pub async fn qualified_name_by_id(
 
 pub async fn schema_id_by_id(executor: impl PgExecutor<'_>, id: i64) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar!(
-        r#"SELECT schema_id AS "schema_id!" FROM active_table_definitions WHERE id = $1"#,
+        "SELECT schema_id FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         id,
     )
     .fetch_optional(executor)
@@ -153,7 +155,7 @@ pub async fn columns_by_id(
     id: i64,
 ) -> sqlx::Result<Option<serde_json::Value>> {
     sqlx::query_scalar!(
-        r#"SELECT columns AS "columns!" FROM active_table_definitions WHERE id = $1"#,
+        "SELECT columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         id,
     )
     .fetch_optional(executor)
@@ -165,7 +167,7 @@ pub async fn row_revision_by_id(
     id: i64,
 ) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar!(
-        r#"SELECT row_revision AS "row_revision!" FROM active_table_definitions WHERE id = $1"#,
+        "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         id,
     )
     .fetch_optional(executor)
@@ -178,7 +180,7 @@ pub async fn row_revision_by_id_for_update(
     id: i64,
 ) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar!(
-        r#"SELECT row_revision AS "row_revision!" FROM active_table_definitions WHERE id = $1 FOR UPDATE"#,
+        "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
         id,
     )
     .fetch_optional(executor)
@@ -189,7 +191,7 @@ pub async fn row_revision_by_id_for_update(
 /// is not an error.
 pub async fn lock_for_share(executor: impl PgExecutor<'_>, id: i64) -> sqlx::Result<()> {
     let _ = sqlx::query!(
-        "SELECT 1 AS one FROM active_table_definitions WHERE id = $1 FOR SHARE",
+        "SELECT 1 AS one FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
         id,
     )
     .fetch_optional(executor)
