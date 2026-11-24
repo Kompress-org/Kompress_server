@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT template.id AS template_id, version.id AS version_id FROM doc_templates template\n         JOIN doc_versions version ON version.template_id = template.id\n         WHERE template.canonical_template_name = lower(btrim($1)) AND template.format = $2\n           AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5 AND version.pdf_layout IS NOT DISTINCT FROM $6\n         ORDER BY version.version LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "template_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "95ce7369333b7d7c892c576c7a9a0ba64d99c2e423d1278c20e49af4edc3125e"
+}

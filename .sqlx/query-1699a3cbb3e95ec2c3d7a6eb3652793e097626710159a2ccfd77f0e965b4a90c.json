@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions\n           SET columns = $1\n           WHERE id = $2\n           RETURNING row_revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1699a3cbb3e95ec2c3d7a6eb3652793e097626710159a2ccfd77f0e965b4a90c"
+}

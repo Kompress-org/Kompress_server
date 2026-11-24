@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,\n                    reauthenticate_seconds = $3, refresh_unused_seconds = $4, login_groups = $5, sensitive_groups = $6 WHERE singleton",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fbbffac844521ab136213df0b29d05c60066fbbce0ab5b1472eaa8d6a1df12c9"
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source.display_name AS source_column, link.display_name AS link_column, target.display_name AS target_column,\n                date_column.display_name AS \"date_column?\", posting.direction\n         FROM table_definition_ledger_postings posting\n         JOIN table_definition_columns source ON source.id = posting.source_column_id\n         JOIN table_definition_columns link ON link.id = posting.link_column_id\n         JOIN table_definition_columns target ON target.id = posting.target_column_id\n         LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id\n         WHERE source.table_definition_id = $1\n         ORDER BY source.ordinal, link.ordinal, target.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "link_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "date_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "direction",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_ledger_postings",
+            "name": "direction"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c2d9650b24ea3caa69133117afb19342f712065567dab3431c6a91134f4e8a34"
+}

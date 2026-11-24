@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target_column, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "script",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "script"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "enforcement",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "enforcement"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "7c4a35652b945cbb74c9a4ea85b8618dc6dcce01bec81c8ac9ba931d9465eac7"
+}

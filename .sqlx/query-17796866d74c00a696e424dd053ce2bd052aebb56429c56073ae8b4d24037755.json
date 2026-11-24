@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT child.display_name AS removed, amount.display_name AS amount FROM table_definition_columns child\n         JOIN table_definition_columns amount ON amount.table_definition_id = child.table_definition_id\n           AND amount.physical_name = child.generated_from_physical_column\n         WHERE child.generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')\n           AND (child.id = ANY($1) OR amount.id = ANY($1))\n           AND NOT (child.id = ANY($1) AND amount.id = ANY($1)) LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "removed",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "amount",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "17796866d74c00a696e424dd053ce2bd052aebb56429c56073ae8b4d24037755"
+}

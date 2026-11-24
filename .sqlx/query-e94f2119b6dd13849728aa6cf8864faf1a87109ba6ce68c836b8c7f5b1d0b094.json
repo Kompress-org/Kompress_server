@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT validation.data_key AS \"data_key!\", column_meta.display_name AS \"display_name?\", validation.config AS \"config!\",\n               validation.locked AS \"locked!\"\n        FROM table_validation_rules validation\n        LEFT JOIN table_definition_columns column_meta\n          ON column_meta.table_definition_id = validation.table_def_id\n         AND column_meta.physical_name = validation.data_key\n        WHERE validation.table_def_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "data_key!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "data_key"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "config!",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "config"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "locked!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "locked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "e94f2119b6dd13849728aa6cf8864faf1a87109ba6ce68c836b8c7f5b1d0b094"
+}

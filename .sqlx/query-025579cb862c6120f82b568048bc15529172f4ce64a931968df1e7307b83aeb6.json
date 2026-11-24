@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT epoch, server_id, client AS \"client: sqlx::types::Json<ClientInfo>\", ssh_key_id FROM auth_totp_challenges WHERE token_hash = $1 AND expires_at > $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "epoch",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "auth_totp_challenges",
+            "name": "epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "server_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "auth_totp_challenges",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "client: sqlx::types::Json<ClientInfo>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "auth_totp_challenges",
+            "name": "client"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ssh_key_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "auth_totp_challenges",
+            "name": "ssh_key_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "025579cb862c6120f82b568048bc15529172f4ce64a931968df1e7307b83aeb6"
+}

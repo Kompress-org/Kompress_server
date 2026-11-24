@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    INSERT INTO validation_set_rules (\n                        set_id, item_kind, position, inline_name, inline_description, inline_config\n                    )\n                    VALUES ($1, 'inline_rule', $2, $3, $4, $5)\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e4461b58b0b7c364cf51091d0f3374f1e87abfce50e803114e7ac4d008516e05"
+}

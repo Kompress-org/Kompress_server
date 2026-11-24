@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id\n               FROM table_definitions definition\n               WHERE definition.deleted = FALSE AND definition.canonical_table_name = $2\n                 AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))\n               ORDER BY definition.is_global ASC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "667855a57cbeb8da4db64438b29a1dce8657fda623cbe6c2d378c80f5c2c1f81"
+}

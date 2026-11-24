@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT root.table_name, enabled.input_table_name, version.source_sha256,\n                        version.pdf_layout AS \"pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>\" FROM active_templates enabled\n                 JOIN table_definitions root ON root.id = enabled.root_table_definition_id\n                 JOIN doc_versions version ON version.id = enabled.applied_template_version_id\n                 WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "input_table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "active_templates",
+            "name": "input_table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "source_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "pdf_layout"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4ebf858d14fa8d1789b82ba2e8de4ad87835bfadf3d801418605b61bda40597f"
+}

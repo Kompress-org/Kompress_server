@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE connection_sessions SET password_verified_at = CASE WHEN $2::uuid IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND password_hash IS NOT NULL) THEN $3::timestamptz ELSE NULL END,\n        ssh_verified_at = CASE WHEN $2::uuid IS NOT NULL THEN $3::timestamptz ELSE NULL END, verified_ssh_key_id = $2 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "824073895f91566f3a35a5c8a9a992bcd952f08578fb03c7b26349c31d87ea69"
+}

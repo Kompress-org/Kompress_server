@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT profile.name, definition.table_name FROM table_definitions definition\n             JOIN schemas profile ON profile.id = definition.schema_id\n             WHERE definition.deleted = FALSE AND definition.id = $1 AND definition.schema_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "57919bdd26c6d266be253058def766eae38d9db77661ff4786dca405eff24cf8"
+}

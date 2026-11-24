@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.table_name, column_meta.physical_name, column_meta.display_name\n         FROM table_definition_columns column_meta\n         JOIN table_definitions definition ON definition.id = column_meta.table_definition_id\n         WHERE definition.deleted = FALSE AND definition.schema_id = $1\n           AND definition.table_name = ANY($2::text[]) AND column_meta.child_link_column_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9cd942fc527300282ab481f72a689a1deaf3ef4ca3a2c95f9587c7226f7b0a66"
+}

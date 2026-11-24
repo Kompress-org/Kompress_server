@@ -463,7 +463,7 @@ impl TwoFactorAuth for TwoFactorService {
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
         sqlx::query!("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE")
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
         let role: String = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", actor.user)

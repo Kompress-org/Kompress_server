@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM validation_rule_definitions\n        WHERE schema_id IS NULL AND name = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c64ca881d972f940826ed78737553f06674da47da21528033a325b8ab1ea0dc"
+}

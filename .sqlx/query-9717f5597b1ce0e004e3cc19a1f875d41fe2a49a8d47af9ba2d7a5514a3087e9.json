@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM boolean_ledger_contributions\n               WHERE source_table_definition_id = $1\n                 AND source_row_id = $2\n                 AND script_id IS NOT DISTINCT FROM $3\n                 AND posting_column_id IS NOT DISTINCT FROM $4\n                 AND effect_index = $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9717f5597b1ce0e004e3cc19a1f875d41fe2a49a8d47af9ba2d7a5514a3087e9"
+}

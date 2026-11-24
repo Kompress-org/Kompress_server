@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alias_change_history (\n                   change_set_id, alias_kind, profile_name, table_definition_id,\n                   table_name, column_id, column_name, option_value,\n                   old_alias, new_alias, changed_by_user_id, changed_by_user_name\n               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "20c0fab4d292d05bfd052fb43dfc0bdb2c7193fcb2d3fc31d835212dff9b16b6"
+}

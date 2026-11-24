@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.table_definition_id, output.display_name,\n                  link_column.display_name AS link_name,\n                  source_column.display_name AS source_name, projection.mode\n           FROM table_definition_link_projections projection\n           JOIN table_definition_columns output ON output.id = projection.output_column_id\n           JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id\n           JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id\n           WHERE output.table_definition_id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "link_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "mode",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "05256fe1b3227fc0a232c4679eda9c1af7ec2d5b2e30cdaacc2625fbe569774c"
+}

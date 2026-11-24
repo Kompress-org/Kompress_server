@@ -1,0 +1,184 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,\n               rounding, currency, currency_column, currency_fill, currency_source_link,\n               currency_source_column, generated_from_physical_column, generated_role\n        FROM table_definition_columns\n        WHERE table_definition_id = ANY($1) AND child_link_column_id IS NULL\n        ORDER BY table_definition_id, ordinal\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ordinal",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rounding",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "rounding"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "currency_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_column"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "currency_fill",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_fill"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "currency_source_link",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_link"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "currency_source_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_column"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "generated_from_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "generated_from_physical_column"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "generated_role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "generated_role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "998ebf1062d960e43117dad31e1b8b9da84c014eb7320efd74b0f0fa208afad3"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_definition.display_name FROM table_definition_columns column_definition\n         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id\n         WHERE definition.deleted = FALSE AND definition.schema_id = $1 AND definition.canonical_table_name = 'carry_account_settings'\n           AND column_definition.physical_name = 'allow_partial_roots'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a3d48332da47a3d5e33a871940dac4c68a72c74ea2175f83be5739ed950e7205"
+}

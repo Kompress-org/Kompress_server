@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_temporal_raw_values\n                   (table_definition_id, row_id, physical_column, raw_value, source_timezone)\n                   VALUES ($1, $2, $3, $4, $5)\n                   ON CONFLICT (table_definition_id, row_id, physical_column)\n                   DO UPDATE SET raw_value = EXCLUDED.raw_value,\n                                 source_timezone = EXCLUDED.source_timezone",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3000e86b05a4b4a36e55b59469dbe4fb66834f87897dfa7d04437411470ecb9c"
+}

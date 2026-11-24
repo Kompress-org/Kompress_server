@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT target.id AS \"target_table_id!\"\n           FROM table_definition_links link\n           JOIN table_definitions target ON target.id = link.linked_table_id\n           WHERE link.source_table_id = $1 AND target.deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_table_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "066fc211bc970459d57b8c1efa958a253c13bce617a4cd34ab01610262555c1f"
+}

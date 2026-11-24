@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, table_definitions_id AS table_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "table_definitions_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "target_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cfe79dfa16545b66de98a019474d076543b197f693f15a15959b2a3fc44d63d3"
+}

@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.display_name, source.id, source.display_name AS source_display,\n                  source.physical_name, source.field_type\n           FROM table_definition_columns parent\n           JOIN table_definition_columns output\n             ON output.table_definition_id = parent.table_definition_id\n            AND output.generated_from_physical_column = parent.physical_name\n           JOIN table_definition_columns source\n             ON source.table_definition_id = $3\n            AND source.generated_from_physical_column = $4\n            AND source.generated_role = output.generated_role\n           WHERE parent.table_definition_id = $1 AND parent.display_name = $2\n             AND output.generated_role <> 'currency'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_display",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3fb27bb1e1ba24de6e481d41697d89fd0fbb563457cf1b49dccf458f1a2d8d62"
+}

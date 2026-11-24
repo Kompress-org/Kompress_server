@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,\n                  binding.module_role AS \"module_role: ModuleColumnRole\", target_table.table_name, target_column.physical_name,\n                  source_table.table_name AS \"source_table?\", source_table.is_global AS \"source_global?\",\n                  source_column.physical_name AS \"source_column?\"\n           FROM doc_bindings binding\n           JOIN table_definitions target_table ON target_table.id = binding.table_definition_id\n           JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id\n           LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id\n           LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id\n           WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "field_path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "field_path"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ordinal",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "source_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_column_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "source_column_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "module_role: ModuleColumnRole",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "module_role"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "source_table?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "source_global?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "source_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "65a580851ff10650e86b2857200e6e35f5a9b42716c850c0750f8c4b4557109b"
+}

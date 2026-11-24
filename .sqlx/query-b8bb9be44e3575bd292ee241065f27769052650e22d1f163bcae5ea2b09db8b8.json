@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8bb9be44e3575bd292ee241065f27769052650e22d1f163bcae5ea2b09db8b8"
+}

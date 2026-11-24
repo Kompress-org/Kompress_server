@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id\n           FROM table_definitions\n           WHERE deleted = FALSE AND schema_id = $1\n             AND table_name = $2\n             AND table_kind <> 'dynamic'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3c57c57cc38c4aff4e27a09c0b2ff656619ebd0bac901bf58f9fa8a89da93209"
+}

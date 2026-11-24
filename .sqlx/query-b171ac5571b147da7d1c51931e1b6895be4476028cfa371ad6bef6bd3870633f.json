@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH expired AS (\n               SELECT actor_id, idempotency_key\n               FROM table_data_post_idempotency\n               WHERE created_at < CURRENT_TIMESTAMP - make_interval(days => $1)\n               ORDER BY created_at\n               LIMIT $2\n               FOR UPDATE SKIP LOCKED\n           )\n           DELETE FROM table_data_post_idempotency records\n           USING expired\n           WHERE records.actor_id = expired.actor_id\n             AND records.idempotency_key = expired.idempotency_key",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b171ac5571b147da7d1c51931e1b6895be4476028cfa371ad6bef6bd3870633f"
+}

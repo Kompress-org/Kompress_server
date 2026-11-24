@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT definition.id, definition.table_name, definition.is_global, definition.columns,\n               definition.indexes, definition.deleted, definition.row_display_columns, definition.default_currency,\n               definition.root_table_definition_id\n        FROM table_definitions definition\n        WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'\n        ORDER BY definition.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "columns",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "indexes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "indexes"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "deleted",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "deleted"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "row_display_columns",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_display_columns"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "default_currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "default_currency"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "root_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "root_table_definition_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c297b39b18c9e97810b52744febbc23efffd42e2c4e85f41f0717522953230de"
+}

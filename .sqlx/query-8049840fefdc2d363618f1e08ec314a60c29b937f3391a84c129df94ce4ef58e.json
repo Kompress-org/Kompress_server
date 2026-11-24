@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, row_revision, columns, indexes, row_display_columns\n           FROM table_definitions\n           WHERE id = $1 AND deleted = FALSE\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "columns",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "indexes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "indexes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "row_display_columns",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_display_columns"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8049840fefdc2d363618f1e08ec314a60c29b937f3391a84c129df94ce4ef58e"
+}

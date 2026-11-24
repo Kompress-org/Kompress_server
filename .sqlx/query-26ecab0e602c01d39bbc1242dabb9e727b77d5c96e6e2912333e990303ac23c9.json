@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE dependents(id) AS (\n             SELECT definition.id FROM table_definitions definition\n             JOIN schemas owner ON owner.id = definition.schema_id\n             WHERE definition.table_name = $2\n               AND (owner.name = $1 OR definition.is_global)\n               AND definition.deleted = FALSE\n             UNION\n             SELECT link.source_table_id FROM dependents\n             JOIN table_definition_links link ON link.linked_table_id = dependents.id\n         )\n         SELECT DISTINCT definition.id, owner.name, definition.table_name,\n                         definition.is_global\n         FROM dependents JOIN table_definitions definition ON definition.id = dependents.id AND definition.deleted = FALSE\n         JOIN schemas owner ON owner.id = definition.schema_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "26ecab0e602c01d39bbc1242dabb9e727b77d5c96e6e2912333e990303ac23c9"
+}

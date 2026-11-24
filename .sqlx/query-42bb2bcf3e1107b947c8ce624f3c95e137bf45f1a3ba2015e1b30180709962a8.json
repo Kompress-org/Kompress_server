@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id,\n            table_definitions_id,\n            target_table,\n            target_column,\n            target_column_type,\n            script,\n            description,\n            enforcement\n        FROM table_scripts\n        WHERE schema_id = $1\n        ORDER BY id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_definitions_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "table_definitions_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_table",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_table"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "target_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target_column_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "script",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "script"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "enforcement",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "enforcement"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "42bb2bcf3e1107b947c8ce624f3c95e137bf45f1a3ba2015e1b30180709962a8"
+}

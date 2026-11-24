@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM module_defaults",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e91bdc2aab3d96c194c2f84bc9f142f0d14c3f15dcbabd108163cf3be11f2064"
+}

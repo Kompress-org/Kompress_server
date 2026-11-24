@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_name, row_payload\n           FROM table_data_import_staged_rows\n           WHERE import_id = $1 ORDER BY ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_data_import_staged_rows",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "row_payload",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "table_data_import_staged_rows",
+            "name": "row_payload"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0f14353d849a512485bb4c18b6b68d68bac9d5dbf0398db2b7c4df5d88f4a084"
+}

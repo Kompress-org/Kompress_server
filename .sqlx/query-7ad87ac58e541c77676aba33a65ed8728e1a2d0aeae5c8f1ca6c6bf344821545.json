@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_data_post_idempotency WHERE profile_name = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7ad87ac58e541c77676aba33a65ed8728e1a2d0aeae5c8f1ca6c6bf344821545"
+}

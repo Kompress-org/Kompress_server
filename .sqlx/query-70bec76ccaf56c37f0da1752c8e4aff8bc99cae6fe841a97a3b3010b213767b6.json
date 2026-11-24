@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_column.physical_name, target.table_name, target.is_global, link.mode\n           FROM table_definition_links link\n           JOIN table_definition_columns source_column ON source_column.id = link.column_id\n           JOIN table_definitions target ON target.id = link.linked_table_id\n           WHERE link.source_table_id = $1 ORDER BY source_column.physical_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "mode",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "70bec76ccaf56c37f0da1752c8e4aff8bc99cae6fe841a97a3b3010b213767b6"
+}

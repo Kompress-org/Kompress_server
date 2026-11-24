@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM auth_totp_challenges WHERE token_hash IN (SELECT token_hash FROM auth_totp_challenges WHERE expires_at <= $1 ORDER BY expires_at LIMIT 1000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "97ca4940a6f666b2b3fed9706d8c5dbe54f7d7fad84611cdcdaf6f7c5fc259d4"
+}

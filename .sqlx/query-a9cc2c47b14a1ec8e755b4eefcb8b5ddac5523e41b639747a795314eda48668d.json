@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_links link\n           USING table_definitions source\n           WHERE link.source_table_id = source.id\n               AND source.schema_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a9cc2c47b14a1ec8e755b4eefcb8b5ddac5523e41b639747a795314eda48668d"
+}

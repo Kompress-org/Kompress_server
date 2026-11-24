@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n             SELECT 1 FROM connection_sessions s\n             JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id\n             WHERE s.id = $1 AND s.user_id = $2 AND s.epoch = $3 AND s.revoked_at IS NULL\n                 AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)) AS \"live!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "live!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "444c8a8d846c02b0cd6346b5e81252754491de5981c32ec7f9a264aa5d6a703a"
+}

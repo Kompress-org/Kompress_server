@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT recipe FROM table_definitions WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recipe",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "recipe"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "750803f2a7f822160ded66ef8f16cf32b4255ba616d56f76d957224ffb206edb"
+}

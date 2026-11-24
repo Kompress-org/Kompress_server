@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT display_name, ordinal, hidden_from_forms FROM table_definition_columns\n         WHERE child_link_column_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ordinal",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "hidden_from_forms",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "hidden_from_forms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4fc0ca4fd225de974fec5618e87321c8d9c6d5823080b4dddd04100d3bcd4175"
+}

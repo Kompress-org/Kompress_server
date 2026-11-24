@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT link.linked_table_id, link_column.display_name AS link_name,\n                  child.schema_id AS child_schema_id, child.is_global AS child_global,\n                  child.table_name AS child_table_name, parent.is_global AS parent_global\n           FROM table_definition_links link\n           JOIN table_definition_columns link_column ON link_column.id = link.column_id\n           JOIN table_definitions child ON child.id = link.source_table_id\n           JOIN table_definitions parent ON parent.id = link.linked_table_id\n           WHERE link.column_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "linked_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "link_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "child_schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "child_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "child_table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "parent_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bb0a40689b4ff80c410ddba33dc447914de763a23f1edc614fb92040ca875afc"
+}

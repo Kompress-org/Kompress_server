@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role AS \"module_role: crate::capabilities::contracts::ModuleColumnRole\" FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ordinal",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "column_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "column_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "source_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_column_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "source_column_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "module_role: crate::capabilities::contracts::ModuleColumnRole",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "module_role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "650bb49ad99b8396566c02d032331516b4d099143e6d746192c191d2b36a2c3c"
+}

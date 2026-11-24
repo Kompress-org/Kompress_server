@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT display_name, physical_name, hidden_from_forms\n         FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "hidden_from_forms",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "hidden_from_forms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3d994623439ced24055473beac6b0a06abc39919dc4c34d41199f3912121eb99"
+}

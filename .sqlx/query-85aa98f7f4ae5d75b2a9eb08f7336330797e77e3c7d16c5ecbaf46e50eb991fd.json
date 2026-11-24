@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id FROM table_definitions definition\n               JOIN schemas profile ON profile.id = definition.schema_id\n               WHERE definition.deleted = FALSE\n                 AND definition.id = $1 AND definition.canonical_table_name = lower(btrim($2))\n                 AND profile.name = $3 AND (definition.schema_id = $4 OR definition.is_global = TRUE)\n                 FOR SHARE OF definition",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "85aa98f7f4ae5d75b2a9eb08f7336330797e77e3c7d16c5ecbaf46e50eb991fd"
+}

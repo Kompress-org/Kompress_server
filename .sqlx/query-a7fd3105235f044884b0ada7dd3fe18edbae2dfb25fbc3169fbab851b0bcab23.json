@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Jsonb",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a7fd3105235f044884b0ada7dd3fe18edbae2dfb25fbc3169fbab851b0bcab23"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns SET ordinal = -ordinal WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e1d51c94cf0888038957833c2b7cb3bc6f6297bd0c7ff1f89e1185d6589b186"
+}

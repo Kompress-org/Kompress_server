@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, 1, $2, $3, $4, NULL, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dcffa1e884eef9ac618430156cebba0356ae061f4501f43fee90320a7c7a3f85"
+}

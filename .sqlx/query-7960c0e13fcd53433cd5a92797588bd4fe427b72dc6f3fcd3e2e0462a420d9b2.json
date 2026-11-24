@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE removed(role) AS (\n               DELETE FROM role_permissions\n               WHERE object = 'journal:' || $1\n                  OR object = 'exchange-rates:' || $1\n                  OR starts_with(object, 'data:' || $1 || '/')\n               RETURNING role\n           ), affected_roles(name) AS (\n               SELECT role FROM removed\n               UNION\n               SELECT child.name\n               FROM roles child\n               JOIN affected_roles parent ON child.parent = parent.name\n           ), revoked_sessions AS (\n               UPDATE users\n               SET token_epoch = token_epoch + 1\n               WHERE role IN (SELECT name FROM affected_roles)\n               RETURNING id\n           )\n           SELECT EXISTS (SELECT 1 FROM removed) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7960c0e13fcd53433cd5a92797588bd4fe427b72dc6f3fcd3e2e0462a420d9b2"
+}

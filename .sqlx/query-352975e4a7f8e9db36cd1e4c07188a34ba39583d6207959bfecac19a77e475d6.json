@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.field_type, (column_spec->>'required')::boolean AS required\n                     FROM table_definitions definition\n                     JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id\n                     CROSS JOIN LATERAL jsonb_array_elements(definition.columns) AS columns(column_spec)\n                     WHERE definition.deleted = FALSE\n                       AND definition.id = $1 AND column_meta.physical_name = $2 AND column_spec->>'name' = column_meta.display_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "required",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "352975e4a7f8e9db36cd1e4c07188a34ba39583d6207959bfecac19a77e475d6"
+}

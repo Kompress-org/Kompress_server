@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n               (SELECT COALESCE(SUM(visible_count), 0)::BIGINT\n                FROM public.table_navigation_blocks\n                WHERE table_definition_id = $1\n                  AND block_number >= 0 AND block_number < $2) AS \"preceding!\",\n               (SELECT COALESCE(SUM(visible_count), 0)::BIGINT\n                FROM public.table_navigation_blocks\n                WHERE table_definition_id = $1 AND block_number = -1) AS \"total!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "preceding!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "faca420bc9107822822a00a56daa2f99abba83af3d32838469f18607db9a098f"
+}

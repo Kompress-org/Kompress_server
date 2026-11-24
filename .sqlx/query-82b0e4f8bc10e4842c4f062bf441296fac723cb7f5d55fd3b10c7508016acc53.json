@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind AS \"kind!\", display_name AS \"display_name!\", description AS \"description!\" FROM (\n             SELECT 1 AS kind, c.ordinal, c.display_name, COALESCE(s.description, '') AS description\n             FROM table_scripts s JOIN table_definition_columns c\n               ON c.table_definition_id = s.table_definitions_id AND c.physical_name = s.target_column\n             WHERE s.table_definitions_id = $1\n             UNION ALL\n             SELECT 2, c.ordinal, c.display_name, ''\n             FROM table_validation_rules r JOIN table_definition_columns c\n               ON c.table_definition_id = r.table_def_id AND c.physical_name = r.data_key\n             WHERE r.table_def_id = $1\n         ) removals ORDER BY ordinal, kind",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "display_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "description!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "82b0e4f8bc10e4842c4f062bf441296fac723cb7f5d55fd3b10c7508016acc53"
+}

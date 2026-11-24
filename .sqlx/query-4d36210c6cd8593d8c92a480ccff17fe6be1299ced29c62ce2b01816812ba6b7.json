@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_columns\n         WHERE child_link_column_id = $1 AND table_definition_id <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4d36210c6cd8593d8c92a480ccff17fe6be1299ced29c62ce2b01816812ba6b7"
+}

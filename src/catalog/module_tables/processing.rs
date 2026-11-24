@@ -712,7 +712,7 @@ pub(super) async fn register(
                 Status::invalid_argument(crate::i18n::text("server-extra-d4ed59eeba8c"))
             })?;
         let source = sqlx::query!(
-            r#"SELECT column_meta.id, column_meta.field_type, link.linked_table_id AS "linked_table_id?"
+            r#"SELECT column_meta.id AS "id!", column_meta.field_type AS "field_type!", link.linked_table_id AS "linked_table_id?"
              FROM table_definition_columns column_meta
              LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
              WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2"#,

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns SET module_required_override = NULL WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a5b7ad2a409acb751b7079bae92c9e41fe8ae5ec3443bb7804f748bcd28dec40"
+}

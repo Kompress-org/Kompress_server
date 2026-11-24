@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id, definition.table_name,\n                    definition.canonical_table_name AS \"canonical_table_name!\",\n                    definition.table_kind, definition.is_global, owner.name AS owner,\n                    COALESCE(root.table_name, definition.table_name) AS \"root_table!\"\n             FROM table_definitions definition\n             JOIN schemas owner ON owner.id = definition.schema_id\n             LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id\n             WHERE definition.deleted = FALSE\n               AND (owner.name = $1 OR definition.is_global = TRUE)\n             ORDER BY definition.table_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "canonical_table_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "canonical_table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "table_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "owner",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "root_table!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "84138c7b8057aee0c7c1ff26b9fe3f75682ecf72985335b2abf4e39f579e9cd3"
+}

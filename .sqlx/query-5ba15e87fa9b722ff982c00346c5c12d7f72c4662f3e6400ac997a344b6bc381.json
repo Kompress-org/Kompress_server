@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT field_path, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "field_path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "field_path"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "column_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "column_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "source_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_column_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_bindings",
+            "name": "source_column_definition_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "5ba15e87fa9b722ff982c00346c5c12d7f72c4662f3e6400ac997a344b6bc381"
+}

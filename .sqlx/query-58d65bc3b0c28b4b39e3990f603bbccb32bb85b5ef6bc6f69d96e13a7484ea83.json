@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.physical_name, link.version_column_name AS \"version_column_name?\"\n         FROM table_definition_link_projections p\n         JOIN table_definition_columns output ON output.id = p.output_column_id\n         LEFT JOIN table_definition_links link ON link.column_id = output.id\n         WHERE output.table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version_column_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "58d65bc3b0c28b4b39e3990f603bbccb32bb85b5ef6bc6f69d96e13a7484ea83"
+}

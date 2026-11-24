@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT value, effective_on AS \"effective_on: jiff_sqlx::Date\"\n           FROM enum_ledger_contributions\n           WHERE target_table_definition_id = $1\n             AND target_row_id = $2\n             AND target_physical_column = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "enum_ledger_contributions",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "effective_on: jiff_sqlx::Date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "enum_ledger_contributions",
+            "name": "effective_on"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "67d8b0bab7b8d65ead5804488729f09c44cc0ec7b306fb634e8ad3e332ce5f7a"
+}

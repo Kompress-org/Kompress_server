@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT recipe FROM table_definitions WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recipe",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "recipe"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "8ea70fd155a9bfa0c80b9ee35c738fae25d2134a3b03ffe8e132ed776b5c47e3"
+}

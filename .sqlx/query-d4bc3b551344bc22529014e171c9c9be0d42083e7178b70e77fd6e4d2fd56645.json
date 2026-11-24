@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM search_index_outbox pending\n           USING UNNEST($1::BIGINT[], $2::BIGINT[]) AS processed(id, generation)\n           WHERE pending.id = processed.id\n             AND pending.generation = processed.generation",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d4bc3b551344bc22529014e171c9c9be0d42083e7178b70e77fd6e4d2fd56645"
+}

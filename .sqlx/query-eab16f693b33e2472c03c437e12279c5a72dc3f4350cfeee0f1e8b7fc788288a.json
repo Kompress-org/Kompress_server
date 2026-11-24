@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, draft AS \"draft: sqlx::types::Json<ReportDefinition>\" FROM analytics_report_assets WHERE schema_id = $1 AND archived = FALSE ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "draft: sqlx::types::Json<ReportDefinition>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "draft"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "eab16f693b33e2472c03c437e12279c5a72dc3f4350cfeee0f1e8b7fc788288a"
+}

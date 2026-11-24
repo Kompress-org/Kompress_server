@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c87486a4b6046b5a41498f61b89ed0a96e875c798c042ab92334296e648f4e1a"
+}

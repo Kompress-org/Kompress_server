@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns\n           SET display_name = CASE WHEN child_link_column_id IS NULL\n                   THEN CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text ELSE display_name END,\n               canonical_display_name = CASE WHEN child_link_column_id IS NULL\n                   THEN CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text ELSE canonical_display_name END,\n               ordinal = -ordinal\n           WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc3ac3f82035519a843c68b220d2535bfdccad135d8f6ebbff16c6c4d0f1ad1c"
+}

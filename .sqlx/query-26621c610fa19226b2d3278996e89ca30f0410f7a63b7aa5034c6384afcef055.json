@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = NULL WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26621c610fa19226b2d3278996e89ca30f0410f7a63b7aa5034c6384afcef055"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT schema.name AS \"profile_name!\", definition.table_name AS \"table_name?\"\n        FROM schemas schema\n        LEFT JOIN table_definitions definition\n          ON definition.schema_id = schema.id\n         AND definition.deleted = FALSE\n         AND definition.root_table_definition_id IS NULL\n        WHERE schema.name <> $1\n        ORDER BY schema.name, definition.table_name\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "116542d01063ce4ca85b1d3afeadebca80350d08889abbcfa0074f793ff12675"
+}

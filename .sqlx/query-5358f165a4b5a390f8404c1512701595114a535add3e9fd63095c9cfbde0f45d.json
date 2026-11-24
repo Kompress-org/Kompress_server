@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_row_script_overrides\n           (table_definition_id, row_id, target_column, expected_value, actual_value)\n           VALUES ($1, $2, $3, $4, $5)\n           ON CONFLICT (table_definition_id, row_id, target_column)\n           DO UPDATE SET\n               expected_value = EXCLUDED.expected_value,\n               actual_value = EXCLUDED.actual_value,\n               overridden_at = CASE\n                   WHEN table_row_script_overrides.actual_value = EXCLUDED.actual_value\n                   THEN table_row_script_overrides.overridden_at\n                   ELSE EXCLUDED.overridden_at\n               END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5358f165a4b5a390f8404c1512701595114a535add3e9fd63095c9cfbde0f45d"
+}

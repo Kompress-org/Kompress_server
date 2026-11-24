@@ -670,7 +670,7 @@ pub(crate) async fn validate_ledger_input(
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
-         SELECT column_definition.display_name, owner.columns, link.mode AS "mode?", projection.mode AS "projection_mode?"
+         SELECT column_definition.display_name AS "display_name!", owner.columns AS "columns!", link.mode AS "mode?", projection.mode AS "projection_mode?"
          FROM dependencies
          JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id
          JOIN table_definitions owner ON owner.id = column_definition.table_definition_id

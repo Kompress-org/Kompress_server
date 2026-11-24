@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "linked_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version_column_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "mode",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "13aad9fe0add0e2c5009640a1b85047ba5d732bca3dc1a5b7bcbf00788aa7cdc"
+}

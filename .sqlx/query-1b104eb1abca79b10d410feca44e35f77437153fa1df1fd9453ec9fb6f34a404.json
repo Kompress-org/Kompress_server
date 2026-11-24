@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS \"root!\"\n        FROM table_definitions definition\n        JOIN schemas schema ON schema.id = definition.schema_id\n        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id\n        WHERE definition.deleted = FALSE\n          AND definition.id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "1b104eb1abca79b10d410feca44e35f77437153fa1df1fd9453ec9fb6f34a404"
+}

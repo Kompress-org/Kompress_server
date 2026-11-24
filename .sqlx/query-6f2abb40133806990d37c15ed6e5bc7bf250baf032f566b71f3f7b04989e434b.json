@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, version, source_sha256, source_code, renderer_version,\n                  pdf_layout AS \"pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>\"\n           FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "source_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "source_code"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "renderer_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "renderer_version"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "pdf_layout"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6f2abb40133806990d37c15ed6e5bc7bf250baf032f566b71f3f7b04989e434b"
+}

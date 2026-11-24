@@ -347,7 +347,7 @@ pub async fn authorize<T>(
     let actor = binding(request)?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     sqlx::query!("SELECT id FROM users WHERE id = $1 FOR UPDATE", actor.user)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
     verify_password_on(&mut tx, actor, password).await?;

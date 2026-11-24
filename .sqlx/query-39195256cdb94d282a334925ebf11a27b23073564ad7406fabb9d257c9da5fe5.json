@@ -1,0 +1,146 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            vs.name,\n            vs.description,\n            vsr.position AS \"position?\",\n            vsr.item_kind AS \"item_kind?: ValidationSetItemKind\",\n            vrd.id AS \"global_rule_id?\",\n            vrd.name AS \"global_rule_name?\",\n            vrd.description AS global_rule_description,\n            vrd.config AS \"global_config?\",\n            vsr.inline_name,\n            vsr.inline_description,\n            vsr.inline_config\n        FROM validation_sets vs\n        LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id\n        LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id\n        WHERE vs.schema_id IS NULL\n        ORDER BY vs.name, vsr.position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_sets",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_sets",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "position?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "validation_set_rules",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "item_kind?: ValidationSetItemKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_set_rules",
+            "name": "item_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "global_rule_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "validation_rule_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "global_rule_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_rule_definitions",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "global_rule_description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_rule_definitions",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "global_config?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "validation_rule_definitions",
+            "name": "config"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "inline_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_set_rules",
+            "name": "inline_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "inline_description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "validation_set_rules",
+            "name": "inline_description"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "inline_config",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "validation_set_rules",
+            "name": "inline_config"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "39195256cdb94d282a334925ebf11a27b23073564ad7406fabb9d257c9da5fe5"
+}

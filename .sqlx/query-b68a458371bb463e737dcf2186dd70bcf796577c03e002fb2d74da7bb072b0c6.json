@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM connection_sessions WHERE id = $1 AND user_id = $2 AND epoch = $3 AND server_id = $4 AND revoked_at IS NULL AND expires_at > $5 AND (idle_seconds IS NULL OR last_activity_at + make_interval(secs => idle_seconds::DOUBLE PRECISION) > $5) FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b68a458371bb463e737dcf2186dd70bcf796577c03e002fb2d74da7bb072b0c6"
+}

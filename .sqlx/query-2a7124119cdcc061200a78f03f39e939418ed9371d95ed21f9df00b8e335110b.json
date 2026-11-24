@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM enum_ledger_contributions\n           WHERE source_table_definition_id = $1 AND source_row_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2a7124119cdcc061200a78f03f39e939418ed9371d95ed21f9df00b8e335110b"
+}

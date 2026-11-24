@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.password_verified_at AS \"password_verified_at: jiff_sqlx::Timestamp\",\n                CASE WHEN EXISTS (SELECT 1 FROM auth_ssh_keys k WHERE k.id = s.verified_ssh_key_id AND k.user_id = s.user_id) THEN s.ssh_verified_at END AS \"ssh_verified_at?: jiff_sqlx::Timestamp\",\n                s.second_factor_verified_at AS \"second_factor_verified_at: jiff_sqlx::Timestamp\"\n         FROM connection_sessions s JOIN server_identity i ON i.singleton AND i.instance_id = s.server_id\n         JOIN users u ON u.id = s.user_id AND u.token_epoch = s.epoch\n         WHERE s.id = $1 AND s.user_id = $2 AND s.epoch = $3 AND s.revoked_at IS NULL\n             AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "password_verified_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "password_verified_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ssh_verified_at?: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "second_factor_verified_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "second_factor_verified_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "8d12df843e5d8befaf5a771e61f2abc6d2c92920290a3f826025c63661c64e85"
+}

@@ -1,0 +1,251 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT link.column_id, link.version_column_name,\n                  (link_projection.output_column_id IS NOT NULL) AS \"virtual_value!\",\n                  link_column.physical_name AS link_name, link_column.display_name AS link_display_name,\n                  target.table_name AS target_table, target.id AS target_table_id,\n                  output.display_name AS \"output_display?\",\n                  output.physical_name AS \"output_physical?\",\n                  output.field_type AS \"output_field_type?\", output.currency AS \"output_currency?\",\n                  source_column.physical_name AS \"source_physical?\",\n                  source_column.display_name AS \"source_display?\",\n                  source_column.currency_column AS \"currency_column?\", source_column.currency_fill AS \"currency_fill?\",\n                  source_column.currency_source_link AS \"currency_source_link?\", source_column.currency_source_column AS \"currency_source_column?\",\n                  source_link.version_column_name AS \"source_version_column?\",\n                  source_link.linked_table_id AS \"source_linked_table_id?\",\n                  output_link.version_column_name AS \"output_version_column?\"\n           FROM table_definition_links link\n           JOIN table_definition_columns link_column ON link_column.id = link.column_id\n           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE\n           LEFT JOIN table_definition_link_projections link_projection ON link_projection.output_column_id = link.column_id\n           LEFT JOIN table_definition_link_projections projection\n             ON projection.link_column_id = link.column_id\n           LEFT JOIN table_definition_columns output\n             ON output.id = projection.output_column_id\n           LEFT JOIN table_definition_columns source_column\n             ON source_column.id = projection.source_column_id\n           LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id\n           LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id\n           WHERE link.source_table_id = $1\n           ORDER BY link.column_id, output.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version_column_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "virtual_value!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "link_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "link_display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "target_table",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "target_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "output_display?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "output_physical?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "output_field_type?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "output_currency?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "source_physical?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "source_display?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "currency_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_column"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "currency_fill?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_fill"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "currency_source_link?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_link"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "currency_source_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_column"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "source_version_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "source_linked_table_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "output_version_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "da6f397d5e4f1e0320ad0d6be4ab9d42d24a5b6f59adc0a4f16c2798c3881717"
+}

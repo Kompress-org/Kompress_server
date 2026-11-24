@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.physical_name AS output_physical, link_column.physical_name AS link_physical,\n                  source_column.physical_name AS source_physical, projection.mode\n           FROM table_definition_link_projections projection\n           JOIN table_definition_columns output ON output.id = projection.output_column_id\n           JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id\n           JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id\n           WHERE output.table_definition_id = $1 ORDER BY output.physical_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "output_physical",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "link_physical",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_physical",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "mode",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6a43691a396e5ed6ebb90d44b57273d6b85f12120a4ba25d50431731ffaa0550"
+}

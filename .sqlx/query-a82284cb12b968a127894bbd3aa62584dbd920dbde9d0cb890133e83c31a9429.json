@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT link.linked_table_id\n         FROM table_definition_links link\n         JOIN table_definition_columns link_column ON link_column.id = link.column_id\n         WHERE link_column.table_definition_id = $1 AND link_column.physical_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "linked_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a82284cb12b968a127894bbd3aa62584dbd920dbde9d0cb890133e83c31a9429"
+}

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT currency.display_name FROM table_definition_columns amount\n             JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id\n               AND currency.physical_name = amount.currency_column\n             WHERE amount.table_definition_id = $1 AND amount.display_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8b8783713cffcbb7425ac7b088fb39554fd5d66a417a8d44310f0fdc1af5e75e"
+}

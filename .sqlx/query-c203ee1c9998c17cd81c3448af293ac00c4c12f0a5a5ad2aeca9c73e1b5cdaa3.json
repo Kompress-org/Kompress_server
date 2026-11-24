@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*)::BIGINT AS \"pending_jobs!\",\n                      COUNT(*) FILTER (WHERE attempts > 0)::BIGINT AS \"retrying_jobs!\"\n               FROM search_index_outbox",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pending_jobs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "retrying_jobs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "c203ee1c9998c17cd81c3448af293ac00c4c12f0a5a5ad2aeca9c73e1b5cdaa3"
+}

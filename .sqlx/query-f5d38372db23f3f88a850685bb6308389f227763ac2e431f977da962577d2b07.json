@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT read.column_name AS \"column_name!\", output.physical_name, projection.mode = $2 AS \"copied!\"\n         FROM table_definition_link_projections projection\n         JOIN table_definition_columns source ON source.id = projection.source_column_id\n         JOIN table_definition_columns output ON output.id = projection.output_column_id\n         CROSS JOIN LATERAL (VALUES (source.physical_name), (source.currency_column), (source.currency_source_link)) read(column_name)\n         WHERE projection.link_column_id = $1 AND read.column_name IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "column_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "copied!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "f5d38372db23f3f88a850685bb6308389f227763ac2e431f977da962577d2b07"
+}

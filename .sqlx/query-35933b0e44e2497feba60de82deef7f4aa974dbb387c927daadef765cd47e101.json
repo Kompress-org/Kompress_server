@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_ledger_postings\n                 (source_column_id, link_column_id, target_column_id, date_column_id, direction)\n             VALUES ($1, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "35933b0e44e2497feba60de82deef7f4aa974dbb387c927daadef765cd47e101"
+}

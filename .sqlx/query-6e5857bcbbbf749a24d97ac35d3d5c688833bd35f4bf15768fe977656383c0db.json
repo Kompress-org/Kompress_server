@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_definition.physical_name, alias.canonical_value,\n                  alias.display_alias, alias.canonical_display_alias, column_definition.field_type,\n                  validation.config AS \"config?\"\n           FROM column_option_value_aliases alias\n           JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id\n           LEFT JOIN table_validation_rules validation\n             ON validation.table_def_id = column_definition.table_definition_id\n            AND validation.data_key = column_definition.physical_name\n           WHERE column_definition.table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "canonical_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "canonical_value"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "display_alias"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "canonical_display_alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "canonical_display_alias"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "config?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "config"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6e5857bcbbbf749a24d97ac35d3d5c688833bd35f4bf15768fe977656383c0db"
+}

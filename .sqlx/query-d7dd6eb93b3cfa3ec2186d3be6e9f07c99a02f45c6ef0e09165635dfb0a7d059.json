@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT finalized_at AS \"finalized_at: jiff_sqlx::Timestamp\" FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "finalized_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "doc_runs",
+            "name": "finalized_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d7dd6eb93b3cfa3ec2186d3be6e9f07c99a02f45c6ef0e09165635dfb0a7d059"
+}

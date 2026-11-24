@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name, mode)\n                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (column_id) DO UPDATE\n                 SET linked_table_id = EXCLUDED.linked_table_id, version_column_name = EXCLUDED.version_column_name, mode = EXCLUDED.mode",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b3ad46300b40655b353655c913d1e0acdda0659076b85469cf07757ab54bb9b"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT row_display_columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "row_display_columns",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_display_columns"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f1a532d3d197154f41a456b807bb8c1505dd7642b9e939d5b34879cfe5d9c24a"
+}

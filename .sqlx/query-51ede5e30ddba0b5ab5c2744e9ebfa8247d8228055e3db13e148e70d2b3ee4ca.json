@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM validation_set_rules WHERE set_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "51ede5e30ddba0b5ab5c2744e9ebfa8247d8228055e3db13e148e70d2b3ee4ca"
+}

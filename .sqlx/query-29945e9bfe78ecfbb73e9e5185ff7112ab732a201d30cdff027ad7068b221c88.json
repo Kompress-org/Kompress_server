@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.table_name, column_definition.physical_name\n           FROM profile_account_definitions account_definition\n           JOIN schemas profile ON profile.id = account_definition.schema_id\n           JOIN table_definitions definition\n             ON definition.id = account_definition.table_definition_id\n           JOIN table_definition_columns column_definition\n             ON column_definition.id = account_definition.account_column_id\n           WHERE definition.deleted = FALSE AND profile.name = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "29945e9bfe78ecfbb73e9e5185ff7112ab732a201d30cdff027ad7068b221c88"
+}

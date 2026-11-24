@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM validation_sets\n        WHERE schema_id IS NULL AND name = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "80460e2b64274f56f0ee31dfc503ed780868070e29d4ac3f0dd59edbae9a6170"
+}

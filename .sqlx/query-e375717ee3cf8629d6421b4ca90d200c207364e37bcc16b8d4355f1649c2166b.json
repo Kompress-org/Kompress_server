@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3)) AS \"belongs!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "belongs!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e375717ee3cf8629d6421b4ca90d200c207364e37bcc16b8d4355f1649c2166b"
+}

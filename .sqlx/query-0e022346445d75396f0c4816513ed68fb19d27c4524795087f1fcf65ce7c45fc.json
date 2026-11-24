@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT link.source_table_id, link.column_id, column_meta.physical_name,\n                    definition.table_name\n             FROM table_definition_links link\n             JOIN table_definition_columns column_meta ON column_meta.id = link.column_id\n             JOIN table_definitions definition ON definition.id = link.source_table_id AND definition.deleted = FALSE\n             JOIN schemas owner ON owner.id = definition.schema_id\n             WHERE link.linked_table_id = $1 AND link.mode = $2\n               AND (owner.name = $3 OR definition.is_global)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "source_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0e022346445d75396f0c4816513ed68fb19d27c4524795087f1fcf65ce7c45fc"
+}

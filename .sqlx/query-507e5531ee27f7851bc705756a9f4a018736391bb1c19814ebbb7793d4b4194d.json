@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT definition.id, definition.columns, definition.indexes,\n               definition.table_kind AS \"table_kind: ManagedTableKind\"\n        FROM table_definitions definition\n        WHERE definition.id = $1 AND definition.deleted = FALSE\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "columns",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "indexes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "indexes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "table_kind: ManagedTableKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "507e5531ee27f7851bc705756a9f4a018736391bb1c19814ebbb7793d4b4194d"
+}

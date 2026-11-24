@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_conversions\n             (amount_column_id, converted_column_id, link_column_id, date_column_id)\n         SELECT target_amount.id, target_converted.id, target_link.id, target_date.id\n         FROM table_definition_conversions conversion\n         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id\n         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id\n         JOIN table_definition_columns link ON link.id = conversion.link_column_id\n         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id\n         JOIN table_definition_columns target_amount\n           ON target_amount.table_definition_id = $2 AND target_amount.physical_name = amount.physical_name\n         JOIN table_definition_columns target_converted\n           ON target_converted.table_definition_id = $2 AND target_converted.physical_name = converted.physical_name\n         JOIN table_definition_columns target_link\n           ON target_link.table_definition_id = $2 AND target_link.physical_name = link.physical_name\n         JOIN table_definition_columns target_date\n           ON target_date.table_definition_id = $2 AND target_date.physical_name = date_column.physical_name\n         WHERE amount.table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7e5273203db2e1c51f636e371ff545b35fd9a2b18aeba09d98fc8e6964bff691"
+}

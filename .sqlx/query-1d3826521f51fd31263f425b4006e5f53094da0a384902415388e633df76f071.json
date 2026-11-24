@@ -1,0 +1,163 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.token_epoch, u.role, s.user_id AS \"user_id?\", s.epoch AS \"epoch?\", s.refresh_hash AS \"refresh_hash?\",\n             s.created_at AS \"created_at?: jiff_sqlx::Timestamp\", s.last_refresh_at AS \"last_refresh_at?: jiff_sqlx::Timestamp\",\n             s.last_activity_at AS \"last_activity_at?: jiff_sqlx::Timestamp\", s.expires_at AS \"expires_at?: jiff_sqlx::Timestamp\",\n             s.revoked_at AS \"revoked_at?: jiff_sqlx::Timestamp\", s.server_id AS \"server_id?\", s.persistent AS \"persistent?\"\n         FROM users u\n         LEFT JOIN (connection_sessions s JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id)\n             ON s.id = $1 AND s.user_id = u.id AND s.server_id = $3 AND s.epoch = $4\n         WHERE u.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token_epoch",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "token_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "epoch?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "refresh_hash?",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "refresh_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at?: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "last_refresh_at?: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "last_refresh_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "last_activity_at?: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "last_activity_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "expires_at?: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "revoked_at?: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "revoked_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "server_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "persistent?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "connection_sessions",
+            "name": "persistent"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1d3826521f51fd31263f425b4006e5f53094da0a384902415388e633df76f071"
+}

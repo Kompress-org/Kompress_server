@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO search_index_outbox\n               (profile_name, table_name, row_id, operation, priority)\n           SELECT visible_profile.name, $2, $3::BIGINT, $4::TEXT, $6::SMALLINT\n           FROM schemas visible_profile\n           WHERE visible_profile.name <> $5\n             AND EXISTS (\n                 SELECT 1\n                 FROM table_definitions definition\n                 JOIN schemas owner ON owner.id = definition.schema_id\n                 WHERE definition.table_name = $2\n                   AND definition.is_global = TRUE\n                   AND definition.deleted = FALSE\n             )\n           UNION ALL\n           SELECT $1, $2, $3, $4, $6\n           WHERE NOT EXISTS (\n               SELECT 1\n               FROM table_definitions definition\n               JOIN schemas owner ON owner.id = definition.schema_id\n               WHERE definition.table_name = $2\n                 AND definition.is_global = TRUE\n                 AND definition.deleted = FALSE\n           )\n           ON CONFLICT (profile_name, table_name, row_id) DO UPDATE\n           SET operation = EXCLUDED.operation,\n               fanout_depth = 0,\n               priority = LEAST(search_index_outbox.priority, EXCLUDED.priority),\n               generation = search_index_outbox.generation + 1,\n               attempts = 0,\n               available_at = LEAST(search_index_outbox.available_at, CURRENT_TIMESTAMP),\n               last_error = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9950ac7451e33742763ce2de709bf7b46099d64a5f35139000a4069a29e560ed"
+}

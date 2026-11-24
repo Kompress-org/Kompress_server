@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_data_post_idempotency\n               (actor_id, idempotency_key, profile_name, table_name, request_hash)\n               VALUES ($1, $2, $3, $4, $5)\n               ON CONFLICT (actor_id, idempotency_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50b67b78155486412cb05f7e9ebc1e484fb72ff7be5e4d8446eb64c99d598f00"
+}

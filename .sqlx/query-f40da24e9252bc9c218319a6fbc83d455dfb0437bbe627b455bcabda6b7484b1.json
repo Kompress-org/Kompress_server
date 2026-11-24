@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT run.id FROM doc_runs run\n                 JOIN LATERAL (\n                     SELECT template_version_id, source_records FROM doc_snapshots\n                     WHERE document_run_id = run.id AND schema_id = run.schema_id\n                     ORDER BY version_number DESC LIMIT 1\n                 ) snapshot ON TRUE\n                 WHERE run.schema_id = $1 AND snapshot.template_version_id = $2\n                   AND (snapshot.source_records->0->>'table_def_id')::bigint = $3\n                   AND (snapshot.source_records->0->>'record_id')::bigint = $4\n                 ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_runs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f40da24e9252bc9c218319a6fbc83d455dfb0437bbe627b455bcabda6b7484b1"
+}

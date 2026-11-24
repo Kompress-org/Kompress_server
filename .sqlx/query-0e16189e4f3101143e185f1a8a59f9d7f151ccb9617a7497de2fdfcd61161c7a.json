@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            td.id AS table_id,\n            td.schema_id,\n            td.table_name,\n            td.row_display_columns,\n            td.table_kind AS \"table_kind: ManagedTableKind\",\n            td.is_global,\n            owner_schema.name as owner_profile,\n            COALESCE(\n                json_agg(\n                    json_build_object(\n                        'linked_name', ltd.table_name,\n                        'column_name', tdc.display_name\n                    )\n                ) FILTER (WHERE ltd.id IS NOT NULL),\n                '[]'::json\n            ) AS \"dependencies!\"\n        FROM table_definitions td\n        JOIN schemas owner_schema ON owner_schema.id = td.schema_id\n        LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id\n        LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id AND ltd.deleted = FALSE\n        LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id\n        WHERE td.deleted = FALSE AND (td.schema_id = ANY($1::bigint[]) OR td.is_global = TRUE)\n        GROUP BY td.id, td.schema_id, td.table_name, td.row_display_columns, td.table_kind,\n                 td.is_global, owner_schema.name\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "row_display_columns",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_display_columns"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "table_kind: ManagedTableKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "owner_profile",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "dependencies!",
+        "type_info": "Json",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "0e16189e4f3101143e185f1a8a59f9d7f151ccb9617a7497de2fdfcd61161c7a"
+}

@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_definition_id, display_name, generated_role AS \"generated_role!\"\n         FROM table_definition_columns\n         WHERE table_definition_id = ANY($1::bigint[])\n           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "generated_role!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "generated_role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6fe01b5a65d9d0aa14282517faed80031d6de70cf4ff52f74b4150cc4f7f9a16"
+}

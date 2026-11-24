@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.schema_id, owner.name AS profile, definition.table_name, definition.columns,\n                definition.row_revision, definition.deleted, binding.storage AS \"storage?\"\n         FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id\n         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n         WHERE definition.id = $1 FOR UPDATE OF definition",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "profile",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "columns",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "deleted",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "deleted"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "storage?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "storage"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f72897d60ce788d7ab5c64753a8b3436d9c3407f44a301c1afde724c562debf9"
+}

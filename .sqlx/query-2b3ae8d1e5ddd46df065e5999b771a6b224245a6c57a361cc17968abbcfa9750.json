@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT amount.currency_source_column AS \"currency_source_column!\", owner.id, owner.table_name,\n                amount.currency_source_link AS \"currency_source_link!\", amount.physical_name\n         FROM table_definition_columns amount\n         JOIN table_definitions owner ON owner.id = amount.table_definition_id\n         JOIN table_definition_columns link_column\n           ON link_column.table_definition_id = owner.id\n          AND link_column.physical_name = amount.currency_source_link\n         JOIN table_definition_links link ON link.column_id = link_column.id\n         WHERE owner.deleted = FALSE AND amount.currency_fill = $1 AND link.linked_table_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "currency_source_column!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_column"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "currency_source_link!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_link"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "2b3ae8d1e5ddd46df065e5999b771a6b224245a6c57a361cc17968abbcfa9750"
+}

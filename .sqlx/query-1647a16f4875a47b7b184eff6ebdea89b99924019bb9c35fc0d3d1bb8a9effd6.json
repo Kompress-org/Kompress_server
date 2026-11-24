@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions\n               SET row_display_columns = $1, module_row_display_columns_override = $3\n               WHERE id = $2\n               RETURNING row_revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1647a16f4875a47b7b184eff6ebdea89b99924019bb9c35fc0d3d1bb8a9effd6"
+}

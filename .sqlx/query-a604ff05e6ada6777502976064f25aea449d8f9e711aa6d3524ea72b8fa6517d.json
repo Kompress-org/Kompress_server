@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_definition.display_name, alias.canonical_value, alias.display_alias\n           FROM column_option_value_aliases alias\n           JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id\n           WHERE column_definition.table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "canonical_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "canonical_value"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "display_alias"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a604ff05e6ada6777502976064f25aea449d8f9e711aa6d3524ea72b8fa6517d"
+}

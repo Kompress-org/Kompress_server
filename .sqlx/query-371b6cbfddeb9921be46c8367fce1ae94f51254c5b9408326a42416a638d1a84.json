@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO enum_ledger_contributions\n               (source_table_definition_id, source_row_id, script_id, posting_column_id,\n                effect_index, target_table_definition_id, target_row_id, target_physical_column,\n                value, effective_on)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n               ON CONFLICT ON CONSTRAINT enum_ledger_contributions_key\n               DO UPDATE SET\n                   target_table_definition_id = EXCLUDED.target_table_definition_id,\n                   target_row_id = EXCLUDED.target_row_id,\n                   target_physical_column = EXCLUDED.target_physical_column,\n                   value = EXCLUDED.value,\n                   effective_on = EXCLUDED.effective_on",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "371b6cbfddeb9921be46c8367fce1ae94f51254c5b9408326a42416a638d1a84"
+}

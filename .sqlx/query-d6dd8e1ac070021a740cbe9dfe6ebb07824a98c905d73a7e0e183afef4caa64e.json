@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_name, table_definition_id, import_revision\n           FROM table_data_import_staged_tables\n           WHERE import_id = $1 ORDER BY table_name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_data_import_staged_tables",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_data_import_staged_tables",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "import_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_data_import_staged_tables",
+            "name": "import_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d6dd8e1ac070021a740cbe9dfe6ebb07824a98c905d73a7e0e183afef4caa64e"
+}

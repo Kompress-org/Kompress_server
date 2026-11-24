@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE analytics_report_assets SET published_version = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now() WHERE id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7d01652fee71a29674b0f26c9663b8301122360937074ed7c4518e9e768704f5"
+}

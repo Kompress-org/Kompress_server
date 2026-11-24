@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.table_name AS target_table, dependency.dependency_type,\n                  dependency.context_info, column_meta.physical_name AS \"physical_name?\",\n                  column_meta.field_type AS \"field_type?\", column_meta.currency,\n                  column_meta.physical_name AS \"physical_column?\",\n                  link_column.physical_name AS \"link_column?\"\n           FROM table_scripts script\n           JOIN script_dependencies dependency ON dependency.script_id = script.id\n           JOIN table_definitions target ON target.id = dependency.target_table_id AND target.deleted = FALSE\n           LEFT JOIN table_definition_columns column_meta\n             ON column_meta.table_definition_id = target.id\n            AND column_meta.physical_name = dependency.context_info->>'column'\n           LEFT JOIN table_definition_columns link_column\n             ON link_column.id = dependency.link_column_id\n           WHERE script.schema_id = $1\n             AND script.target_table = $2\n             AND dependency.dependency_type IN ('column_access', 'related_aggregate')\n           ORDER BY dependency.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_table",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "dependency_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "script_dependencies",
+            "name": "dependency_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "context_info",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "script_dependencies",
+            "name": "context_info"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "physical_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "field_type?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "physical_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "link_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "699802a4cf4faa84e0b6f0267426650d0b7a706045a5700996570e6e1da19b66"
+}

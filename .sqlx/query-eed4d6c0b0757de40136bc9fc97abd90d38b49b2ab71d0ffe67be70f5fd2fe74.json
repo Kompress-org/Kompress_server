@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO auth_ssh_key_sessions (session_id, key_id) VALUES ($1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eed4d6c0b0757de40136bc9fc97abd90d38b49b2ab71d0ffe67be70f5fd2fe74"
+}

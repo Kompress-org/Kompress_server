@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT col.canonical_display_name AS \"canonical_display_name!\", col.id AS \"id!\", col.field_type AS \"field_type!\",\n                  link.linked_table_id AS \"linked_table_id?\",\n                  col.generated_from_physical_column IS NULL\n                      AND projection.output_column_id IS NULL AS \"form_writable!\"\n           FROM table_definition_columns col\n           LEFT JOIN table_definition_links link ON link.column_id = col.id\n           LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = col.id\n           WHERE col.table_definition_id = $1 AND col.child_link_column_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "canonical_display_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "canonical_display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "field_type!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "linked_table_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "form_writable!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "7d049144e50e94fbffba2d4ef98dbe26dc418ecb85736c2b07866a2db87b8d55"
+}

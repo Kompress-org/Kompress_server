@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns SET display_name = $1, canonical_display_name = $2, ordinal = $3 WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "049f0fa26ee778e1fb55a56e2e752aa4255f9c4d5b48ed976fda72190e7d3b49"
+}

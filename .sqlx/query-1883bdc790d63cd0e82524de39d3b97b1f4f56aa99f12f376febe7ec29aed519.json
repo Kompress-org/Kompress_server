@@ -1,0 +1,140 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT snapshot.id, snapshot.document_run_id, snapshot.source_records, snapshot.template_version_id,\n                  snapshot.data, snapshot.data_sha256, snapshot.change_kind AS \"change_kind: DocumentDataChangeKind\",\n                  snapshot.version_number, snapshot.created_at AS \"created_at: jiff_sqlx::Timestamp\",\n                  run.finalized_at AS \"finalized_at: jiff_sqlx::Timestamp\"\n           FROM doc_runs run\n           JOIN LATERAL (SELECT * FROM doc_snapshots candidate WHERE candidate.schema_id = run.schema_id AND candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE\n           JOIN doc_versions version ON version.id = snapshot.template_version_id\n           JOIN doc_templates template ON template.id = version.template_id\n           WHERE run.schema_id = $5 AND ($1::text IS NULL OR template.template_name = $1)\n             AND ($2::text IS NULL AND $3::text IS NULL OR EXISTS (\n                 SELECT 1 FROM jsonb_array_elements(snapshot.source_records) source\n                 WHERE ($2::text IS NULL OR source->>'profile_name' = $2)\n                   AND ($3::text IS NULL OR source->>'table_name' = $3)))\n           ORDER BY run.updated_at DESC, run.id DESC LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "document_run_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "document_run_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_records",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "source_records"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "template_version_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "template_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "data"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "data_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "data_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "change_kind: DocumentDataChangeKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "change_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "version_number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "version_number"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "finalized_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "doc_runs",
+            "name": "finalized_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "1883bdc790d63cd0e82524de39d3b97b1f4f56aa99f12f376febe7ec29aed519"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO validation_rule_definitions (\n            schema_id, name, description, config, updated_at\n        )\n        VALUES (NULL, $1, $2, $3, now())\n        ON CONFLICT (name) WHERE schema_id IS NULL\n        DO UPDATE SET\n            description = EXCLUDED.description,\n            config = EXCLUDED.config,\n            updated_at = now()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "948680947a17a8c0d1968398261510ad7983982648471737d1dab5924a947288"
+}

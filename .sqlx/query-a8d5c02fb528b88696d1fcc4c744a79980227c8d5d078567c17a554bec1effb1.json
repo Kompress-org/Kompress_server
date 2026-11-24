@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name, mode) VALUES ($1, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8d5c02fb528b88696d1fcc4c744a79980227c8d5d078567c17a554bec1effb1"
+}

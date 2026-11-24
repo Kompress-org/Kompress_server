@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions definition SET deleted = TRUE\n                     WHERE schema_id = $1 AND canonical_table_name = $2\n                       AND EXISTS (SELECT 1 FROM table_storage_bindings binding WHERE binding.table_definition_id = definition.id AND binding.owner_module = $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2a53f982063786493272447d806df4fd6cd8cbfab576ad74ebc5b8c248f612a5"
+}

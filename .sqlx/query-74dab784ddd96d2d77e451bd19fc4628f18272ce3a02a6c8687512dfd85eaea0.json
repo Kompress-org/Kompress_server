@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO auth_user_policy (user_id, login_groups, sensitive_groups, allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds)\n                    VALUES ($1, $2, $3, $4, $5, $6, $7)\n                    ON CONFLICT (user_id) DO UPDATE SET login_groups = EXCLUDED.login_groups, sensitive_groups = EXCLUDED.sensitive_groups,\n                        allow_persistent_sign_in = EXCLUDED.allow_persistent_sign_in, idle_seconds = EXCLUDED.idle_seconds,\n                        reauthenticate_seconds = EXCLUDED.reauthenticate_seconds, refresh_unused_seconds = EXCLUDED.refresh_unused_seconds",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Jsonb",
+        "Bool",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "74dab784ddd96d2d77e451bd19fc4628f18272ce3a02a6c8687512dfd85eaea0"
+}

@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name\n           FROM table_definition_links link\n           JOIN table_definition_columns link_column ON link_column.id = link.column_id\n           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE\n           JOIN schemas target_schema ON target_schema.id = target.schema_id\n           WHERE link.source_table_id = $1 AND link_column.display_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "schema_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "adf90268e33b110cb05cdfbf7ca49984e6c33288eb51c14bcd734ad1171ac07f"
+}

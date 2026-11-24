@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET token_epoch = token_epoch + 1\n         WHERE id = $1 AND role = $2\n         RETURNING token_epoch",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token_epoch",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "token_epoch"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1a470aa5bd1e4467af6dafe37a01fe957aafa94eed36da15cd202e27e9959b76"
+}

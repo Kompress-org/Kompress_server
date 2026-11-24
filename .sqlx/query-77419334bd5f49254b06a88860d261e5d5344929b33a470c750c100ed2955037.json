@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO doc_bindings\n               (schema_id, template_version_id, field_path, ordinal, table_definition_id,\n                column_definition_id, source_table_definition_id, source_column_definition_id, module_role)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "77419334bd5f49254b06a88860d261e5d5344929b33a470c750c100ed2955037"
+}

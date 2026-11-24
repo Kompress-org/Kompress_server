@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions source\n           SET columns = rewritten.columns\n           FROM (\n               SELECT definition.id,\n                      jsonb_agg(\n                          CASE WHEN lower(btrim(item.value ->> 'field_type')) = $1\n                               THEN jsonb_set(item.value, '{field_type}', to_jsonb($2::text))\n                               ELSE item.value END\n                          ORDER BY item.ordinality\n                      ) AS columns\n               FROM table_definitions definition\n               CROSS JOIN LATERAL jsonb_array_elements(definition.columns)\n                   WITH ORDINALITY AS item(value, ordinality)\n               WHERE definition.id IN (\n                   SELECT DISTINCT link.source_table_id\n                   FROM table_definition_links link\n                   WHERE link.linked_table_id = $3\n               )\n               GROUP BY definition.id\n           ) rewritten\n           WHERE source.id = rewritten.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "13729c540aafcd3d46c4b4e936f49174ef9e4d003cda328a07d3f635c2b66745"
+}

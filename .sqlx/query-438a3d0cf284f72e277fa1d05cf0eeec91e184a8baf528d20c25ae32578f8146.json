@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_carry_rules WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "438a3d0cf284f72e277fa1d05cf0eeec91e184a8baf528d20c25ae32578f8146"
+}

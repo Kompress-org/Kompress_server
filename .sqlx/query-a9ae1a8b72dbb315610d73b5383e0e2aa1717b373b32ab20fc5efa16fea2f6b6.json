@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT carry.table_definition_id, carry.destination, target_table.table_name,\n                  link_column.display_name AS \"link_column?\", target.display_name AS target, carry.rule,\n                  source.display_name AS \"source?\"\n           FROM table_definition_carry_rules carry\n           JOIN table_definition_columns target ON target.id = carry.target_column_id\n           JOIN table_definitions target_table ON target_table.id = target.table_definition_id\n           LEFT JOIN table_definition_columns link_column ON link_column.id = carry.link_column_id\n           LEFT JOIN table_definition_columns source ON source.id = carry.source_column_id\n           WHERE carry.table_definition_id = ANY($1)\n             AND ($2::bigint[] IS NULL OR target.table_definition_id = ANY($2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "destination",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "destination"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "link_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rule",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "rule"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "source?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a9ae1a8b72dbb315610d73b5383e0e2aa1717b373b32ab20fc5efa16fea2f6b6"
+}

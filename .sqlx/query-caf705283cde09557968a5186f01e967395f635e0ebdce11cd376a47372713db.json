@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)\n         OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)\n         OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = ANY($2))) AS \"depended_on!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "depended_on!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "caf705283cde09557968a5186f01e967395f635e0ebdce11cd376a47372713db"
+}

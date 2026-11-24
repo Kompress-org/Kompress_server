@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id FROM table_definitions definition\n            LEFT JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id\n            WHERE definition.deleted = FALSE AND definition.schema_id = $1 AND storage.table_definition_id IS NULL ORDER BY definition.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7a74384ceeba137f80559f251a96f19b71d65718359c3f15d7693c4cf358a158"
+}

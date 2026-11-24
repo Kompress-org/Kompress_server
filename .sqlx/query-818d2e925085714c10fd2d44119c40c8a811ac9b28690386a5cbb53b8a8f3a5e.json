@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT script.target_column_type, target_column.currency,\n                  target_column.rounding, target_column.physical_name\n           FROM table_scripts script\n           JOIN table_definitions owner ON owner.id = script.table_definitions_id AND owner.deleted = FALSE\n           JOIN table_definition_columns target_column\n             ON target_column.table_definition_id = owner.id\n            AND target_column.physical_name = script.target_column\n           WHERE script.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_column_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rounding",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "rounding"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "818d2e925085714c10fd2d44119c40c8a811ac9b28690386a5cbb53b8a8f3a5e"
+}

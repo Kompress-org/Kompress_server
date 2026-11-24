@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT account_number AS \"account_number: AccountNumber\", currency,\n                  closing_balance AS \"closing_balance: StoredDecimal\"\n           FROM period_balances\n           WHERE period_id = $1\n           ORDER BY currency, account_number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_number: AccountNumber",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "account_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "closing_balance: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "period_balances",
+            "name": "closing_balance"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4ce8e3f12a2f248a1b1eb7b957794d960f3991008ac04cb00f9b5d3fd2f980d5"
+}

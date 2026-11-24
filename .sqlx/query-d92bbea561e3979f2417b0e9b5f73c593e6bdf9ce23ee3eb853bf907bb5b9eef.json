@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mapping.name, definition.table_name, mapping.root_element\n         FROM xml_mappings mapping\n         JOIN table_definitions definition ON definition.id = mapping.table_id\n         WHERE definition.deleted = FALSE AND mapping.schema_id = $1 ORDER BY lower(mapping.name)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mappings",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "root_element",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "xml_mappings",
+            "name": "root_element"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d92bbea561e3979f2417b0e9b5f73c593e6bdf9ce23ee3eb853bf907bb5b9eef"
+}

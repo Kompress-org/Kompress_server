@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO boolean_ledger_contributions\n               (source_table_definition_id, source_row_id, script_id, posting_column_id,\n                effect_index, target_table_definition_id, target_row_id, target_physical_column,\n                value)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n               ON CONFLICT ON CONSTRAINT boolean_ledger_contributions_key\n               DO UPDATE SET\n                   target_table_definition_id = EXCLUDED.target_table_definition_id,\n                   target_row_id = EXCLUDED.target_row_id,\n                   target_physical_column = EXCLUDED.target_physical_column,\n                   value = EXCLUDED.value",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bf9173c875651e5fb7189ecc833fb56659e8f7028d9592c66c2e2db3c678ca06"
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output_column_id, link_column_id, source_column_id\n           FROM table_definition_link_projections",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "output_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "output_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "link_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "link_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "source_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "94f6fe046db735996549e31a298a4e62c7a4081d217746cbebfa3bb036206164"
+}

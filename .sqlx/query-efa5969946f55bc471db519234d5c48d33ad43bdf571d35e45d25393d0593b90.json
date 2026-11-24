@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_ledger_postings WHERE source_column_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "efa5969946f55bc471db519234d5c48d33ad43bdf571d35e45d25393d0593b90"
+}

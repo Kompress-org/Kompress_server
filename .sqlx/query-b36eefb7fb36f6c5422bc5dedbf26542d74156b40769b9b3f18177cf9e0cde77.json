@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO profile_modules (scope_name, module_id)\n         SELECT $1, module_id FROM module_defaults",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b36eefb7fb36f6c5422bc5dedbf26542d74156b40769b9b3f18177cf9e0cde77"
+}

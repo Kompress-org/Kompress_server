@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO internal_errors (reference_id, user_id, username, grpc_method, detail)\n                   VALUES ($1, $2, (SELECT username FROM users WHERE id = $2), $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "994f04b399a87ee29782ec47cb158a7c1a3d3dabf699bde8314246c34672ce5d"
+}

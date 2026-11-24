@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM module_data_grants grant_entry JOIN schemas profile ON profile.id = grant_entry.schema_id\n         WHERE profile.name = $1 AND grant_entry.requesting_module = $2 AND grant_entry.providing_module = $3\n           AND grant_entry.export_name = $4 AND grant_entry.export_version = $5) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1e2372fecae912ef20cf0f0356fe7f0c2b26404be5917ae47ab45b270ef40d96"
+}

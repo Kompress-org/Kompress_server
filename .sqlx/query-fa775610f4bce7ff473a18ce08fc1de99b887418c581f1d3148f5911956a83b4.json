@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM connection_sessions WHERE id IN (\n                 SELECT s.id FROM connection_sessions s JOIN users u ON u.id = s.user_id\n                 WHERE s.expires_at < $1 OR s.revoked_at < $1\n                    OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) < $1\n                    OR (s.epoch <> u.token_epoch AND s.last_activity_at < $1)\n                 ORDER BY s.expires_at LIMIT 1000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa775610f4bce7ff473a18ce08fc1de99b887418c581f1d3148f5911956a83b4"
+}

@@ -326,7 +326,7 @@ pub(crate) async fn store_table_script(
         &stored_target_column,
         column_type.to_string(),
         &stored_script,
-        &request.description,
+        request.description.as_deref(),
         table_def.schema_id,
         request.enforcement.as_db(),
     )

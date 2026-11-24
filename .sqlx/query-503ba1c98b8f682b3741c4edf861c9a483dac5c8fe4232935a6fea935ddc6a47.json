@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2) AS \"scripted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scripted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "503ba1c98b8f682b3741c4edf861c9a483dac5c8fe4232935a6fea935ddc6a47"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT row_revision, module_row_display_columns_override\n         FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "module_row_display_columns_override",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "module_row_display_columns_override"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "63cdb3a3006025ba5716572823c28ef0b44ee99d87c2fcb5973482c443fe7f92"
+}

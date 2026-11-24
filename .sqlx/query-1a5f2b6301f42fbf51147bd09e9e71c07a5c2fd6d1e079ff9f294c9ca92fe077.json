@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE auth_totp SET failed_attempts = $2, blocked_until = $3 WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1a5f2b6301f42fbf51147bd09e9e71c07a5c2fd6d1e079ff9f294c9ca92fe077"
+}

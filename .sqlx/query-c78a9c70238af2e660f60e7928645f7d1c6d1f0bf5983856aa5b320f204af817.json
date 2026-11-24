@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO analytics_report_assets (id, schema_id, kind, draft, draft_revision, created_by, updated_by) VALUES ($1, $2, $3, $4, 1, $5, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int4",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c78a9c70238af2e660f60e7928645f7d1c6d1f0bf5983856aa5b320f204af817"
+}

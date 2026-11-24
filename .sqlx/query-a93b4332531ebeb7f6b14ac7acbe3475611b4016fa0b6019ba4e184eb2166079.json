@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version.version, version.definition AS \"definition: sqlx::types::Json<ReportDefinition>\",\n                version.created_at AS \"created_at: jiff_sqlx::Timestamp\", actor.username AS created_by\n            FROM analytics_report_versions version JOIN users actor ON actor.id = version.created_by\n            WHERE version.asset_id = $1 ORDER BY version.version DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "definition: sqlx::types::Json<ReportDefinition>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_versions",
+            "name": "definition"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_versions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_by",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a93b4332531ebeb7f6b14ac7acbe3475611b4016fa0b6019ba4e184eb2166079"
+}

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CASE WHEN $3 = 0::bigint AND asset.published_version = 0 THEN asset.draft ELSE version.definition END\n                         AS \"definition!: sqlx::types::Json<ReportDefinition>\"\n                     FROM analytics_report_assets asset LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id\n                     AND version.version = CASE WHEN $3 = 0::bigint THEN asset.published_version ELSE $3 END\n                     WHERE asset.schema_id = $1 AND asset.id = $2\n                     AND (($3 = 0::bigint AND asset.published_version = 0) OR version.asset_id IS NOT NULL)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "definition!: sqlx::types::Json<ReportDefinition>",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7c2aca5c6910d5d5cb989e7b34e1458cf15f11a4793ec38f9ff3c69c175e7c6d"
+}

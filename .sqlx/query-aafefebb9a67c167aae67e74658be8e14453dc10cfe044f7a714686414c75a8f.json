@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns reference\n           SET ordinal = placed.ordinal\n           FROM (\n               SELECT staged.id,\n                      COALESCE((\n                          SELECT MAX(other.ordinal) FROM table_definition_columns other\n                          WHERE other.table_definition_id = staged.table_definition_id\n                            AND other.scope_schema_id IS NOT DISTINCT FROM staged.scope_schema_id\n                            AND other.ordinal > 0\n                      ), 0)\n                      + ROW_NUMBER() OVER (\n                          PARTITION BY staged.scope_schema_id ORDER BY staged.ordinal DESC\n                      ) AS ordinal\n               FROM table_definition_columns staged\n               WHERE staged.table_definition_id = $1\n                 AND staged.child_link_column_id IS NOT NULL\n                 AND staged.ordinal < 0\n           ) placed\n           WHERE reference.id = placed.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aafefebb9a67c167aae67e74658be8e14453dc10cfe044f7a714686414c75a8f"
+}

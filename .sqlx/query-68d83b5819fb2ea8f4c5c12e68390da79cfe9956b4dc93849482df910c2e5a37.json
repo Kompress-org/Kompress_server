@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT canonical_value, display_alias FROM column_option_value_aliases WHERE column_id = $1 ORDER BY canonical_value",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "canonical_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "canonical_value"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "display_alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "display_alias"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "68d83b5819fb2ea8f4c5c12e68390da79cfe9956b4dc93849482df910c2e5a37"
+}

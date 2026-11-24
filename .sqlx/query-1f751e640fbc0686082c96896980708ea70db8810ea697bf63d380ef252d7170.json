@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.physical_name FROM table_definition_links link\n         JOIN table_definitions target_table ON target_table.id = link.linked_table_id\n         JOIN table_definition_columns target ON target.table_definition_id = target_table.id\n         WHERE link.column_id = $1 AND target_table.deleted = FALSE AND target.display_name = ANY(target_table.row_display_columns)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1f751e640fbc0686082c96896980708ea70db8810ea697bf63d380ef252d7170"
+}

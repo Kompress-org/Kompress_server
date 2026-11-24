@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_scripts WHERE table_definitions_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "677a3df95d0a9e69cb6506a906bacfffbda8e99785c10c09fd0181a279f7097c"
+}

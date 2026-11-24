@@ -1,0 +1,125 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT asset.id, asset.schema_id, asset.created_by, asset.kind,\n            asset.draft AS \"draft: sqlx::types::Json<ReportDefinition>\", asset.draft_revision,\n            asset.published_version, asset.archived, asset.updated_at AS \"updated_at: jiff_sqlx::Timestamp\"\n        FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id\n        WHERE asset.id = $1 AND profile.name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "kind",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "draft: sqlx::types::Json<ReportDefinition>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "draft"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "draft_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "draft_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "published_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "published_version"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "archived",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "archived"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "updated_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3e6b46aa43f2c361555bbe86d59dbcb0323074de1ee92f25f421d96cbf6e7f3a"
+}

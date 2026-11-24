@@ -19,8 +19,8 @@ pub(super) async fn state(
         return Err(Status::failed_precondition("module off"));
     }
     let rows = sqlx::query!(
-        r#"SELECT period.period_type, period.period_start AS "period_start: jiff_sqlx::Date",
-                period.period_end AS "period_end: jiff_sqlx::Date", period.status = 'open' AS "open!",
+        r#"SELECT period.period_type AS "period_type!", period.period_start AS "period_start!: jiff_sqlx::Date",
+                period.period_end AS "period_end!: jiff_sqlx::Date", period.status = 'open' AS "open!",
                 COALESCE(predecessor.status = 'closed', period.previous_period_id IS NULL) AS "predecessor_closed!"
          FROM periods period JOIN schemas profile ON profile.id = period.schema_id
          LEFT JOIN periods predecessor ON predecessor.id = period.previous_period_id

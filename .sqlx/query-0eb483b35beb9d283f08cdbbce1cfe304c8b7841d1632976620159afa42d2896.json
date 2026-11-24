@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)\n             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)) AS \"used!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "used!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0eb483b35beb9d283f08cdbbce1cfe304c8b7841d1632976620159afa42d2896"
+}

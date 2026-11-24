@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_validation_rules (table_def_id, data_key, config)\n               VALUES ($1, $2, $3)\n               ON CONFLICT (table_def_id, data_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "41e7b61b5c5881cf46c5c628b701c3a820923e059ad1dcf868e2887b837987ff"
+}

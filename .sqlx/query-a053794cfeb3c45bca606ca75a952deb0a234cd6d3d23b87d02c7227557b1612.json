@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT removed.display_name AS removed, owner.table_name, dependent.display_name AS column_name\n         FROM table_definition_columns removed\n         JOIN table_definition_columns dependent\n           ON (dependent.table_definition_id = removed.table_definition_id\n               AND (removed.physical_name = dependent.currency_source_link\n                    OR (removed.physical_name = dependent.currency_column\n                        AND dependent.currency_fill IS NULL)))\n           OR (dependent.currency_source_column = removed.physical_name\n               AND EXISTS (SELECT 1 FROM table_definition_columns link_column\n                           JOIN table_definition_links link ON link.column_id = link_column.id\n                           WHERE link_column.table_definition_id = dependent.table_definition_id\n                             AND link_column.physical_name = dependent.currency_source_link\n                             AND link.linked_table_id = removed.table_definition_id))\n         JOIN table_definitions owner ON owner.id = dependent.table_definition_id\n         WHERE owner.deleted = FALSE AND removed.id = ANY($1) AND dependent.id <> ALL($1)\n         LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "removed",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "column_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a053794cfeb3c45bca606ca75a952deb0a234cd6d3d23b87d02c7227557b1612"
+}

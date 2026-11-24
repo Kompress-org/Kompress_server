@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, profile_name, table_name, row_id, operation AS \"operation: SearchIndexOperation\",\n                      attempts, last_error\n               FROM search_index_outbox\n               WHERE attempts > 0\n               ORDER BY id DESC\n               LIMIT 100",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "profile_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "row_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "row_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "operation: SearchIndexOperation",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "operation"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "last_error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_index_outbox",
+            "name": "last_error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2071576f7237c6c66eb2995dd1660196aa566a5e81dd8afe83a8115c8456a1a6"
+}

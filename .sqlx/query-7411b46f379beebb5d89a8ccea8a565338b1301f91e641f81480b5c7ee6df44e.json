@@ -1,0 +1,132 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT reference.id AS column_id, reference.table_definition_id AS parent_table_id,\n                  reference.ordinal, reference.physical_name, reference.display_name,\n                  reference.hidden_from_forms, reference.scope_schema_id IS NOT NULL AS \"scoped!\",\n                  child.id AS child_table_id, child.table_name AS child_table_name,\n                  link_column.display_name AS child_link_column\n           FROM table_definition_columns reference\n           JOIN table_definition_links link ON link.column_id = reference.child_link_column_id\n           JOIN table_definition_columns link_column ON link_column.id = link.column_id\n           JOIN table_definitions child ON child.id = link.source_table_id AND child.deleted = FALSE\n           WHERE reference.table_definition_id = ANY($1)\n             AND (reference.scope_schema_id IS NULL OR reference.scope_schema_id = $2)\n           ORDER BY reference.table_definition_id, reference.scope_schema_id NULLS FIRST,\n                    reference.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "parent_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ordinal",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "ordinal"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "hidden_from_forms",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "hidden_from_forms"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "scoped!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "child_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "child_table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "child_link_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7411b46f379beebb5d89a8ccea8a565338b1301f91e641f81480b5c7ee6df44e"
+}

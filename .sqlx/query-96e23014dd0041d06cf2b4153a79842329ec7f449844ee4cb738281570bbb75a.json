@@ -1,0 +1,157 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,\n               definition.indexes, definition.row_display_columns,\n               definition.table_kind AS \"table_kind: ManagedTableKind\",\n               definition.schema_id, definition.is_global,\n               owner_schema.name AS owner_profile,\n               binding.storage AS \"storage?\",\n               definition.id IS NOT DISTINCT FROM (\n                   SELECT candidate.id\n                   FROM table_definitions candidate\n                   JOIN schemas candidate_schema ON candidate_schema.id = candidate.schema_id\n                   WHERE candidate.deleted = FALSE\n                     AND candidate.canonical_table_name = definition.canonical_table_name\n                     AND (candidate_schema.name = owner_schema.name OR candidate.is_global = TRUE)\n                   ORDER BY candidate.is_global ASC\n                   LIMIT 1\n               ) AS \"names_itself!\"\n        FROM table_definitions definition\n        JOIN schemas owner_schema ON owner_schema.id = definition.schema_id\n        LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n        WHERE definition.deleted = FALSE\n          AND (definition.schema_id = $1\n               OR ($2::text <> $3::text AND definition.is_global = TRUE))\n        ORDER BY definition.table_name\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "columns",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "indexes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "indexes"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "row_display_columns",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_display_columns"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "table_kind: ManagedTableKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "owner_profile",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "storage?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "storage"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "names_itself!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "96e23014dd0041d06cf2b4153a79842329ec7f449844ee4cb738281570bbb75a"
+}

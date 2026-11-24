@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE analytics_report_personal_views SET definition = $1, revision = $2, updated_at = now()\n                WHERE id = $3 AND asset_id = $4 AND user_id = $5 AND revision = $6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "88cb29a1a5b3cfd205f8a6267cd99452bff47a797e8a2483a01e2b3234431c70"
+}

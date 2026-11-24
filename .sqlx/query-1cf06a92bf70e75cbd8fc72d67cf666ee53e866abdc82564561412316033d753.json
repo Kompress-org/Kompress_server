@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM table_definitions definition\n             JOIN schemas profile ON profile.id = definition.schema_id\n             JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id\n             WHERE definition.deleted = FALSE\n               AND profile.name = $1 AND definition.canonical_table_name = $2\n               AND storage.owner_module = 'accounting'\n               AND storage.storage->>'relation' = ANY($3)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1cf06a92bf70e75cbd8fc72d67cf666ee53e866abdc82564561412316033d753"
+}

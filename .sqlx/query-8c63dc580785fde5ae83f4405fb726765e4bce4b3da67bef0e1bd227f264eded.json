@@ -1,0 +1,201 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT history.id, history.change_set_id, history.alias_kind AS \"alias_kind: AliasKind\", history.profile_name,\n                  history.table_definition_id, history.table_name, history.column_id, history.column_name,\n                  history.option_value, history.old_alias, history.new_alias,\n                  current_option.display_alias AS \"current_alias?\", history.changed_by_user_id,\n                  history.changed_by_user_name, history.changed_at AS \"changed_at: jiff_sqlx::Timestamp\"\n           FROM alias_change_history history\n           LEFT JOIN column_option_value_aliases current_option\n             ON current_option.column_id = history.column_id\n            AND current_option.canonical_value = history.option_value\n           WHERE history.profile_name = $1\n             AND ($2::BIGINT IS NULL OR history.table_definition_id = $2)\n             AND ($3::BIGINT IS NULL OR history.column_id = $3)\n             AND ($4::TEXT IS NULL OR history.alias_kind = $4)\n             AND ($5::TEXT IS NULL OR history.option_value = $5)\n           ORDER BY history.changed_at DESC, history.id DESC\n           LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "change_set_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "change_set_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "alias_kind: AliasKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "alias_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "profile_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "column_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "option_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "option_value"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "old_alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "old_alias"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "new_alias",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "new_alias"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "current_alias?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "column_option_value_aliases",
+            "name": "display_alias"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "changed_by_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "changed_by_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "changed_by_user_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "changed_by_user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "changed_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "alias_change_history",
+            "name": "changed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "8c63dc580785fde5ae83f4405fb726765e4bce4b3da67bef0e1bd227f264eded"
+}

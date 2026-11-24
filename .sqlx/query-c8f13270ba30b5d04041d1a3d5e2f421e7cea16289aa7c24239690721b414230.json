@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT secret, pending_secret, pending_expires AS \"pending_expires: jiff_sqlx::Timestamp\", pending_session, pending_epoch, last_step, recovery_hashes, failed_attempts, blocked_until AS \"blocked_until: jiff_sqlx::Timestamp\" FROM auth_totp WHERE user_id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "secret",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "secret"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pending_secret",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "pending_secret"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "pending_expires: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "pending_expires"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "pending_session",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "pending_session"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "pending_epoch",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "pending_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "last_step",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "last_step"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "recovery_hashes",
+        "type_info": "ByteaArray",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "recovery_hashes"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "failed_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "failed_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "blocked_until: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "auth_totp",
+            "name": "blocked_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "c8f13270ba30b5d04041d1a3d5e2f421e7cea16289aa7c24239690721b414230"
+}

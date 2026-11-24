@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.table_name, definition.id FROM table_definitions definition\n                     JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n                     WHERE definition.deleted = FALSE\n                       AND definition.schema_id = $1 AND binding.owner_module = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "91a8d07200379eaaee0d7a77711fa9a765a6987c7e15f66810cffd404a615109"
+}

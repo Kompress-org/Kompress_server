@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_columns (\n               table_definition_id, ordinal, physical_name, display_name, canonical_display_name,\n               field_type, hidden_from_forms, scope_schema_id, child_link_column_id\n           )\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e6eeb590654bb95b3f114c14b84f7a609769da0702b092bb1bc47296781bc9a3"
+}

@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE dependencies(id) AS (\n             SELECT $1::BIGINT\n             UNION\n             SELECT dependency.id FROM dependencies parent\n             JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id\n             CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)\n         )\n         SELECT column_definition.display_name AS \"display_name!\", owner.columns AS \"columns!\", link.mode AS \"mode?\", projection.mode AS \"projection_mode?\"\n         FROM dependencies\n         JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id\n         JOIN table_definitions owner ON owner.id = column_definition.table_definition_id\n         LEFT JOIN table_definition_links link ON link.column_id = column_definition.id\n         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = column_definition.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "columns!",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "mode?",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "projection_mode?",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "8f9713d613bf4d3f644de8c3e1c4d2933e349468689e77dab15b95f43f53f68b"
+}

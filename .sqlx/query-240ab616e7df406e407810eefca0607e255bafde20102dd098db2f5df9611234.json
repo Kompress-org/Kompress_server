@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id\n           FROM table_definitions definition\n           JOIN schemas schema ON schema.id = definition.schema_id\n           WHERE definition.deleted = FALSE AND schema.name = $1\n             AND definition.canonical_table_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "240ab616e7df406e407810eefca0607e255bafde20102dd098db2f5df9611234"
+}

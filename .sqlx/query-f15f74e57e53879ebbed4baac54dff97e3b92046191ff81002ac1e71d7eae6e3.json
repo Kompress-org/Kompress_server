@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns column_meta\n           SET field_type = $1\n           FROM table_definition_links link\n           WHERE link.column_id = column_meta.id\n             AND link.linked_table_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f15f74e57e53879ebbed4baac54dff97e3b92046191ff81002ac1e71d7eae6e3"
+}

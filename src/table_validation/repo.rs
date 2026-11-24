@@ -49,11 +49,11 @@ pub(crate) async fn store_field_validation(
     use tonic::Status;
 
     let table = sqlx::query!(
-        "SELECT definition.schema_id, owner.name AS profile, definition.table_name, definition.columns,
-                definition.row_revision, definition.deleted, binding.storage
+        r#"SELECT definition.schema_id, owner.name AS profile, definition.table_name, definition.columns,
+                definition.row_revision, definition.deleted, binding.storage AS "storage?"
          FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.id = $1 FOR UPDATE OF definition",
+         WHERE definition.id = $1 FOR UPDATE OF definition"#,
         table_id,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     // Module registration also reaches retired tables, so the source comes from
@@ -369,8 +369,8 @@ pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<Valid
     sqlx::query_as!(
         ValidationRuleRow,
         r#"
-        SELECT validation.data_key, column_meta.display_name AS "display_name?", validation.config,
-               validation.locked
+        SELECT validation.data_key AS "data_key!", column_meta.display_name AS "display_name?", validation.config AS "config!",
+               validation.locked AS "locked!"
         FROM table_validation_rules validation
         LEFT JOIN table_definition_columns column_meta
           ON column_meta.table_definition_id = validation.table_def_id
@@ -578,8 +578,8 @@ pub async fn upsert_validation_set(
                     "#,
                     set_id,
                     position as i32,
-                    name,
-                    description,
+                    name.as_deref(),
+                    description.as_deref(),
                     config,
                 )
                 .execute(&mut *tx)

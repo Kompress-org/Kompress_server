@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE server_identity SET instance_id = $1 WHERE singleton AND instance_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7f35be6c367bc6d053d2f137ab0360a5efb6789c234dd14732691bd397a3ce32"
+}

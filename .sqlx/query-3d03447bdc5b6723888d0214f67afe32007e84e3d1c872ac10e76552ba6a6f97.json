@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id, definition.deleted, binding.owner_module AS \"owner_module?\", binding.storage AS \"storage?\", binding.defaults AS \"defaults?\",\n                definition.columns, definition.row_display_columns, definition.module_row_display_columns_override\n         FROM table_definitions definition\n         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n         WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2\n         FOR UPDATE OF definition",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "deleted",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "deleted"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_module?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "owner_module"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "storage?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "storage"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "defaults?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "defaults"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "columns",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "columns"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "row_display_columns",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "row_display_columns"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "module_row_display_columns_override",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "module_row_display_columns_override"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "3d03447bdc5b6723888d0214f67afe32007e84e3d1c872ac10e76552ba6a6f97"
+}

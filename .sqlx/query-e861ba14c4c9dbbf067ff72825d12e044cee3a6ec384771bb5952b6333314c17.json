@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_row_script_overrides WHERE table_definition_id = $1 AND target_column = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e861ba14c4c9dbbf067ff72825d12e044cee3a6ec384771bb5952b6333314c17"
+}

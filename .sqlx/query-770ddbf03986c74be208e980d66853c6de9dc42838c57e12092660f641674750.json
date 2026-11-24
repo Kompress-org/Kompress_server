@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1\n               FROM table_definition_link_projections projection\n               JOIN table_definition_columns output ON output.id = projection.output_column_id\n               WHERE output.table_definition_id = $1 AND output.physical_name = $2\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "770ddbf03986c74be208e980d66853c6de9dc42838c57e12092660f641674750"
+}

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT linked_table_id AS \"id!\", 'table link'::text AS \"kind!\" FROM table_definition_links WHERE source_table_id = $1\n           UNION\n           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "d5097bbcc4b3757b430ca66fa6442b79f016c756d7113cdcb821f4fefa88f7e1"
+}

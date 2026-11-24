@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT login_groups AS \"login_groups: sqlx::types::Json<Vec<Vec<i32>>>\", sensitive_groups AS \"sensitive_groups: sqlx::types::Json<Vec<Vec<i32>>>\" FROM auth_user_policy WHERE user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "login_groups: sqlx::types::Json<Vec<Vec<i32>>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "auth_user_policy",
+            "name": "login_groups"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sensitive_groups: sqlx::types::Json<Vec<Vec<i32>>>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "auth_user_policy",
+            "name": "sensitive_groups"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "8a3740f5d53b9b3c81c8493083a15e3341ac66b2ea2fbe6a2e6f432022237826"
+}

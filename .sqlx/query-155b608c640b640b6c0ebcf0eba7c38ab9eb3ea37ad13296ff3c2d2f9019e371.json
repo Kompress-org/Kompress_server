@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(MAX(ordinal), 0)::INTEGER AS \"max_ordinal!\",\n                  COALESCE(MAX(\n                    CASE WHEN physical_name ~ '^[0-9]+$' THEN physical_name::BIGINT END\n                  ), 0)::BIGINT AS \"max_physical_number!\"\n           FROM table_definition_columns\n           WHERE table_definition_id = $1 AND scope_schema_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_ordinal!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "max_physical_number!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "155b608c640b640b6c0ebcf0eba7c38ab9eb3ea37ad13296ff3c2d2f9019e371"
+}

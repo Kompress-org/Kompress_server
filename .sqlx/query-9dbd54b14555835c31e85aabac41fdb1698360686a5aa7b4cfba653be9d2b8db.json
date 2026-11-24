@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT amount.physical_name AS amount, converted.physical_name AS converted, link.physical_name AS link, date_column.physical_name AS date\n         FROM table_definition_conversions conversion\n         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id\n         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id\n         JOIN table_definition_columns link ON link.id = conversion.link_column_id\n         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id\n         WHERE amount.table_definition_id = $1\n         ORDER BY amount.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "amount",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "converted",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "link",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "date",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9dbd54b14555835c31e85aabac41fdb1698360686a5aa7b4cfba653be9d2b8db"
+}

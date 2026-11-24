@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE analytics_report_assets SET draft = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()\n                WHERE id = $3 AND schema_id = $4 AND kind = $5 AND draft_revision = $6 AND archived = FALSE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b86ce648ae3d41de6d56679602e68bd236199ff8d72273784af105de4ae94388"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_data_import_staged_rows WHERE import_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27e1b9b26732c913e647bb613604294f7d1f98e74e4df4d76a97da0190f1bed2"
+}

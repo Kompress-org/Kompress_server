@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.field_type, rule.config AS \"config?\"\n         FROM table_definition_columns column_meta\n         LEFT JOIN table_validation_rules rule ON rule.table_def_id = column_meta.table_definition_id AND rule.data_key = column_meta.physical_name\n         WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "config?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "config"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "b44ba7f1bab37cf27e356230cb3f32b031fffbea61de1883199882b850ef70b9"
+}

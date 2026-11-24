@@ -156,7 +156,7 @@ async fn load_columns(
     table_id: i64,
 ) -> Result<CarryColumns, Status> {
     let rows = sqlx::query!(
-        r#"SELECT col.canonical_display_name, col.id, col.field_type,
+        r#"SELECT col.canonical_display_name AS "canonical_display_name!", col.id AS "id!", col.field_type AS "field_type!",
                   link.linked_table_id AS "linked_table_id?",
                   col.generated_from_physical_column IS NULL
                       AND projection.output_column_id IS NULL AS "form_writable!"

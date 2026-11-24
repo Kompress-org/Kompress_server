@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions SET recipe = $1, import_revision = import_revision + 1\n         WHERE id = $2 AND recipe IS DISTINCT FROM $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "83fad3861a891a21ca47de38ed1d6fada22f1e08bdcf4d028bea27181f1597af"
+}

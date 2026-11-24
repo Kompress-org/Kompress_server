@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae435f9a325a7af36966894c06506de5213196ae6f5dd7154555f07b22b460d7"
+}

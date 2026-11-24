@@ -1,0 +1,160 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,\n                  version_row.source_sha256, version_row.renderer_version,\n                  version_row.pdf_layout AS \"pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>\",\n                  version_row.created_by, version_row.created_at AS \"created_at: jiff_sqlx::Timestamp\",\n                  template.template_name, template.input_table_name, template.format AS \"format: DocumentFormat\"\n           FROM doc_versions version_row\n           JOIN doc_templates template ON template.id = version_row.template_id\n           WHERE version_row.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "template_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "template_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "source_code"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "source_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "renderer_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "renderer_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "pdf_layout"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "template_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "template_name"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "input_table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "input_table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "format: DocumentFormat",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "format"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ea0ba365f45c2cadbd038e093e692fc03020dca735522effaf0cca3952022dda"
+}

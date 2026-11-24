@@ -1,0 +1,127 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT script_id, effect_index, target_table_definition_id, target_row_id,\n                  target_physical_column, quantity_type, unit,\n                  signed_amount AS \"signed_amount: StoredDecimal\", entry_id\n           FROM quantity_ledger_contributions\n           WHERE source_table_definition_id = $1\n             AND source_row_id = $2\n             AND script_id IS NOT DISTINCT FROM $3\n             AND posting_column_id IS NOT DISTINCT FROM $4\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "script_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "script_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "effect_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "effect_index"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "target_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "target_row_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "target_row_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target_physical_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "target_physical_column"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "quantity_type",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "quantity_type"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "unit"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "signed_amount: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "signed_amount"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "entry_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "quantity_ledger_contributions",
+            "name": "entry_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a791ee338f3deb22281ca641d70db006c604d81b21b4ef05c08ccecefabd496a"
+}

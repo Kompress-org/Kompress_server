@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM module_data_grants WHERE schema_id = $1 AND requesting_module = $2\n                     AND providing_module = $3 AND export_name = $4 AND export_version = $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af446089964ddf366bd411e67b8f7474ad5df6ba6f430f9199bfd4b635971848"
+}

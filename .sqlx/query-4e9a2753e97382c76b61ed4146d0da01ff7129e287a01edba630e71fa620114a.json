@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO quantity_ledger_contributions\n               (source_table_definition_id, source_row_id, script_id, posting_column_id,\n                effect_index, target_table_definition_id, target_row_id, target_physical_column,\n                quantity_type, unit, signed_amount, entry_id)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n               ON CONFLICT ON CONSTRAINT quantity_ledger_contributions_key\n               DO UPDATE SET\n                   target_table_definition_id = EXCLUDED.target_table_definition_id,\n                   target_row_id = EXCLUDED.target_row_id,\n                   target_physical_column = EXCLUDED.target_physical_column,\n                   quantity_type = EXCLUDED.quantity_type,\n                   unit = EXCLUDED.unit,\n                   signed_amount = EXCLUDED.signed_amount,\n                   entry_id = EXCLUDED.entry_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int2",
+        "Text",
+        "Numeric",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e9a2753e97382c76b61ed4146d0da01ff7129e287a01edba630e71fa620114a"
+}

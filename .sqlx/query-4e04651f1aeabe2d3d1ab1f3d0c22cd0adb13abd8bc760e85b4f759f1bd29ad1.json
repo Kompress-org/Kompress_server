@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT profile_name, table_name, request_hash, inserted_id, row_revision\n                   FROM table_data_post_idempotency\n                   WHERE actor_id = $1 AND idempotency_key = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_data_post_idempotency",
+            "name": "profile_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_data_post_idempotency",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "request_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "table_data_post_idempotency",
+            "name": "request_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "inserted_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_data_post_idempotency",
+            "name": "inserted_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "row_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_data_post_idempotency",
+            "name": "row_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "4e04651f1aeabe2d3d1ab1f3d0c22cd0adb13abd8bc760e85b4f759f1bd29ad1"
+}

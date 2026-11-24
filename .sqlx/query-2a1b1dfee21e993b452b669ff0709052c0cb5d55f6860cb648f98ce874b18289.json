@@ -1,0 +1,266 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE root AS (SELECT definition.id FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id\n              WHERE ($2 OR definition.deleted = FALSE)\n                AND (definition.id = $1 OR ($1 IS NULL AND definition.canonical_table_name = $4\n                     AND (owner.name = $3 OR definition.is_global = TRUE)))\n              ORDER BY definition.is_global ASC LIMIT 1), reachable(id) AS (\n             SELECT id FROM root\n             UNION\n             SELECT dependency.table_definition_id FROM reachable owner\n             JOIN table_definition_columns output ON output.table_definition_id = owner.id\n             JOIN table_definition_link_projections projection ON projection.output_column_id = output.id\n             JOIN table_definition_columns source ON source.id = projection.source_column_id\n             LEFT JOIN table_definition_columns currency_link_column\n               ON currency_link_column.table_definition_id = source.table_definition_id\n              AND currency_link_column.physical_name = source.currency_source_link\n             LEFT JOIN table_definition_links currency_link ON currency_link.column_id = currency_link_column.id\n             JOIN table_definition_columns dependency\n               ON dependency.id = source.id OR (source.currency_fill = 'locked_to_source'\n                   AND dependency.table_definition_id = currency_link.linked_table_id\n                   AND dependency.physical_name = source.currency_source_column)\n         )\n         SELECT definition.id, (SELECT id FROM root) AS \"root_id!\", definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage AS \"storage?\",\n                output.physical_name AS \"output?\", output.field_type AS \"field_type?\", link_column.physical_name AS \"link?\",\n                link.version_column_name AS \"version_column_name?\", projection.mode AS \"projection_mode?\", source_column.physical_name AS \"source?\",\n                source_column.currency_column AS \"currency_column?\", source_column.currency_fill AS \"currency_fill?\",\n                source_column.currency_source_link AS \"currency_source_link?\", source_column.currency_source_column AS \"currency_source_column?\",\n                currency_link.linked_table_id AS \"currency_target_id?\",\n                currency_link.version_column_name AS \"currency_version?\",\n                source_column.table_definition_id AS \"target_id?\",\n                source_link.version_column_name AS \"source_version?\",\n                output_link.version_column_name AS \"output_version?\"\n         FROM reachable\n         JOIN table_definitions definition ON definition.id = reachable.id\n         JOIN schemas schema ON schema.id = definition.schema_id\n         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n         LEFT JOIN table_definition_columns output ON output.table_definition_id = definition.id\n           AND EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = output.id)\n         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = output.id\n         LEFT JOIN table_definition_links link ON link.column_id = projection.link_column_id\n         LEFT JOIN table_definition_columns link_column ON link_column.id = link.column_id\n         LEFT JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id\n         LEFT JOIN table_definition_columns currency_link_column\n           ON currency_link_column.table_definition_id = source_column.table_definition_id\n          AND currency_link_column.physical_name = source_column.currency_source_link\n         LEFT JOIN table_definition_links currency_link ON currency_link.column_id = currency_link_column.id\n         LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id\n         LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id\n         ORDER BY definition.id, output.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "schema_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "schema_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "schema_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "storage?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "storage"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "output?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "field_type?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "link?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "version_column_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "projection_mode?",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "source?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "currency_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_column"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "currency_fill?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_fill"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "currency_source_link?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_link"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "currency_source_column?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "currency_source_column"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "currency_target_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "currency_version?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "target_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "source_version?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "output_version?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2a1b1dfee21e993b452b669ff0709052c0cb5d55f6860cb648f98ce874b18289"
+}

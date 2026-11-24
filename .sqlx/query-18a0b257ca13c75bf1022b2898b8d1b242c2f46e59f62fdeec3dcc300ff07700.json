@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO column_option_value_aliases\n               (column_id, canonical_value, display_alias, canonical_display_alias)\n           SELECT target_column.id, alias.canonical_value, alias.display_alias,\n                  alias.canonical_display_alias\n           FROM column_option_value_aliases alias\n           JOIN table_definition_columns source_column ON source_column.id = alias.column_id\n           JOIN table_definition_columns target_column\n             ON target_column.table_definition_id = $2\n            AND target_column.physical_name = source_column.physical_name\n           WHERE source_column.table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "18a0b257ca13c75bf1022b2898b8d1b242c2f46e59f62fdeec3dcc300ff07700"
+}

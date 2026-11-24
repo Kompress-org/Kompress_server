@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT profile_name, status AS \"status: super::ImportStatus\", inserted_rows FROM table_data_imports\n           WHERE id = $1 AND actor_id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "profile_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_data_imports",
+            "name": "profile_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status: super::ImportStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_data_imports",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "inserted_rows",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_data_imports",
+            "name": "inserted_rows"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "06e678571c1a3c7bb2a7857cbed0c811fc6b009cd96232645d051a3bd0709fed"
+}

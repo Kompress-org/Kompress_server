@@ -142,7 +142,7 @@ async fn validate_deactivation(
 ) -> Result<(), Status> {
     let columns = sqlx::query!(
         r#"
-        SELECT definition.table_name, column_definition.field_type AS "field_type?"
+        SELECT definition.table_name AS "table_name!", column_definition.field_type AS "field_type?"
         FROM table_definitions definition
         LEFT JOIN table_definition_columns column_definition
             ON column_definition.table_definition_id = definition.id

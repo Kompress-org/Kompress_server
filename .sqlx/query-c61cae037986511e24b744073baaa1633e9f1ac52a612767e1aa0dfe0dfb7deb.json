@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT removed.display_name\n         FROM table_definition_ledger_postings posting\n         JOIN table_definition_columns removed\n           ON removed.id IN (posting.source_column_id, posting.link_column_id,\n                             posting.target_column_id, posting.date_column_id)\n         WHERE removed.id = ANY($1)\n         LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c61cae037986511e24b744073baaa1633e9f1ac52a612767e1aa0dfe0dfb7deb"
+}

@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT template.id AS template_id, version_row.id AS version_id, template.template_name,\n                  template.input_table_name, version_row.source_code, template.format AS \"format: super::DocumentFormat\"\n           FROM doc_templates template\n           JOIN doc_versions version_row\n             ON version_row.template_id = template.id\n           WHERE template.canonical_template_name = lower(btrim($1))\n             AND version_row.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "template_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "template_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "template_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "input_table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "input_table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_versions",
+            "name": "source_code"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "format: super::DocumentFormat",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_templates",
+            "name": "format"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a990af35bd0f67c13e7734952426ef0753c11aee995ce64f222267d1089cd1cf"
+}

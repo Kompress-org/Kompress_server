@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definition_columns\n           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,\n               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text\n           WHERE table_definition_id = $1 AND child_link_column_id IS NOT NULL\n             AND (scope_schema_id IS NULL OR scope_schema_id = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a5da56ddaed34df278d26a93a4006b2e3c6e341305e39fba52ebdd4b97b88aa"
+}

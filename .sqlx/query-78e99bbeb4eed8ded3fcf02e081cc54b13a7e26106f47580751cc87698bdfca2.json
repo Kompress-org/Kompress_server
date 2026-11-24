@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_link_projections projection USING table_definition_columns output WHERE output.id = projection.output_column_id AND output.table_definition_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "78e99bbeb4eed8ded3fcf02e081cc54b13a7e26106f47580751cc87698bdfca2"
+}

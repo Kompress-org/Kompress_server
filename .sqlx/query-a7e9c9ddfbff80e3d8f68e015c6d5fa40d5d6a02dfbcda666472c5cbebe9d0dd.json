@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(\n            ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)\n                FILTER (WHERE selection.module_id IS NOT NULL),\n            ARRAY[]::TEXT[]\n        ) AS \"module_ids!\"\n        FROM schemas scope\n        LEFT JOIN profile_modules selection\n            ON selection.scope_name = scope.name\n        WHERE scope.id = $1\n        GROUP BY scope.name\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "module_ids!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a7e9c9ddfbff80e3d8f68e015c6d5fa40d5d6a02dfbcda666472c5cbebe9d0dd"
+}

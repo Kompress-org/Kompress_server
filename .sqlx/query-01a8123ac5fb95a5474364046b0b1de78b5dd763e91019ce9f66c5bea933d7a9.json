@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_data_imports\n           SET status = 'committed', inserted_rows = $2, updated_at = CURRENT_TIMESTAMP\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "01a8123ac5fb95a5474364046b0b1de78b5dd763e91019ce9f66c5bea933d7a9"
+}

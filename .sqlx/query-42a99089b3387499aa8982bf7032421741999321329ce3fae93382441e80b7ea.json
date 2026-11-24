@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH block_counts AS (\n               SELECT block_number, SUM(visible_count)::BIGINT AS visible_count\n               FROM public.table_navigation_blocks\n               WHERE table_definition_id = $1 AND block_number >= 0\n               GROUP BY block_number\n           ), ranked AS (\n               SELECT block_number, visible_count,\n                      SUM(visible_count) OVER (ORDER BY block_number) AS cumulative_count,\n                      (SELECT COALESCE(SUM(visible_count), 0)::BIGINT\n                       FROM public.table_navigation_blocks\n                       WHERE table_definition_id = $1 AND block_number = -1) AS total_count\n               FROM block_counts\n           )\n           SELECT block_number AS \"block_number!\",\n                  (cumulative_count - visible_count)::BIGINT AS \"preceding_count!\",\n                  total_count::BIGINT AS \"total_count!\"\n           FROM ranked\n           WHERE cumulative_count >= $2::BIGINT\n           ORDER BY block_number\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "block_number!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_navigation_blocks",
+            "name": "block_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "preceding_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "total_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "42a99089b3387499aa8982bf7032421741999321329ce3fae93382441e80b7ea"
+}

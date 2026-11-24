@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE inserted AS (\n               INSERT INTO role_permissions (role, object, action)\n               VALUES ($1, $2, $3)\n               ON CONFLICT (role, object, action) DO NOTHING\n               RETURNING role\n           ), affected_roles(name) AS (\n               SELECT $1 WHERE EXISTS (SELECT 1 FROM inserted)\n               UNION ALL\n               SELECT child.name\n               FROM roles child\n               JOIN affected_roles parent ON child.parent = parent.name\n           ), revoked_sessions AS (\n               UPDATE users\n               SET token_epoch = token_epoch + 1\n               WHERE role IN (SELECT name FROM affected_roles)\n               RETURNING id\n           )\n           SELECT EXISTS (SELECT 1 FROM inserted) AS \"inserted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "inserted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "147c5b3c1b650ae7cfcb63af60572032be2d6d31f431c551abaf9946646ee585"
+}

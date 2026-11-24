@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO column_option_value_aliases\n               (column_id, canonical_value, display_alias, canonical_display_alias)\n               VALUES ($1, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "700ea91fe6d4e49409e74a86f41e0ccde6c720283b87944a97450696eb41e309"
+}

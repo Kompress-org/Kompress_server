@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_definition.field_type, column_definition.physical_name,\n                  column_definition.display_name,\n                  validation.config AS \"config?\"\n           FROM table_definition_columns column_definition\n           LEFT JOIN table_validation_rules validation\n             ON validation.table_def_id = column_definition.table_definition_id\n            AND validation.data_key = column_definition.physical_name\n           WHERE column_definition.id = $1 AND column_definition.child_link_column_id IS NULL\n             AND column_definition.table_definition_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "field_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "field_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "config?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "config"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "16c011a1359eb9f359f4c68ef9cc218b9564f74648d7875b2d2e20217a19b31b"
+}

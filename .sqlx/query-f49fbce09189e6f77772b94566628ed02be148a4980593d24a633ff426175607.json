@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_link_projections\n               (output_column_id, link_column_id, source_column_id, mode)\n           SELECT output.id, link.column_id, $4, $6\n           FROM table_definition_columns output\n           JOIN table_definition_columns link_column\n             ON link_column.table_definition_id = output.table_definition_id\n           JOIN table_definition_links link ON link.column_id = link_column.id\n           WHERE output.table_definition_id = $1 AND output.display_name = $2\n             AND link_column.display_name = $3 AND link.linked_table_id = $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f49fbce09189e6f77772b94566628ed02be148a4980593d24a633ff426175607"
+}

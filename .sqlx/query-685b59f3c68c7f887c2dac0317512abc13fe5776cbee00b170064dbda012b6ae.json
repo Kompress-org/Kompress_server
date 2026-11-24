@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT destination, link_column_id, target_column_id, rule, source_column_id\n           FROM table_definition_carry_rules WHERE table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "destination",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "destination"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "link_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "link_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "target_column_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rule",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "rule"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "source_column_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_carry_rules",
+            "name": "source_column_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "685b59f3c68c7f887c2dac0317512abc13fe5776cbee00b170064dbda012b6ae"
+}

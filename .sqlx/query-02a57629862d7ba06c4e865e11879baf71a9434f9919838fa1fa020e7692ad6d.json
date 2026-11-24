@@ -1,0 +1,138 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT snapshot.id, snapshot.document_run_id, snapshot.source_records, snapshot.template_version_id,\n                  snapshot.data, snapshot.data_sha256, snapshot.change_kind AS \"change_kind: DocumentDataChangeKind\",\n                  snapshot.version_number, snapshot.created_at AS \"created_at: jiff_sqlx::Timestamp\",\n                  run.finalized_at AS \"finalized_at: jiff_sqlx::Timestamp\"\n           FROM doc_snapshots snapshot\n           JOIN doc_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id\n           WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2)\n           ORDER BY snapshot.version_number DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "document_run_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "document_run_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_records",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "source_records"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "template_version_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "template_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "data"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "data_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "data_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "change_kind: DocumentDataChangeKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "change_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "version_number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "version_number"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "doc_snapshots",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "finalized_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "doc_runs",
+            "name": "finalized_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "02a57629862d7ba06c4e865e11879baf71a9434f9919838fa1fa020e7692ad6d"
+}

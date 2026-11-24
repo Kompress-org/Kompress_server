@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO validation_sets (\n            schema_id, name, description, updated_at\n        )\n        VALUES (NULL, $1, $2, now())\n        ON CONFLICT (name) WHERE schema_id IS NULL\n        DO UPDATE SET\n            description = EXCLUDED.description,\n            updated_at = now()\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "validation_sets",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5825bca59cb66b2db337d9841f5caa1f69dc83c6be22a0d5561be137da22bcba"
+}

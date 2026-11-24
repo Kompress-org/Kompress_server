@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT requesting_module, providing_module, export_name, export_version FROM module_data_grants WHERE schema_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "requesting_module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "module_data_grants",
+            "name": "requesting_module"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "providing_module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "module_data_grants",
+            "name": "providing_module"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "export_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "module_data_grants",
+            "name": "export_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "export_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "module_data_grants",
+            "name": "export_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "45207fa040df941a873a138b65dd526d26bb7f30336bd61eff443fcc2d54c02c"
+}

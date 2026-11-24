@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT profile.name, asset.draft AS \"draft: sqlx::types::Json<ReportDefinition>\",\n                      asset.archived, asset.draft_revision, asset.published_version\n             FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id WHERE asset.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "draft: sqlx::types::Json<ReportDefinition>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "draft"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "archived",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "archived"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "draft_revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "draft_revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "published_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analytics_report_assets",
+            "name": "published_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9480fab03f447c6be586a241495dc376065f32519a5f9e76b3bed53d02219854"
+}

@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.id, target_schema.name\n               FROM table_definitions definition\n               JOIN schemas target_schema ON target_schema.id = definition.schema_id\n               WHERE definition.deleted = FALSE AND definition.canonical_table_name = $2\n                 AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))\n               ORDER BY definition.is_global ASC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schemas",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "efe8d66ce377deaf8c660db56ac20972831f51b75e0d79a1e5b7f5ffecc9fd43"
+}

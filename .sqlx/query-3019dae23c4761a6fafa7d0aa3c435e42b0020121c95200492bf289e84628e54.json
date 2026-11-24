@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_def_id, data_key, config FROM table_validation_rules WHERE table_def_id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_def_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "table_def_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "data_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "data_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "config",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_validation_rules",
+            "name": "config"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3019dae23c4761a6fafa7d0aa3c435e42b0020121c95200492bf289e84628e54"
+}

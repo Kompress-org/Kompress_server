@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_data_import_staged_tables\n               (import_id, table_name, table_definition_id, import_revision)\n               VALUES ($1, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7656b78723d7e2c04a66c0efcf99d75a872b9e5bc211749ba017afb9fa48e31a"
+}

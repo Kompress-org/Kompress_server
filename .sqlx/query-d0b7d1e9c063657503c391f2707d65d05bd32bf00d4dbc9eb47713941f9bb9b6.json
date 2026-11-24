@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,\n                  error_entry.grpc_method, error_entry.detail,\n                  error_entry.occurred_at AS \"occurred_at: jiff_sqlx::Timestamp\"\n           FROM internal_errors error_entry\n           WHERE error_entry.reference_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reference_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "internal_errors",
+            "name": "reference_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "internal_errors",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "username",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "internal_errors",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "grpc_method",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "internal_errors",
+            "name": "grpc_method"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "detail",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "internal_errors",
+            "name": "detail"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "occurred_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "internal_errors",
+            "name": "occurred_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "d0b7d1e9c063657503c391f2707d65d05bd32bf00d4dbc9eb47713941f9bb9b6"
+}

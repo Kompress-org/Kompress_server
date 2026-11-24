@@ -312,7 +312,7 @@ async fn explain_script_reads(
                 ScriptValue::Boolean(value) => value.to_string(),
                 ScriptValue::Money(value) => common::iso_money::money_text(value),
             };
-            let input = ImportScriptInput { table, column, value, row, aggregate, aggregated_rows };
+            let input = ImportScriptInput { table: table.to_owned(), column, value, row, aggregate, aggregated_rows };
             // A script may read one value several times; it is one input.
             if !inputs.contains(&input) {
                 inputs.push(input);

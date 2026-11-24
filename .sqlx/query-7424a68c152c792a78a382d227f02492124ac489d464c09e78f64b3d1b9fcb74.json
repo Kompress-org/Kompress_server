@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO connection_sessions\n         (id, user_id, server_id, epoch, installation_id, device_label, client_kind, client_version,\n          refresh_hash, created_at, last_activity_at, expires_at, idle_seconds, last_refresh_at, persistent)\n         SELECT $1, id, $3, token_epoch, $5, $6, $7, $8, $9, $10, $10, $11, $12, $10, $13\n         FROM users WHERE id = $2 AND token_epoch = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Uuid",
+        "Text",
+        "Int4",
+        "Text",
+        "Bytea",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7424a68c152c792a78a382d227f02492124ac489d464c09e78f64b3d1b9fcb74"
+}

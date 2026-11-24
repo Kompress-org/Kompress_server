@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.display_name FROM table_scripts script\n         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = script.table_definitions_id\n           AND column_meta.physical_name = script.target_column\n         WHERE script.table_definitions_id = $1 ORDER BY column_meta.ordinal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b13cda208377f06a69d3ba6031454dbf70ecc506d6a12d8ea7b611f8e73ea9cf"
+}

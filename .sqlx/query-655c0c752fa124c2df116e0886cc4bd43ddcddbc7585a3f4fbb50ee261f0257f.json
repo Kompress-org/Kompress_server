@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_carry_rules\n                   (set_id, seen_default, destination, link_column_id, target_column_id, rule, source_column_id)\n               VALUES ($1, FALSE, $2, $3, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "655c0c752fa124c2df116e0886cc4bd43ddcddbc7585a3f4fbb50ee261f0257f"
+}

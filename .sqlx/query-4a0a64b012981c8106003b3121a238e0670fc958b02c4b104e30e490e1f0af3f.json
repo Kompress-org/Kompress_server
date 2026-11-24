@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE connection_sessions SET last_activity_at = $2\n            WHERE id = $1 AND last_activity_at < $2::timestamptz - INTERVAL '15 seconds' AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4a0a64b012981c8106003b3121a238e0670fc958b02c4b104e30e490e1f0af3f"
+}

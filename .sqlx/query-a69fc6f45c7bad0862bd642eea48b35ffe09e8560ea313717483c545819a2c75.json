@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_definition_ledger_postings\n             (source_column_id, link_column_id, target_column_id, date_column_id, direction)\n         SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id, posting.direction\n         FROM table_definition_ledger_postings posting\n         JOIN table_definition_columns source ON source.id = posting.source_column_id\n         JOIN table_definition_columns link ON link.id = posting.link_column_id\n         JOIN table_definition_columns target ON target.id = posting.target_column_id\n         LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id\n         JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS copied (original, copy)\n           ON copied.original = source.table_definition_id\n         JOIN table_definition_columns copy_source\n           ON copy_source.table_definition_id = copied.copy AND copy_source.physical_name = source.physical_name\n         JOIN table_definition_columns copy_link\n           ON copy_link.table_definition_id = copied.copy AND copy_link.physical_name = link.physical_name\n         JOIN table_definition_links copy_link_target ON copy_link_target.column_id = copy_link.id\n         JOIN table_definition_columns copy_target\n           ON copy_target.table_definition_id = copy_link_target.linked_table_id\n          AND copy_target.canonical_display_name = target.canonical_display_name\n         LEFT JOIN table_definition_columns copy_date\n           ON copy_date.table_definition_id = copied.copy AND copy_date.physical_name = date_column.physical_name",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a69fc6f45c7bad0862bd642eea48b35ffe09e8560ea313717483c545819a2c75"
+}

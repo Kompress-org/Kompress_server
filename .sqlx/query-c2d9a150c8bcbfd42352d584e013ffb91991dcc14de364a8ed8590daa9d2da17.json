@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target.physical_name\n           FROM table_scripts script\n           JOIN table_definition_columns target\n             ON target.table_definition_id = script.table_definitions_id\n            AND target.physical_name = script.target_column\n           WHERE script.table_definitions_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c2d9a150c8bcbfd42352d584e013ffb91991dcc14de364a8ed8590daa9d2da17"
+}

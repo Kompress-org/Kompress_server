@@ -101,12 +101,12 @@ pub(crate) async fn export(
                     .transpose()?
                     .unwrap_or(0);
                 let dataset = sqlx::query_scalar!(
-                    r#"SELECT CASE WHEN $3::bigint = 0 AND asset.published_version = 0 THEN asset.draft ELSE version.definition END
+                    r#"SELECT CASE WHEN $3 = 0::bigint AND asset.published_version = 0 THEN asset.draft ELSE version.definition END
                          AS "definition!: sqlx::types::Json<ReportDefinition>"
                      FROM analytics_report_assets asset LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id
-                     AND version.version = CASE WHEN $3 = 0 THEN asset.published_version ELSE $3 END
+                     AND version.version = CASE WHEN $3 = 0::bigint THEN asset.published_version ELSE $3 END
                      WHERE asset.schema_id = $1 AND asset.id = $2
-                     AND (($3 = 0 AND asset.published_version = 0) OR version.asset_id IS NOT NULL)"#,
+                     AND (($3 = 0::bigint AND asset.published_version = 0) OR version.asset_id IS NOT NULL)"#,
                     schema_id,
                     super::store::uuid(&key)?,
                     version,

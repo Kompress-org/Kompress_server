@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_data_imports WHERE actor_id = $1 AND profile_name = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38b3faca0a0916dcdb3f9e20770c87c70bbfbef2af013fe9ea2ee376c22bf6f8"
+}

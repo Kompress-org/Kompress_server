@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_definition_links WHERE source_table_id = $1 AND NOT (column_id = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c41545b48168fe278ef9fd04c1fd3c12acf9947ab73567c8fa932f01389ccdbf"
+}

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT definition.canonical_table_name AS \"canonical_table_name!\" FROM table_definitions definition\n         JOIN schemas profile ON profile.id = definition.schema_id\n         JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id\n         WHERE definition.deleted = FALSE\n           AND profile.name = $1\n           AND storage.owner_module = 'accounting'\n           AND storage.storage->>'relation' = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "canonical_table_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "canonical_table_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e67c19212d20575ea017d83e4903386dc967b75968887d5f7702c31e3d8e54a7"
+}

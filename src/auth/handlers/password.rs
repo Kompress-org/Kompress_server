@@ -32,7 +32,7 @@ pub async fn change_password(
     // Keep this device signed in while revoking the user's other sessions.
     let mut transaction = pool.begin().await.map_err(database_error)?;
     sqlx::query!("SELECT id FROM users WHERE id = $1 FOR UPDATE", user.id)
-        .execute(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(database_error)?;
     crate::auth::security_policy::verify_password_on(
