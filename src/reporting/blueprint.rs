@@ -75,11 +75,14 @@ pub(crate) async fn export(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Vec<ReportContract>, Status> {
-    let rows = sqlx::query_as::<_, (Uuid, Json<ReportDefinition>)>(
-        "SELECT id, draft FROM analytics_report_assets WHERE schema_id = $1 AND archived = FALSE ORDER BY id",
-    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(super::store::database_error)?;
+    let rows = sqlx::query!(
+        r#"SELECT id, draft AS "draft: sqlx::types::Json<ReportDefinition>" FROM analytics_report_assets WHERE schema_id = $1 AND archived = FALSE ORDER BY id"#,
+        schema_id,
+    ).fetch_all(&mut **tx).await.map_err(super::store::database_error)?;
     let mut reports = Vec::with_capacity(rows.len());
-    for (id, Json(mut definition)) in rows {
+    for row in rows {
+        let id = row.id;
+        let Json(mut definition) = row.draft;
         if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
             let mut references = dataset_keys(dashboard)
                 .into_iter()
@@ -97,16 +100,17 @@ pub(crate) async fn export(
                     .map(|reference| super::store::revision(reference.version))
                     .transpose()?
                     .unwrap_or(0);
-                let dataset = sqlx::query_scalar::<_, Json<ReportDefinition>>(
-                    "SELECT CASE WHEN $3 = 0 AND asset.published_version = 0 THEN asset.draft ELSE version.definition END
+                let dataset = sqlx::query_scalar!(
+                    r#"SELECT CASE WHEN $3::bigint = 0 AND asset.published_version = 0 THEN asset.draft ELSE version.definition END
+                         AS "definition!: sqlx::types::Json<ReportDefinition>"
                      FROM analytics_report_assets asset LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id
                      AND version.version = CASE WHEN $3 = 0 THEN asset.published_version ELSE $3 END
                      WHERE asset.schema_id = $1 AND asset.id = $2
-                     AND (($3 = 0 AND asset.published_version = 0) OR version.asset_id IS NOT NULL)",
+                     AND (($3 = 0 AND asset.published_version = 0) OR version.asset_id IS NOT NULL)"#,
+                    schema_id,
+                    super::store::uuid(&key)?,
+                    version,
                 )
-                .bind(schema_id)
-                .bind(super::store::uuid(&key)?)
-                .bind(version)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(super::store::database_error)?;
@@ -173,8 +177,7 @@ pub(crate) async fn lock(
         .iter()
         .map(|report| destination_id(target, report.id))
         .collect::<Vec<_>>();
-    sqlx::query("SELECT id FROM analytics_report_assets WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-        .bind(ids)
+    sqlx::query!("SELECT id FROM analytics_report_assets WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", ids.as_slice())
         .fetch_all(&mut **tx)
         .await
         .map_err(super::store::database_error)?;
@@ -190,25 +193,27 @@ pub(crate) async fn plan(
     let mut actions = Vec::new();
     for report in reports {
         let report = destination(report, target)?;
-        let existing = sqlx::query_as::<_, (String, Json<ReportDefinition>, bool, i64, i64)>(
-            "SELECT profile.name, asset.draft, asset.archived, asset.draft_revision, asset.published_version
-             FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id WHERE asset.id = $1",
-        ).bind(report.id).fetch_optional(&mut **tx).await.map_err(super::store::database_error)?;
+        let existing = sqlx::query!(
+            r#"SELECT profile.name, asset.draft AS "draft: sqlx::types::Json<ReportDefinition>",
+                      asset.archived, asset.draft_revision, asset.published_version
+             FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id WHERE asset.id = $1"#,
+            report.id,
+        ).fetch_optional(&mut **tx).await.map_err(super::store::database_error)?;
         let (action, detail) = match existing {
             None => (
                 BlueprintActionKind::Create,
                 "import report as an unpublished draft".to_string(),
             ),
-            Some((profile, draft, false, revision, published))
-                if profile == target && draft.0 == report.definition =>
+            Some(row)
+                if !row.archived && row.name == target && row.draft.0 == report.definition =>
             {
                 (
                     BlueprintActionKind::Reuse,
                     crate::i18n::text_args(
                         "server-detail-aa2c32a5d4a5",
                         &[
-                            ("v0", format!("{}", revision)),
-                            ("v1", format!("{}", published)),
+                            ("v0", format!("{}", row.draft_revision)),
+                            ("v1", format!("{}", row.published_version)),
                         ],
                     ),
                 )
@@ -241,10 +246,10 @@ pub(crate) async fn import(
 ) -> Result<(), Status> {
     for report in reports {
         let report = destination(report, target)?;
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM analytics_report_assets WHERE id = $1)",
+        let exists: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM analytics_report_assets WHERE id = $1) AS "exists!""#,
+            report.id,
         )
-        .bind(report.id)
         .fetch_one(&mut **tx)
         .await
         .map_err(super::store::database_error)?;
@@ -252,10 +257,11 @@ pub(crate) async fn import(
             continue;
         }
         let kind = reporting::asset_kind(&report.definition).map_err(Status::invalid_argument)?;
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO analytics_report_assets (id, schema_id, kind, draft, draft_revision, created_by, updated_by)
              VALUES ($1, $2, $3, $4, 1, $5, $5)",
-        ).bind(report.id).bind(schema_id).bind(i32::from(kind)).bind(Json(report.definition)).bind(actor)
+            report.id, schema_id, i32::from(kind), Json(report.definition) as _, actor,
+        )
             .execute(&mut **tx).await.map_err(super::store::database_error)?;
     }
     Ok(())

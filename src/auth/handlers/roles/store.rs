@@ -10,7 +10,6 @@ use tonic::Status;
 
 const MAX_ROLE_NAME_LENGTH: usize = 50;
 
-#[derive(sqlx::FromRow)]
 pub(super) struct StoredRole {
     pub(super) name: String,
     pub(super) kind: String,
@@ -30,10 +29,11 @@ impl From<StoredRole> for Role {
 }
 
 pub(super) async fn load_role(pool: &PgPool, name: &str) -> Result<StoredRole, Status> {
-    sqlx::query_as::<_, StoredRole>(
+    sqlx::query_as!(
+        StoredRole,
         "SELECT name, kind, built_in, parent FROM roles WHERE name = $1",
+        name,
     )
-    .bind(name)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?

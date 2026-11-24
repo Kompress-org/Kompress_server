@@ -200,7 +200,7 @@ pub(crate) async fn record_declared(
             .map_err(crate::error::internal)?;
     for conversion in declared {
         validate_declared(conversion, columns, accounting_currency.as_deref())?;
-        let recorded = sqlx::query(
+        let recorded = sqlx::query!(
             "INSERT INTO table_definition_conversions
                  (amount_column_id, converted_column_id, link_column_id, date_column_id)
              SELECT amount.id, converted.id, link.id, date_column.id
@@ -217,12 +217,12 @@ pub(crate) async fn record_declared(
                ON date_column.table_definition_id = amount.table_definition_id
               AND date_column.canonical_display_name = $3
              WHERE amount.table_definition_id = $1 AND amount.canonical_display_name = $2",
+            table_definition_id,
+            canonical_alias(&conversion.amount_column),
+            canonical_alias(&conversion.date_column),
+            companion_role::CONVERTED,
+            companion_role::CONVERSION,
         )
-        .bind(table_definition_id)
-        .bind(canonical_alias(&conversion.amount_column))
-        .bind(canonical_alias(&conversion.date_column))
-        .bind(companion_role::CONVERTED)
-        .bind(companion_role::CONVERSION)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -241,7 +241,7 @@ pub(crate) async fn copy_table(
     source_table_id: i64,
     target_table_id: i64,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO table_definition_conversions
              (amount_column_id, converted_column_id, link_column_id, date_column_id)
          SELECT target_amount.id, target_converted.id, target_link.id, target_date.id
@@ -259,9 +259,9 @@ pub(crate) async fn copy_table(
          JOIN table_definition_columns target_date
            ON target_date.table_definition_id = $2 AND target_date.physical_name = date_column.physical_name
          WHERE amount.table_definition_id = $1",
+        source_table_id,
+        target_table_id,
     )
-    .bind(source_table_id)
-    .bind(target_table_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -274,17 +274,18 @@ pub(crate) async fn guard_column_removal(
     tx: &mut Transaction<'_, Postgres>,
     remove_ids: &[i64],
 ) -> Result<(), Status> {
-    let companion = sqlx::query_as::<_, (String, String)>(
-        "SELECT child.display_name, amount.display_name FROM table_definition_columns child
+    let companion = sqlx::query!(
+        "SELECT child.display_name AS removed, amount.display_name AS amount FROM table_definition_columns child
          JOIN table_definition_columns amount ON amount.table_definition_id = child.table_definition_id
            AND amount.physical_name = child.generated_from_physical_column
          WHERE child.generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')
            AND (child.id = ANY($1) OR amount.id = ANY($1))
-           AND NOT (child.id = ANY($1) AND amount.id = ANY($1)) LIMIT 1"
-    ).bind(remove_ids).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    if let Some((removed, amount)) = companion { return Err(status("server-conversion-removal", [removed, amount])); }
-    let dependent = sqlx::query_as::<_, (String, String)>(
-        "SELECT removed.display_name, amount.display_name
+           AND NOT (child.id = ANY($1) AND amount.id = ANY($1)) LIMIT 1",
+        remove_ids,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some(row) = companion { return Err(status("server-conversion-removal", [row.removed, row.amount])); }
+    let dependent = sqlx::query!(
+        "SELECT removed.display_name AS removed, amount.display_name AS amount
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns removed
@@ -295,13 +296,13 @@ pub(crate) async fn guard_column_removal(
                     AND conversion.converted_column_id = ANY($1)
                     AND conversion.link_column_id = ANY($1))
          LIMIT 1",
+        remove_ids,
     )
-    .bind(remove_ids)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     match dependent {
-        Some((removed, amount)) => Err(status("server-conversion-removal", [removed, amount])),
+        Some(row) => Err(status("server-conversion-removal", [row.removed, row.amount])),
         None => Ok(()),
     }
 }
@@ -328,8 +329,8 @@ pub(crate) async fn load(
     table_definition_id: i64,
     mappings: &[TableColumnMapping],
 ) -> Result<Vec<ConversionColumn>, Status> {
-    let rows = sqlx::query_as::<_, (String, String, String, String)>(
-        "SELECT amount.physical_name, converted.physical_name, link.physical_name, date_column.physical_name
+    let rows = sqlx::query!(
+        "SELECT amount.physical_name AS amount, converted.physical_name AS converted, link.physical_name AS link, date_column.physical_name AS date
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
@@ -337,13 +338,14 @@ pub(crate) async fn load(
          JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
          WHERE amount.table_definition_id = $1
          ORDER BY amount.ordinal",
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|(amount, converted, link, date)| {
+        .map(|row| {
+            let (amount, converted, link, date) = (row.amount, row.converted, row.link, row.date);
             let mapping = |physical: &str| {
                 mappings
                     .iter()
@@ -821,21 +823,22 @@ pub(crate) async fn require_converted_until(
     schema_id: i64,
     until: Date,
 ) -> Result<(), Status> {
-    let tables = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
+    let tables = sqlx::query!(
         "SELECT definition.id, definition.table_name, definition.columns
-         FROM active_table_definitions definition
-         WHERE definition.schema_id = $1
+         FROM table_definitions definition
+         WHERE definition.deleted = FALSE AND definition.schema_id = $1
            AND EXISTS (SELECT 1 FROM table_definition_conversions conversion
                        JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
                        WHERE amount.table_definition_id = definition.id)
          ORDER BY definition.id",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     let mut unconverted = Vec::new();
-    for (id, table, columns) in tables {
+    for row in tables {
+        let (id, table, columns) = (row.id, row.table_name, row.columns);
         let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
             serde_json::from_value(columns).map_err(crate::error::internal)?;
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, id, &columns)

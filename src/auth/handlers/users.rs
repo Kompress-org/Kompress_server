@@ -14,7 +14,6 @@ use tonic::{Request, Response, Status};
 
 use super::roles::validate_role_name;
 
-#[derive(sqlx::FromRow)]
 struct StoredUser {
     id: uuid::Uuid,
     username: String,
@@ -39,7 +38,8 @@ pub async fn list_users(
 ) -> Result<Response<ListUsersResponse>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::USER).await?;
 
-    let users = sqlx::query_as::<_, StoredUser>(
+    let users = sqlx::query_as!(
+        StoredUser,
         "SELECT id, username, email, role FROM users ORDER BY username",
     )
     .fetch_all(pool)
@@ -62,10 +62,11 @@ pub async fn assign_user_role(
     let payload = request.into_inner();
     let new_role = validate_role_name(&payload.role)?.to_string();
 
-    let user = sqlx::query_as::<_, StoredUser>(
+    let user = sqlx::query_as!(
+        StoredUser,
         "SELECT id, username, email, role FROM users WHERE username = $1",
+        &payload.username,
     )
-    .bind(&payload.username)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
@@ -100,14 +101,15 @@ pub async fn assign_user_role(
         ));
     }
 
-    let updated = sqlx::query_as::<_, StoredUser>(
+    let updated = sqlx::query_as!(
+        StoredUser,
         r#"
         UPDATE users SET role = $2, token_epoch = token_epoch + 1 WHERE id = $1
         RETURNING id, username, email, role
         "#,
+        user.id,
+        &new_role,
     )
-    .bind(user.id)
-    .bind(&new_role)
     .fetch_one(pool)
     .await
     .map_err(|error| {

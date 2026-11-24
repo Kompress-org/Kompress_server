@@ -44,17 +44,19 @@ pub async fn set_carry_rules(
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table_id = resolved.table_definition_id;
-    let (row_version, table_kind) = sqlx::query_as::<_, (i64, ManagedTableKind)>(
-        "SELECT row_revision, table_kind FROM active_table_definitions WHERE id = $1 FOR UPDATE",
+    let table = sqlx::query!(
+        r#"SELECT row_revision, table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
 
+    let row_version = table.row_revision;
     require_writable_at_version(
-        &mut tx, table_id, table_kind, row_version, request.expected_row_version,
+        &mut tx, table_id, table.table_kind, row_version, request.expected_row_version,
     )
     .await?;
     let transfers = parse_transfers(request.transfers)?;
@@ -63,10 +65,10 @@ pub async fn set_carry_rules(
         return Ok(SetCarryRulesResponse { row_version });
     }
 
-    let row_version = sqlx::query_scalar(
+    let row_version = sqlx::query_scalar!(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
+        table_id,
     )
-    .bind(table_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -95,17 +97,19 @@ pub async fn set_my_carry_rules(
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table_id = resolved.table_definition_id;
-    let (row_version, table_kind) = sqlx::query_as::<_, (i64, ManagedTableKind)>(
-        "SELECT row_revision, table_kind FROM active_table_definitions WHERE id = $1 FOR SHARE",
+    let table = sqlx::query!(
+        r#"SELECT row_revision, table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
     rbac::authorize_catalogue_read_on(&mut tx, &role, table_id).await?;
+    let row_version = table.row_revision;
     require_writable_at_version(
-        &mut tx, table_id, table_kind, row_version, request.expected_row_version,
+        &mut tx, table_id, table.table_kind, row_version, request.expected_row_version,
     )
     .await?;
     let transfers = parse_transfers(request.transfers)?;

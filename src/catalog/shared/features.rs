@@ -125,23 +125,23 @@ pub(crate) async fn load(
     executor: impl PgExecutor<'_>,
     table_id: i64,
 ) -> Result<CatalogFeatures, Status> {
-    let (kind, name, storage): (ManagedTableKind, String, Option<serde_json::Value>) =
-        sqlx::query_as(
-            "SELECT definition.table_kind, definition.table_name, binding.storage
-         FROM active_table_definitions definition
+    let row = sqlx::query!(
+        r#"SELECT definition.table_kind AS "table_kind: ManagedTableKind", definition.table_name, binding.storage AS "storage?"
+         FROM table_definitions definition
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.id = $1",
-        )
-        .bind(table_id)
-        .fetch_optional(executor)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    let storage = storage
+         WHERE definition.id = $1 AND definition.deleted = FALSE"#,
+        table_id,
+    )
+    .fetch_optional(executor)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    let storage = row
+        .storage
         .map(serde_json::from_value::<StorageSpec>)
         .transpose()
         .map_err(crate::error::internal)?;
-    Ok(CatalogFeatures::new(kind, &name, storage.as_ref()))
+    Ok(CatalogFeatures::new(row.table_kind, &row.table_name, storage.as_ref()))
 }
 
 pub(crate) async fn require(

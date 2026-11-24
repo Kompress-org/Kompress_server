@@ -36,7 +36,6 @@ use common::proto::komp_ac::tables_data::{
     StageTableDataImportResponse, TableUpdateImpactRequest, TableUpdateImpactResponse,
 };
 use jiff::{SignedDuration, Timestamp};
-use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -114,21 +113,18 @@ async fn readable_link_targets(
     role: &str,
     source_table_id: i64,
 ) -> Result<HashSet<i64>, Status> {
-    let targets = sqlx::query(
-        r#"SELECT DISTINCT target.id AS target_table_id
+    let targets = sqlx::query_scalar!(
+        r#"SELECT DISTINCT target.id AS "target_table_id!"
            FROM table_definition_links link
-           JOIN active_table_definitions target ON target.id = link.linked_table_id
-           WHERE link.source_table_id = $1"#,
+           JOIN table_definitions target ON target.id = link.linked_table_id
+           WHERE link.source_table_id = $1 AND target.deleted = FALSE"#,
+        source_table_id,
     )
-    .bind(source_table_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
     let mut readable = HashSet::new();
-    for target in targets {
-        let target_table_id: i64 = target
-            .try_get("target_table_id")
-            .map_err(|error| crate::error::internal(format!("Linked table id invalid: {error}")))?;
+    for target_table_id in targets {
         if rbac::may_read_table_definition(db_pool, role, target_table_id).await? {
             readable.insert(target_table_id);
         }
@@ -205,29 +201,29 @@ pub(crate) async fn load_user_table_preferences(
     db_pool: &sqlx::PgPool,
     user_id: Uuid,
 ) -> Result<UserTablePreferences, Status> {
-    let preferences = sqlx::query_as::<_, (String, String)>(
+    let preferences = sqlx::query!(
         "SELECT timezone, phone_country FROM users WHERE id = $1",
+        user_id,
     )
-    .bind(user_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load user preferences: {}", error)))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-eef4a543bd2b"))?;
-    validate_timezone(&preferences.0).map_err(|error| {
+    validate_timezone(&preferences.timezone).map_err(|error| {
         crate::error::internal(format!(
             "Stored user timezone is invalid: {}",
             error.message()
         ))
     })?;
-    validate_phone_country(&preferences.1).map_err(|error| {
+    validate_phone_country(&preferences.phone_country).map_err(|error| {
         crate::error::internal(format!(
             "Stored user phone country is invalid: {}",
             error.message()
         ))
     })?;
     Ok(UserTablePreferences {
-        timezone: preferences.0,
-        phone_country: preferences.1,
+        timezone: preferences.timezone,
+        phone_country: preferences.phone_country,
     })
 }
 

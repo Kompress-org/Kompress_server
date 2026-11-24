@@ -6,7 +6,7 @@ use steel_decimal::FunctionRegistryBuilder;
 use crate::table_script::dependencies::{AggregateOperation, LedgerEffectOperation};
 use crate::table_definition::models::ColumnDeclaration;
 use serde_json::Value;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use steel::parser::ast::{ExprKind, List};
 use tonic::Status;
 
@@ -276,12 +276,13 @@ pub(crate) async fn physical_validation_columns(
     table_id: i64,
     columns: Value,
 ) -> Result<Vec<ColumnDeclaration>, Status> {
-    let mappings = sqlx::query_as::<_, (String, String)>(
+    let mappings = sqlx::query!(
         "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
-    ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        table_id,
+    ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
-    for (alias, physical) in mappings {
-        names.insert(&alias, &physical)?;
+    for row in mappings {
+        names.insert(&row.display_name, &row.physical_name)?;
     }
     let mut columns: Vec<ColumnDeclaration> =
         read_columns(columns)?;
@@ -353,12 +354,13 @@ pub(crate) async fn validate_math_operations_column_types(
         .collect::<HashSet<_>>();
 
     // Fetch table definitions for all referenced tables
-    let table_definitions = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
-        r#"SELECT id, table_name, columns FROM active_table_definitions
-           WHERE schema_id = $1 AND canonical_table_name = ANY($2)"#,
+    let table_names = table_names.into_iter().collect::<Vec<_>>();
+    let table_definitions = sqlx::query!(
+        r#"SELECT id, table_name, columns FROM table_definitions
+           WHERE schema_id = $1 AND deleted = FALSE AND canonical_table_name = ANY($2)"#,
+        schema_id,
+        table_names.as_slice(),
     )
-    .bind(schema_id)
-    .bind(table_names.into_iter().collect::<Vec<_>>())
     .fetch_all(&mut *connection)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definitions: {}", e)))?;
@@ -368,14 +370,14 @@ pub(crate) async fn validate_math_operations_column_types(
 
     for table_def in table_definitions {
         let columns = physical_validation_columns(
-            &mut *connection, table_def.0, table_def.2,
+            &mut *connection, table_def.id, table_def.columns,
         )
         .await
         .map_err(|e| {
             crate::error::internal(crate::i18n::text_args(
                 "server-detail-e8f7264dcd03",
                 &[
-                    ("v0", format!("{}", table_def.1)),
+                    ("v0", format!("{}", table_def.table_name)),
                     ("detail1", format!("{}", e)),
                 ],
             ))
@@ -386,7 +388,7 @@ pub(crate) async fn validate_math_operations_column_types(
             column_types.insert(col_def.name.clone(), col_def.field_type.clone());
         }
         table_column_types.insert(
-            common::alias::canonical_table_name(&table_def.1),
+            common::alias::canonical_table_name(&table_def.table_name),
             column_types,
         );
     }
@@ -529,23 +531,26 @@ pub(crate) async fn validate_script_column_references(
             continue;
         };
         let resolved = resolver.resolve_stored(&dependency.name_in_script).map_err(Status::from)?;
-        let referenced_column = sqlx::query_as::<_, (i64, String)>(
+        let referenced_column = sqlx::query!(
             "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-        ).bind(resolved.target_table_id).bind(column)
+            resolved.target_table_id,
+            column,
+        )
             .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
         let input = format!("{}.{}",
             resolved.link.as_ref().map(|link| link.display_name.as_str()).unwrap_or(&resolved.target_table),
-            referenced_column.as_ref().map(|(_, name)| name.as_str()).unwrap_or(column),
+            referenced_column.as_ref().map(|row| row.display_name.as_str()).unwrap_or(column),
         );
         // A ledger read through a link changes without the saved version; the
         // script's own table reads its own ledgers live, as before.
-        if let Some((column_id, _)) = &referenced_column {
-            let linked_value = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1)",
-            ).bind(column_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if let Some(column) = &referenced_column {
+            let linked_value = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1) AS "exists!""#,
+                column.id,
+            ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if resolved.link.is_some() || linked_value {
                 crate::table_definition::operations::link_column_projection::validate_ledger_input(
-                    connection, *column_id, true,
+                    connection, column.id, true,
                 ).await?;
             }
         }
@@ -553,9 +558,9 @@ pub(crate) async fn validate_script_column_references(
             crate::table_definition::operations::link_column_projection::require_copied_input(
                 connection, link.column_id, true, &input,
             ).await?;
-        } else if let Some((column_id, _)) = referenced_column {
+        } else if let Some(column) = referenced_column {
             crate::table_definition::operations::link_column_projection::require_copied_input(
-                connection, column_id, false, &input,
+                connection, column.id, false, &input,
             ).await?;
         }
     }
@@ -583,12 +588,12 @@ pub(crate) async fn validate_script_column_references(
     // Fetch table definitions for all referenced tables
     for table_name in table_names {
         // Query the actual table definition from the database
-        let table_def = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
-            r#"SELECT id, table_name, columns FROM active_table_definitions
-               WHERE schema_id = $1 AND canonical_table_name = $2"#,
+        let table_def = sqlx::query!(
+            r#"SELECT id, table_name, columns FROM table_definitions
+               WHERE schema_id = $1 AND deleted = FALSE AND canonical_table_name = $2"#,
+            schema_id,
+            common::alias::canonical_table_name(&table_name),
         )
-        .bind(schema_id)
-        .bind(common::alias::canonical_table_name(&table_name))
         .fetch_optional(&mut *connection)
         .await
         .map_err(|e| {
@@ -600,7 +605,7 @@ pub(crate) async fn validate_script_column_references(
 
         if let Some(table_def) = table_def {
             let columns =
-                physical_validation_columns(&mut *connection, table_def.0, table_def.2).await?;
+                physical_validation_columns(&mut *connection, table_def.id, table_def.columns).await?;
             // Check each column reference for this table
             for (ref_table, ref_column) in &references {
                 if common::alias::canonical_table_name(ref_table)
@@ -658,16 +663,16 @@ pub(crate) async fn validate_related_aggregates(
             ));
         }
 
-        let (table_id, columns) = sqlx::query_as::<_, (i64, serde_json::Value)>(
-            "SELECT id, columns FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
+        let table_def = sqlx::query!(
+            "SELECT id, columns FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE AND canonical_table_name = $2",
+            schema_id,
+            common::alias::canonical_table_name(table),
         )
-        .bind(schema_id)
-        .bind(common::alias::canonical_table_name(table))
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1a0df6ce9207", &[("v0", format!("{}", table))]))?;
-        let columns = physical_validation_columns(&mut *connection, table_id, columns).await
+        let columns = physical_validation_columns(&mut *connection, table_def.id, table_def.columns).await
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
             .iter()
@@ -1172,29 +1177,25 @@ pub(crate) async fn validate_money_expression(
     target_type: &FieldType,
     target_currency: Option<&str>,
 ) -> Result<(), Status> {
-    let table_rows = sqlx::query(
-        "SELECT id, table_name, columns FROM active_table_definitions WHERE schema_id = $1",
+    let table_rows = sqlx::query!(
+        "SELECT id, table_name, columns FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load money metadata: {}", error)))?;
     let mut column_types = HashMap::new();
     for row in table_rows {
-        let table: String = row.try_get("table_name").map_err(|error| {
-            crate::error::internal(format!("Failed to read money table metadata: {}", error))
-        })?;
-        let columns: Value = row.try_get("columns").map_err(|error| {
-            crate::error::internal(format!("Failed to read money column metadata: {}", error))
-        })?;
+        let table: String = row.table_name;
+        let columns: Value = row.columns;
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
             &mut *connection,
-            row.try_get("id").map_err(crate::error::internal)?,
+            row.id,
             &[],
         ).await.map_err(crate::error::internal)?;
         for column in physical_validation_columns(
             &mut *connection,
-            row.try_get("id").map_err(crate::error::internal)?,
+            row.id,
             columns,
         )
         .await

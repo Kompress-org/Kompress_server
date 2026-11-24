@@ -135,8 +135,7 @@ pub(super) async fn explain(
         return Ok(empty());
     }
     let target_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM roles WHERE name = $1)")
-            .bind(target.as_str())
+        sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM roles WHERE name = $1) AS "exists!""#, target.as_str())
             .fetch_one(pool)
             .await
             .map_err(internal)?;

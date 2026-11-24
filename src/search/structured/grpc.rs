@@ -137,14 +137,14 @@ async fn build_search_query(
     )
     .await
     .map_err(|e| format!("Table lookup error: {}", e))?;
-    let table_def = sqlx::query(
+    let table_def = sqlx::query!(
         r#"
-        SELECT id, columns, row_display_columns
+        SELECT id AS "id!", columns AS "columns!", row_display_columns AS "row_display_columns!"
         FROM active_table_definitions
         WHERE id = $1
         "#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| format!("Table lookup error: {}", e))?
@@ -154,18 +154,10 @@ async fn build_search_query(
             &[("v0", format!("{}", request.table_name))],
         )
     })?;
-    let table_definition_id: i64 = table_def
-        .try_get("id")
-        .map_err(|e| format!("Table id read error: {}", e))?;
-    let row_display_columns: Vec<String> = table_def
-        .try_get("row_display_columns")
-        .map_err(|e| format!("Row display columns read error: {}", e))?;
-    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
-        table_def
-            .try_get("columns")
-            .map_err(|e| format!("Column metadata read error: {}", e))?,
-    )
-    .map_err(|e| format!("Column parsing error: {}", e))?;
+    let table_definition_id = table_def.id;
+    let row_display_columns = table_def.row_display_columns;
+    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
+        .map_err(|e| format!("Column parsing error: {}", e))?;
     let column_mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
         .await
         .map_err(|e| format!("Column mapping lookup error: {}", e))?;

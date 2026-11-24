@@ -44,12 +44,10 @@ use super::{
 };
 use super::{computed_value_mismatch_status, row_stale_status};
 
-#[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
     id: i64,
     target_column: String,
     script: String,
-    #[sqlx(try_from = "String")]
     enforcement: ScriptEnforcement,
 }
 
@@ -330,15 +328,15 @@ async fn put_table_data_attempt_with_transaction(
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
 
-    #[derive(sqlx::FromRow)]
     struct TableDefinitionRow {
         id: i64,
         columns: serde_json::Value,
     }
-    let table_def = sqlx::query_as::<_, TableDefinitionRow>(
-        "SELECT id, columns FROM active_table_definitions WHERE id = $1",
+    let table_def = sqlx::query_as!(
+        TableDefinitionRow,
+        "SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
@@ -491,7 +489,7 @@ async fn put_table_data_attempt_with_transaction(
     crate::catalog::repo::tables::lock_for_share(&mut **tx, table_def.id)
         .await
         .map_err(crate::error::internal)?;
-    let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
+    let mut scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
            FROM table_scripts script
@@ -499,11 +497,21 @@ async fn put_table_data_attempt_with_transaction(
              ON target_column.table_definition_id = script.table_definitions_id
             AND target_column.physical_name = script.target_column
            WHERE script.table_definitions_id = $1"#,
+        table_def.id,
     )
-    .bind(table_def.id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
+    .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?
+    .into_iter()
+    .map(|row| {
+        Ok(ScriptValidationRecord {
+            id: row.id,
+            target_column: row.target_column,
+            script: row.script,
+            enforcement: ScriptEnforcement::try_from(row.enforcement).map_err(crate::error::internal)?,
+        })
+    })
+    .collect::<Result<Vec<_>, Status>>()?;
 
     let mut required_columns = std::collections::HashSet::new();
 
@@ -1207,31 +1215,31 @@ async fn put_table_data_attempt_with_transaction(
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
         if let Some(raw_value) = raw_value {
-            sqlx::query(
+            sqlx::query!(
                 r#"INSERT INTO table_temporal_raw_values
                    (table_definition_id, row_id, physical_column, raw_value, source_timezone)
                    VALUES ($1, $2, $3, $4, $5)
                    ON CONFLICT (table_definition_id, row_id, physical_column)
                    DO UPDATE SET raw_value = EXCLUDED.raw_value,
                                  source_timezone = EXCLUDED.source_timezone"#,
+                table_def.id,
+                updated_id,
+                physical_column,
+                raw_value,
+                source_timezone,
             )
-            .bind(table_def.id)
-            .bind(updated_id)
-            .bind(physical_column)
-            .bind(raw_value)
-            .bind(source_timezone)
             .execute(&mut **tx)
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Failed to store raw temporal value: {}", error))
             })?;
         } else {
-            sqlx::query(
+            sqlx::query!(
                 "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2 AND physical_column = $3",
+                table_def.id,
+                updated_id,
+                physical_column,
             )
-            .bind(table_def.id)
-            .bind(updated_id)
-            .bind(physical_column)
             .execute(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Failed to clear raw temporal value: {}", error)))?;

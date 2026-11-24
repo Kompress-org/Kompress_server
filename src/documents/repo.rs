@@ -2,7 +2,7 @@ use crate::digest::sha256_hex;
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -140,20 +140,27 @@ pub async fn generate_document(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-18a8417bf4b0").into(),
         );
     }
-    let selected: Option<(i64, i64)> = sqlx::query_as(
+    let selected = sqlx::query!(
         "SELECT applied_template_version_id, root_table_definition_id FROM active_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
-    ).bind(input.template_name.trim()).bind(context.schema_id).fetch_optional(&mut *tx).await?;
-    let (version_id, root_id) = selected.ok_or_else(|| {
+        input.template_name.trim(),
+        context.schema_id,
+    ).fetch_optional(&mut *tx).await?;
+    let selected = selected.ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4")
     })?;
+    let version_id = selected.applied_template_version_id;
+    let root_id = selected.root_table_definition_id;
     if version_id != input.expected_template_version_id {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62").into(),
         );
     }
-    let belongs: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3))",
-    ).bind(primary.table_def_id).bind(context.schema_id).bind(root_id).fetch_one(&mut *tx).await?;
+    let belongs: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3)) AS "belongs!""#,
+        primary.table_def_id,
+        context.schema_id,
+        root_id,
+    ).fetch_one(&mut *tx).await?;
     if !belongs {
         return Err(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-64b0e1557af2").into(),
@@ -165,11 +172,11 @@ pub async fn generate_document(
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     ensure_format(&context, &template)?;
     validate_data(&template, &input.data)?;
-    let run_id: i64 = sqlx::query_scalar(
+    let run_id: i64 = sqlx::query_scalar!(
         "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
+        input.created_by,
+        context.schema_id,
     )
-    .bind(input.created_by)
-    .bind(context.schema_id)
     .fetch_one(&mut *tx)
     .await?;
     let snapshot = insert_snapshot(
@@ -232,19 +239,19 @@ async fn lock_draft(
     context: &ProfileContext,
     run: i64,
 ) -> Result<()> {
-    let row: Option<(Option<jiff_sqlx::Timestamp>,)> = sqlx::query_as(
-        "SELECT finalized_at FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+    let row = sqlx::query_scalar!(
+        r#"SELECT finalized_at AS "finalized_at: jiff_sqlx::Timestamp" FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE"#,
+        run,
+        context.schema_id,
     )
-    .bind(run)
-    .bind(context.schema_id)
     .fetch_optional(&mut **tx)
     .await?;
     match row {
         None => Err(crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde").into()),
-        Some((Some(_),)) => {
+        Some(Some(_)) => {
             Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2c06c3a6c5f8").into())
         }
-        Some((None,)) => Ok(()),
+        Some(None) => Ok(()),
     }
 }
 
@@ -312,12 +319,12 @@ async fn mark_finalized(
     context: &ProfileContext,
     run: i64,
 ) -> Result<Timestamp> {
-    let finalized_at: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $1 AND schema_id = $2 RETURNING finalized_at",
+    let finalized_at: jiff_sqlx::Timestamp = sqlx::query_scalar!(
+        r#"UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND schema_id = $2 RETURNING finalized_at AS "finalized_at!: jiff_sqlx::Timestamp""#,
+        run,
+        context.schema_id,
     )
-    .bind(run)
-    .bind(context.schema_id)
     .fetch_one(&mut **tx)
     .await?;
     Ok(finalized_at.to_jiff())
@@ -336,14 +343,14 @@ pub(crate) async fn freeze_document(
     renderer_version: &str,
 ) -> Result<FrozenDocument> {
     let context = profile_context(tx, profile).await?;
-    let finalized: Option<(Option<jiff_sqlx::Timestamp>,)> = sqlx::query_as(
-        "SELECT finalized_at FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE",
+    let finalized = sqlx::query_scalar!(
+        r#"SELECT finalized_at AS "finalized_at: jiff_sqlx::Timestamp" FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE"#,
+        run,
+        context.schema_id,
     )
-    .bind(run)
-    .bind(context.schema_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((finalized,)) = finalized else {
+    let Some(finalized) = finalized else {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde").into());
     };
     let mut snapshot = snapshot_on(tx, &context, run, None)
@@ -434,8 +441,13 @@ pub async fn list_documents(
 ) -> Result<Vec<DocumentDataSnapshotRow>> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
-    let rows = sqlx::query(
-        r#"SELECT snapshot.*, run.finalized_at FROM doc_runs run
+    let rows = sqlx::query_as!(
+        SnapshotRecord,
+        r#"SELECT snapshot.id, snapshot.document_run_id, snapshot.source_records, snapshot.template_version_id,
+                  snapshot.data, snapshot.data_sha256, snapshot.change_kind AS "change_kind: DocumentDataChangeKind",
+                  snapshot.version_number, snapshot.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  run.finalized_at AS "finalized_at: jiff_sqlx::Timestamp"
+           FROM doc_runs run
            JOIN LATERAL (SELECT * FROM doc_snapshots candidate WHERE candidate.schema_id = run.schema_id AND candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE
            JOIN doc_versions version ON version.id = snapshot.template_version_id
            JOIN doc_templates template ON template.id = version.template_id
@@ -445,7 +457,8 @@ pub async fn list_documents(
                  WHERE ($2::text IS NULL OR source->>'profile_name' = $2)
                    AND ($3::text IS NULL OR source->>'table_name' = $3)))
            ORDER BY run.updated_at DESC, run.id DESC LIMIT $4"#,
-    ).bind(template_name).bind(source_profile).bind(source_table).bind(limit.clamp(1, 1000)).bind(context.schema_id).fetch_all(&mut *tx).await?;
+        template_name, source_profile, source_table, limit.clamp(1, 1000), context.schema_id,
+    ).fetch_all(&mut *tx).await?;
     let result = rows
         .into_iter()
         .map(|row| decode_snapshot(row, &context))
@@ -460,9 +473,20 @@ pub(super) async fn snapshot_on(
     run: i64,
     version: Option<i32>,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
-    let row = sqlx::query(
-        "SELECT snapshot.*, run.finalized_at FROM doc_snapshots snapshot JOIN doc_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
-    ).bind(run).bind(version).bind(context.schema_id).fetch_optional(&mut **tx).await?;
+    let row = sqlx::query_as!(
+        SnapshotRecord,
+        r#"SELECT snapshot.id, snapshot.document_run_id, snapshot.source_records, snapshot.template_version_id,
+                  snapshot.data, snapshot.data_sha256, snapshot.change_kind AS "change_kind: DocumentDataChangeKind",
+                  snapshot.version_number, snapshot.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  run.finalized_at AS "finalized_at: jiff_sqlx::Timestamp"
+           FROM doc_snapshots snapshot
+           JOIN doc_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id
+           WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2)
+           ORDER BY snapshot.version_number DESC LIMIT 1"#,
+        run,
+        version,
+        context.schema_id,
+    ).fetch_optional(&mut **tx).await?;
     row.map(|row| decode_snapshot(row, context)).transpose()
 }
 
@@ -478,15 +502,17 @@ pub(super) async fn insert_snapshot(
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
     let hash = sha256_hex(&serde_json::to_vec(data)?);
-    let _: i64 = sqlx::query_scalar(
+    let _: i64 = sqlx::query_scalar!(
         "INSERT INTO doc_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
-    ).bind(run).bind(template).bind(serde_json::to_value(sources)?).bind(data).bind(hash).bind(change).bind(version).bind(actor).bind(context.schema_id)
-        .fetch_one(&mut **tx).await?;
-    sqlx::query(
-        "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
+        run, template, serde_json::to_value(sources)?, data, hash,
+        change as _, version, actor, context.schema_id,
     )
-    .bind(run)
-    .bind(context.schema_id)
+        .fetch_one(&mut **tx).await?;
+    sqlx::query!(
+        "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
+        run,
+        context.schema_id,
+    )
     .execute(&mut **tx)
     .await?;
     snapshot_on(tx, context, run, Some(version))
@@ -494,27 +520,36 @@ pub(super) async fn insert_snapshot(
         .ok_or_else(|| anyhow::anyhow!("Inserted snapshot not found"))
 }
 
+struct SnapshotRecord {
+    id: i64,
+    document_run_id: i64,
+    source_records: Value,
+    template_version_id: i64,
+    data: Value,
+    data_sha256: String,
+    change_kind: DocumentDataChangeKind,
+    version_number: i32,
+    created_at: jiff_sqlx::Timestamp,
+    finalized_at: Option<jiff_sqlx::Timestamp>,
+}
+
 fn decode_snapshot(
-    row: sqlx::postgres::PgRow,
+    row: SnapshotRecord,
     context: &ProfileContext,
 ) -> Result<DocumentDataSnapshotRow> {
-    let finalized_at = row
-        .try_get::<Option<jiff_sqlx::Timestamp>, _>("finalized_at")?
-        .map(|at| at.to_jiff());
-    let created = row
-        .try_get::<jiff_sqlx::Timestamp, _>("created_at")?
-        .to_jiff();
+    let finalized_at = row.finalized_at.map(|at| at.to_jiff());
+    let created = row.created_at.to_jiff();
     Ok(DocumentDataSnapshotRow {
-        id: row.try_get("id")?,
-        document_run_id: row.try_get("document_run_id")?,
+        id: row.id,
+        document_run_id: row.document_run_id,
         schema_id: context.schema_id,
         profile_name: context.profile_name.clone(),
-        source_records: serde_json::from_value(row.try_get("source_records")?)?,
-        template_version_id: row.try_get("template_version_id")?,
-        data: row.try_get("data")?,
-        data_sha256: row.try_get("data_sha256")?,
-        change_kind: row.try_get("change_kind")?,
-        version_number: row.try_get("version_number")?,
+        source_records: serde_json::from_value(row.source_records)?,
+        template_version_id: row.template_version_id,
+        data: row.data,
+        data_sha256: row.data_sha256,
+        change_kind: row.change_kind,
+        version_number: row.version_number,
         created_at: created,
         updated_at: created,
         state: if finalized_at.is_some() {
@@ -543,13 +578,14 @@ async fn validate_sources(
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-57d4f5dfa7bf").into(),
             );
         }
-        let owner: Option<(String, String)> = sqlx::query_as(
-            r#"SELECT profile.name, definition.table_name FROM active_table_definitions definition
+        let owner = sqlx::query_scalar!(
+            r#"SELECT definition.id AS "id!" FROM active_table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
                WHERE definition.id = $1 AND definition.canonical_table_name = lower(btrim($2))
                  AND profile.name = $3 AND (definition.schema_id = $4 OR definition.is_global = TRUE)
                  FOR SHARE OF definition"#,
-        ).bind(source.table_def_id).bind(&source.table_name).bind(&source.profile_name).bind(context.schema_id)
+            source.table_def_id, &source.table_name, &source.profile_name, context.schema_id,
+        )
             .fetch_optional(&mut **tx).await?;
         owner.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-a62a418b41b5")
@@ -654,9 +690,12 @@ pub(crate) async fn store_template_binding(
     crate::table_definition::operations::link_column_projection::require_copied_input(
         &mut **tx, binding.column_id, binding.source_table_id.is_some(), binding.field_path,
     ).await?;
-    let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<crate::capabilities::contracts::ModuleColumnRole>)>(
-        "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
-    ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)
+    let existing = sqlx::query!(
+        r#"SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role AS "module_role: crate::capabilities::contracts::ModuleColumnRole" FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE"#,
+        binding.schema_id,
+        binding.version_id,
+        binding.field_path,
+    )
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let expected = (
         binding.ordinal,
@@ -667,7 +706,14 @@ pub(crate) async fn store_template_binding(
         binding.module_role,
     );
     if let Some(existing) = existing {
-        if existing != expected {
+        if (
+            existing.ordinal,
+            existing.table_definition_id,
+            existing.column_definition_id,
+            existing.source_table_definition_id,
+            existing.source_column_definition_id,
+            existing.module_role,
+        ) != expected {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-3a439e4b6fbd",
@@ -675,17 +721,17 @@ pub(crate) async fn store_template_binding(
             ));
         }
     } else {
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO doc_bindings
                (schema_id, template_version_id, field_path, ordinal, table_definition_id,
                 column_definition_id, source_table_definition_id, source_column_definition_id, module_role)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-        ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path).bind(binding.ordinal)
-            .bind(binding.table_id).bind(binding.column_id).bind(binding.source_table_id).bind(binding.source_column_id)
-            .bind(binding.module_role).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            binding.schema_id, binding.version_id, binding.field_path, binding.ordinal,
+            binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id,
+            binding.module_role as _,
+        ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    sqlx::query("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2")
-        .bind(binding.column_id).bind(binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2", binding.column_id, binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -698,17 +744,16 @@ pub(crate) async fn ensure_enabled_template(
     input_table_name: &str,
     root_table_id: i64,
 ) -> Result<(), Status> {
-    let existing = sqlx::query_as::<_, (i64, i64, String, i64)>(
+    let existing = sqlx::query!(
         "SELECT template_id, applied_template_version_id, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1 AND lower(btrim(template_name)) = lower(btrim($2)) FOR UPDATE",
-    ).bind(schema_id).bind(template_name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        schema_id,
+        template_name,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(existing) = existing {
-        if existing
-            != (
-                template_id,
-                version_id,
-                input_table_name.to_owned(),
-                root_table_id,
-            )
+        if existing.template_id != template_id
+            || existing.applied_template_version_id != version_id
+            || existing.input_table_name != input_table_name
+            || existing.root_table_definition_id != root_table_id
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -718,11 +763,12 @@ pub(crate) async fn ensure_enabled_template(
         }
         return Ok(());
     }
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO active_templates
            (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id)
            VALUES ($1, $2, $3, $4, $5, $6)"#,
-    ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name).bind(root_table_id).bind(schema_id)
+        template_id, version_id, template_name, input_table_name, root_table_id, schema_id,
+    )
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

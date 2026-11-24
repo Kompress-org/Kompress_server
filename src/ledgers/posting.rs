@@ -130,14 +130,14 @@ pub(crate) async fn record_declared(
         let source_row_currency = crate::column_types::row_currency::read(&source_row)
             .map_err(crate::error::internal)?;
 
-        let (link_id, target_table_id) = sqlx::query_as::<_, (i64, i64)>(
+        let link = sqlx::query!(
             "SELECT link.column_id, link.linked_table_id
              FROM table_definition_links link
              JOIN table_definition_columns link_column ON link_column.id = link.column_id
              WHERE link.source_table_id = $1 AND link_column.canonical_display_name = $2",
+            table_definition_id,
+            canonical_alias(&definition.link_column),
         )
-        .bind(table_definition_id)
-        .bind(canonical_alias(&definition.link_column))
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?
@@ -154,40 +154,40 @@ pub(crate) async fn record_declared(
                 [source.clone(), definition.target_column.clone(), table],
             )
         };
-        let (target_table, target_columns) = sqlx::query_as::<_, (String, serde_json::Value)>(
-            "SELECT table_name, columns FROM active_table_definitions WHERE id = $1",
+        let target_table = sqlx::query!(
+            "SELECT table_name, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+            link.linked_table_id,
         )
-        .bind(target_table_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let (target_id, target_name, target_currency) =
-            sqlx::query_as::<_, (i64, String, Option<String>)>(
+        let target_column =
+            sqlx::query!(
                 "SELECT id, display_name, currency FROM table_definition_columns
                  WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
+                link.linked_table_id,
+                canonical_alias(&definition.target_column),
             )
-            .bind(target_table_id)
-            .bind(canonical_alias(&definition.target_column))
             .fetch_optional(&mut **tx)
             .await
             .map_err(crate::error::internal)?
-            .ok_or_else(|| target_error(target_table.clone()))?;
-        let target_columns = crate::table_script::validation::read_columns(target_columns)?;
+            .ok_or_else(|| target_error(target_table.table_name.clone()))?;
+        let target_columns = crate::table_script::validation::read_columns(target_table.columns)?;
         let target = target_columns
             .iter()
-            .find(|column| column.name == target_name)
+            .find(|column| column.name == target_column.display_name)
             .filter(|column| is_ledger_backed(column))
-            .ok_or_else(|| target_error(target_table.clone()))?;
+            .ok_or_else(|| target_error(target_table.table_name.clone()))?;
         if !fits(
             posting,
             source_currency.as_deref(),
             &source_row_currency,
             target,
-            target_currency.as_deref(),
+            target_column.currency.as_deref(),
         ) {
             return Err(status(
                 "server-ledger-posting-mismatch",
-                [source.clone(), target_name],
+                [source.clone(), target_column.display_name],
             ));
         }
 
@@ -205,12 +205,12 @@ pub(crate) async fn record_declared(
                 ));
             }
             Some(
-                sqlx::query_scalar::<_, i64>(
+                sqlx::query_scalar!(
                     "SELECT id FROM table_definition_columns
                      WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
+                    table_definition_id,
+                    canonical_alias(date),
                 )
-                .bind(table_definition_id)
-                .bind(canonical_alias(date))
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?,
@@ -221,16 +221,16 @@ pub(crate) async fn record_declared(
             None
         };
 
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO table_definition_ledger_postings
                  (source_column_id, link_column_id, target_column_id, date_column_id, direction)
              VALUES ($1, $2, $3, $4, $5)",
+            source_id,
+            link.column_id,
+            target_column.id,
+            date_id,
+            posting.direction.as_str(),
         )
-        .bind(source_id)
-        .bind(link_id)
-        .bind(target_id)
-        .bind(date_id)
-        .bind(posting.direction.as_str())
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -277,7 +277,7 @@ pub(crate) async fn copy_tables(
     tables: &[(i64, i64)],
 ) -> Result<(), Status> {
     let (originals, copies): (Vec<i64>, Vec<i64>) = tables.iter().copied().unzip();
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO table_definition_ledger_postings
              (source_column_id, link_column_id, target_column_id, date_column_id, direction)
          SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id, posting.direction
@@ -298,9 +298,9 @@ pub(crate) async fn copy_tables(
           AND copy_target.canonical_display_name = target.canonical_display_name
          LEFT JOIN table_definition_columns copy_date
            ON copy_date.table_definition_id = copied.copy AND copy_date.physical_name = date_column.physical_name",
+        originals.as_slice(),
+        copies.as_slice(),
     )
-    .bind(&originals)
-    .bind(&copies)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -312,7 +312,7 @@ pub(crate) async fn guard_column_removal(
     tx: &mut Transaction<'_, Postgres>,
     remove_ids: &[i64],
 ) -> Result<(), Status> {
-    let used = sqlx::query_scalar::<_, String>(
+    let used = sqlx::query_scalar!(
         "SELECT removed.display_name
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns removed
@@ -320,8 +320,8 @@ pub(crate) async fn guard_column_removal(
                              posting.target_column_id, posting.date_column_id)
          WHERE removed.id = ANY($1)
          LIMIT 1",
+        remove_ids,
     )
-    .bind(remove_ids)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -341,30 +341,30 @@ pub(crate) async fn details(
     executor: impl sqlx::PgExecutor<'_>,
     table_ids: &[i64],
 ) -> Result<HashMap<(i64, String), Vec<LedgerPostingDefinition>>, Status> {
-    let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>, String)>(
-        "SELECT source.table_definition_id, source.display_name, link.display_name,
-                target.display_name, date_column.display_name, posting.direction
+    let rows = sqlx::query!(
+        r#"SELECT source.table_definition_id, source.display_name AS source_column, link.display_name AS link_column,
+                target.display_name AS target_column, date_column.display_name AS "date_column?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = ANY($1)
-         ORDER BY link.display_name, target.display_name",
+         ORDER BY link.display_name, target.display_name"#,
+        table_ids,
     )
-    .bind(table_ids)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
     let mut postings = HashMap::<_, Vec<_>>::new();
-    for (table_id, source, link_column, target_column, date_column, direction) in rows {
-        let direction = LedgerPostingDirection::parse_str(&direction)
+    for row in rows {
+        let direction = LedgerPostingDirection::parse_str(&row.direction)
             .map_err(crate::error::internal)?
             .to_proto();
-        postings.entry((table_id, source)).or_default().push(LedgerPostingDefinition {
-            link_column,
-            target_column,
-            date_column: date_column.unwrap_or_default(),
+        postings.entry((row.table_definition_id, row.source_column)).or_default().push(LedgerPostingDefinition {
+            link_column: row.link_column,
+            target_column: row.target_column,
+            date_column: row.date_column.unwrap_or_default(),
             direction,
         });
     }
@@ -377,29 +377,29 @@ pub(crate) async fn export(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPostingContract>, Status> {
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String)>(
-        "SELECT source.display_name, link.display_name, target.display_name,
-                date_column.display_name, posting.direction
+    let rows = sqlx::query!(
+        r#"SELECT source.display_name AS source_column, link.display_name AS link_column, target.display_name AS target_column,
+                date_column.display_name AS "date_column?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
-         ORDER BY source.ordinal, link.ordinal, target.ordinal",
+         ORDER BY source.ordinal, link.ordinal, target.ordinal"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|(source_column, link_column, target_column, date_column, direction)| {
+        .map(|row| {
             Ok(LedgerPostingContract {
-                source_column,
-                link_column,
-                target_column,
-                date_column,
-                direction: LedgerPostingDirection::parse_str(&direction)
+                source_column: row.source_column,
+                link_column: row.link_column,
+                target_column: row.target_column,
+                date_column: row.date_column,
+                direction: LedgerPostingDirection::parse_str(&row.direction)
                     .map_err(crate::error::internal)?,
             })
         })
@@ -434,37 +434,37 @@ pub(crate) async fn load(
     executor: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Vec<LedgerPosting>, Status> {
-    let rows = sqlx::query_as::<_, (i64, String, String, String, String, Option<String>, String)>(
-        "SELECT source.id, source.physical_name, source.field_type, link.physical_name,
-                target.physical_name, date_column.physical_name, posting.direction
+    let rows = sqlx::query!(
+        r#"SELECT source.id, source.physical_name AS source, source.field_type, link.physical_name AS link,
+                target.physical_name AS target, date_column.physical_name AS "date?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
          JOIN table_definition_columns target ON target.id = posting.target_column_id
          LEFT JOIN table_definition_columns date_column ON date_column.id = posting.date_column_id
          WHERE source.table_definition_id = $1
-         ORDER BY source.ordinal, source.id, link.physical_name, target.physical_name",
+         ORDER BY source.ordinal, source.id, link.physical_name, target.physical_name"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|(id, source, field_type, link, target, date, direction)| {
-            let source_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
+        .map(|row| {
+            let source_type = FieldType::parse(&row.field_type).map_err(crate::error::internal)?;
             let kind = PostingKind::of(&source_type)
                 .ok_or_else(|| crate::error::internal("A ledger posting has a source it cannot post"))?;
             let direction =
-                LedgerPostingDirection::parse_str(&direction).map_err(crate::error::internal)?;
+                LedgerPostingDirection::parse_str(&row.direction).map_err(crate::error::internal)?;
             Ok(LedgerPosting {
-                origin: ContributionOrigin::Posting(id),
+                origin: ContributionOrigin::Posting(row.id),
                 kind,
                 direction,
-                source,
+                source: row.source,
                 source_type,
-                link,
-                target,
-                date,
+                link: row.link,
+                target: row.target,
+                date: row.date,
             })
         })
         .collect()

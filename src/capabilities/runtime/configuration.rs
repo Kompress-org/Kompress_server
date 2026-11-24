@@ -140,18 +140,18 @@ async fn validate_deactivation(
     module: &super::Module,
     context: ModuleContext<'_>,
 ) -> Result<(), Status> {
-    let columns = sqlx::query_as::<_, (String, Option<String>)>(
+    let columns = sqlx::query!(
         r#"
-        SELECT definition.table_name, column_definition.field_type
+        SELECT definition.table_name, column_definition.field_type AS "field_type?"
         FROM table_definitions definition
         LEFT JOIN table_definition_columns column_definition
             ON column_definition.table_definition_id = definition.id
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
         WHERE definition.schema_id = $1 AND binding.owner_module IS DISTINCT FROM $2
         "#,
+        context.schema_id,
+        module.id(),
     )
-    .bind(context.schema_id)
-    .bind(module.id())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -159,7 +159,9 @@ async fn validate_deactivation(
             "Failed to inspect module-owned structures: {error}"
         ))
     })?;
-    for (table, field_type) in columns {
+    for column in columns {
+        let table = column.table_name;
+        let field_type = column.field_type;
         let owns_table = module
             .system_tables()
             .iter()
@@ -231,13 +233,12 @@ pub(crate) async fn set_configuration(
             }
             let mut tx = db.begin().await.map_err(crate::error::internal)?;
             lock_configuration(&mut tx).await?;
-            sqlx::query("DELETE FROM module_defaults")
+            sqlx::query!("DELETE FROM module_defaults")
                 .execute(&mut *tx)
                 .await
                 .map_err(crate::error::internal)?;
             for module in selected.ids() {
-                sqlx::query("INSERT INTO module_defaults (module_id) VALUES ($1)")
-                    .bind(module)
+                sqlx::query!("INSERT INTO module_defaults (module_id) VALUES ($1)", module)
                     .execute(&mut *tx)
                     .await
                     .map_err(crate::error::internal)?;
@@ -328,14 +329,14 @@ async fn enqueue_reindex(
     schema_id: i64,
     profile_name: &str,
 ) -> Result<(), Status> {
-    let tables = sqlx::query_scalar::<_, String>(
+    let tables = sqlx::query_scalar!(
         r#"
-        SELECT table_name
+        SELECT table_name AS "table_name!"
         FROM active_table_definitions
         WHERE schema_id = $1
         "#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -376,7 +377,7 @@ pub(crate) async fn defaults_on(
         .await
         .map_err(crate::error::internal)?;
     let ids =
-        sqlx::query_scalar::<_, String>("SELECT module_id FROM module_defaults ORDER BY module_id")
+        sqlx::query_scalar!("SELECT module_id FROM module_defaults ORDER BY module_id")
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
@@ -406,11 +407,11 @@ pub(crate) async fn initialize_profile_selection(
         return Ok(());
     }
     defaults_on(&mut **tx).await?;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO profile_modules (scope_name, module_id)
          SELECT $1, module_id FROM module_defaults",
+        profile_name,
     )
-    .bind(profile_name)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -477,11 +478,11 @@ pub(crate) async fn set_accounting_currency(
     schema_id: i64,
     currency: &str,
 ) -> Result<(), Status> {
-    let stored = sqlx::query_scalar::<_, Option<String>>(
+    let stored = sqlx::query_scalar!(
         "UPDATE schemas SET accounting_currency = COALESCE(accounting_currency, $2) WHERE id = $1 RETURNING accounting_currency",
+        schema_id,
+        currency,
     )
-    .bind(schema_id)
-    .bind(currency)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?

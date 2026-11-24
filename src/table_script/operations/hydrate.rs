@@ -10,7 +10,7 @@ use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, HydratedAggregateValue,
     HydratedColumnValue,
 };
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -82,12 +82,12 @@ pub async fn hydrate_script_dependencies(
     request.profile_name = resolved.schema_name;
     request.table_name = resolved.table_name;
 
-    let dependency_rows = sqlx::query(
-        r#"SELECT target.table_name AS target_table, dependency.dependency_type,
-                  dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type, column_meta.currency,
-                  column_meta.physical_name AS physical_column,
-                  link_column.physical_name AS link_column
+    let dependency_rows = sqlx::query!(
+        r#"SELECT target.table_name AS "target_table!", dependency.dependency_type,
+                  dependency.context_info, column_meta.physical_name AS "physical_name?",
+                  column_meta.field_type AS "field_type?", column_meta.currency,
+                  column_meta.physical_name AS "physical_column?",
+                  link_column.physical_name AS "link_column?"
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN active_table_definitions target ON target.id = dependency.target_table_id
@@ -100,9 +100,9 @@ pub async fn hydrate_script_dependencies(
              AND script.target_table = $2
              AND dependency.dependency_type IN ('column_access', 'related_aggregate')
            ORDER BY dependency.id"#,
+        schema_id,
+        &request.table_name,
     )
-    .bind(schema_id)
-    .bind(&request.table_name)
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load dependencies: {}", error)))?;
@@ -111,31 +111,19 @@ pub async fn hydrate_script_dependencies(
     let mut seen_columns = HashSet::new();
     let mut seen_aggregates = HashSet::new();
     for row in dependency_rows {
-        let target_table: String = row.try_get("target_table").map_err(|error| {
-            crate::error::internal(format!("Invalid dependency row: {}", error))
+        let target_table: String = row.target_table;
+        let context = row.context_info.ok_or_else(|| {
+            crate::error::internal("Script dependency is missing its context")
         })?;
-        let context: serde_json::Value = row.try_get("context_info").map_err(|error| {
-            crate::error::internal(format!("Invalid dependency context: {}", error))
-        })?;
-        let dependency_type: DependencyKind = row.try_get("dependency_type").map_err(|error| {
+        let dependency_type: DependencyKind = row.dependency_type.parse().map_err(|error| {
             crate::error::internal(format!("Invalid dependency type: {}", error))
         })?;
-        let physical_name: Option<String> = row.try_get("physical_name").map_err(|error| {
-            crate::error::internal(format!("Invalid dependency column: {}", error))
-        })?;
-        let field_type: Option<String> = row.try_get("field_type").map_err(|error| {
-            crate::error::internal(format!("Invalid aggregate field type: {}", error))
-        })?;
+        let physical_name: Option<String> = row.physical_name;
+        let field_type: Option<String> = row.field_type;
         let field_type = field_type.as_deref().map(crate::table_definition::models::parse_field_type).transpose()?;
-        let currency: Option<String> = row.try_get("currency").map_err(|error| {
-            crate::error::internal(format!("Invalid aggregate currency: {}", error))
-        })?;
-        let physical_column: Option<String> = row.try_get("physical_column").map_err(|error| {
-            crate::error::internal(format!("Invalid dependency column: {}", error))
-        })?;
-        let link_column: Option<String> = row.try_get("link_column").map_err(|error| {
-            crate::error::internal(format!("Invalid dependency link: {}", error))
-        })?;
+        let currency: Option<String> = row.currency;
+        let physical_column: Option<String> = row.physical_column;
+        let link_column: Option<String> = row.link_column;
         let context: ScriptDependencyContext =
             serde_json::from_value(context).map_err(|error| {
                 crate::error::internal(format!("Invalid dependency context: {}", error))

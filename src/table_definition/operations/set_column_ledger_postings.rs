@@ -11,7 +11,6 @@ use crate::db::DatabaseContext;
 use crate::ledgers::posting;
 use crate::table_definition::managed_table::ManagedTableKind;
 
-#[derive(sqlx::FromRow)]
 struct PostingTable {
     id: i64,
     row_revision: i64,
@@ -52,11 +51,12 @@ pub async fn set_column_ledger_postings(
         .await
         .map_err(crate::error::internal)?;
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
-    let table = sqlx::query_as::<_, PostingTable>(
-        "SELECT id, row_revision, table_kind, columns
-         FROM active_table_definitions WHERE id = $1 FOR UPDATE",
+    let table = sqlx::query_as!(
+        PostingTable,
+        r#"SELECT id, row_revision, table_kind AS "table_kind: ManagedTableKind", columns
+         FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?
@@ -85,11 +85,11 @@ pub async fn set_column_ledger_postings(
             &[("v0", column_id.to_string()), ("v1", table_name.clone())],
         )
     };
-    let display_name = sqlx::query_scalar::<_, String>(
+    let display_name = sqlx::query_scalar!(
         "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND id = $2 AND child_link_column_id IS NULL",
+        table.id,
+        column_id,
     )
-    .bind(table.id)
-    .bind(column_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?
@@ -103,20 +103,22 @@ pub async fn set_column_ledger_postings(
     column.ledger_postings = request.ledger_postings;
     let declared = posting::declared(&[column], resolved.is_global)?;
 
-    sqlx::query("DELETE FROM table_definition_ledger_postings WHERE source_column_id = $1")
-        .bind(column_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
+    sqlx::query!(
+        "DELETE FROM table_definition_ledger_postings WHERE source_column_id = $1",
+        column_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
     posting::record_declared(&mut tx, table.id, &declared, &columns).await?;
     let reposted_rows =
         posting::repost_column(&mut tx, &resolved.schema_name, table.id, &source, column_id)
             .await?;
 
-    let row_version = sqlx::query_scalar(
+    let row_version = sqlx::query_scalar!(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
+        table.id,
     )
-    .bind(table.id)
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;

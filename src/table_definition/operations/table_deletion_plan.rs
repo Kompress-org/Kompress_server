@@ -45,8 +45,8 @@ pub(crate) async fn build(
         table_revision,
         ..Default::default()
     };
-    let removals: Vec<(i32, String, String)> = sqlx::query_as(
-        "SELECT kind, display_name, description FROM (
+    let removals = sqlx::query!(
+        r#"SELECT kind AS "kind!", display_name AS "display_name!", description AS "description!" FROM (
              SELECT 1 AS kind, c.ordinal, c.display_name, COALESCE(s.description, '') AS description
              FROM table_scripts s JOIN table_definition_columns c
                ON c.table_definition_id = s.table_definitions_id AND c.physical_name = s.target_column
@@ -56,14 +56,15 @@ pub(crate) async fn build(
              FROM table_validation_rules r JOIN table_definition_columns c
                ON c.table_definition_id = r.table_def_id AND c.physical_name = r.data_key
              WHERE r.table_def_id = $1
-         ) removals ORDER BY ordinal, kind",
-    ).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for (kind, column, description) in removals {
-        let kind = RemovalKind::try_from(kind).map_err(crate::error::internal)?;
+         ) removals ORDER BY ordinal, kind"#,
+        id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    for removal in removals {
+        let kind = RemovalKind::try_from(removal.kind).map_err(crate::error::internal)?;
         plan.removals.push(TableDeletionRemoval {
             kind: kind as i32,
-            column,
-            description,
+            column: removal.display_name,
+            description: removal.description,
         });
     }
     if crate::catalog::shared::table_data_state::table_has_rows_in_tx(
@@ -75,18 +76,19 @@ pub(crate) async fn build(
     {
         plan.blockers.push(blocker(BlockerKind::HasRows));
     }
-    let history: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
+    let history: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1) AS "exists!""#,
+        id,
     )
-    .bind(id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     if history {
         plan.blockers.push(blocker(BlockerKind::RowHistory));
     }
-    let mut dependencies: Vec<(i32, String, String, String)> = sqlx::query_as(
-        "SELECT DISTINCT dependency.kind, profile.name, owner.table_name, COALESCE(c.display_name, '')
+    let catalog_dependencies = sqlx::query!(
+        r#"SELECT DISTINCT dependency.kind AS "kind!", profile.name, owner.table_name,
+                         COALESCE(c.display_name, '') AS "display_name!"
          FROM (
              SELECT 3 AS kind, l.source_table_id AS owner_id, l.column_id
              FROM table_definition_links l WHERE l.linked_table_id = $1
@@ -130,8 +132,13 @@ pub(crate) async fn build(
          JOIN schemas profile ON profile.id = owner.schema_id
          LEFT JOIN table_definition_columns c ON c.id = dependency.column_id
          WHERE owner.id <> $1
-         ORDER BY dependency.kind, profile.name, owner.table_name, COALESCE(c.display_name, '')",
-    ).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+         ORDER BY dependency.kind, profile.name, owner.table_name, COALESCE(c.display_name, '')"#,
+        id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut dependencies = catalog_dependencies
+        .into_iter()
+        .map(|row| (row.kind, row.name, row.table_name, row.display_name))
+        .collect::<Vec<_>>();
     let usage = crate::table_script::usage::TableUsage::load(tx, id).await?;
     for dependency in usage.deletion_uses(id)? {
         use crate::table_script::usage::TableUseKind;

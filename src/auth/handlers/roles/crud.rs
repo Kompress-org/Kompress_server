@@ -18,7 +18,8 @@ pub async fn list_roles(
 ) -> Result<Response<ListRolesResponse>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
 
-    let roles = sqlx::query_as::<_, StoredRole>(
+    let roles = sqlx::query_as!(
+        StoredRole,
         "SELECT name, kind, built_in, parent FROM roles ORDER BY kind, built_in DESC, name",
     )
     .fetch_all(pool)
@@ -98,15 +99,16 @@ pub async fn add_role(
         }
     };
 
-    let role = sqlx::query_as::<_, StoredRole>(
+    let role = sqlx::query_as!(
+        StoredRole,
         r#"
         INSERT INTO roles (name, kind, built_in, parent)
         VALUES ($1, 'data', FALSE, $2)
         RETURNING name, kind, built_in, parent
         "#,
+        name,
+        parent.as_deref(),
     )
-    .bind(name)
-    .bind(parent.as_deref())
     .fetch_one(pool)
     .await
     .map_err(|error| {
@@ -174,8 +176,7 @@ pub async fn remove_role(
     // Grants cascade with the role; users and child roles deliberately do not,
     // so removing a role in use fails loudly instead of silently stripping
     // someone's access.
-    sqlx::query("DELETE FROM roles WHERE name = $1")
-        .bind(name)
+    sqlx::query!("DELETE FROM roles WHERE name = $1", name)
         .execute(pool)
         .await
         .map_err(

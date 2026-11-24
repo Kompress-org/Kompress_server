@@ -20,7 +20,7 @@ use common::proto::komp_ac::table_validation::{
     ValidationSetDefinition, ValidationSetRuleItem,
     table_validation_service_server::TableValidationService,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status};
 
@@ -162,20 +162,17 @@ impl TableValidationService for TableValidationSvc {
 
             let required_selected = update_mask.paths.iter().any(|path| path == "required");
             let validation = {
-                let current_config = sqlx::query(
+                let current_config = sqlx::query_scalar!(
                     r#"SELECT validation.config
                        FROM table_validation_rules validation
                        WHERE validation.table_def_id = $1
                          AND validation.data_key = $2"#,
+                    table_def_id,
+                    &stored_data_key,
                 )
-                .bind(table_def_id)
-                .bind(&stored_data_key)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
-                .map(|row| row.try_get::<serde_json::Value, _>("config"))
-                .transpose()
-                .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e:#}")))?;
+                .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
                 let current = match current_config {
                     Some(config) => deserialize_field_validation(stored_data_key.clone(), config)
                         .map_err(|e| {
@@ -299,9 +296,10 @@ impl TableValidationService for TableValidationSvc {
             normalized_fields.push((stored_data_key, normalized));
         }
 
-        let columns: Vec<String> = sqlx::query_scalar(
+        let columns: Vec<String> = sqlx::query_scalar!(
             "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
-        ).bind(table_def_id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+            table_def_id,
+        ).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         let mut removed = Vec::new();
         for physical in columns {
             if !normalized_fields.iter().any(|(key, _)| key == &physical) {
@@ -320,11 +318,11 @@ impl TableValidationService for TableValidationSvc {
             )
             .await?;
         }
-        sqlx::query(
+        sqlx::query!(
             "DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)",
+            table_def_id,
+            removed.as_slice(),
         )
-        .bind(table_def_id)
-        .bind(removed)
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -592,24 +590,28 @@ impl TableValidationService for TableValidationSvc {
 
         validate_field_keys_exist(&mut *tx, table_def_id, [req.data_key.clone()]).await?;
 
-        let stored: Option<(serde_json::Value, bool)> = sqlx::query_as(
+        let stored = sqlx::query!(
             "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
-        ).bind(table_def_id).bind(&stored_data_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
-        if !stored.as_ref().is_some_and(|(_, locked)| *locked) {
-            let mut validation = if let Some((config, _)) = stored {
-                deserialize_field_validation(stored_data_key.clone(), config)
+            table_def_id,
+            &stored_data_key,
+        ).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
+        if !stored.as_ref().is_some_and(|row| row.locked) {
+            let mut validation = if let Some(row) = stored {
+                deserialize_field_validation(stored_data_key.clone(), row.config)
                     .map_err(crate::error::internal)?
             } else {
-                let (field_type, required): (String, bool) = sqlx::query_as(
-                    "SELECT column_meta.field_type, (column_spec->>'required')::boolean
+                let column = sqlx::query!(
+                    "SELECT column_meta.field_type, (column_spec->>'required')::boolean AS required
                      FROM active_table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
                      CROSS JOIN LATERAL jsonb_array_elements(definition.columns) AS columns(column_spec)
                      WHERE definition.id = $1 AND column_meta.physical_name = $2 AND column_spec->>'name' = column_meta.display_name",
-                ).bind(table_def_id).bind(&stored_data_key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+                    table_def_id,
+                    &stored_data_key,
+                ).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
                 crate::table_validation::config::default_field_validation(
                     stored_data_key.clone(),
-                    &common::field_type::FieldType::parse(&field_type).map_err(crate::error::internal)?,
-                    required,
+                    &common::field_type::FieldType::parse(&column.field_type).map_err(crate::error::internal)?,
+                    column.required.ok_or_else(|| crate::error::internal("Column metadata is missing its required flag"))?,
                 )
             };
             validation.locked = true;

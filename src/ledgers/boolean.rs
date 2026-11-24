@@ -6,7 +6,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::{BTreeSet, HashMap};
 
 use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::{ContributionOrigin, TouchedTarget};
@@ -33,7 +33,7 @@ pub(crate) async fn reconcile_effects(
     effects: &[BooleanLedgerEffect],
     touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let existing_rows = sqlx::query(
+    let existing_rows = sqlx::query!(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
                   target_physical_column
            FROM boolean_ledger_contributions
@@ -42,11 +42,11 @@ pub(crate) async fn reconcile_effects(
              AND script_id IS NOT DISTINCT FROM $3
              AND posting_column_id IS NOT DISTINCT FROM $4
            FOR UPDATE"#,
+        source_table_definition_id,
+        source_row_id,
+        origin.script_id(),
+        origin.posting_column_id(),
     )
-    .bind(source_table_definition_id)
-    .bind(source_row_id)
-    .bind(origin.script_id())
-    .bind(origin.posting_column_id())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -57,20 +57,16 @@ pub(crate) async fn reconcile_effects(
     let mut existing = existing_rows
         .into_iter()
         .map(|row| {
-            Ok((
-                row.try_get::<i32, _>("effect_index")
-                    .map_err(internal_row_error)?,
+            (
+                row.effect_index,
                 (
-                    row.try_get::<i64, _>("target_table_definition_id")
-                        .map_err(internal_row_error)?,
-                    row.try_get::<i64, _>("target_row_id")
-                        .map_err(internal_row_error)?,
-                    row.try_get::<String, _>("target_physical_column")
-                        .map_err(internal_row_error)?,
+                    row.target_table_definition_id,
+                    row.target_row_id,
+                    row.target_physical_column,
                 ),
-            ))
+            )
         })
-        .collect::<Result<HashMap<_, _>, Status>>()?;
+        .collect::<HashMap<_, _>>();
     let mut touched = Vec::<BooleanTarget>::new();
 
     for (effect_index, effect) in effects.iter().enumerate() {
@@ -102,7 +98,7 @@ pub(crate) async fn reconcile_effects(
             push_target(&mut touched, previous);
         }
 
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO boolean_ledger_contributions
                (source_table_definition_id, source_row_id, script_id, posting_column_id,
                 effect_index, target_table_definition_id, target_row_id, target_physical_column,
@@ -114,16 +110,16 @@ pub(crate) async fn reconcile_effects(
                    target_row_id = EXCLUDED.target_row_id,
                    target_physical_column = EXCLUDED.target_physical_column,
                    value = EXCLUDED.value"#,
+            source_table_definition_id,
+            source_row_id,
+            origin.script_id(),
+            origin.posting_column_id(),
+            effect_index,
+            target.table_definition_id,
+            target.row_id,
+            &target.physical_column,
+            effect.value,
         )
-        .bind(source_table_definition_id)
-        .bind(source_row_id)
-        .bind(origin.script_id())
-        .bind(origin.posting_column_id())
-        .bind(effect_index)
-        .bind(target.table_definition_id)
-        .bind(target.row_id)
-        .bind(&target.physical_column)
-        .bind(effect.value)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -143,19 +139,19 @@ pub(crate) async fn reconcile_effects(
             target_column,
         )
         .await?;
-        sqlx::query(
+        sqlx::query!(
             r#"DELETE FROM boolean_ledger_contributions
                WHERE source_table_definition_id = $1
                  AND source_row_id = $2
                  AND script_id IS NOT DISTINCT FROM $3
                  AND posting_column_id IS NOT DISTINCT FROM $4
                  AND effect_index = $5"#,
+            source_table_definition_id,
+            source_row_id,
+            origin.script_id(),
+            origin.posting_column_id(),
+            effect_index,
         )
-        .bind(source_table_definition_id)
-        .bind(source_row_id)
-        .bind(origin.script_id())
-        .bind(origin.posting_column_id())
-        .bind(effect_index)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -180,14 +176,14 @@ pub(crate) async fn reverse_row_effects(
     source_row_id: i64,
     touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column
            FROM boolean_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
            FOR UPDATE"#,
+        source_table_definition_id,
+        source_row_id,
     )
-    .bind(source_table_definition_id)
-    .bind(source_row_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -200,21 +196,19 @@ pub(crate) async fn reverse_row_effects(
         let target = resolve_stored_target(
             tx,
             profile_name,
-            row.try_get("target_table_definition_id")
-                .map_err(internal_row_error)?,
-            row.try_get("target_row_id").map_err(internal_row_error)?,
-            row.try_get("target_physical_column")
-                .map_err(internal_row_error)?,
+            row.target_table_definition_id,
+            row.target_row_id,
+            row.target_physical_column,
         )
         .await?;
         push_target(&mut touched, target);
     }
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM boolean_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2"#,
+        source_table_definition_id,
+        source_row_id,
     )
-    .bind(source_table_definition_id)
-    .bind(source_row_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -298,27 +292,27 @@ async fn resolve_target_metadata(
     row_id: i64,
     physical_column: &str,
 ) -> Result<BooleanTarget, Status> {
-    let row = sqlx::query(
-        r#"SELECT target.table_name, target.columns, column_meta.display_name
+    let row = sqlx::query!(
+        r#"SELECT target.table_name AS "table_name!", target.columns AS "columns!", column_meta.display_name
            FROM active_table_definitions target
            JOIN schemas profile ON profile.id = target.schema_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = $2
            WHERE target.id = $1 AND profile.name = $3"#,
+        table_definition_id,
+        physical_column,
+        profile_name,
     )
-    .bind(table_definition_id)
-    .bind(physical_column)
-    .bind(profile_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to resolve Boolean ledger target: {error}"))
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-e99dd9dcc79f"))?;
-    let table_name: String = row.try_get("table_name").map_err(internal_row_error)?;
-    let display_name: String = row.try_get("display_name").map_err(internal_row_error)?;
-    let columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
+    let table_name: String = row.table_name;
+    let display_name: String = row.display_name;
+    let columns: serde_json::Value = row.columns;
     let columns: Vec<ColumnDeclaration> = crate::table_script::validation::read_columns(columns).map_err(|error| {
         crate::error::internal(format!("Failed to parse Boolean ledger metadata: {error}"))
     })?;
@@ -461,10 +455,4 @@ fn push_target(targets: &mut Vec<BooleanTarget>, target: BooleanTarget) {
     if !targets.iter().any(|existing| existing == &target) {
         targets.push(target);
     }
-}
-
-fn internal_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!(
-        "Failed to read Boolean ledger contribution: {error}"
-    ))
 }

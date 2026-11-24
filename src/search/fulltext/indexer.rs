@@ -99,14 +99,14 @@ async fn initialize_search_indexes_with_writer(
             })
             .await?;
         let mut profile_writer = writers.get_or_open(&profile_name).await?;
-        let table_names = sqlx::query_scalar::<_, String>(
-            r#"SELECT DISTINCT definition.table_name
+        let table_names = sqlx::query_scalar!(
+            r#"SELECT DISTINCT definition.table_name AS "table_name!"
                FROM active_table_definitions definition
                JOIN schemas owner ON owner.id = definition.schema_id
                WHERE (owner.name = $1 OR definition.is_global = TRUE)
                ORDER BY definition.table_name"#,
+            &profile_name,
         )
-        .bind(&profile_name)
         .fetch_all(pool)
         .await?;
 
@@ -126,12 +126,12 @@ async fn initialize_search_indexes_with_writer(
             )
             .await?;
             row_ids.extend(
-                sqlx::query_scalar::<_, i64>(
+                sqlx::query_scalar!(
                     r#"SELECT DISTINCT source_row_id
                        FROM table_row_archives
                        WHERE table_definition_id = $1"#,
+                    resolved.table_definition_id,
                 )
-                .bind(resolved.table_definition_id)
                 .fetch_all(&mut *connection)
                 .await?,
             );
@@ -463,13 +463,11 @@ pub fn notify_indexer(sender: &tokio::sync::mpsc::Sender<IndexCommand>, command:
     }
 }
 
-#[derive(sqlx::FromRow)]
 struct SearchIndexOutboxJob {
     id: i64,
     profile_name: String,
     table_name: String,
     row_id: i64,
-    #[sqlx(try_from = "String")]
     operation: SearchIndexOperation,
     priority: i16,
     generation: i64,
@@ -588,14 +586,14 @@ async fn lock_profile_tables(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> anyhow::Result<Vec<(String, i64, String)>> {
-    let table_names = sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT definition.table_name
+    let table_names = sqlx::query_scalar!(
+        r#"SELECT DISTINCT definition.table_name AS "table_name!"
            FROM active_table_definitions definition
            JOIN schemas owner ON owner.id = definition.schema_id
            WHERE (owner.name = $1 OR definition.is_global = TRUE)
            ORDER BY definition.table_name"#,
+        profile_name,
     )
-    .bind(profile_name)
     .fetch_all(&mut **tx)
     .await?;
     let mut tables = Vec::with_capacity(table_names.len());
@@ -719,9 +717,7 @@ async fn rebuild_table(
         writers.rollback(profile_name).await?;
         return Err(error);
     }
-    sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2")
-        .bind(profile_name)
-        .bind(&resolved_table_name)
+    sqlx::query!("DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2", profile_name, &resolved_table_name)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -844,8 +840,7 @@ async fn rebuild_profile(
         })
         .await?;
 
-    sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1")
-        .bind(profile_name)
+    sqlx::query!("DELETE FROM search_index_outbox WHERE profile_name = $1", profile_name)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -867,33 +862,30 @@ async fn rebuild_profile(
 }
 
 async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
-    let (depth, retrying, max_attempts, now, oldest) = sqlx::query_as::<
-        _,
-        (i64, i64, i32, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>),
-    >(
-        r#"SELECT COUNT(*)::BIGINT,
-                  COUNT(*) FILTER (WHERE attempts > 0)::BIGINT,
-                  COALESCE(MAX(attempts), 0)::INTEGER,
-                  CURRENT_TIMESTAMP,
-                  MIN(created_at)
+    let health = sqlx::query!(
+        r#"SELECT COUNT(*)::BIGINT AS "depth!",
+                  COUNT(*) FILTER (WHERE attempts > 0)::BIGINT AS "retrying!",
+                  COALESCE(MAX(attempts), 0)::INTEGER AS "max_attempts!",
+                  CURRENT_TIMESTAMP AS "now!: jiff_sqlx::Timestamp",
+                  MIN(created_at) AS "oldest?: jiff_sqlx::Timestamp"
            FROM search_index_outbox"#,
     )
     .fetch_one(pool)
     .await?;
-    let oldest_age = oldest
-        .map(|oldest| now.to_jiff().duration_since(oldest.to_jiff()))
+    let oldest_age = health.oldest
+        .map(|oldest| health.now.to_jiff().duration_since(oldest.to_jiff()))
         .unwrap_or_default();
-    if retrying > 0 {
+    if health.retrying > 0 {
         warn!(
-            depth,
-            retrying,
-            max_attempts,
+            depth = health.depth,
+            retrying = health.retrying,
+            max_attempts = health.max_attempts,
             %oldest_age,
             "Search-index outbox contains retrying jobs; search results may omit recent rows"
         );
-    } else if depth > 0 {
+    } else if health.depth > 0 {
         info!(
-            depth,
+            depth = health.depth,
             %oldest_age, "Search-index outbox has pending work"
         );
     }
@@ -928,7 +920,8 @@ async fn drain_search_index_outbox(
             return Ok(());
         }
 
-        let jobs = sqlx::query_as::<_, SearchIndexOutboxJob>(
+        let jobs = sqlx::query_as!(
+            SearchIndexOutboxJob,
             r#"WITH next_bucket AS MATERIALIZED (
                    SELECT profile_name, table_name, operation, priority
                    FROM search_index_outbox
@@ -944,7 +937,8 @@ async fn drain_search_index_outbox(
                    LIMIT 1
                )
                SELECT job.id, job.profile_name, job.table_name, job.row_id,
-                      job.operation, job.priority, job.generation, job.fanout_depth
+                      job.operation AS "operation: SearchIndexOperation",
+                      job.priority, job.generation, job.fanout_depth
                FROM search_index_outbox job
                JOIN next_bucket bucket
                  ON bucket.profile_name = job.profile_name
@@ -954,9 +948,9 @@ async fn drain_search_index_outbox(
                WHERE job.available_at <= CURRENT_TIMESTAMP
                ORDER BY job.id
                LIMIT $1"#,
+            MAX_OUTBOX_BATCH_ROWS,
+            scheduler.prefer_background(),
         )
-        .bind(MAX_OUTBOX_BATCH_ROWS)
-        .bind(scheduler.prefer_background())
         .fetch_all(&mut *tx)
         .await?;
         if jobs.is_empty() {
@@ -1097,12 +1091,14 @@ async fn process_outbox_jobs(
                     .await
             }
             SearchIndexOperation::Delete => {
-                let table_id = sqlx::query_scalar::<_, i64>(
+                let table_id = sqlx::query_scalar!(
                     "SELECT definition.id FROM table_definitions definition
                      JOIN schemas owner ON owner.id = definition.schema_id
                      WHERE definition.table_name = $2 AND (owner.name = $1 OR definition.is_global)
                      ORDER BY definition.is_global LIMIT 1",
-                ).bind(&first.profile_name).bind(&first.table_name).fetch_optional(&mut *connection).await?;
+                    &first.profile_name,
+                    &first.table_name,
+                ).fetch_optional(&mut *connection).await?;
                 if let Some(table_id) = table_id {
                     let values = jobs.iter().map(|job| (job.row_id, HashMap::new(), job.fanout_depth)).collect::<Vec<_>>();
                     crate::search::outbox::record_indexed_values(connection, &first.profile_name, table_id, &values, true, first.priority).await?;
@@ -1132,14 +1128,14 @@ async fn delete_outbox_jobs(
 ) -> Result<(), sqlx::Error> {
     let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
     let generations = jobs.iter().map(|job| job.generation).collect::<Vec<_>>();
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM search_index_outbox pending
            USING UNNEST($1::BIGINT[], $2::BIGINT[]) AS processed(id, generation)
            WHERE pending.id = processed.id
              AND pending.generation = processed.generation"#,
+        job_ids.as_slice(),
+        generations.as_slice(),
     )
-    .bind(job_ids)
-    .bind(generations)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1152,7 +1148,7 @@ async fn defer_outbox_jobs(
 ) -> Result<(), sqlx::Error> {
     let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
     let generations = jobs.iter().map(|job| job.generation).collect::<Vec<_>>();
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE search_index_outbox pending
            SET attempts = attempts + 1,
                last_error = $3,
@@ -1161,10 +1157,10 @@ async fn defer_outbox_jobs(
            FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS processed(id, generation)
            WHERE pending.id = processed.id
              AND pending.generation = processed.generation"#,
+        job_ids.as_slice(),
+        generations.as_slice(),
+        last_error,
     )
-    .bind(job_ids)
-    .bind(generations)
-    .bind(last_error)
     .execute(&mut **tx)
     .await?;
     Ok(())

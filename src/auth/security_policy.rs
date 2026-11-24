@@ -148,31 +148,34 @@ pub async fn load(connection: &mut PgConnection, user: Uuid) -> Result<Policies,
     let (login, sensitive): (
         sqlx::types::Json<Vec<Vec<i32>>>,
         sqlx::types::Json<Vec<Vec<i32>>>,
-    ) = sqlx::query_as(
-        "SELECT login_groups, sensitive_groups FROM auth_security_policy WHERE singleton FOR SHARE",
+    ) = sqlx::query!(
+        r#"SELECT login_groups AS "login_groups: sqlx::types::Json<Vec<Vec<i32>>>", sensitive_groups AS "sensitive_groups: sqlx::types::Json<Vec<Vec<i32>>>" FROM auth_security_policy WHERE singleton FOR SHARE"#,
     )
     .fetch_one(&mut *connection)
     .await
+    .map(|row| (row.login_groups, row.sensitive_groups))
     .map_err(crate::error::internal)?;
     let selected: Option<(
         Option<sqlx::types::Json<Vec<Vec<i32>>>>,
         Option<sqlx::types::Json<Vec<Vec<i32>>>>,
-    )> = sqlx::query_as(
-        "SELECT login_groups, sensitive_groups FROM auth_user_policy WHERE user_id = $1",
+    )> = sqlx::query!(
+        r#"SELECT login_groups AS "login_groups: sqlx::types::Json<Vec<Vec<i32>>>", sensitive_groups AS "sensitive_groups: sqlx::types::Json<Vec<Vec<i32>>>" FROM auth_user_policy WHERE user_id = $1"#,
+        user,
     )
-    .bind(user)
     .fetch_optional(&mut *connection)
     .await
+    .map(|row| row.map(|row| (row.login_groups, row.sensitive_groups)))
     .map_err(crate::error::internal)?;
-    let (password, ssh, totp): (bool, bool, bool) = sqlx::query_as(
-        "SELECT password_hash IS NOT NULL,
-                EXISTS (SELECT 1 FROM auth_ssh_keys WHERE user_id = $1),
-                EXISTS (SELECT 1 FROM auth_totp WHERE user_id = $1 AND secret IS NOT NULL)
-         FROM users WHERE id = $1",
+    let (password, ssh, totp): (bool, bool, bool) = sqlx::query!(
+        r#"SELECT password_hash IS NOT NULL AS "password!",
+                EXISTS (SELECT 1 FROM auth_ssh_keys WHERE user_id = $1) AS "ssh!",
+                EXISTS (SELECT 1 FROM auth_totp WHERE user_id = $1 AND secret IS NOT NULL) AS "totp!"
+         FROM users WHERE id = $1"#,
+        user,
     )
-    .bind(user)
     .fetch_one(connection)
     .await
+    .map(|row| (row.password, row.ssh, row.totp))
     .map_err(crate::error::internal)?;
     let minimum_login = Rule::from_values(&login.0)?;
     let minimum_sensitive = Rule::from_values(&sensitive.0)?;
@@ -223,16 +226,18 @@ pub async fn verified(
     actor: Binding,
     access: Access,
 ) -> Result<Methods, Status> {
-    let row: Option<(Option<jiff_sqlx::Timestamp>, Option<jiff_sqlx::Timestamp>, Option<jiff_sqlx::Timestamp>)> = sqlx::query_as(
-        "SELECT s.password_verified_at,
-                CASE WHEN EXISTS (SELECT 1 FROM auth_ssh_keys k WHERE k.id = s.verified_ssh_key_id AND k.user_id = s.user_id) THEN s.ssh_verified_at END,
-                s.second_factor_verified_at
+    let row: Option<(Option<jiff_sqlx::Timestamp>, Option<jiff_sqlx::Timestamp>, Option<jiff_sqlx::Timestamp>)> = sqlx::query!(
+        r#"SELECT s.password_verified_at AS "password_verified_at: jiff_sqlx::Timestamp",
+                CASE WHEN EXISTS (SELECT 1 FROM auth_ssh_keys k WHERE k.id = s.verified_ssh_key_id AND k.user_id = s.user_id) THEN s.ssh_verified_at END AS "ssh_verified_at?: jiff_sqlx::Timestamp",
+                s.second_factor_verified_at AS "second_factor_verified_at: jiff_sqlx::Timestamp"
          FROM connection_sessions s JOIN server_identity i ON i.singleton AND i.instance_id = s.server_id
          JOIN users u ON u.id = s.user_id AND u.token_epoch = s.epoch
          WHERE s.id = $1 AND s.user_id = $2 AND s.epoch = $3 AND s.revoked_at IS NULL
-             AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)")
-        .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now().to_sqlx())
-        .fetch_optional(connection).await.map_err(crate::error::internal)?;
+             AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)"#,
+        actor.session, actor.user, actor.epoch, sessions::now().to_sqlx() as _)
+        .fetch_optional(connection).await
+        .map(|row| row.map(|row| (row.password_verified_at, row.ssh_verified_at, row.second_factor_verified_at)))
+        .map_err(crate::error::internal)?;
     let (password, ssh, totp) = row
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let since = match access {
@@ -304,8 +309,7 @@ pub async fn verify_password_on(
             "server-6958aed8d429",
         ));
     }
-    let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
-        .bind(actor.user)
+    let hash: Option<String> = sqlx::query_scalar!("SELECT password_hash FROM users WHERE id = $1", actor.user)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
@@ -324,12 +328,14 @@ pub async fn verify_password_on(
             "server-6958aed8d429",
         ));
     }
-    sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
-        .bind(actor.session)
-        .bind(sessions::now().to_sqlx())
-        .execute(connection)
-        .await
-        .map_err(crate::error::internal)?;
+    sqlx::query!(
+        "UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1",
+        actor.session,
+        sessions::now().to_sqlx() as _,
+    )
+    .execute(connection)
+    .await
+    .map_err(crate::error::internal)?;
     Ok(())
 }
 pub async fn authorize<T>(
@@ -340,8 +346,7 @@ pub async fn authorize<T>(
 ) -> Result<(), Status> {
     let actor = binding(request)?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
-        .bind(actor.user)
+    sqlx::query!("SELECT id FROM users WHERE id = $1 FOR UPDATE", actor.user)
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -380,8 +385,8 @@ pub async fn settings_on(
         let mut settings = crate::connection_management::policy::Policy::load(connection)
             .await?
             .settings(false);
-        let (login, sensitive): (sqlx::types::Json<Vec<Vec<i32>>>, sqlx::types::Json<Vec<Vec<i32>>>) = sqlx::query_as("SELECT login_groups, sensitive_groups FROM auth_security_policy WHERE singleton FOR SHARE")
-            .fetch_one(connection).await.map_err(crate::error::internal)?;
+        let (login, sensitive): (sqlx::types::Json<Vec<Vec<i32>>>, sqlx::types::Json<Vec<Vec<i32>>>) = sqlx::query!(r#"SELECT login_groups AS "login_groups: sqlx::types::Json<Vec<Vec<i32>>>", sensitive_groups AS "sensitive_groups: sqlx::types::Json<Vec<Vec<i32>>>" FROM auth_security_policy WHERE singleton FOR SHARE"#)
+            .fetch_one(connection).await.map(|row| (row.login_groups, row.sensitive_groups)).map_err(crate::error::internal)?;
         settings.minimum_login_policy = Some(Rule::from_values(&login.0)?.contract());
         settings.minimum_sensitive_policy = Some(Rule::from_values(&sensitive.0)?.contract());
         settings.server_limits = Some(limits);

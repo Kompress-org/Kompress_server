@@ -58,18 +58,15 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
     }
 }
 
-#[derive(sqlx::FromRow)]
 struct TableDefinitionDataRecord {
     id: i64,
     columns: serde_json::Value,
 }
 
-#[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
     id: i64,
     target_column: String,
     script: String,
-    #[sqlx(try_from = "String")]
     enforcement: ScriptEnforcement,
 }
 
@@ -421,10 +418,11 @@ async fn post_table_data_attempt(
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
 
-    let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
-        r#"SELECT id, columns FROM active_table_definitions WHERE id = $1"#,
+    let table_def = sqlx::query_as!(
+        TableDefinitionDataRecord,
+        r#"SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
@@ -683,17 +681,17 @@ async fn post_table_data_attempt(
         script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
     if let Some(idempotency) = &idempotency {
-        let reserved = sqlx::query(
+        let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency
                (actor_id, idempotency_key, profile_name, table_name, request_hash)
                VALUES ($1, $2, $3, $4, $5)
                ON CONFLICT (actor_id, idempotency_key) DO NOTHING"#,
+            idempotency.actor_id,
+            idempotency.key,
+            &profile_name,
+            &table_name,
+            &idempotency.request_hash,
         )
-        .bind(idempotency.actor_id)
-        .bind(idempotency.key)
-        .bind(&profile_name)
-        .bind(&table_name)
-        .bind(&idempotency.request_hash)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -703,23 +701,22 @@ async fn post_table_data_attempt(
             == 1;
 
         if !reserved {
-            let previous =
-                sqlx::query_as::<_, (String, String, Vec<u8>, Option<i64>, Option<i64>)>(
-                    r#"SELECT profile_name, table_name, request_hash, inserted_id, row_revision
+            let previous = sqlx::query!(
+                r#"SELECT profile_name, table_name, request_hash, inserted_id, row_revision
                    FROM table_data_post_idempotency
                    WHERE actor_id = $1 AND idempotency_key = $2"#,
-                )
-                .bind(idempotency.actor_id)
-                .bind(idempotency.key)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|error| {
-                    crate::error::internal(format!("Failed to read idempotent result: {}", error))
-                })?;
+                idempotency.actor_id,
+                idempotency.key,
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to read idempotent result: {}", error))
+            })?;
 
-            if previous.0 != profile_name
-                || previous.1 != table_name
-                || previous.2 != idempotency.request_hash
+            if previous.profile_name != profile_name
+                || previous.table_name != table_name
+                || previous.request_hash != idempotency.request_hash
             {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -727,7 +724,7 @@ async fn post_table_data_attempt(
                 ));
             }
 
-            let (Some(inserted_id), Some(row_revision)) = (previous.3, previous.4) else {
+            let (Some(inserted_id), Some(row_revision)) = (previous.inserted_id, previous.row_revision) else {
                 return Err(crate::error::internal(
                     "Committed idempotency record has no stored result",
                 ));
@@ -750,7 +747,7 @@ async fn post_table_data_attempt(
         }
     }
     let phase_start = Instant::now();
-    let mut scripts = sqlx::query_as::<_, ScriptValidationRecord>(
+    let mut scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
            FROM table_scripts script
@@ -758,11 +755,21 @@ async fn post_table_data_attempt(
              ON target_column.table_definition_id = script.table_definitions_id
             AND target_column.physical_name = script.target_column
            WHERE script.table_definitions_id = $1"#,
+        table_def.id,
     )
-    .bind(table_def.id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
+    .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?
+    .into_iter()
+    .map(|row| {
+        Ok(ScriptValidationRecord {
+            id: row.id,
+            target_column: row.target_column,
+            script: row.script,
+            enforcement: ScriptEnforcement::try_from(row.enforcement).map_err(crate::error::internal)?,
+        })
+    })
+    .collect::<Result<Vec<_>, Status>>()?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
 
     let mut linked_inputs = crate::steel::snapshot::LinkedInputs::default();
@@ -1168,16 +1175,16 @@ async fn post_table_data_attempt(
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_values {
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO table_temporal_raw_values
                (table_definition_id, row_id, physical_column, raw_value, source_timezone)
                VALUES ($1, $2, $3, $4, $5)"#,
+            table_def.id,
+            inserted_id,
+            physical_column,
+            raw_value,
+            source_timezone,
         )
-        .bind(table_def.id)
-        .bind(inserted_id)
-        .bind(physical_column)
-        .bind(raw_value)
-        .bind(source_timezone)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -1245,15 +1252,15 @@ async fn post_table_data_attempt(
         crate::error::internal(format!("Failed to persist search indexing job: {error}"))
     })?;
     if let Some(idempotency) = &idempotency {
-        let updated = sqlx::query(
+        let updated = sqlx::query!(
             r#"UPDATE table_data_post_idempotency
                SET inserted_id = $2, row_revision = $3
                WHERE actor_id = $4 AND idempotency_key = $1"#,
+            idempotency.key,
+            inserted_id,
+            row_revision,
+            idempotency.actor_id,
         )
-        .bind(idempotency.key)
-        .bind(inserted_id)
-        .bind(row_revision)
-        .bind(idempotency.actor_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

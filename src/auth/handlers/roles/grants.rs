@@ -16,7 +16,6 @@ use tonic::{Request, Response, Status};
 
 use super::store::{database_error, load_role, validate_role_name};
 
-#[derive(sqlx::FromRow)]
 struct GrantableObjectRow {
     profile_name: String,
     table_name: Option<String>,
@@ -37,7 +36,7 @@ pub async fn grant_permission(
     // The permission mutation and session revocation are one PostgreSQL
     // statement, so users can never retain a session after a committed change.
     // Descendant roles are included because they inherit the target's grants.
-    let inserted = sqlx::query_scalar::<_, bool>(
+    let inserted = sqlx::query_scalar!(
         r#"WITH RECURSIVE inserted AS (
                INSERT INTO role_permissions (role, object, action)
                VALUES ($1, $2, $3)
@@ -55,11 +54,11 @@ pub async fn grant_permission(
                WHERE role IN (SELECT name FROM affected_roles)
                RETURNING id
            )
-           SELECT EXISTS (SELECT 1 FROM inserted)"#,
+           SELECT EXISTS (SELECT 1 FROM inserted) AS "inserted!""#,
+        &target,
+        &payload.object,
+        &payload.action,
     )
-    .bind(&target)
-    .bind(&payload.object)
-    .bind(&payload.action)
     .fetch_one(pool)
     .await
     .map_err(database_error)?;
@@ -105,7 +104,7 @@ pub async fn revoke_permission(
     }
 
     // Keep revocation atomic with removal for the same reason as granting.
-    let removed = sqlx::query_scalar::<_, bool>(
+    let removed = sqlx::query_scalar!(
         r#"WITH RECURSIVE removed AS (
                DELETE FROM role_permissions
                WHERE role = $1 AND object = $2 AND action = $3
@@ -122,11 +121,11 @@ pub async fn revoke_permission(
                WHERE role IN (SELECT name FROM affected_roles)
                RETURNING id
            )
-           SELECT EXISTS (SELECT 1 FROM removed)"#,
+           SELECT EXISTS (SELECT 1 FROM removed) AS "removed!""#,
+        &target,
+        &payload.object,
+        &payload.action,
     )
-    .bind(&target)
-    .bind(&payload.object)
-    .bind(&payload.action)
     .fetch_one(pool)
     .await
     .map_err(database_error)?;
@@ -213,9 +212,10 @@ pub async fn list_grantable_objects(
         .map(|action| (*action).to_string())
         .collect();
 
-    let rows = sqlx::query_as::<_, GrantableObjectRow>(
+    let rows = sqlx::query_as!(
+        GrantableObjectRow,
         r#"
-        SELECT schema.name AS profile_name, definition.table_name AS table_name
+        SELECT schema.name AS "profile_name!", definition.table_name AS "table_name?"
         FROM schemas schema
         LEFT JOIN active_table_definitions definition
           ON definition.schema_id = schema.id
@@ -223,23 +223,23 @@ pub async fn list_grantable_objects(
         WHERE schema.name <> $1
         ORDER BY schema.name, definition.table_name
         "#,
+        GLOBAL_SCHEMA_NAME,
     )
-    .bind(GLOBAL_SCHEMA_NAME)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
 
-    let global_tables = sqlx::query_scalar::<_, String>(
+    let global_tables = sqlx::query_scalar!(
         r#"
-        SELECT definition.table_name
+        SELECT definition.table_name AS "table_name!"
         FROM active_table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         WHERE schema.name = $1
           AND definition.root_table_definition_id IS NULL
         ORDER BY definition.table_name
         "#,
+        GLOBAL_SCHEMA_NAME,
     )
-    .bind(GLOBAL_SCHEMA_NAME)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
@@ -382,7 +382,7 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
 
     // Only family roots are grantable. A child table is covered by its root's
     // grant, so naming one directly is a mistake worth reporting.
-    let root_exists = sqlx::query_scalar::<_, bool>(
+    let root_exists = sqlx::query_scalar!(
         r#"
         SELECT EXISTS(
             SELECT 1
@@ -391,11 +391,11 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
             WHERE schema.name = $1
               AND definition.canonical_table_name = $2
               AND definition.root_table_definition_id IS NULL
-        )
+        ) AS "exists!"
         "#,
+        profile,
+        common::alias::canonical_table_name(table),
     )
-    .bind(profile)
-    .bind(common::alias::canonical_table_name(table))
     .fetch_one(pool)
     .await
     .map_err(database_error)?;
@@ -412,15 +412,15 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
 }
 
 async fn role_permissions(pool: &PgPool, role: &str) -> Result<RolePermissions, Status> {
-    let direct = sqlx::query_as::<_, (String, String)>(
+    let direct = sqlx::query!(
         "SELECT object, action FROM role_permissions WHERE role = $1 ORDER BY object, action",
+        role,
     )
-    .bind(role)
     .fetch_all(pool)
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(|(object, action)| Permission { object, action })
+    .map(|row| Permission { object: row.object, action: row.action })
     .collect();
 
     let effective = rbac::effective_permissions(role)

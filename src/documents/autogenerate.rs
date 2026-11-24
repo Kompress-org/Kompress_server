@@ -51,26 +51,28 @@ async fn generate(
         return Ok(());
     };
     let table = context.table.table_definition_id;
-    let enabled: Vec<(i64, i64)> = sqlx::query_as(
+    let enabled = sqlx::query!(
         "SELECT applied_template_version_id, root_table_definition_id FROM active_templates
          WHERE schema_id = $1 AND (root_table_definition_id = $2
              OR EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
          ORDER BY root_table_definition_id, applied_template_version_id",
+        context.table.schema_id,
+        table,
     )
-    .bind(context.table.schema_id)
-    .bind(table)
     .fetch_all(&mut **tx)
     .await?;
     if enabled.is_empty() {
         return Ok(());
     }
     let profile = repo::profile_context(tx, context.table.profile_name).await?;
-    for (template_id, root) in enabled {
-        let rows = sqlx::query(
-            "SELECT field_path, ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
+    for enabled in enabled {
+        let template_id = enabled.applied_template_version_id;
+        let root = enabled.root_table_definition_id;
+        let rows = sqlx::query!(
+            "SELECT field_path, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
+            profile.schema_id,
+            template_id,
         )
-        .bind(profile.schema_id)
-        .bind(template_id)
         .fetch_all(&mut **tx)
         .await?;
         let mut scopes = BTreeMap::new();
@@ -84,12 +86,12 @@ async fn generate(
         );
         let mut bindings = Vec::new();
         for row in rows {
-            let path: String = row.try_get("field_path")?;
+            let path: String = row.field_path;
             let parts: Vec<_> = path.split('.').collect();
             let depth = parts.iter().take_while(|part| part.ends_with("[]")).count();
             ensure!(depth < parts.len(), "Binding has no field path");
             let scope = parts[..depth].join(".");
-            let scope_table = row.try_get("table_definition_id")?;
+            let scope_table = row.table_definition_id;
             if let Some(previous) = scopes.get(&scope) {
                 ensure!(previous.table == scope_table, "Binding scope has conflicting tables");
             } else {
@@ -102,8 +104,8 @@ async fn generate(
                     },
                 );
             }
-            let source_table: Option<i64> = row.try_get("source_table_definition_id")?;
-            let source_column: Option<i64> = row.try_get("source_column_definition_id")?;
+            let source_table: Option<i64> = row.source_table_definition_id;
+            let source_column: Option<i64> = row.source_column_definition_id;
             let source = match (source_table, source_column) {
                 (Some(table), Some(column)) => Some((table, column)),
                 (None, None) => None,
@@ -112,7 +114,7 @@ async fn generate(
             bindings.push(Binding {
                 scope,
                 relative: parts[depth..].join("."),
-                column: row.try_get("column_definition_id")?,
+                column: row.column_definition_id,
                 source,
             });
         }
@@ -172,7 +174,7 @@ async fn generate(
             let Some(deleted) = deleted else {
                 continue;
             };
-            let run: Option<i64> = sqlx::query_scalar(
+            let run: Option<i64> = sqlx::query_scalar!(
                 "SELECT run.id FROM doc_runs run
                  JOIN LATERAL (
                      SELECT template_version_id, source_records FROM doc_snapshots
@@ -183,11 +185,11 @@ async fn generate(
                    AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
                    AND (snapshot.source_records->0->>'record_id')::bigint = $4
                  ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
+                profile.schema_id,
+                template_id,
+                root,
+                root_record,
             )
-            .bind(profile.schema_id)
-            .bind(template_id)
-            .bind(root)
-            .bind(root_record)
             .fetch_optional(&mut **tx)
             .await?;
             let previous = match run {
@@ -231,9 +233,11 @@ async fn generate(
                         .ok_or_else(|| anyhow::anyhow!("Document version overflow"))?,
                 ),
                 None => {
-                    let run = sqlx::query_scalar(
+                    let run = sqlx::query_scalar!(
                         "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
-                    ).bind(context.actor_id).bind(profile.schema_id).fetch_one(&mut **tx).await?;
+                        context.actor_id,
+                        profile.schema_id,
+                    ).fetch_one(&mut **tx).await?;
                     (run, 1)
                 }
             };
@@ -287,9 +291,11 @@ async fn parent_link(
     table: i64,
     parent: i64,
 ) -> Result<String> {
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar!(
         "SELECT column_id FROM table_definition_links WHERE source_table_id = $1 AND linked_table_id = $2",
-    ).bind(table).bind(parent).fetch_all(&mut **tx).await?;
+        table,
+        parent,
+    ).fetch_all(&mut **tx).await?;
     let columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
     let matches: Vec<_> = columns.iter()
         .filter(|column| ids.contains(&column.id) && matches!(column.field_type, FieldType::Link(_)))
@@ -297,15 +303,15 @@ async fn parent_link(
     if matches.len() == 1 {
         return Ok(matches[0].physical_name.clone());
     }
-    let rules: Vec<(String, Value)> = sqlx::query_as(
+    let rules = sqlx::query!(
         "SELECT data_key, config FROM table_validation_rules WHERE table_def_id = $1",
+        table,
     )
-    .bind(table)
     .fetch_all(&mut **tx)
     .await?;
     let mut required = HashSet::new();
-    for (name, config) in rules {
-        let validation = crate::table_validation::config::deserialize_field_validation(name, config)?;
+    for rule in rules {
+        let validation = crate::table_validation::config::deserialize_field_validation(rule.data_key, rule.config)?;
         if validation.required {
             required.insert(validation.data_key);
         }

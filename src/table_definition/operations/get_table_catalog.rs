@@ -9,7 +9,7 @@ use common::proto::komp_ac::table_definition::{
 use crate::catalog::shared::column_mapping::{
     TableColumnMapping, load_table_column_mappings_by_table,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
@@ -62,9 +62,11 @@ pub async fn get_table_catalog(
 
     let profile_id = if let Some(profile) = requested_profile.as_deref() {
         Some(
-            sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 AND name <> $2")
-                .bind(profile)
-                .bind(GLOBAL_SCHEMA_NAME)
+            sqlx::query_scalar!(
+                "SELECT id FROM schemas WHERE name = $1 AND name <> $2",
+                profile,
+                GLOBAL_SCHEMA_NAME,
+            )
                 .fetch_optional(db_pool)
                 .await
                 .map_err(|error| {
@@ -82,13 +84,13 @@ pub async fn get_table_catalog(
         None
     };
 
-    let records = sqlx::query(
+    let records = sqlx::query!(
         r#"
         SELECT
             definition.id AS table_id,
             definition.table_name,
             definition.row_display_columns,
-            definition.table_kind,
+            definition.table_kind AS "table_kind: ManagedTableKind",
             definition.is_global,
             owner_schema.name AS owner_profile,
             COALESCE(
@@ -99,32 +101,32 @@ pub async fn get_table_catalog(
                     )
                 ) FILTER (WHERE linked.id IS NOT NULL),
                 '[]'::json
-            ) AS dependencies
-        FROM active_table_definitions definition
+            ) AS "dependencies!"
+        FROM table_definitions definition
         JOIN schemas owner_schema
           ON owner_schema.id = definition.schema_id
         LEFT JOIN table_definition_links link
           ON definition.id = link.source_table_id
-        LEFT JOIN active_table_definitions linked
-          ON link.linked_table_id = linked.id
+        LEFT JOIN table_definitions linked
+          ON link.linked_table_id = linked.id AND linked.deleted = FALSE
         LEFT JOIN table_definition_columns column_definition
           ON column_definition.id = link.column_id
-        WHERE ($1::bigint IS NULL AND definition.is_global = TRUE)
-           OR ($1::bigint IS NOT NULL AND (definition.schema_id = $1 OR definition.is_global = TRUE))
+        WHERE definition.deleted = FALSE
+          AND (($1::bigint IS NULL AND definition.is_global = TRUE)
+               OR ($1::bigint IS NOT NULL AND (definition.schema_id = $1 OR definition.is_global = TRUE)))
         GROUP BY definition.id, definition.table_name, definition.row_display_columns,
                  definition.table_kind, definition.is_global, owner_schema.name
         "#,
+        profile_id,
     )
-    .bind(profile_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to fetch table catalog: {error}")))?;
 
     let table_ids = records
         .iter()
-        .map(|record| record.try_get::<i64, _>("table_id"))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| crate::error::internal(format!("Failed to read table id: {error}")))?;
+        .map(|record| record.table_id)
+        .collect::<Vec<_>>();
     let visible_ids = if sees_every_table {
         None
     } else {
@@ -136,22 +138,13 @@ pub async fn get_table_catalog(
             continue;
         }
 
-        let table_name: String = record.try_get("table_name").map_err(|error| {
-            crate::error::internal(format!("Failed to read table name: {error}"))
-        })?;
-        let dependencies = record
-            .try_get::<Option<serde_json::Value>, _>("dependencies")
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to read dependencies: {error}"))
-            })?
-            .map(serde_json::from_value::<Vec<serde_json::Value>>)
-            .transpose()
+        let table_name: String = record.table_name;
+        let dependencies = serde_json::from_value::<Vec<serde_json::Value>>(record.dependencies)
             .map_err(|error| {
                 crate::error::internal(format!(
                     "Failed to parse dependencies for table '{table_name}': {error}"
                 ))
-            })?
-            .unwrap_or_default();
+            })?;
         tables.push(CatalogTable {
             id: table_id,
             name: table_name,
@@ -164,18 +157,10 @@ pub async fn get_table_catalog(
                     })
                 })
                 .collect(),
-            row_display_columns: record.try_get("row_display_columns").map_err(|error| {
-                crate::error::internal(format!("Failed to read row display columns: {error}"))
-            })?,
-            table_kind: record.try_get("table_kind").map_err(|error| {
-                crate::error::internal(format!("Failed to read table kind: {error}"))
-            })?,
-            global: record.try_get("is_global").map_err(|error| {
-                crate::error::internal(format!("Failed to read table scope: {error}"))
-            })?,
-            profile_name: record.try_get("owner_profile").map_err(|error| {
-                crate::error::internal(format!("Failed to read owning profile: {error}"))
-            })?,
+            row_display_columns: record.row_display_columns,
+            table_kind: record.table_kind,
+            global: record.is_global,
+            profile_name: record.owner_profile,
         });
     }
 

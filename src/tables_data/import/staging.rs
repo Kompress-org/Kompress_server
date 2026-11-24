@@ -20,21 +20,19 @@ pub(crate) async fn begin(
     })?;
     // Staging has no profile side effects, so explicitly starting over replaces an abandoned
     // session owned by the same actor for the same profile.
-    sqlx::query("DELETE FROM table_data_imports WHERE actor_id = $1 AND profile_name = $2")
-        .bind(actor_id)
-        .bind(profile_name)
+    sqlx::query!("DELETE FROM table_data_imports WHERE actor_id = $1 AND profile_name = $2", actor_id, profile_name)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to replace stale import: {error}"))
         })?;
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO table_data_imports (id, actor_id, profile_name)
            VALUES ($1, $2, $3)"#,
+        import_id,
+        actor_id,
+        profile_name,
     )
-    .bind(import_id)
-    .bind(actor_id)
-    .bind(profile_name)
     .execute(&mut *transaction)
     .await
     .map_err(|error| {
@@ -51,11 +49,11 @@ pub(crate) async fn profile_for_actor(
     import_id: Uuid,
     actor_id: Uuid,
 ) -> Result<String, Status> {
-    sqlx::query_scalar::<_, String>(
+    sqlx::query_scalar!(
         "SELECT profile_name FROM table_data_imports WHERE id = $1 AND actor_id = $2",
+        import_id,
+        actor_id,
     )
-    .bind(import_id)
-    .bind(actor_id)
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
@@ -95,15 +93,16 @@ pub(crate) async fn stage(
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start staging transaction: {error}"))
     })?;
-    let session = sqlx::query_as::<_, (ImportStatus, String)>(
-        r#"SELECT status, profile_name FROM table_data_imports
+    let session = sqlx::query!(
+        r#"SELECT status AS "status: ImportStatus", profile_name FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
+        import_id,
+        actor_id,
     )
-    .bind(import_id)
-    .bind(actor_id)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?;
+    .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
+    .map(|session| (session.status, session.profile_name));
     let Some((status, profile_name)) = session else {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,
@@ -123,10 +122,10 @@ pub(crate) async fn stage(
         table_name,
     )
     .await?;
-    let current_revision = sqlx::query_scalar::<_, i64>(
-        "SELECT import_revision FROM active_table_definitions WHERE id = $1 FOR SHARE",
+    let current_revision = sqlx::query_scalar!(
+        "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| {
@@ -141,19 +140,21 @@ pub(crate) async fn stage(
         ));
     }
 
-    let staged_definition = sqlx::query_as::<_, (i64, i64)>(
+    let staged_definition = sqlx::query!(
         r#"SELECT table_definition_id, import_revision
            FROM table_data_import_staged_tables
            WHERE import_id = $1 AND table_name = $2 FOR UPDATE"#,
+        import_id,
+        &resolved.table_name,
     )
-    .bind(import_id)
-    .bind(&resolved.table_name)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to load staged table definition: {error}"))
     })?;
-    if let Some((table_definition_id, table_revision)) = staged_definition {
+    if let Some(staged_definition) = staged_definition {
+        let (table_definition_id, table_revision) =
+            (staged_definition.table_definition_id, staged_definition.import_revision);
         if table_definition_id != resolved.table_definition_id || table_revision != current_revision
         {
             return Err(revision_changed(
@@ -163,15 +164,15 @@ pub(crate) async fn stage(
             ));
         }
     } else {
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO table_data_import_staged_tables
                (import_id, table_name, table_definition_id, import_revision)
                VALUES ($1, $2, $3, $4)"#,
+            import_id,
+            &resolved.table_name,
+            resolved.table_definition_id,
+            current_revision,
         )
-        .bind(import_id)
-        .bind(&resolved.table_name)
-        .bind(resolved.table_definition_id)
-        .bind(current_revision)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
@@ -270,17 +271,16 @@ pub(crate) async fn stage(
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to stage import rows: {error}")))?;
-    sqlx::query("UPDATE table_data_imports SET updated_at = CURRENT_TIMESTAMP WHERE id = $1")
-        .bind(import_id)
+    sqlx::query!("UPDATE table_data_imports SET updated_at = CURRENT_TIMESTAMP WHERE id = $1", import_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to update import session: {error}"))
         })?;
-    let total = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM table_data_import_staged_rows WHERE import_id = $1",
+    let total = sqlx::query_scalar!(
+        r#"SELECT COUNT(*)::BIGINT AS "count!" FROM table_data_import_staged_rows WHERE import_id = $1"#,
+        import_id,
     )
-    .bind(import_id)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to count staged rows: {error}")))?;
@@ -295,29 +295,30 @@ pub(crate) async fn staged_tables_for_actor(
     import_id: Uuid,
     actor_id: Uuid,
 ) -> Result<(String, Vec<String>, Option<i64>), Status> {
-    let (profile_name, status, inserted_rows) =
-        sqlx::query_as::<_, (String, ImportStatus, Option<i64>)>(
-            r#"SELECT profile_name, status, inserted_rows
+    let session = sqlx::query!(
+        r#"SELECT profile_name, status AS "status: ImportStatus", inserted_rows
            FROM table_data_imports WHERE id = $1 AND actor_id = $2"#,
-        )
-        .bind(import_id)
-        .bind(actor_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
+        import_id,
+        actor_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
+    let (profile_name, status, inserted_rows) =
+        (session.profile_name, session.status, session.inserted_rows);
     if status == ImportStatus::Committed {
         return Ok((profile_name, Vec::new(), inserted_rows));
     }
-    let tables = sqlx::query_scalar::<_, String>(
+    let tables = sqlx::query_scalar!(
         r#"SELECT staged.table_name
            FROM table_data_import_staged_tables staged
            JOIN table_data_imports import ON import.id = staged.import_id
            WHERE import.id = $1 AND import.actor_id = $2
            ORDER BY staged.table_name"#,
+        import_id,
+        actor_id,
     )
-    .bind(import_id)
-    .bind(actor_id)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load staged tables: {error}")))?;
@@ -341,11 +342,11 @@ pub(crate) fn revision_changed(
 }
 
 pub(crate) async fn abort(pool: &PgPool, import_id: Uuid, actor_id: Uuid) -> Result<bool, Status> {
-    let deleted = sqlx::query(
+    let deleted = sqlx::query!(
         "DELETE FROM table_data_imports WHERE id = $1 AND actor_id = $2 AND status = 'staging'",
+        import_id,
+        actor_id,
     )
-    .bind(import_id)
-    .bind(actor_id)
     .execute(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to abort import: {error}")))?

@@ -90,13 +90,13 @@ pub(crate) async fn reject_user_writes(
     data: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     let supplied = data.keys().map(String::as_str).collect::<Vec<_>>();
-    let output = sqlx::query_scalar::<_, String>(
+    let output = sqlx::query_scalar!(
         r#"SELECT output.display_name FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
-           WHERE output.table_definition_id = $1 AND output.physical_name = ANY($2) LIMIT 1"#,
+           WHERE output.table_definition_id = $1 AND output.physical_name = ANY($2::text[]) LIMIT 1"#,
+        table_definition_id,
+        supplied.as_slice() as &[&str],
     )
-    .bind(table_definition_id)
-    .bind(supplied)
     .fetch_optional(pool)
     .await
     .map_err(|error| {

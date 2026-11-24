@@ -20,13 +20,13 @@ pub(crate) async fn load_output_aliases(
     db_pool: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<OutputAliases, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT column_definition.display_name, alias.canonical_value, alias.display_alias
            FROM column_option_value_aliases alias
            JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
            WHERE column_definition.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -35,16 +35,10 @@ pub(crate) async fn load_output_aliases(
 
     let mut aliases = OutputAliases::new();
     for row in rows {
-        let column: String = row.try_get("display_name").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias column: {error}"))
-        })?;
-        let value: String = row.try_get("canonical_value").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias value: {error}"))
-        })?;
-        let alias: String = row
-            .try_get("display_alias")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias: {error}")))?;
-        aliases.entry(column).or_default().insert(value, alias);
+        aliases
+            .entry(row.display_name)
+            .or_default()
+            .insert(row.canonical_value, row.display_alias);
     }
     Ok(aliases)
 }

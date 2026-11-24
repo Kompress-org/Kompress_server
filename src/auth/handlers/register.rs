@@ -16,7 +16,6 @@ const DEFAULT_ROLE: &str = crate::auth::rbac::GUEST;
 
 const MAX_USERNAME_CHARS: usize = 30;
 
-#[derive(sqlx::FromRow)]
 struct RegisteredUser {
     id: uuid::Uuid,
     username: String,
@@ -71,16 +70,16 @@ pub async fn register(
     validate_timezone(&payload.timezone)?;
     let phone_country = validate_phone_country(&payload.phone_country)?;
 
-    let identity_exists = sqlx::query_scalar::<_, bool>(
+    let identity_exists = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
                FROM users
                WHERE username = $1 OR email = $1
                   OR username = $2 OR email = $2
-           )"#,
+           ) AS "exists!""#,
+        &payload.username,
+        &payload.email,
     )
-    .bind(&payload.username)
-    .bind(&payload.email)
     .fetch_one(pool)
     .await
     .map_err(crate::error::internal)?;
@@ -105,23 +104,22 @@ pub async fn register(
     let mut identifiers = [payload.username.as_str(), payload.email.as_str()];
     identifiers.sort_unstable();
     for identifier in identifiers {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(identifier)
+        sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", identifier)
             .execute(&mut *transaction)
             .await
             .map_err(crate::error::internal)?;
     }
 
-    let identity_exists = sqlx::query_scalar::<_, bool>(
+    let identity_exists = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
                FROM users
                WHERE username = $1 OR email = $1
                   OR username = $2 OR email = $2
-           )"#,
+           ) AS "exists!""#,
+        &payload.username,
+        &payload.email,
     )
-    .bind(&payload.username)
-    .bind(&payload.email)
     .fetch_one(&mut *transaction)
     .await
     .map_err(crate::error::internal)?;
@@ -133,19 +131,20 @@ pub async fn register(
     }
 
     // Insert user
-    let user = sqlx::query_as::<_, RegisteredUser>(
+    let user = sqlx::query_as!(
+        RegisteredUser,
         r#"
         INSERT INTO users (username, email, password_hash, role, timezone, phone_country)
         VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id, username, email, role
         "#,
+        payload.username,
+        payload.email,
+        password_hash,
+        role_to_insert,
+        payload.timezone,
+        AsRef::<str>::as_ref(&phone_country),
     )
-    .bind(payload.username)
-    .bind(payload.email)
-    .bind(password_hash)
-    .bind(role_to_insert)
-    .bind(payload.timezone)
-    .bind(phone_country.as_ref())
     .fetch_one(&mut *transaction)
     .await
     .map_err(|e| {

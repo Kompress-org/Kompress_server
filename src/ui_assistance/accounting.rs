@@ -18,29 +18,31 @@ pub(super) async fn state(
     if !ctx.modules.contains(&ModuleId::Accounting) {
         return Err(Status::failed_precondition("module off"));
     }
-    let rows = sqlx::query_as::<_, (String, jiff_sqlx::Date, jiff_sqlx::Date, bool, bool)>(
-        "SELECT period.period_type, period.period_start, period.period_end, period.status = 'open',
-                COALESCE(predecessor.status = 'closed', period.previous_period_id IS NULL)
+    let rows = sqlx::query!(
+        r#"SELECT period.period_type, period.period_start AS "period_start: jiff_sqlx::Date",
+                period.period_end AS "period_end: jiff_sqlx::Date", period.status = 'open' AS "open!",
+                COALESCE(predecessor.status = 'closed', period.previous_period_id IS NULL) AS "predecessor_closed!"
          FROM periods period JOIN schemas profile ON profile.id = period.schema_id
          LEFT JOIN periods predecessor ON predecessor.id = period.previous_period_id
-         WHERE profile.name = $1 ORDER BY period.period_start, period.period_end",
+         WHERE profile.name = $1 ORDER BY period.period_start, period.period_end"#,
+        profile,
     )
-    .bind(profile)
     .fetch_all(pool)
     .await
     .map_err(internal)?;
-    for (kind, start, end, open, predecessor_closed) in rows {
+    for row in rows {
         output.periods.push(g::AccountingPeriod {
-            kind: kind.parse().map_err(internal)?,
-            start: start.to_jiff().to_string(),
-            end: end.to_jiff().to_string(),
-            open,
-            predecessor_closed,
+            kind: row.period_type.parse().map_err(internal)?,
+            start: row.period_start.to_jiff().to_string(),
+            end: row.period_end.to_jiff().to_string(),
+            open: row.open,
+            predecessor_closed: row.predecessor_closed,
         });
     }
-    output.profile_approved = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM book_approvals approval JOIN schemas profile ON profile.id = approval.schema_id WHERE profile.name = $1)",
-    ).bind(profile).fetch_one(pool).await.map_err(internal)?;
+    output.profile_approved = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM book_approvals approval JOIN schemas profile ON profile.id = approval.schema_id WHERE profile.name = $1) AS "exists!""#,
+        profile,
+    ).fetch_one(pool).await.map_err(internal)?;
     Ok(output)
 }
 pub(super) fn modules(ctx: &PermissionContext, module: Option<ModuleId>) -> g::Modules {

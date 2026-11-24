@@ -151,7 +151,7 @@ impl AuthEventRecord {
 
 /// Writes one event. Never returns an error: see the module header.
 pub async fn record(pool: &PgPool, event: AuthEvent, succeeded: bool, entry: AuthEventRecord) {
-    let result = sqlx::query(
+    let result = sqlx::query!(
         r#"
         INSERT INTO auth_events (
             event, succeeded,
@@ -161,15 +161,15 @@ pub async fn record(pool: &PgPool, event: AuthEvent, succeeded: bool, entry: Aut
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
+        event.as_str(),
+        succeeded,
+        entry.actor_user_id,
+        entry.actor_name.as_deref(),
+        entry.actor_role.as_deref(),
+        entry.subject_user_id,
+        entry.subject_name.as_deref(),
+        entry.detail.as_deref(),
     )
-    .bind(event.as_str())
-    .bind(succeeded)
-    .bind(entry.actor_user_id)
-    .bind(entry.actor_name.as_deref())
-    .bind(entry.actor_role.as_deref())
-    .bind(entry.subject_user_id)
-    .bind(entry.subject_name.as_deref())
-    .bind(entry.detail.as_deref())
     .execute(pool)
     .await;
 

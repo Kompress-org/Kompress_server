@@ -9,10 +9,8 @@ use crate::table_definition::operations::post_table_definition::{
 use common::proto::komp_ac::table_definition::{
     SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
 };
-use sqlx::FromRow;
 use tonic::Status;
 
-#[derive(FromRow)]
 struct DisplayTable {
     id: i64,
     row_revision: i64,
@@ -21,7 +19,6 @@ struct DisplayTable {
     module_row_display_columns_override: Option<Vec<String>>,
 }
 
-#[derive(FromRow)]
 struct DisplayColumn {
     display_name: String,
     physical_name: String,
@@ -76,13 +73,15 @@ pub async fn set_row_display_columns(
         &table_name,
     )
     .await?;
-    let table = sqlx::query_as::<_, DisplayTable>(
-        r#"SELECT id, row_revision, row_display_columns, table_kind, module_row_display_columns_override
-           FROM active_table_definitions
-           WHERE id = $1
+    let table = sqlx::query_as!(
+        DisplayTable,
+        r#"SELECT id, row_revision, row_display_columns, table_kind AS "table_kind: ManagedTableKind",
+               module_row_display_columns_override
+           FROM table_definitions
+           WHERE id = $1 AND deleted = FALSE
            FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -106,12 +105,13 @@ pub async fn set_row_display_columns(
         ));
     }
 
-    let columns = sqlx::query_as::<_, DisplayColumn>(
+    let columns = sqlx::query_as!(
+        DisplayColumn,
         r#"SELECT display_name, physical_name, hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND child_link_column_id IS NULL"#,
+        table.id,
     )
-    .bind(table.id)
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
@@ -138,16 +138,20 @@ pub(crate) async fn store_row_display_columns(
     physical_display: Vec<String>,
     reset_override: bool,
 ) -> Result<SetRowDisplayColumnsResponse, Status> {
-    let table = sqlx::query_as::<_, DisplayTable>(
-        "SELECT id, row_revision, row_display_columns, table_kind, module_row_display_columns_override
-         FROM active_table_definitions WHERE id = $1 FOR UPDATE",
-    ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let table = sqlx::query_as!(
+        DisplayTable,
+        r#"SELECT id, row_revision, row_display_columns, table_kind AS "table_kind: ManagedTableKind",
+               module_row_display_columns_override
+         FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE"#,
+        table_id,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-    let columns = sqlx::query_as::<_, DisplayColumn>(
+    let columns = sqlx::query_as!(
+        DisplayColumn,
         "SELECT display_name, physical_name, hidden_from_forms
          FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -206,15 +210,15 @@ pub(crate) async fn store_row_display_columns(
     {
         table.row_revision
     } else {
-        sqlx::query_scalar::<_, i64>(
+        sqlx::query_scalar!(
             r#"UPDATE table_definitions
                SET row_display_columns = $1, module_row_display_columns_override = $3
                WHERE id = $2
                RETURNING row_revision"#,
+            display_columns.as_slice(),
+            table.id,
+            display_override.as_deref(),
         )
-        .bind(&display_columns)
-        .bind(table.id)
-        .bind(display_override)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {

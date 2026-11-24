@@ -29,12 +29,10 @@ use crate::tables_data::operations::computed_value::{
 };
 use crate::tables_data::operations::script_overrides;
 
-#[derive(sqlx::FromRow)]
 struct TargetScript {
     id: i64,
     target_column: String,
     script: String,
-    #[sqlx(try_from = "String")]
     enforcement: ScriptEnforcement,
 }
 
@@ -64,7 +62,7 @@ async fn recompute_table_rows(
     table_id: i64,
     row_ids: &[i64],
 ) -> Result<(), Status> {
-    let mut scripts = sqlx::query_as::<_, TargetScript>(
+    let scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
            FROM table_scripts script
@@ -72,11 +70,19 @@ async fn recompute_table_rows(
              ON target_column.table_definition_id = script.table_definitions_id
             AND target_column.physical_name = script.target_column
            WHERE script.table_definitions_id = $1"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to fetch target scripts: {error}")))?;
+    let mut scripts = scripts.into_iter().map(|row| {
+        Ok(TargetScript {
+            id: row.id,
+            target_column: row.target_column,
+            script: row.script,
+            enforcement: ScriptEnforcement::try_from(row.enforcement).map_err(crate::error::internal)?,
+        })
+    }).collect::<Result<Vec<_>, Status>>()?;
     if scripts.is_empty() {
         return Ok(());
     }

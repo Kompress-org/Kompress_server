@@ -16,7 +16,6 @@ pub(crate) struct AccessUpdate {
     decision: ModuleDataAccessDecision,
 }
 
-#[derive(sqlx::FromRow)]
 struct StoredGrant {
     requesting_module: String,
     providing_module: String,
@@ -96,9 +95,11 @@ async fn load_grants(
     connection: &mut PgConnection,
     schema_id: i64,
 ) -> Result<Vec<StoredGrant>, Status> {
-    sqlx::query_as(
+    sqlx::query_as!(
+        StoredGrant,
         "SELECT requesting_module, providing_module, export_name, export_version FROM module_data_grants WHERE schema_id = $1",
-    ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)
+        schema_id,
+    ).fetch_all(connection).await.map_err(crate::error::internal)
 }
 
 pub(crate) async fn requests(
@@ -148,15 +149,15 @@ pub(crate) async fn apply_updates(
             .iter()
             .any(|(requester, export)| grant.matches(requester, *export))
         {
-            sqlx::query(
+            sqlx::query!(
                 "DELETE FROM module_data_grants WHERE schema_id = $1 AND requesting_module = $2
                  AND providing_module = $3 AND export_name = $4 AND export_version = $5",
+                schema_id,
+                grant.requesting_module,
+                grant.providing_module,
+                grant.export_name,
+                grant.export_version,
             )
-            .bind(schema_id)
-            .bind(grant.requesting_module)
-            .bind(grant.providing_module)
-            .bind(grant.export_name)
-            .bind(grant.export_version)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -166,22 +167,27 @@ pub(crate) async fn apply_updates(
         let id = update.export_id;
         match update.decision {
             ModuleDataAccessDecision::Allow => {
-                sqlx::query(
+                sqlx::query!(
                     "INSERT INTO module_data_grants (schema_id, requesting_module, providing_module, export_name, export_version)
                      VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-                ).bind(schema_id).bind(update.requester.id()).bind(id.provider()).bind(id.name()).bind(i64::from(id.version()))
+                    schema_id,
+                    update.requester.id(),
+                    id.provider(),
+                    id.name(),
+                    i64::from(id.version()),
+                )
                     .execute(&mut **tx).await.map_err(crate::error::internal)?;
             }
             ModuleDataAccessDecision::Revoke => {
-                sqlx::query(
+                sqlx::query!(
                     "DELETE FROM module_data_grants WHERE schema_id = $1 AND requesting_module = $2
                      AND providing_module = $3 AND export_name = $4 AND export_version = $5",
+                    schema_id,
+                    update.requester.id(),
+                    id.provider(),
+                    id.name(),
+                    i64::from(id.version()),
                 )
-                .bind(schema_id)
-                .bind(update.requester.id())
-                .bind(id.provider())
-                .bind(id.name())
-                .bind(i64::from(id.version()))
                 .execute(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -212,11 +218,16 @@ pub(crate) async fn require_on(
             "server-9120bec11888",
         ));
     }
-    let granted: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM module_data_grants grant_entry JOIN schemas profile ON profile.id = grant_entry.schema_id
+    let granted: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM module_data_grants grant_entry JOIN schemas profile ON profile.id = grant_entry.schema_id
          WHERE profile.name = $1 AND grant_entry.requesting_module = $2 AND grant_entry.providing_module = $3
-           AND grant_entry.export_name = $4 AND grant_entry.export_version = $5)",
-    ).bind(profile_name).bind(requester.id()).bind(export_id.provider()).bind(export_id.name()).bind(i64::from(export_id.version()))
+           AND grant_entry.export_name = $4 AND grant_entry.export_version = $5) AS "exists!""#,
+        profile_name,
+        requester.id(),
+        export_id.provider(),
+        export_id.name(),
+        i64::from(export_id.version()),
+    )
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !granted {
         return Err(crate::i18n::status_args(

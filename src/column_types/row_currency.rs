@@ -489,14 +489,14 @@ pub(crate) async fn linked_table_of(
     table_definition_id: i64,
     link_column: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(
+    sqlx::query_scalar!(
         "SELECT link.linked_table_id
          FROM table_definition_links link
          JOIN table_definition_columns link_column ON link_column.id = link.column_id
          WHERE link_column.table_definition_id = $1 AND link_column.physical_name = $2",
+        table_definition_id,
+        link_column,
     )
-    .bind(table_definition_id)
-    .bind(link_column)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?
@@ -966,23 +966,30 @@ pub(crate) async fn guard_source_currency_change(
     changes: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
     // The amounts taking this table's currencies through a link.
-    let dependents = sqlx::query_as::<_, (String, i64, String, String, String)>(
-        "SELECT amount.currency_source_column, owner.id, owner.table_name,
-                amount.currency_source_link, amount.physical_name
+    let dependents = sqlx::query!(
+        r#"SELECT amount.currency_source_column AS "currency_source_column!", owner.id, owner.table_name,
+                amount.currency_source_link AS "currency_source_link!", amount.physical_name
          FROM table_definition_columns amount
-         JOIN active_table_definitions owner ON owner.id = amount.table_definition_id
+         JOIN table_definitions owner ON owner.id = amount.table_definition_id
          JOIN table_definition_columns link_column
            ON link_column.table_definition_id = owner.id
           AND link_column.physical_name = amount.currency_source_link
          JOIN table_definition_links link ON link.column_id = link_column.id
-         WHERE amount.currency_fill = $1 AND link.linked_table_id = $2",
+         WHERE owner.deleted = FALSE AND amount.currency_fill = $1 AND link.linked_table_id = $2"#,
+        FILL_LOCKED,
+        table_definition_id,
     )
-    .bind(FILL_LOCKED)
-    .bind(table_definition_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?;
-    for (source_column, owner_id, owner_name, link_column, amount_column) in dependents {
+    for dependent in dependents {
+        let (source_column, owner_id, owner_name, link_column, amount_column) = (
+            dependent.currency_source_column,
+            dependent.id,
+            dependent.table_name,
+            dependent.currency_source_link,
+            dependent.physical_name,
+        );
         let changed = changes.get(&source_column).is_some_and(|value| {
             !value.same_value(previous.get(&source_column).unwrap_or(&Cell::Empty))
         });
@@ -1044,8 +1051,8 @@ pub(crate) async fn guard_column_removal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     remove_ids: &[i64],
 ) -> Result<(), Status> {
-    let dependent = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT removed.display_name, owner.table_name, dependent.display_name
+    let dependent = sqlx::query!(
+        "SELECT removed.display_name AS removed, owner.table_name, dependent.display_name AS column_name
          FROM table_definition_columns removed
          JOIN table_definition_columns dependent
            ON (dependent.table_definition_id = removed.table_definition_id
@@ -1058,16 +1065,16 @@ pub(crate) async fn guard_column_removal(
                            WHERE link_column.table_definition_id = dependent.table_definition_id
                              AND link_column.physical_name = dependent.currency_source_link
                              AND link.linked_table_id = removed.table_definition_id))
-         JOIN active_table_definitions owner ON owner.id = dependent.table_definition_id
-         WHERE removed.id = ANY($1) AND dependent.id <> ALL($1)
+         JOIN table_definitions owner ON owner.id = dependent.table_definition_id
+         WHERE owner.deleted = FALSE AND removed.id = ANY($1) AND dependent.id <> ALL($1)
          LIMIT 1",
+        remove_ids,
     )
-    .bind(remove_ids)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
     match dependent {
-        Some((removed, table, column)) => Err(removal_refused(removed, table, column)),
+        Some(row) => Err(removal_refused(row.removed, row.table_name, row.column_name)),
         None => Ok(()),
     }
 }
@@ -1078,23 +1085,23 @@ pub(crate) async fn guard_table_removal(
     table_definition_id: i64,
     table_name: &str,
 ) -> Result<(), Status> {
-    let dependent = sqlx::query_as::<_, (String, String)>(
+    let dependent = sqlx::query!(
         "SELECT owner.table_name, currency.display_name
          FROM table_definition_columns currency
-         JOIN active_table_definitions owner ON owner.id = currency.table_definition_id
+         JOIN table_definitions owner ON owner.id = currency.table_definition_id
          JOIN table_definition_columns link_column
            ON link_column.table_definition_id = owner.id
           AND link_column.physical_name = currency.currency_source_link
          JOIN table_definition_links link ON link.column_id = link_column.id
-         WHERE link.linked_table_id = $1 AND owner.id <> $1
+         WHERE owner.deleted = FALSE AND link.linked_table_id = $1 AND owner.id <> $1
          LIMIT 1",
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
     match dependent {
-        Some((table, column)) => Err(removal_refused(table_name.to_string(), table, column)),
+        Some(row) => Err(removal_refused(table_name.to_string(), row.table_name, row.display_name)),
         None => Ok(()),
     }
 }

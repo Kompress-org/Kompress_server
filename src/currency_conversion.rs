@@ -241,19 +241,20 @@ async fn convert_with_provider(
                     "server-5f3dcd2fae19",
                 ));
             }
-            let exists = sqlx::query_scalar::<_, bool>(
+            let exists = sqlx::query_scalar!(
                 r#"SELECT EXISTS (
                     SELECT 1
-                    FROM active_table_definitions definition
+                    FROM table_definitions definition
                     JOIN table_definition_columns column_definition
                         ON column_definition.table_definition_id = definition.id
                     WHERE definition.id = $1 AND definition.schema_id = $2
+                        AND definition.deleted = FALSE
                         AND column_definition.physical_name = $3
-                )"#,
+                ) AS "exists!""#,
+                target.table_definition_id,
+                schema_id,
+                &target.column_physical_name,
             )
-            .bind(target.table_definition_id)
-            .bind(schema_id)
-            .bind(&target.column_physical_name)
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;

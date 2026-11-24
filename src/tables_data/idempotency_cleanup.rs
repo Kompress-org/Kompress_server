@@ -49,7 +49,7 @@ async fn delete_expired_post_idempotency_batch(
     retention_days: i32,
     batch_size: i64,
 ) -> Result<u64, sqlx::Error> {
-    sqlx::query(
+    sqlx::query!(
         r#"WITH expired AS (
                SELECT actor_id, idempotency_key
                FROM table_data_post_idempotency
@@ -62,9 +62,9 @@ async fn delete_expired_post_idempotency_batch(
            USING expired
            WHERE records.actor_id = expired.actor_id
              AND records.idempotency_key = expired.idempotency_key"#,
+        retention_days,
+        batch_size,
     )
-    .bind(retention_days)
-    .bind(batch_size)
     .execute(pool)
     .await
     .map(|result| result.rows_affected())

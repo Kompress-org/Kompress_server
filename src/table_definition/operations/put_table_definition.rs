@@ -9,7 +9,7 @@ use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, EmptyTableDefinition, PutTableDefinitionRequest,
     PutTableDefinitionResponse,
 };
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
@@ -20,7 +20,6 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 
-#[derive(FromRow)]
 struct StoredTable {
     id: i64,
     row_revision: i64,
@@ -30,17 +29,14 @@ struct StoredTable {
     table_kind: ManagedTableKind,
 }
 
-#[derive(FromRow)]
 struct StoredColumn {
     id: i64,
     physical_name: String,
     display_name: String,
-    #[sqlx(try_from = "String")]
     field_type: FieldType,
     generated_from_physical_column: Option<String>,
 }
 
-#[derive(FromRow)]
 struct Projection {
     output_column_id: i64,
     link_column_id: i64,
@@ -190,13 +186,15 @@ async fn execute_put(
     )
     .await?;
     let stored_table_name = resolved.table_name.clone();
-    let table = sqlx::query_as::<_, StoredTable>(
-        r#"SELECT id, row_revision, columns, indexes, row_display_columns, table_kind
-           FROM active_table_definitions
-           WHERE id = $1
+    let table = sqlx::query_as!(
+        StoredTable,
+        r#"SELECT id, row_revision, columns, indexes, row_display_columns,
+                  table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions
+           WHERE id = $1 AND deleted = FALSE
            FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -228,11 +226,12 @@ async fn execute_put(
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
-    let lookup_removals = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM table_definition_link_projections p
+    let lookup_removals = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM table_definition_link_projections p
          JOIN table_definition_columns c ON c.id = p.output_column_id
-         WHERE c.table_definition_id = $1 AND c.id = ANY($2)",
-    ).bind(table.id).bind(&remove_column_ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+         WHERE c.table_definition_id = $1 AND c.id = ANY($2)"#,
+        table.id, &remove_column_ids,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let only_lookup_removals = !remove_column_ids.is_empty()
         && lookup_removals == remove_column_ids.len() as i64
         && prepared_additions.is_none() && replacement.is_none() && !rename_requested;
@@ -326,19 +325,19 @@ async fn rename_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
 
-    let conflict = sqlx::query_scalar::<_, bool>(
+    let conflict = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
                FROM active_table_definitions candidate
                WHERE candidate.id <> $1
                  AND candidate.canonical_table_name = $2
                  AND ($3 OR candidate.is_global OR candidate.schema_id = $4)
-           )"#,
+           ) AS "exists!""#,
+        table.id,
+        common::alias::canonical_table_name(new_name),
+        resolved.is_global,
+        resolved.schema_id,
     )
-    .bind(table.id)
-    .bind(common::alias::canonical_table_name(new_name))
-    .bind(resolved.is_global)
-    .bind(resolved.schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Rename conflict lookup failed: {error}")))?;
@@ -389,19 +388,19 @@ async fn rename_table(
 
     let old_link_type = FieldType::Link(old_name.to_string()).to_string();
     let new_link_type = FieldType::Link(new_name.to_string()).to_string();
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE table_definition_columns column_meta
            SET field_type = $1
            FROM table_definition_links link
            WHERE link.column_id = column_meta.id
              AND link.linked_table_id = $2"#,
+        new_link_type,
+        table.id,
     )
-    .bind(&new_link_type)
-    .bind(table.id)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Link metadata rename failed: {error}")))?;
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE table_definitions source
            SET columns = rewritten.columns
            FROM (
@@ -423,10 +422,10 @@ async fn rename_table(
                GROUP BY definition.id
            ) rewritten
            WHERE source.id = rewritten.id"#,
+        old_link_type.to_ascii_lowercase(),
+        new_link_type,
+        table.id,
     )
-    .bind(old_link_type.to_ascii_lowercase())
-    .bind(&new_link_type)
-    .bind(table.id)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Stored link rename failed: {error}")))?;
@@ -441,9 +440,7 @@ async fn rename_table(
         .map_err(|error| {
             crate::error::internal(format!("Physical table rename failed: {error}"))
         })?;
-    sqlx::query("UPDATE table_definitions SET table_name = $1 WHERE id = $2")
-        .bind(new_name)
-        .bind(table.id)
+    sqlx::query!("UPDATE table_definitions SET table_name = $1 WHERE id = $2", new_name, table.id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -464,16 +461,27 @@ async fn remove_columns(
     table_name: &str,
     remove_column_ids: &[i64],
 ) -> Result<String, Status> {
-    let columns = sqlx::query_as::<_, StoredColumn>(
+    let columns = sqlx::query!(
         r#"SELECT id, physical_name, display_name, field_type, generated_from_physical_column
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND child_link_column_id IS NULL
            ORDER BY ordinal"#,
+        table.id,
     )
-    .bind(table.id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .into_iter()
+    .map(|row| {
+        Ok(StoredColumn {
+            id: row.id,
+            physical_name: row.physical_name,
+            display_name: row.display_name,
+            field_type: FieldType::parse(&row.field_type).map_err(crate::error::internal)?,
+            generated_from_physical_column: row.generated_from_physical_column,
+        })
+    })
+    .collect::<Result<Vec<_>, Status>>()?;
     let by_id = columns
         .iter()
         .map(|column| (column.id, column))
@@ -512,7 +520,8 @@ async fn remove_columns(
         }
     }
 
-    let projections = sqlx::query_as::<_, Projection>(
+    let projections = sqlx::query_as!(
+        Projection,
         r#"SELECT output_column_id, link_column_id, source_column_id
            FROM table_definition_link_projections"#,
     )
@@ -603,10 +612,10 @@ async fn remove_columns(
         .map(|column| column.physical_name.as_str())
         .collect::<HashSet<_>>();
 
-    let link_version_columns = sqlx::query_scalar::<_, String>(
+    let link_version_columns = sqlx::query_scalar!(
         "SELECT version_column_name FROM table_definition_links WHERE column_id = ANY($1)",
+        remove_column_ids,
     )
-    .bind(remove_column_ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Link metadata lookup failed: {error}")))?;
@@ -636,14 +645,15 @@ async fn remove_columns(
     physical_columns.sort();
     physical_columns.dedup();
     let catalog_columns = physical_columns.clone();
-    let lookup_columns = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT output.physical_name, link.version_column_name
+    let lookup_columns = sqlx::query!(
+        r#"SELECT output.physical_name, link.version_column_name AS "version_column_name?"
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.id = ANY($1)",
-    ).bind(remove_column_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    physical_columns.retain(|column| !lookup_columns.iter().any(|(output, version)| output == column || version.as_ref() == Some(column)));
+         WHERE output.id = ANY($1)"#,
+        remove_column_ids,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    physical_columns.retain(|column| !lookup_columns.iter().any(|lookup| &lookup.physical_name == column || lookup.version_column_name.as_ref() == Some(column)));
     let clauses = physical_columns
         .iter()
         .map(|physical| format!(r#"DROP COLUMN "{physical}""#))
@@ -676,19 +686,19 @@ async fn remove_columns(
 
     crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &catalog_columns)
         .await?;
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE table_definitions
            SET columns = $1, indexes = $2, row_display_columns = $3
            WHERE id = $4"#,
+        serde_json::to_value(definitions).map_err(|error| {
+            crate::error::internal(format!("Failed to serialize table columns: {error}"))
+        })?,
+        serde_json::to_value(indexes).map_err(|error| {
+            crate::error::internal(format!("Failed to serialize table indexes: {error}"))
+        })?,
+        &row_display_columns,
+        table.id,
     )
-    .bind(serde_json::to_value(definitions).map_err(|error| {
-        crate::error::internal(format!("Failed to serialize table columns: {error}"))
-    })?)
-    .bind(serde_json::to_value(indexes).map_err(|error| {
-        crate::error::internal(format!("Failed to serialize table indexes: {error}"))
-    })?)
-    .bind(row_display_columns)
-    .bind(table.id)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Definition update failed: {error}")))?;
@@ -720,16 +730,18 @@ async fn reject_managed_or_scripted_columns(
         .await
         .and_then(crate::catalog::repo::required)
         .map_err(|error| crate::error::internal(format!("Script table lookup failed: {error}")))?;
-    let columns = sqlx::query_as::<_, (i64, String, String)>(
+    let remove_ids_list = remove_ids.iter().copied().collect::<Vec<_>>();
+    let columns = sqlx::query!(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE id = ANY($1)",
+        &remove_ids_list,
     )
-    .bind(remove_ids.iter().copied().collect::<Vec<_>>())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Removed column lookup failed: {error}")))?;
     let usage = crate::table_script::usage::TableUsage::load(tx, table_definition_id).await?;
     let candidates = &usage.scripts;
-    for (id, physical_name, display_name) in columns {
+    for row in columns {
+        let (id, physical_name, display_name) = (row.id, row.physical_name, row.display_name);
         for candidate in candidates {
             if let Some(reason) = script_column_removal_reason(
                 table_definition_id, &table_name, id, &physical_name, candidate,

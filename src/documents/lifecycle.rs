@@ -1,4 +1,4 @@
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::DocumentFormat;
@@ -54,11 +54,11 @@ pub(crate) async fn before_table_delete(
     if phase != DefinitionPhase::BeforeDelete {
         return Ok(());
     }
-    let used: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
-             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)",
+    let used: bool = sqlx::query_scalar!(
+        r#"SELECT (EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)) AS "used!""#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -137,28 +137,21 @@ pub(crate) async fn copy(
     format
         .require_on(&mut **tx, context.target_profile_name)
         .await?;
-    let rows = sqlx::query("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1")
-        .bind(context.source_schema_id)
+    let rows = sqlx::query!("SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id FROM active_templates WHERE schema_id = $1", context.source_schema_id)
         .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for row in rows {
-        let root: i64 = row
-            .try_get("root_table_definition_id")
-            .map_err(crate::error::internal)?;
+        let root: i64 = row.root_table_definition_id;
         let Some(target_root) = context.table_id_map.get(&root) else {
             continue;
         };
-        let version: i64 = row
-            .try_get("applied_template_version_id")
-            .map_err(crate::error::internal)?;
+        let version: i64 = row.applied_template_version_id;
         super::repo::ensure_enabled_template(
             tx,
             context.target_schema_id,
-            row.try_get("template_id").map_err(crate::error::internal)?,
+            row.template_id,
             version,
-            &row.try_get::<String, _>("template_name")
-                .map_err(crate::error::internal)?,
-            &row.try_get::<String, _>("input_table_name")
-                .map_err(crate::error::internal)?,
+            &row.template_name,
+            &row.input_table_name,
             *target_root,
         )
         .await?;

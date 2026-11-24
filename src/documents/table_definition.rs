@@ -139,14 +139,14 @@ pub async fn apply_invoice_template_table(
         return Err(error);
     }
 
-    let root_table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"SELECT definition.id
+    let root_table_definition_id = sqlx::query_scalar!(
+        r#"SELECT definition.id AS "id!"
            FROM active_table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
            WHERE profile.name = $1 AND definition.table_name = $2"#,
+        &profile_name,
+        &root_table_name,
     )
-    .bind(&profile_name)
-    .bind(&root_table_name)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
@@ -555,15 +555,15 @@ async fn persist_approved_bindings(
         let table_name = table_names_by_scope
             .get(&binding.collection_path)
             .ok_or_else(|| crate::error::internal("Validated template table scope is missing"))?;
-        let table_definition_id = sqlx::query_scalar::<_, i64>(
-            r#"SELECT definition.id
+        let table_definition_id = sqlx::query_scalar!(
+            r#"SELECT definition.id AS "id!"
                FROM active_table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
                WHERE profile.name = $1
                  AND definition.canonical_table_name = lower($2)"#,
+            profile_name,
+            canonical_table_name(table_name),
         )
-        .bind(profile_name)
-        .bind(canonical_table_name(table_name))
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
@@ -575,12 +575,12 @@ async fn persist_approved_bindings(
             let physical_name = crate::capabilities::registry()
                 .resolve_column_role(tx, table_definition_id, role)
                 .await?;
-            let column_id = sqlx::query_scalar::<_, i64>(
+            let column_id = sqlx::query_scalar!(
                 r#"SELECT id FROM table_definition_columns
                    WHERE table_definition_id = $1 AND physical_name = $2"#,
+                table_definition_id,
+                physical_name,
             )
-            .bind(table_definition_id)
-            .bind(physical_name)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
@@ -594,12 +594,12 @@ async fn persist_approved_bindings(
                 .column_name
                 .as_deref()
                 .ok_or_else(|| crate::error::internal("Validated column binding is missing"))?;
-            let column_id = sqlx::query_scalar::<_, i64>(
+            let column_id = sqlx::query_scalar!(
                 r#"SELECT id FROM table_definition_columns
                    WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2"#,
+                table_definition_id,
+                canonical_alias(column_name),
             )
-            .bind(table_definition_id)
-            .bind(canonical_alias(column_name))
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
@@ -611,8 +611,8 @@ async fn persist_approved_bindings(
         };
         let source = match (&binding.source_table_name, &binding.source_column_name) {
             (Some(source_table_name), Some(source_column_name)) => {
-                let source = sqlx::query_as::<_, (i64, i64)>(
-                    r#"SELECT source_table.id, source_column.id
+                let source = sqlx::query!(
+                    r#"SELECT source_table.id AS "table_id!", source_column.id AS column_id
                        FROM active_table_definitions source_table
                        JOIN schemas profile ON profile.id = source_table.schema_id
                        JOIN table_definition_columns source_column
@@ -620,10 +620,10 @@ async fn persist_approved_bindings(
                        WHERE (profile.name = $1 OR source_table.is_global = TRUE)
                          AND source_table.canonical_table_name = lower($2)
                          AND source_column.canonical_display_name = $3"#,
+                    profile_name,
+                    canonical_table_name(source_table_name),
+                    canonical_alias(source_column_name),
                 )
-                .bind(profile_name)
-                .bind(canonical_table_name(source_table_name))
-                .bind(canonical_alias(source_column_name))
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|error| {
@@ -642,7 +642,7 @@ async fn persist_approved_bindings(
                         ],
                     )
                 })?;
-                (Some(source.0), Some(source.1))
+                (Some(source.table_id), Some(source.column_id))
             }
             (None, None) => (None, None),
             _ => {
@@ -684,28 +684,21 @@ async fn load_global_template(
     template_name: &str,
     template_version_id: i64,
 ) -> Result<GlobalTemplateVersion, Status> {
-    sqlx::query_as::<_, (i64, i64, String, String, String, super::DocumentFormat)>(
-        r#"SELECT template.id, version_row.id, template.template_name,
-                  template.input_table_name, version_row.source_code, template.format
+    sqlx::query_as!(
+        GlobalTemplateVersion,
+        r#"SELECT template.id AS template_id, version_row.id AS version_id, template.template_name,
+                  template.input_table_name, version_row.source_code, template.format AS "format: super::DocumentFormat"
            FROM doc_templates template
            JOIN doc_versions version_row
              ON version_row.template_id = template.id
            WHERE template.canonical_template_name = lower(btrim($1))
              AND version_row.id = $2"#,
+        template_name,
+        template_version_id,
     )
-    .bind(template_name)
-    .bind(template_version_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load document template: {error}")))?
-    .map(|row| GlobalTemplateVersion {
-        template_id: row.0,
-        version_id: row.1,
-        template_name: row.2,
-        input_table_name: row.3,
-        source_code: row.4,
-        format: row.5,
-    })
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -724,7 +717,7 @@ async fn link_children_to_root(
     root_table_name: &str,
     child_table_names: &[String],
 ) -> Result<(), Status> {
-    let linked = sqlx::query(
+    let linked = sqlx::query!(
         r#"
         UPDATE table_definitions child
         SET root_table_definition_id = root.id
@@ -733,12 +726,12 @@ async fn link_children_to_root(
         WHERE schema.name = $1
           AND root.table_name = $2
           AND child.schema_id = root.schema_id
-          AND child.table_name = ANY($3)
+          AND child.table_name = ANY($3::text[])
         "#,
+        profile_name,
+        root_table_name,
+        child_table_names,
     )
-    .bind(profile_name)
-    .bind(root_table_name)
-    .bind(child_table_names)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to record table family: {error}")))?

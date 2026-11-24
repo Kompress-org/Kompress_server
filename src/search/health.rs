@@ -12,13 +12,11 @@ use tonic::{Request, Response, Status};
 use crate::auth::rbac;
 use crate::search::outbox::SearchIndexOperation;
 
-#[derive(sqlx::FromRow)]
 struct SearchIndexErrorRow {
     id: i64,
     profile_name: String,
     table_name: String,
     row_id: i64,
-    #[sqlx(try_from = "String")]
     operation: SearchIndexOperation,
     attempts: i32,
     last_error: Option<String>,
@@ -46,9 +44,9 @@ impl SearchHealth for SearchHealthService {
         request: Request<Empty>,
     ) -> Result<Response<SearchHealthResponse>, Status> {
         rbac::role_of(&self.db_pool, &request).await?;
-        let (pending_jobs, retrying_jobs) = sqlx::query_as::<_, (i64, i64)>(
-            r#"SELECT COUNT(*)::BIGINT,
-                      COUNT(*) FILTER (WHERE attempts > 0)::BIGINT
+        let counts = sqlx::query!(
+            r#"SELECT COUNT(*)::BIGINT AS "pending_jobs!",
+                      COUNT(*) FILTER (WHERE attempts > 0)::BIGINT AS "retrying_jobs!"
                FROM search_index_outbox"#,
         )
         .fetch_one(&self.db_pool)
@@ -56,8 +54,9 @@ impl SearchHealth for SearchHealthService {
         .map_err(|error| {
             crate::error::internal(format!("Failed to inspect search-index queue: {error}"))
         })?;
-        let errors = sqlx::query_as::<_, SearchIndexErrorRow>(
-            r#"SELECT id, profile_name, table_name, row_id, operation,
+        let errors = sqlx::query_as!(
+            SearchIndexErrorRow,
+            r#"SELECT id, profile_name, table_name, row_id, operation AS "operation: SearchIndexOperation",
                       attempts, last_error
                FROM search_index_outbox
                WHERE attempts > 0
@@ -81,8 +80,8 @@ impl SearchHealth for SearchHealthService {
             last_error: error.last_error.unwrap_or_default(),
         })
         .collect();
-        let pending_jobs = u64::try_from(pending_jobs).unwrap_or_default();
-        let retrying_jobs = u64::try_from(retrying_jobs).unwrap_or_default();
+        let pending_jobs = u64::try_from(counts.pending_jobs).unwrap_or_default();
+        let retrying_jobs = u64::try_from(counts.retrying_jobs).unwrap_or_default();
         let enabled = cfg!(feature = "tantivy");
         let ready = enabled && self.search_ready.load(Ordering::Acquire);
 

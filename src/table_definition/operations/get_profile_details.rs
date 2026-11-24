@@ -15,7 +15,6 @@ use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::models::column_semantics;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 
-#[derive(sqlx::FromRow)]
 struct TableRecord {
     id: i64,
     row_revision: i64,
@@ -33,7 +32,6 @@ struct TableRecord {
     names_itself: bool,
 }
 
-#[derive(sqlx::FromRow)]
 struct ScriptRecord {
     id: i64,
     table_definitions_id: i64,
@@ -70,34 +68,37 @@ pub async fn get_profile_details(
         )
     })?;
 
-    let table_records = sqlx::query_as::<_, TableRecord>(
+    let table_records = sqlx::query_as!(
+        TableRecord,
         r#"
         SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,
-               definition.indexes,
-               definition.row_display_columns, definition.table_kind,
+               definition.indexes, definition.row_display_columns,
+               definition.table_kind AS "table_kind: ManagedTableKind",
                definition.schema_id, definition.is_global,
                owner_schema.name AS owner_profile,
-               binding.storage,
+               binding.storage AS "storage?",
                definition.id IS NOT DISTINCT FROM (
                    SELECT candidate.id
-                   FROM active_table_definitions candidate
+                   FROM table_definitions candidate
                    JOIN schemas candidate_schema ON candidate_schema.id = candidate.schema_id
-                   WHERE candidate.canonical_table_name = definition.canonical_table_name
+                   WHERE candidate.deleted = FALSE
+                     AND candidate.canonical_table_name = definition.canonical_table_name
                      AND (candidate_schema.name = owner_schema.name OR candidate.is_global = TRUE)
                    ORDER BY candidate.is_global ASC
                    LIMIT 1
-               ) AS names_itself
-        FROM active_table_definitions definition
+               ) AS "names_itself!"
+        FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-        WHERE (definition.schema_id = $1
-               OR ($2 <> $3 AND definition.is_global = TRUE))
+        WHERE definition.deleted = FALSE
+          AND (definition.schema_id = $1
+               OR ($2::text <> $3::text AND definition.is_global = TRUE))
         ORDER BY definition.table_name
         "#,
+        schema_id,
+        &profile_name,
+        GLOBAL_SCHEMA_NAME,
     )
-    .bind(schema_id)
-    .bind(&profile_name)
-    .bind(GLOBAL_SCHEMA_NAME)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;
@@ -177,21 +178,22 @@ pub async fn get_profile_details(
             .await?,
     );
 
-    let script_records = sqlx::query_as::<_, ScriptRecord>(
+    let script_records = sqlx::query_as!(
+        ScriptRecord,
         r#"
         SELECT ts.id, ts.table_definitions_id,
                target_column.display_name AS target_column,
                ts.target_column_type, ts.script, ts.description
         FROM table_scripts ts
-        JOIN active_table_definitions td ON ts.table_definitions_id = td.id
+        JOIN table_definitions td ON ts.table_definitions_id = td.id AND td.deleted = FALSE
         JOIN table_definition_columns target_column
           ON target_column.table_definition_id = ts.table_definitions_id
          AND target_column.physical_name = ts.target_column
-        WHERE td.id = ANY($1)
+        WHERE td.id = ANY($1::bigint[])
         ORDER BY ts.table_definitions_id, target_column.display_name
         "#,
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
@@ -387,32 +389,23 @@ pub async fn get_profile_details(
             option_values_by_column.insert(column_id, vocabulary.values);
         }
     }
-    let option_alias_rows = sqlx::query(
+    let option_alias_rows = sqlx::query!(
         r#"SELECT alias.column_id, alias.canonical_value, alias.display_alias
            FROM column_option_value_aliases alias
            JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
-           WHERE column_definition.table_definition_id = ANY($1)
+           WHERE column_definition.table_definition_id = ANY($1::bigint[])
            ORDER BY alias.column_id, alias.canonical_value"#,
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
     let mut option_alias_overrides_by_column = HashMap::<i64, HashMap<String, String>>::new();
     for row in option_alias_rows {
-        let column_id: i64 = row.try_get("column_id").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias column: {error}"))
-        })?;
-        let value: String = row.try_get("canonical_value").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias value: {error}"))
-        })?;
-        let alias: String = row.try_get("display_alias").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias label: {error}"))
-        })?;
         option_alias_overrides_by_column
-            .entry(column_id)
+            .entry(row.column_id)
             .or_default()
-            .insert(value, alias);
+            .insert(row.canonical_value, row.display_alias);
     }
     let mut module_semantics_by_table =
         HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
@@ -426,47 +419,47 @@ pub async fn get_profile_details(
     }
 
     // The stored column JSON never carries a conversion: it lives in its own table.
-    let conversion_rows = sqlx::query_as::<_, (i64, String, String, Option<String>, String)>(
-        "SELECT amount.table_definition_id, amount.display_name, converted.display_name,
-                converted.currency, date_column.display_name
+    let conversion_rows = sqlx::query!(
+        "SELECT amount.table_definition_id, amount.display_name AS amount, converted.display_name AS converted,
+                converted.currency, date_column.display_name AS date_column
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
          JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
-         WHERE amount.table_definition_id = ANY($1)",
+         WHERE amount.table_definition_id = ANY($1::bigint[])",
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load conversions: {error}")))?;
     let mut conversions_by_column = HashMap::new();
-    for (table_id, amount, converted, target, date_column) in conversion_rows {
+    for row in conversion_rows {
         conversions_by_column.insert(
-            (table_id, amount),
+            (row.table_definition_id, row.amount),
             common::proto::komp_ac::table_definition::ConversionDefinition {
-                column: converted,
-                target_currency: target.unwrap_or_default(),
-                date_column,
+                column: row.converted,
+                target_currency: row.currency.unwrap_or_default(),
+                date_column: row.date_column,
             },
         );
     }
 
-    let rate_companion_rows = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT table_definition_id, display_name, generated_role
+    let rate_companion_rows = sqlx::query!(
+        r#"SELECT table_definition_id, display_name, generated_role AS "generated_role!"
          FROM table_definition_columns
-         WHERE table_definition_id = ANY($1)
-           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')",
+         WHERE table_definition_id = ANY($1::bigint[])
+           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')"#,
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(crate::error::internal)?;
     let mut rate_companions_by_table = HashMap::<i64, Vec<(String, String)>>::new();
-    for (table_id, name, role) in rate_companion_rows {
+    for row in rate_companion_rows {
         rate_companions_by_table
-            .entry(table_id)
+            .entry(row.table_definition_id)
             .or_default()
-            .push((name, role));
+            .push((row.display_name, row.generated_role));
     }
 
     // Like a conversion, a ledger posting lives in its own table.

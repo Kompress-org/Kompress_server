@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use common::alias::{MAX_ALIAS_BYTES, canonical_alias};
 use common::field_type::FieldType;
 use common::proto::komp_ac::table_definition::ChildReferenceDefinition;
-use sqlx::{PgExecutor, Postgres, Row, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::Status;
 
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
@@ -92,14 +92,14 @@ pub(crate) async fn sync_for_child_table(
     tx: &mut Transaction<'_, Postgres>,
     child_table_id: i64,
 ) -> Result<(), Status> {
-    let links = sqlx::query_scalar::<_, i64>(
+    let links = sqlx::query_scalar!(
         r#"SELECT link.column_id
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            WHERE link.source_table_id = $1
            ORDER BY link_column.ordinal, link.column_id"#,
+        child_table_id,
     )
-    .bind(child_table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -117,7 +117,7 @@ pub(crate) async fn ensure_for_link(
     link_column_id: i64,
     preferred: Option<&Presentation>,
 ) -> Result<(), Status> {
-    let Some(link) = sqlx::query(
+    let Some(link) = sqlx::query!(
         r#"SELECT link.linked_table_id, link_column.display_name AS link_name,
                   child.schema_id AS child_schema_id, child.is_global AS child_global,
                   child.table_name AS child_table_name, parent.is_global AS parent_global
@@ -126,36 +126,35 @@ pub(crate) async fn ensure_for_link(
            JOIN table_definitions child ON child.id = link.source_table_id
            JOIN table_definitions parent ON parent.id = link.linked_table_id
            WHERE link.column_id = $1"#,
+        link_column_id,
     )
-    .bind(link_column_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
     else {
         return Ok(());
     };
-    let read = |error: sqlx::Error| crate::error::internal(error);
-    let parent_id: i64 = link.try_get("linked_table_id").map_err(read)?;
-    let link_name: String = link.try_get("link_name").map_err(read)?;
-    let child_schema_id: i64 = link.try_get("child_schema_id").map_err(read)?;
-    let child_global: bool = link.try_get("child_global").map_err(read)?;
-    let child_table_name: String = link.try_get("child_table_name").map_err(read)?;
-    let parent_global: bool = link.try_get("parent_global").map_err(read)?;
+    let parent_id = link.linked_table_id;
+    let link_name = link.link_name;
+    let child_schema_id = link.child_schema_id;
+    let child_global = link.child_global;
+    let child_table_name = link.child_table_name;
+    let parent_global = link.parent_global;
 
     // A link that was pointed at another table leaves its old parent.
-    sqlx::query(
+    sqlx::query!(
         "DELETE FROM table_definition_columns
          WHERE child_link_column_id = $1 AND table_definition_id <> $2",
+        link_column_id,
+        parent_id,
     )
-    .bind(link_column_id)
-    .bind(parent_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE child_link_column_id = $1)",
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE child_link_column_id = $1) AS "exists!""#,
+        link_column_id,
     )
-    .bind(link_column_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -166,13 +165,13 @@ pub(crate) async fn ensure_for_link(
     let scope_schema_id = (parent_global && !child_global).then_some(child_schema_id);
     // An unscoped column is seen in every scope, so it may take no name any
     // column of the table holds; a scoped one only avoids what its profile sees.
-    let taken = sqlx::query_scalar::<_, String>(
+    let taken = sqlx::query_scalar!(
         r#"SELECT canonical_display_name FROM table_definition_columns
            WHERE table_definition_id = $1
              AND ($2::BIGINT IS NULL OR scope_schema_id IS NULL OR scope_schema_id = $2)"#,
+        parent_id,
+        scope_schema_id,
     )
-    .bind(parent_id)
-    .bind(scope_schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?
@@ -190,17 +189,17 @@ pub(crate) async fn ensure_for_link(
         })?;
 
     let preferred_ordinal = match preferred {
-        Some(preferred) if preferred.ordinal > 0 => sqlx::query_scalar::<_, bool>(
+        Some(preferred) if preferred.ordinal > 0 => sqlx::query_scalar!(
             r#"SELECT NOT EXISTS (
                    SELECT 1 FROM table_definition_columns
                    WHERE table_definition_id = $1
                      AND scope_schema_id IS NOT DISTINCT FROM $2
                      AND ordinal = $3
-               )"#,
+               ) AS "free!""#,
+            parent_id,
+            scope_schema_id,
+            preferred.ordinal,
         )
-        .bind(parent_id)
-        .bind(scope_schema_id)
-        .bind(preferred.ordinal)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?
@@ -212,22 +211,22 @@ pub(crate) async fn ensure_for_link(
         None => next_ordinal(&mut **tx, parent_id, scope_schema_id).await?,
     };
 
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO table_definition_columns (
                table_definition_id, ordinal, physical_name, display_name, canonical_display_name,
                field_type, hidden_from_forms, scope_schema_id, child_link_column_id
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+        parent_id,
+        ordinal,
+        physical_name(link_column_id),
+        display_name,
+        canonical_alias(&display_name),
+        FieldType::ChildReference.to_string(),
+        preferred.is_some_and(|preferred| preferred.hidden_from_forms),
+        scope_schema_id,
+        link_column_id,
     )
-    .bind(parent_id)
-    .bind(ordinal)
-    .bind(physical_name(link_column_id))
-    .bind(&display_name)
-    .bind(canonical_alias(&display_name))
-    .bind(FieldType::ChildReference.to_string())
-    .bind(preferred.is_some_and(|preferred| preferred.hidden_from_forms))
-    .bind(scope_schema_id)
-    .bind(link_column_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -244,43 +243,27 @@ pub(crate) async fn load_in_scope<'e, E: PgExecutor<'e>>(
     parent_table_ids: &[i64],
     schema_id: i64,
 ) -> Result<Vec<ChildReferenceColumn>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT reference.id, reference.table_definition_id, reference.ordinal,
-                  reference.physical_name, reference.display_name, reference.hidden_from_forms,
-                  reference.scope_schema_id IS NOT NULL AS scoped,
+    sqlx::query_as!(
+        ChildReferenceColumn,
+        r#"SELECT reference.id AS column_id, reference.table_definition_id AS parent_table_id,
+                  reference.ordinal, reference.physical_name, reference.display_name,
+                  reference.hidden_from_forms, reference.scope_schema_id IS NOT NULL AS "scoped!",
                   child.id AS child_table_id, child.table_name AS child_table_name,
                   link_column.display_name AS child_link_column
            FROM table_definition_columns reference
            JOIN table_definition_links link ON link.column_id = reference.child_link_column_id
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN active_table_definitions child ON child.id = link.source_table_id
+           JOIN table_definitions child ON child.id = link.source_table_id AND child.deleted = FALSE
            WHERE reference.table_definition_id = ANY($1)
              AND (reference.scope_schema_id IS NULL OR reference.scope_schema_id = $2)
            ORDER BY reference.table_definition_id, reference.scope_schema_id NULLS FIRST,
                     reference.ordinal"#,
+        parent_table_ids,
+        schema_id,
     )
-    .bind(parent_table_ids)
-    .bind(schema_id)
     .fetch_all(executor)
     .await
-    .map_err(crate::error::internal)?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(ChildReferenceColumn {
-                column_id: row.try_get("id")?,
-                parent_table_id: row.try_get("table_definition_id")?,
-                ordinal: row.try_get("ordinal")?,
-                physical_name: row.try_get("physical_name")?,
-                display_name: row.try_get("display_name")?,
-                hidden_from_forms: row.try_get("hidden_from_forms")?,
-                scoped: row.try_get("scoped")?,
-                child_table_id: row.try_get("child_table_id")?,
-                child_table_name: row.try_get("child_table_name")?,
-                child_link_column: row.try_get("child_link_column")?,
-            })
-        })
-        .collect::<Result<_, sqlx::Error>>()
-        .map_err(crate::error::internal)
+    .map_err(crate::error::internal)
 }
 
 /// How the child reference column of a link is presented, if it has one.
@@ -288,19 +271,15 @@ pub(crate) async fn presentation_of_link<'e, E: PgExecutor<'e>>(
     executor: E,
     link_column_id: i64,
 ) -> Result<Option<Presentation>, Status> {
-    Ok(sqlx::query_as::<_, (String, i32, bool)>(
+    sqlx::query_as!(
+        Presentation,
         "SELECT display_name, ordinal, hidden_from_forms FROM table_definition_columns
          WHERE child_link_column_id = $1",
+        link_column_id,
     )
-    .bind(link_column_id)
     .fetch_optional(executor)
     .await
-    .map_err(crate::error::internal)?
-    .map(|(display_name, ordinal, hidden_from_forms)| Presentation {
-        display_name,
-        ordinal,
-        hidden_from_forms,
-    }))
+    .map_err(crate::error::internal)
 }
 
 /// Canonical names of every child reference column on a table, in every
@@ -310,11 +289,11 @@ pub(crate) async fn canonical_names_on_table<'e, E: PgExecutor<'e>>(
     executor: E,
     table_id: i64,
 ) -> Result<HashSet<String>, Status> {
-    Ok(sqlx::query_scalar::<_, String>(
+    Ok(sqlx::query_scalar!(
         "SELECT canonical_display_name FROM table_definition_columns
          WHERE table_definition_id = $1 AND child_link_column_id IS NOT NULL",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?
@@ -328,7 +307,7 @@ pub(crate) async fn place_staged_after_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE table_definition_columns reference
            SET ordinal = placed.ordinal
            FROM (
@@ -348,8 +327,8 @@ pub(crate) async fn place_staged_after_columns(
                  AND staged.ordinal < 0
            ) placed
            WHERE reference.id = placed.id"#,
+        table_id,
     )
-    .bind(table_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
@@ -363,12 +342,12 @@ async fn next_ordinal<'e, E: PgExecutor<'e>>(
     table_id: i64,
     scope_schema_id: Option<i64>,
 ) -> Result<i32, Status> {
-    sqlx::query_scalar::<_, i32>(
-        r#"SELECT (COALESCE(MAX(ordinal), 0) + 1)::INTEGER FROM table_definition_columns
+    sqlx::query_scalar!(
+        r#"SELECT (COALESCE(MAX(ordinal), 0) + 1)::INTEGER AS "ordinal!" FROM table_definition_columns
            WHERE table_definition_id = $1 AND scope_schema_id IS NOT DISTINCT FROM $2"#,
+        table_id,
+        scope_schema_id,
     )
-    .bind(table_id)
-    .bind(scope_schema_id)
     .fetch_one(executor)
     .await
     .map_err(crate::error::internal)

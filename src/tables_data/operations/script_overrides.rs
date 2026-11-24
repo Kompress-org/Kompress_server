@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::tables_data::ScriptOverrideWarning;
-use sqlx::{PgExecutor, Row};
+use sqlx::PgExecutor;
 use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
@@ -37,7 +37,7 @@ pub(crate) async fn upsert(
     row_id: i64,
     entry: &ScriptOverride,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO table_row_script_overrides
            (table_definition_id, row_id, target_column, expected_value, actual_value)
            VALUES ($1, $2, $3, $4, $5)
@@ -50,12 +50,12 @@ pub(crate) async fn upsert(
                    THEN table_row_script_overrides.overridden_at
                    ELSE EXCLUDED.overridden_at
                END"#,
+        table_definition_id,
+        row_id,
+        &entry.target_column,
+        &entry.expected_value,
+        &entry.actual_value,
     )
-    .bind(table_definition_id)
-    .bind(row_id)
-    .bind(&entry.target_column)
-    .bind(&entry.expected_value)
-    .bind(&entry.actual_value)
     .execute(executor)
     .await
     .map_err(crate::error::internal)?;
@@ -69,12 +69,12 @@ pub(crate) async fn delete(
     row_id: i64,
     target_column: &str,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "DELETE FROM table_row_script_overrides WHERE table_definition_id = $1 AND row_id = $2 AND target_column = $3",
+        table_definition_id,
+        row_id,
+        target_column,
     )
-    .bind(table_definition_id)
-    .bind(row_id)
-    .bind(target_column)
     .execute(executor)
     .await
     .map_err(crate::error::internal)?;
@@ -87,11 +87,11 @@ pub(crate) async fn delete_row(
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "DELETE FROM table_row_script_overrides WHERE table_definition_id = $1 AND row_id = $2",
+        table_definition_id,
+        row_id,
     )
-    .bind(table_definition_id)
-    .bind(row_id)
     .execute(executor)
     .await
     .map_err(crate::error::internal)?;
@@ -104,11 +104,11 @@ pub(crate) async fn overridden_columns(
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<Vec<String>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT target_column FROM table_row_script_overrides WHERE table_definition_id = $1 AND row_id = $2",
+        table_definition_id,
+        row_id,
     )
-    .bind(table_definition_id)
-    .bind(row_id)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)
@@ -120,39 +120,29 @@ pub(crate) async fn warnings(
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<Vec<ScriptOverrideWarning>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT column_meta.display_name, entry.expected_value, entry.actual_value, entry.overridden_at
+    let rows = sqlx::query!(
+        r#"SELECT column_meta.display_name, entry.expected_value, entry.actual_value, entry.overridden_at AS "overridden_at: jiff_sqlx::Timestamp"
            FROM table_row_script_overrides entry
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = entry.table_definition_id
             AND column_meta.physical_name = entry.target_column
            WHERE entry.table_definition_id = $1 AND entry.row_id = $2
            ORDER BY column_meta.ordinal"#,
+        table_definition_id,
+        row_id,
     )
-    .bind(table_definition_id)
-    .bind(row_id)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
-    rows.into_iter()
-        .map(|row| {
-            let overridden_at: jiff_sqlx::Timestamp = row
-                .try_get("overridden_at")
-                .map_err(crate::error::internal)?;
-            Ok(ScriptOverrideWarning {
-                column: row
-                    .try_get("display_name")
-                    .map_err(crate::error::internal)?,
-                expected_value: row
-                    .try_get("expected_value")
-                    .map_err(crate::error::internal)?,
-                actual_value: row
-                    .try_get("actual_value")
-                    .map_err(crate::error::internal)?,
-                overridden_at: overridden_at.to_jiff().to_string(),
-            })
+    Ok(rows
+        .into_iter()
+        .map(|row| ScriptOverrideWarning {
+            column: row.display_name,
+            expected_value: row.expected_value,
+            actual_value: row.actual_value,
+            overridden_at: row.overridden_at.to_jiff().to_string(),
         })
-        .collect()
+        .collect())
 }
 
 /// Every override for a batch of rows in one table, keyed by row id, in column order.
@@ -164,40 +154,30 @@ pub(crate) async fn warnings_for_rows(
     if row_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows = sqlx::query(
-        r#"SELECT entry.row_id, column_meta.display_name, entry.expected_value, entry.actual_value, entry.overridden_at
+    let rows = sqlx::query!(
+        r#"SELECT entry.row_id, column_meta.display_name, entry.expected_value, entry.actual_value, entry.overridden_at AS "overridden_at: jiff_sqlx::Timestamp"
            FROM table_row_script_overrides entry
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = entry.table_definition_id
             AND column_meta.physical_name = entry.target_column
            WHERE entry.table_definition_id = $1 AND entry.row_id = ANY($2)
            ORDER BY entry.row_id, column_meta.ordinal"#,
+        table_definition_id,
+        row_ids,
     )
-    .bind(table_definition_id)
-    .bind(row_ids)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
     let mut by_row: HashMap<i64, Vec<ScriptOverrideWarning>> = HashMap::new();
     for row in rows {
-        let row_id: i64 = row.try_get("row_id").map_err(crate::error::internal)?;
-        let overridden_at: jiff_sqlx::Timestamp = row
-            .try_get("overridden_at")
-            .map_err(crate::error::internal)?;
         by_row
-            .entry(row_id)
+            .entry(row.row_id)
             .or_default()
             .push(ScriptOverrideWarning {
-                column: row
-                    .try_get("display_name")
-                    .map_err(crate::error::internal)?,
-                expected_value: row
-                    .try_get("expected_value")
-                    .map_err(crate::error::internal)?,
-                actual_value: row
-                    .try_get("actual_value")
-                    .map_err(crate::error::internal)?,
-                overridden_at: overridden_at.to_jiff().to_string(),
+                column: row.display_name,
+                expected_value: row.expected_value,
+                actual_value: row.actual_value,
+                overridden_at: row.overridden_at.to_jiff().to_string(),
             });
     }
     Ok(by_row)

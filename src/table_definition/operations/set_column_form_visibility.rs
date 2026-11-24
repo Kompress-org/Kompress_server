@@ -7,10 +7,8 @@ use crate::table_definition::operations::post_table_definition::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, SetColumnFormVisibilityRequest, SetColumnFormVisibilityResponse,
 };
-use sqlx::{FromRow, Row};
 use tonic::Status;
 
-#[derive(FromRow)]
 struct VisibilityTable {
     id: i64,
     row_revision: i64,
@@ -65,13 +63,14 @@ pub(crate) async fn execute_set_column_form_visibility(
         &table_name,
     )
     .await?;
-    let table = sqlx::query_as::<_, VisibilityTable>(
-        r#"SELECT id, row_revision, columns, row_display_columns, table_kind
-           FROM active_table_definitions
-           WHERE id = $1
+    let table = sqlx::query_as!(
+        VisibilityTable,
+        r#"SELECT id, row_revision, columns, row_display_columns, table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions
+           WHERE id = $1 AND deleted = FALSE
            FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -98,15 +97,15 @@ pub(crate) async fn execute_set_column_form_visibility(
     let caller_schema_id =
         crate::table_definition::child_references::profile_schema_id(&mut **tx, &profile_name)
             .await?;
-    let column = sqlx::query(
+    let column = sqlx::query!(
         r#"SELECT display_name, hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND id = $2
              AND (scope_schema_id IS NULL OR scope_schema_id = $3)"#,
+        table.id,
+        request.column_id,
+        caller_schema_id,
     )
-    .bind(table.id)
-    .bind(request.column_id)
-    .bind(caller_schema_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
@@ -120,12 +119,8 @@ pub(crate) async fn execute_set_column_form_visibility(
             ],
         )
     })?;
-    let display_name: String = column
-        .try_get("display_name")
-        .map_err(|error| crate::error::internal(format!("Invalid column name: {error}")))?;
-    let currently_hidden: bool = column
-        .try_get("hidden_from_forms")
-        .map_err(|error| crate::error::internal(format!("Invalid column visibility: {error}")))?;
+    let display_name = column.display_name;
+    let currently_hidden = column.hidden_from_forms;
 
     if request.hidden_from_forms {
         if table
@@ -158,19 +153,21 @@ pub(crate) async fn execute_set_column_form_visibility(
     let row_version = if currently_hidden == request.hidden_from_forms {
         table.row_revision
     } else {
-        sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE id = $2")
-            .bind(request.hidden_from_forms)
-            .bind(request.column_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to update column visibility: {error}"))
-            })?;
-
-        sqlx::query_scalar::<_, i64>(
-            "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
+        sqlx::query!(
+            "UPDATE table_definition_columns SET hidden_from_forms = $1 WHERE id = $2",
+            request.hidden_from_forms,
+            request.column_id,
         )
-        .bind(table.id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to update column visibility: {error}"))
+        })?;
+
+        sqlx::query_scalar!(
+            "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
+            table.id,
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {

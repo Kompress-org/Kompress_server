@@ -307,17 +307,13 @@ pub(crate) async fn load_table_read_plan(
     resolved: ResolvedTable,
 ) -> Result<TableReadPlan, Status> {
     let definition =
-        sqlx::query(r#"SELECT columns, row_display_columns FROM active_table_definitions WHERE id = $1"#)
-            .bind(resolved.table_definition_id)
+        sqlx::query!(r#"SELECT columns, row_display_columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#, resolved.table_definition_id)
             .fetch_optional(db_pool)
             .await
             .map_err(|error| crate::error::internal(format!("Table lookup error: {error}")))?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    let stored_columns_json: serde_json::Value =
-        definition.try_get("columns").map_err(plan_row_error)?;
-    let row_display_columns = definition
-        .try_get("row_display_columns")
-        .map_err(plan_row_error)?;
+    let stored_columns_json = definition.columns;
+    let row_display_columns = definition.row_display_columns;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
         .map_err(|error| crate::error::internal(format!("Column parsing error: {error}")))?;
     let column_mappings =
@@ -962,8 +958,7 @@ async fn load_table_data_payload_with_plan(
             if let Some(id) = data.get(&column.display_name).filter(|id| !id.is_empty()) {
                 let user_id = uuid::Uuid::parse_str(id)
                     .map_err(|error| crate::error::internal(format!("Invalid conversion selector: {error}")))?;
-                let username: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
-                    .bind(user_id)
+                let username: Option<String> = sqlx::query_scalar!("SELECT username FROM users WHERE id = $1", user_id)
                     .fetch_optional(db_pool)
                     .await
                     .map_err(|error| crate::error::internal(format!("Conversion selector lookup failed: {error}")))?;

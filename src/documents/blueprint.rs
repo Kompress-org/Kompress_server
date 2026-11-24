@@ -107,10 +107,20 @@ impl ProfileBlueprint for DocumentBlueprint {
         if table.global {
             return Ok(Vec::new());
         }
-        sqlx::query_as(
-            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM doc_bindings binding JOIN active_table_definitions definition ON definition.id = binding.table_definition_id WHERE binding.schema_id = $1 AND definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
-        ).bind(schema_id).bind(common::alias::canonical_table_name(&table.name))
-            .fetch_all(&mut **tx).await.map_err(internal("Failed to load document dependencies"))
+        let rows = sqlx::query!(
+            r#"SELECT DISTINCT binding.source_table_definition_id AS "source_table_definition_id!",
+                      'document template binding'::text AS "reason!"
+               FROM doc_bindings binding
+               JOIN active_table_definitions definition ON definition.id = binding.table_definition_id
+               WHERE binding.schema_id = $1 AND definition.schema_id = $1
+                 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL"#,
+            schema_id,
+            common::alias::canonical_table_name(&table.name),
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(internal("Failed to load document dependencies"))?;
+        Ok(rows.into_iter().map(|row| (row.source_table_definition_id, row.reason)).collect())
     }
 
     async fn plan(
@@ -246,15 +256,17 @@ impl BlueprintOperation for DocumentOperation {
                     format.module_id(),
                 )
                 .await?;
-                let rows = sqlx::query_as::<_, (String, i64)>(
-                    "SELECT definition.table_name, definition.id FROM active_table_definitions definition
+                let rows = sqlx::query!(
+                    r#"SELECT definition.table_name AS "table_name!", definition.id AS "id!" FROM active_table_definitions definition
                      JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-                     WHERE definition.schema_id = $1 AND binding.owner_module = $2",
-                ).bind(context.target_schema_id).bind(format.module_id()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                     WHERE definition.schema_id = $1 AND binding.owner_module = $2"#,
+                    context.target_schema_id,
+                    format.module_id(),
+                ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
                 return Ok(BlueprintApplyResult {
                     table_ids: rows
                         .into_iter()
-                        .map(|(name, id)| ((false, name), id))
+                        .map(|row| ((false, row.table_name), row.id))
                         .collect(),
                     ..Default::default()
                 });
@@ -736,9 +748,11 @@ async fn load_template_contracts(
     ),
     Status,
 > {
-    let has_enabled_table = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
-    ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
+    let has_enabled_table = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
+        schema_id,
+        crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
+    )
         .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect enabled templates"))?;
     if !has_enabled_table {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
@@ -780,11 +794,12 @@ async fn load_template_contracts(
             templates.push(template);
         }
     }
-    let bindings = sqlx::query(
+    let binding_table_ids = create_ids.iter().copied().collect::<Vec<_>>();
+    let bindings = sqlx::query!(
         r#"SELECT template.template_name, version.source_sha256, binding.field_path, binding.ordinal,
                   target_table.table_name, target_column.display_name,
-                  source_table.table_name AS source_table, source_column.display_name AS source_column,
-                  binding.module_role, COALESCE(source_table.is_global, FALSE) AS source_global
+                  source_table.table_name AS "source_table?", source_column.display_name AS "source_column?",
+                  binding.module_role AS "module_role: ModuleColumnRole", COALESCE(source_table.is_global, FALSE) AS "source_global!"
            FROM doc_bindings binding
            JOIN doc_versions version ON version.id = binding.template_version_id
            JOIN doc_templates template ON template.id = version.template_id
@@ -792,15 +807,18 @@ async fn load_template_contracts(
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2) AND template.format = $3
+           WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2::bigint[]) AND template.format = $3
            ORDER BY template.canonical_template_name, binding.ordinal"#,
-    ).bind(schema_id).bind(&create_ids.iter().copied().collect::<Vec<_>>()).bind(format)
+        schema_id,
+        binding_table_ids.as_slice(),
+        format as _,
+    )
         .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
         .into_iter().map(|row| InvoiceBindingContract {
-            template_name: row.get("template_name"), template_source_sha256: row.get("source_sha256"),
-            field_path: row.get("field_path"), ordinal: row.get("ordinal"), table: row.get("table_name"),
-            column: row.get("display_name"), source_table: row.get("source_table"),
-            source_column: row.get("source_column"), source_global: row.get("source_global"), module_role: row.get("module_role"),
+            template_name: row.template_name, template_source_sha256: row.source_sha256,
+            field_path: row.field_path, ordinal: row.ordinal, table: row.table_name,
+            column: row.display_name, source_table: row.source_table,
+            source_column: row.source_column, source_global: row.source_global, module_role: row.module_role,
         }).collect();
     templates.sort_by(|left, right| {
         (&left.name, &left.source_sha256).cmp(&(&right.name, &right.source_sha256))
@@ -817,18 +835,22 @@ async fn plan_templates(
 ) -> Result<(), Status> {
     for template in &blueprint.templates {
         let existing = if installed {
-            sqlx::query_as::<_, (i64, String)>(
+            sqlx::query!(
                 "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
-            ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
+                &template.name,
+                format as _,
+            ).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
         } else {
             None
         };
-        let resolution = if let Some((template_id, input)) = existing {
-            let version_id = sqlx::query_scalar::<_, i64>(
+        let resolution = if let Some(row) = existing {
+            let template_id = row.id;
+            let version_id = sqlx::query_scalar!(
                 "SELECT id FROM doc_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 AND pdf_layout IS NOT DISTINCT FROM $5 ORDER BY version LIMIT 1",
-            ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
+                template_id, &template.source_sha256, &template.source_code, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
+            )
                 .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
-            if let Some(version_id) = version_id.filter(|_| input == template.input_table_name) {
+            if let Some(version_id) = version_id.filter(|_| row.input_table_name == template.input_table_name) {
                 TemplateResolution::Reuse {
                     template_id,
                     version_id,
@@ -861,9 +883,11 @@ async fn plan_document_configuration(
     format: DocumentFormat,
 ) -> Result<(), Status> {
     let has_table = if let Some(schema_id) = schema_id {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic')",
-        ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
+            schema_id,
+            crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
+        )
             .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?
     } else {
         false
@@ -914,12 +938,15 @@ async fn plan_document_configuration(
     };
     for enabled in &blueprint.enabled_templates {
         let existing = if has_table {
-            sqlx::query_as::<_, (String, String, String, Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>)>(
-                "SELECT root.table_name, enabled.input_table_name, version.source_sha256, version.pdf_layout FROM active_templates enabled
+            sqlx::query!(
+                r#"SELECT root.table_name, enabled.input_table_name, version.source_sha256,
+                        version.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>" FROM active_templates enabled
                  JOIN table_definitions root ON root.id = enabled.root_table_definition_id
                  JOIN doc_versions version ON version.id = enabled.applied_template_version_id
-                 WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))",
-            ).bind(&enabled.template_name).bind(schema_id).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?
+                 WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))"#,
+                &enabled.template_name,
+                schema_id,
+            ).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?
         } else {
             None
         };
@@ -927,13 +954,13 @@ async fn plan_document_configuration(
             "profile/{target}/enabled-template/{}",
             enabled.template_name
         );
-        if let Some((root, input, hash, pdf_layout)) = existing {
+        if let Some(row) = existing {
             let expected = template(&enabled.template_name, &enabled.template_source_sha256)?;
             operations.push(
-                if root == enabled.root_table
-                    && input == enabled.input_table_name
-                    && hash == enabled.template_source_sha256
-                    && pdf_layout.as_ref().map(|value| &value.0) == expected.pdf_layout.as_ref()
+                if row.table_name == enabled.root_table
+                    && row.input_table_name == enabled.input_table_name
+                    && row.source_sha256 == enabled.template_source_sha256
+                    && row.pdf_layout.as_ref().map(|value| &value.0) == expected.pdf_layout.as_ref()
                 {
                     BlueprintStep::Reuse {
                         resource,
@@ -985,9 +1012,11 @@ async fn execute_template(
             template_id,
             version_id,
         } => {
-            let exists = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM doc_versions WHERE id = $1 AND template_id = $2)",
-            ).bind(version_id).bind(template_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let exists = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM doc_versions WHERE id = $1 AND template_id = $2) AS "exists!""#,
+                version_id,
+                template_id,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if !exists {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -1000,12 +1029,16 @@ async fn execute_template(
             })
         }
         TemplateResolution::Create => {
-            let template_id = sqlx::query_scalar::<_, i64>(
+            let template_id = sqlx::query_scalar!(
                 "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
-            ).bind(&template.name).bind(&template.input_table_name).bind(format).fetch_one(&mut **tx).await.map_err(internal("Failed to create imported template"))?;
-            sqlx::query(
+                &template.name,
+                &template.input_table_name,
+                format as _,
+            ).fetch_one(&mut **tx).await.map_err(internal("Failed to create imported template"))?;
+            sqlx::query!(
                 "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, 1, $2, $3, $4, NULL, $5)",
-            ).bind(template_id).bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
+                template_id, &template.source_code, &template.source_sha256, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
+            )
                 .execute(&mut **tx).await.map_err(internal("Failed to create imported template version"))?;
             Ok(BlueprintApplyResult {
                 templates_created: 1,
@@ -1020,13 +1053,14 @@ async fn resolve_template_ids(
     format: DocumentFormat,
     template: &TemplateContract,
 ) -> Result<HashMap<(String, String), (i64, i64)>, Status> {
-    let ids = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT template.id, version.id FROM doc_templates template
+    let ids = sqlx::query!(
+        "SELECT template.id AS template_id, version.id AS version_id FROM doc_templates template
          JOIN doc_versions version ON version.template_id = template.id
          WHERE template.canonical_template_name = lower(btrim($1)) AND template.format = $2
            AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5 AND version.pdf_layout IS NOT DISTINCT FROM $6
          ORDER BY version.version LIMIT 1",
-    ).bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version).bind(template.pdf_layout.as_ref().map(sqlx::types::Json))
+        &template.name, format as _, &template.source_sha256, &template.source_code, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
+    )
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f8363d78bcf"))?;
     Ok(HashMap::from([(
@@ -1034,7 +1068,7 @@ async fn resolve_template_ids(
             common::alias::canonical_table_name(&template.name),
             template.source_sha256.clone(),
         ),
-        ids,
+        (ids.template_id, ids.version_id),
     )]))
 }
 
@@ -1140,9 +1174,11 @@ async fn find_column_id(
     table_id: i64,
     physical_name: &str,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-    ).bind(table_id).bind(physical_name).fetch_optional(&mut **tx).await
+        table_id,
+        physical_name,
+    ).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to resolve imported column"))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d7c30389fe8b", &[("v0", format!("{}", physical_name))]))
 }
@@ -1152,13 +1188,14 @@ async fn find_display_column_id(
     table_id: i64,
     display_name: &str,
 ) -> Result<i64, Status> {
-    let columns: Vec<(i64, String)> = sqlx::query_as(
+    let columns = sqlx::query!(
         "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
-    ).bind(table_id).fetch_all(&mut **tx).await
+        table_id,
+    ).fetch_all(&mut **tx).await
         .map_err(internal("Failed to resolve imported column"))?;
     columns.into_iter()
-        .find(|(_, alias)| common::alias::canonical_alias(alias) == common::alias::canonical_alias(display_name))
-        .map(|(id, _)| id)
+        .find(|row| common::alias::canonical_alias(&row.display_name) == common::alias::canonical_alias(display_name))
+        .map(|row| row.id)
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d7c30389fe8b", &[("v0", format!("{}", display_name))]))
 }
 
@@ -1194,40 +1231,28 @@ pub(crate) async fn copy_bindings(
     context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     version_id: i64,
 ) -> Result<(), Status> {
-    let rows = sqlx::query(
-        r#"SELECT binding.*, target_table.table_name, target_column.physical_name,
-                  source_table.table_name AS source_table, source_table.is_global AS source_global,
-                  source_column.physical_name AS source_column
+    let rows = sqlx::query!(
+        r#"SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,
+                  binding.module_role AS "module_role: ModuleColumnRole", target_table.table_name, target_column.physical_name,
+                  source_table.table_name AS "source_table?", source_table.is_global AS "source_global?",
+                  source_column.physical_name AS "source_column?"
            FROM doc_bindings binding
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
            WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal"#,
-    ).bind(version_id).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
+        version_id,
+        context.source_schema_id,
+    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
     for row in rows {
-        let table_name: String = row.try_get("table_name").map_err(crate::error::internal)?;
-        let table = copied_table_id(tx, context.target_schema_id, &table_name).await?;
-        let physical: String = row
-            .try_get("physical_name")
-            .map_err(crate::error::internal)?;
-        let column = find_column_id(tx, table, &physical).await?;
-        let source_id: Option<i64> = row
-            .try_get("source_table_definition_id")
-            .map_err(crate::error::internal)?;
-        let source_column_id: Option<i64> = row
-            .try_get("source_column_definition_id")
-            .map_err(crate::error::internal)?;
-        let global: Option<bool> = row
-            .try_get("source_global")
-            .map_err(crate::error::internal)?;
-        let (source_id, source_column_id) = if source_id.is_some() && global == Some(false) {
-            let name: String = row
-                .try_get("source_table")
-                .map_err(crate::error::internal)?;
-            let physical: String = row
-                .try_get("source_column")
-                .map_err(crate::error::internal)?;
+        let table = copied_table_id(tx, context.target_schema_id, &row.table_name).await?;
+        let column = find_column_id(tx, table, &row.physical_name).await?;
+        let source_id: Option<i64> = row.source_table_definition_id;
+        let source_column_id: Option<i64> = row.source_column_definition_id;
+        let (source_id, source_column_id) = if source_id.is_some() && row.source_global == Some(false) {
+            let name = row.source_table.ok_or_else(|| crate::error::internal("Missing copied document binding source table"))?;
+            let physical = row.source_column.ok_or_else(|| crate::error::internal("Missing copied document binding source column"))?;
             let source_id = copied_table_id(tx, context.target_schema_id, &name).await?;
             (
                 Some(source_id),
@@ -1241,15 +1266,13 @@ pub(crate) async fn copy_bindings(
             repo::ResolvedTemplateBinding {
                 schema_id: context.target_schema_id,
                 version_id,
-                field_path: &row
-                    .try_get::<String, _>("field_path")
-                    .map_err(crate::error::internal)?,
-                ordinal: row.try_get("ordinal").map_err(crate::error::internal)?,
+                field_path: &row.field_path,
+                ordinal: row.ordinal,
                 table_id: table,
                 column_id: column,
                 source_table_id: source_id,
                 source_column_id,
-                module_role: row.try_get("module_role").map_err(crate::error::internal)?,
+                module_role: row.module_role,
             },
         )
         .await?;

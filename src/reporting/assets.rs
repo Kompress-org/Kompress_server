@@ -103,7 +103,6 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: ListReportAssetsRequest,
     ) -> Result<ListReportAssetsResponse, Status> {
-        #[derive(sqlx::FromRow)]
         struct Listing {
             id: Uuid,
             kind: i32,
@@ -116,17 +115,21 @@ impl ReportingServiceImpl {
             updated_at: jiff_sqlx::Timestamp,
         }
         let schema_id = store::profile_id(&self.pool, &request.profile_name).await?;
-        let rows: Vec<Listing> = sqlx::query_as(
-            "SELECT asset.id, asset.kind, asset.created_by,
-                CASE WHEN ($2 OR asset.created_by = $4) THEN asset.draft ELSE version.definition END AS definition,
-                CASE WHEN ($2 OR asset.created_by = $4) THEN '[]'::jsonb ELSE version.datasets END AS datasets,
-                asset.draft_revision, asset.published_version, asset.archived, asset.updated_at
+        let rows: Vec<Listing> = sqlx::query_as!(
+            Listing,
+            r#"SELECT asset.id, asset.kind, asset.created_by,
+                CASE WHEN ($2 OR asset.created_by = $4) THEN asset.draft ELSE version.definition END
+                    AS "definition!: sqlx::types::Json<ReportDefinition>",
+                CASE WHEN ($2 OR asset.created_by = $4) THEN '[]'::jsonb ELSE version.datasets END
+                    AS "datasets!: sqlx::types::Json<Vec<ReportDatasetSnapshot>>",
+                asset.draft_revision, asset.published_version, asset.archived, asset.updated_at AS "updated_at: jiff_sqlx::Timestamp"
             FROM analytics_report_assets asset
             LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id AND version.version = asset.published_version
             WHERE asset.schema_id = $1 AND ($2 OR asset.created_by = $4 OR version.version IS NOT NULL)
                 AND (NOT asset.archived OR ($3 AND ($2 OR asset.created_by = $4)))
-            ORDER BY asset.updated_at DESC, asset.id",
-        ).bind(schema_id).bind(actor.manage).bind(request.include_archived).bind(actor.id)
+            ORDER BY asset.updated_at DESC, asset.id"#,
+            schema_id, actor.manage, request.include_archived, actor.id,
+        )
             .fetch_all(&self.pool).await.map_err(store::database_error)?;
         let mut assets = vec![];
         for row in rows {
@@ -248,17 +251,16 @@ impl ReportingServiceImpl {
                 return Err(store::conflict());
             }
             let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO analytics_report_assets (id, schema_id, kind, draft, draft_revision, created_by, updated_by) VALUES ($1, $2, $3, $4, 1, $5, $5)")
-                .bind(id).bind(schema_id).bind(i32::from(kind)).bind(Json(definition)).bind(actor.id)
+            sqlx::query!("INSERT INTO analytics_report_assets (id, schema_id, kind, draft, draft_revision, created_by, updated_by) VALUES ($1, $2, $3, $4, 1, $5, $5)", id, schema_id, i32::from(kind), Json(definition) as _, actor.id)
                 .execute(&self.pool).await.map_err(store::database_error)?;
             reference.asset_id = id.to_string();
         } else {
             actor.require_edit(&store::load(&self.pool, &reference).await?)?;
-            let changed = sqlx::query(
+            let changed = sqlx::query!(
                 "UPDATE analytics_report_assets SET draft = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()
                 WHERE id = $3 AND schema_id = $4 AND kind = $5 AND draft_revision = $6 AND archived = FALSE",
-            ).bind(Json(definition)).bind(actor.id).bind(store::uuid(&reference.asset_id)?).bind(schema_id)
-                .bind(i32::from(kind)).bind(store::revision(request.expected_revision)?)
+                Json(definition) as _, actor.id, store::uuid(&reference.asset_id)?, schema_id, i32::from(kind), store::revision(request.expected_revision)?,
+            )
                 .execute(&self.pool).await.map_err(store::database_error)?;
             if changed.rows_affected() != 1 {
                 return Err(store::conflict());
@@ -339,11 +341,9 @@ impl ReportingServiceImpl {
         let next_version = asset.published_version.checked_add(1).ok_or_else(|| {
             crate::i18n::status(tonic::Code::ResourceExhausted, "server-8005f570c34e")
         })?;
-        sqlx::query("INSERT INTO analytics_report_versions (asset_id, version, definition, datasets, created_by) VALUES ($1, $2, $3, $4, $5)")
-            .bind(asset.id).bind(next_version).bind(&asset.draft).bind(Json(snapshots)).bind(actor.id)
+        sqlx::query!("INSERT INTO analytics_report_versions (asset_id, version, definition, datasets, created_by) VALUES ($1, $2, $3, $4, $5)", asset.id, next_version, &asset.draft as _, Json(snapshots) as _, actor.id)
             .execute(&mut *tx).await.map_err(store::database_error)?;
-        sqlx::query("UPDATE analytics_report_assets SET published_version = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now() WHERE id = $3")
-            .bind(next_version).bind(actor.id).bind(asset.id).execute(&mut *tx).await.map_err(store::database_error)?;
+        sqlx::query!("UPDATE analytics_report_assets SET published_version = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now() WHERE id = $3", next_version, actor.id, asset.id).execute(&mut *tx).await.map_err(store::database_error)?;
         tx.commit().await.map_err(store::database_error)?;
         self.get_asset(
             actor,
@@ -363,18 +363,20 @@ impl ReportingServiceImpl {
     ) -> Result<ListReportVersionsResponse, Status> {
         let asset = store::load(&self.pool, &reference).await?;
         actor.require_edit(&asset)?;
-        #[derive(sqlx::FromRow)]
         struct Row {
             version: i64,
             definition: Json<ReportDefinition>,
             created_at: jiff_sqlx::Timestamp,
             created_by: String,
         }
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT version.version, version.definition, version.created_at, actor.username AS created_by
+        let rows: Vec<Row> = sqlx::query_as!(
+            Row,
+            r#"SELECT version.version, version.definition AS "definition: sqlx::types::Json<ReportDefinition>",
+                version.created_at AS "created_at: jiff_sqlx::Timestamp", actor.username AS created_by
             FROM analytics_report_versions version JOIN users actor ON actor.id = version.created_by
-            WHERE version.asset_id = $1 ORDER BY version.version DESC",
-        ).bind(asset.id).fetch_all(&self.pool).await.map_err(store::database_error)?;
+            WHERE version.asset_id = $1 ORDER BY version.version DESC"#,
+            asset.id,
+        ).fetch_all(&self.pool).await.map_err(store::database_error)?;
         Ok(ListReportVersionsResponse {
             versions: rows
                 .into_iter()
@@ -438,9 +440,12 @@ impl ReportingServiceImpl {
         })?;
         let asset = store::load(&self.pool, &reference).await?;
         actor.require_edit(&asset)?;
-        let deleted = sqlx::query(
+        let deleted = sqlx::query!(
             "DELETE FROM analytics_report_assets WHERE id = $1 AND schema_id = $2 AND draft_revision = $3",
-        ).bind(asset.id).bind(asset.schema_id).bind(store::revision(request.expected_revision)?)
+            asset.id,
+            asset.schema_id,
+            store::revision(request.expected_revision)?,
+        )
             .execute(&self.pool).await.map_err(store::database_error)?;
         if deleted.rows_affected() != 1 {
             return Err(store::conflict());
@@ -458,10 +463,11 @@ impl ReportingServiceImpl {
         })?;
         actor.require_edit(&store::load(&self.pool, &reference).await?)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
-        let changed = sqlx::query(
+        let changed = sqlx::query!(
             "UPDATE analytics_report_assets SET archived = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()
             WHERE id = $3 AND schema_id = $4 AND draft_revision = $5",
-        ).bind(request.archived).bind(actor.id).bind(store::uuid(&reference.asset_id)?).bind(schema_id).bind(store::revision(request.expected_revision)?)
+            request.archived, actor.id, store::uuid(&reference.asset_id)?, schema_id, store::revision(request.expected_revision)?,
+        )
             .execute(&self.pool).await.map_err(store::database_error)?;
         if changed.rows_affected() != 1 {
             return Err(store::conflict());

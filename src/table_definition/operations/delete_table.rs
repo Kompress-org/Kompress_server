@@ -6,7 +6,6 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
-use sqlx::Row;
 use tonic::Status;
 
 pub async fn delete_table(
@@ -44,20 +43,18 @@ pub async fn delete_table(
     let table_name = resolved.table_name.clone();
 
     // Get table definition and validate existence
-    let table_def = sqlx::query(
-        "SELECT id, table_kind FROM active_table_definitions
-        WHERE id = $1",
+    let table_def = sqlx::query!(
+        r#"SELECT id, table_kind AS "table_kind: ManagedTableKind" FROM table_definitions
+        WHERE id = $1 AND deleted = FALSE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?;
 
     let table_def_id: i64 = match table_def {
         Some(t) => {
-            let table_kind: ManagedTableKind = t
-                .try_get("table_kind")
-                .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
+            let table_kind = t.table_kind;
             let source = crate::catalog::shared::table_source::load(
                 &mut *transaction,
                 resolved.table_definition_id,
@@ -69,8 +66,7 @@ pub async fn delete_table(
                 source.storage.as_ref(),
             )
             .require(common::proto::komp_ac::table_definition::CatalogFeature::DeleteTable)?;
-            t.try_get("id")
-                .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?
+            t.id
         }
         None => {
             return Err(crate::i18n::status(
@@ -89,8 +85,7 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
-    sqlx::query("SELECT id FROM active_table_definitions WHERE id = $1 FOR UPDATE")
-        .bind(table_def_id)
+    sqlx::query!("SELECT id FROM active_table_definitions WHERE id = $1 FOR UPDATE", table_def_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(crate::error::internal)?;
@@ -130,10 +125,10 @@ pub async fn delete_table(
         )
         .await?;
 
-    sqlx::query("DELETE FROM table_scripts WHERE table_definitions_id = $1")
-        .bind(table_def_id).execute(&mut *transaction).await.map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1")
-        .bind(table_def_id).execute(&mut *transaction).await.map_err(crate::error::internal)?;
+    sqlx::query!("DELETE FROM table_scripts WHERE table_definitions_id = $1", table_def_id)
+        .execute(&mut *transaction).await.map_err(crate::error::internal)?;
+    sqlx::query!("DELETE FROM table_validation_rules WHERE table_def_id = $1", table_def_id)
+        .execute(&mut *transaction).await.map_err(crate::error::internal)?;
 
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
@@ -155,8 +150,7 @@ pub async fn delete_table(
 
     // Check and clean up schema if empty
     let remaining =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM table_definitions WHERE schema_id = $1")
-            .bind(schema_id)
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM table_definitions WHERE schema_id = $1"#, schema_id)
             .fetch_one(&mut *transaction)
             .await
             .map_err(|e| crate::error::internal(format!("Count query failed: {}", e)))?;

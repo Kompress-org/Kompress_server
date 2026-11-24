@@ -34,7 +34,8 @@ fn current_search_index_priority() -> SearchIndexPriority {
         .unwrap_or(SearchIndexPriority::Interactive)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
 pub enum SearchIndexOperation {
     Upsert,
     Delete,
@@ -96,10 +97,10 @@ async fn enqueue_search_index_job_with_priority(
     operation: SearchIndexOperation,
     priority: SearchIndexPriority,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO search_index_outbox
                (profile_name, table_name, row_id, operation, priority)
-           SELECT visible_profile.name, $2, $3, $4, $6
+           SELECT visible_profile.name, $2, $3::BIGINT, $4::TEXT, $6::SMALLINT
            FROM schemas visible_profile
            WHERE visible_profile.name <> $5
              AND EXISTS (
@@ -126,13 +127,13 @@ async fn enqueue_search_index_job_with_priority(
                attempts = 0,
                available_at = LEAST(search_index_outbox.available_at, CURRENT_TIMESTAMP),
                last_error = NULL"#,
+        profile_name,
+        table_name,
+        row_id,
+        operation.as_str(),
+        GLOBAL_SCHEMA_NAME,
+        priority.value(),
     )
-    .bind(profile_name)
-    .bind(table_name)
-    .bind(row_id)
-    .bind(operation.as_str())
-    .bind(GLOBAL_SCHEMA_NAME)
-    .bind(priority.value())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -144,7 +145,7 @@ pub async fn enqueue_search_index_rows_for_profile(
     table_name: &str,
     row_ids: &[i64],
 ) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
+    let result = sqlx::query!(
         r#"INSERT INTO search_index_outbox
                (profile_name, table_name, row_id, operation, priority)
            SELECT $1, $2, requested.row_id, 'upsert', $4
@@ -157,11 +158,11 @@ pub async fn enqueue_search_index_rows_for_profile(
                attempts = 0,
                available_at = LEAST(search_index_outbox.available_at, CURRENT_TIMESTAMP),
                last_error = NULL"#,
+        profile_name,
+        table_name,
+        row_ids,
+        SearchIndexPriority::Rebuild.value(),
     )
-    .bind(profile_name)
-    .bind(table_name)
-    .bind(row_ids)
-    .bind(SearchIndexPriority::Rebuild.value())
     .execute(&mut **tx)
     .await?;
     Ok(result.rows_affected())
@@ -173,8 +174,8 @@ pub async fn enqueue_table_search_reindex(
     table_name: &str,
 ) -> Result<(), sqlx::Error> {
     // Definition changes affect saved labels too: metadata is not versioned.
-    let tables = sqlx::query_as::<_, (i64, String, String, bool)>(
-        "WITH RECURSIVE dependents(id) AS (
+    let tables = sqlx::query!(
+        r#"WITH RECURSIVE dependents(id) AS (
              SELECT definition.id FROM active_table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
              WHERE definition.table_name = $2
@@ -183,22 +184,25 @@ pub async fn enqueue_table_search_reindex(
              SELECT link.source_table_id FROM dependents
              JOIN table_definition_links link ON link.linked_table_id = dependents.id
          )
-         SELECT DISTINCT definition.id, owner.name, definition.table_name, definition.is_global
+         SELECT DISTINCT definition.id AS "id!", owner.name, definition.table_name AS "table_name!",
+                         definition.is_global AS "is_global!"
          FROM dependents JOIN active_table_definitions definition ON definition.id = dependents.id
-         JOIN schemas owner ON owner.id = definition.schema_id",
-    ).bind(profile_name).bind(table_name)
+         JOIN schemas owner ON owner.id = definition.schema_id"#,
+        profile_name,
+        table_name,
+    )
         .fetch_all(&mut **tx).await?;
-    for (id, owner, table, global) in tables {
-        let source = crate::catalog::shared::table_source::load(&mut **tx, id).await
+    for table in tables {
+        let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await
             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
         let row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM {} indexed_rows", source.read_sql(),
         ))).fetch_all(&mut **tx).await?;
-        let profiles = if global {
+        let profiles = if table.is_global {
             crate::catalog::repo::profiles::data_profile_names(&mut **tx).await?
-        } else { vec![owner] };
+        } else { vec![table.name] };
         for profile in profiles {
-            enqueue_search_index_rows_for_profile(tx, &profile, &table, &row_ids).await?;
+            enqueue_search_index_rows_for_profile(tx, &profile, &table.table_name, &row_ids).await?;
         }
     }
     Ok(())
@@ -219,14 +223,16 @@ pub(crate) async fn record_indexed_values(
     fanout: bool,
     priority: i16,
 ) -> anyhow::Result<()> {
-    use sqlx::Row;
     use std::collections::{HashMap, HashSet};
     let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
-    let previous = sqlx::query_as::<_, (i64, sqlx::types::Json<HashMap<String, String>>)>(
-        "SELECT row_id, row_values FROM search_index_row_values
-         WHERE profile_name = $1 AND table_definition_id = $2 AND row_id = ANY($3)",
-    ).bind(profile).bind(table_id).bind(&ids).fetch_all(&mut *connection).await?
-        .into_iter().map(|(id, values)| (id, values.0)).collect::<HashMap<_, _>>();
+    let previous = sqlx::query!(
+        r#"SELECT row_id, row_values AS "row_values: sqlx::types::Json<HashMap<String, String>>" FROM search_index_row_values
+         WHERE profile_name = $1 AND table_definition_id = $2 AND row_id = ANY($3::BIGINT[])"#,
+        profile,
+        table_id,
+        ids.as_slice(),
+    ).fetch_all(&mut *connection).await?
+        .into_iter().map(|row| (row.row_id, row.row_values.0)).collect::<HashMap<_, _>>();
     let empty = HashMap::new();
     let changed = rows.iter().map(|(id, values, depth)| {
         let old = previous.get(id).unwrap_or(&empty);
@@ -235,26 +241,28 @@ pub(crate) async fn record_indexed_values(
         (*id, columns, *depth)
     }).collect::<Vec<_>>();
     if fanout && changed.iter().any(|(_, columns, _)| !columns.is_empty()) {
-        let links = sqlx::query(
-            "SELECT link.source_table_id, link.column_id, column_meta.physical_name,
-                    definition.table_name
+        let links = sqlx::query!(
+            r#"SELECT link.source_table_id, link.column_id, column_meta.physical_name,
+                    definition.table_name AS "table_name!"
              FROM table_definition_links link
              JOIN table_definition_columns column_meta ON column_meta.id = link.column_id
              JOIN active_table_definitions definition ON definition.id = link.source_table_id
              JOIN schemas owner ON owner.id = definition.schema_id
              WHERE link.linked_table_id = $1 AND link.mode = $2
-               AND (owner.name = $3 OR definition.is_global)",
-        ).bind(table_id).bind(common::proto::komp_ac::table_definition::LinkMode::Lookup as i16)
-            .bind(profile).fetch_all(&mut *connection).await?;
+               AND (owner.name = $3 OR definition.is_global)"#,
+            table_id,
+            common::proto::komp_ac::table_definition::LinkMode::Lookup as i16,
+            profile,
+        ).fetch_all(&mut *connection).await?;
         for link in links {
-            let reads = crate::catalog::shared::link_reads::load(&mut *connection, link.try_get("column_id")?).await?;
+            let reads = crate::catalog::shared::link_reads::load(&mut *connection, link.column_id).await?;
             let shown = reads.shown().map(str::to_string).collect::<Vec<_>>();
             let affected = changed.iter().filter(|(_, columns, depth)| {
                 *depth < FANOUT_MAX_DEPTH && shown.iter().any(|column| columns.contains(column))
             }).collect::<Vec<_>>();
             if affected.is_empty() { continue; }
-            let source = crate::catalog::shared::table_source::load(&mut *connection, link.try_get("source_table_id")?).await?;
-            let column = crate::catalog::shared::table_source::quote(&link.try_get::<String, _>("physical_name")?);
+            let source = crate::catalog::shared::table_source::load(&mut *connection, link.source_table_id).await?;
+            let column = crate::catalog::shared::table_source::quote(&link.physical_name);
             let target_ids = affected.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
             let depths = affected.iter().map(|(_, _, depth)| *depth + 1).collect::<Vec<_>>();
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -271,19 +279,23 @@ pub(crate) async fn record_indexed_values(
                      generation = pending.generation + 1, attempts = 0,
                      available_at = LEAST(pending.available_at, CURRENT_TIMESTAMP), last_error = NULL",
                 source.read_sql(),
-            ))).bind(profile).bind(link.try_get::<String, _>("table_name")?)
+            ))).bind(profile).bind(link.table_name)
                 .bind(target_ids).bind(depths).bind(priority)
                 .execute(&mut *connection).await?;
         }
     }
     let values = rows.iter().map(|(_, values, _)| serde_json::to_value(values))
         .collect::<Result<Vec<_>, _>>()?;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO search_index_row_values (profile_name, table_definition_id, row_id, row_values)
          SELECT $1, $2, input.id, input.row_values
          FROM UNNEST($3::BIGINT[], $4::JSONB[]) input(id, row_values)
          ON CONFLICT (profile_name, table_definition_id, row_id) DO UPDATE SET row_values = EXCLUDED.row_values",
-    ).bind(profile).bind(table_id).bind(ids).bind(values).execute(&mut *connection).await?;
+        profile,
+        table_id,
+        ids.as_slice(),
+        values.as_slice() as _,
+    ).execute(&mut *connection).await?;
     Ok(())
 }
 

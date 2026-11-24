@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 
 use crate::catalog::shared::row_data::ColumnNames;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
@@ -52,13 +52,13 @@ impl ScriptNaming {
             .await
             .map_err(Status::from)?;
 
-        let rows = sqlx::query(
+        let rows = sqlx::query!(
             r#"SELECT owner.table_name, column_meta.display_name, column_meta.physical_name
                FROM table_definition_columns column_meta
-               JOIN active_table_definitions owner ON owner.id = column_meta.table_definition_id
+               JOIN table_definitions owner ON owner.id = column_meta.table_definition_id AND owner.deleted = FALSE
                WHERE owner.schema_id = $1 AND column_meta.child_link_column_id IS NULL"#,
+            schema_id,
         )
-        .bind(schema_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
@@ -67,14 +67,8 @@ impl ScriptNaming {
 
         let mut by_table: HashMap<String, ColumnNames> = HashMap::new();
         for row in rows {
-            let read = |error: sqlx::Error| {
-                crate::error::internal(format!("Failed to read a column name: {}", error))
-            };
-            let table: String = row.try_get("table_name").map_err(read)?;
-            let alias: String = row.try_get("display_name").map_err(read)?;
-            let physical: String = row.try_get("physical_name").map_err(read)?;
-            let entry = by_table.entry(table).or_default();
-            entry.insert(&alias, &physical)?;
+            let entry = by_table.entry(row.table_name).or_default();
+            entry.insert(&row.display_name, &row.physical_name)?;
         }
 
         Ok(Self { links, by_table })

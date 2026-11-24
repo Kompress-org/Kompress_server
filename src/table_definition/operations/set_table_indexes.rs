@@ -10,10 +10,9 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{SetTableIndexesRequest, SetTableIndexesResponse};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-#[derive(FromRow)]
 struct IndexedTable {
     id: i64,
     row_revision: i64,
@@ -22,7 +21,6 @@ struct IndexedTable {
     table_kind: ManagedTableKind,
 }
 
-#[derive(FromRow)]
 struct IndexedColumn {
     id: i64,
     display_name: String,
@@ -111,13 +109,14 @@ pub(crate) async fn store_table_indexes(
         }
         requested_indexes.push(index);
     }
-    let table = sqlx::query_as::<_, IndexedTable>(
-        r#"SELECT id, row_revision, columns, indexes, table_kind
-           FROM active_table_definitions
-           WHERE id = $1
+    let table = sqlx::query_as!(
+        IndexedTable,
+        r#"SELECT id, row_revision, columns, indexes, table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions
+           WHERE id = $1 AND deleted = FALSE
            FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -139,19 +138,20 @@ pub(crate) async fn store_table_indexes(
             crate::error::internal(format!("Failed to parse table columns: {error}"))
         })?;
 
-    let columns = sqlx::query_as::<_, IndexedColumn>(
+    let columns = sqlx::query_as!(
+        IndexedColumn,
         r#"SELECT column_definition.id, column_definition.display_name,
                   column_definition.physical_name,
                   EXISTS (
                       SELECT 1
                       FROM table_definition_links link
                       WHERE link.column_id = column_definition.id
-                  ) AS is_link
+                  ) AS "is_link!"
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
              AND column_definition.child_link_column_id IS NULL"#,
+        table.id,
     )
-    .bind(table.id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
@@ -250,14 +250,14 @@ pub(crate) async fn store_table_indexes(
     let indexes_json = serde_json::to_value(&requested_indexes).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table indexes: {error}"))
     })?;
-    let row_version = sqlx::query_scalar::<_, i64>(
+    let row_version = sqlx::query_scalar!(
         r#"UPDATE table_definitions
            SET indexes = $1
            WHERE id = $2
            RETURNING row_revision"#,
+        sqlx::types::Json(indexes_json) as _,
+        table.id,
     )
-    .bind(indexes_json)
-    .bind(table.id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table indexes: {error}")))?;

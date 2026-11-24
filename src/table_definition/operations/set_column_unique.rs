@@ -8,10 +8,8 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{SetColumnUniqueRequest, SetColumnUniqueResponse};
-use sqlx::FromRow;
 use tonic::Status;
 
-#[derive(FromRow)]
 struct UniqueTable {
     id: i64,
     row_revision: i64,
@@ -20,7 +18,6 @@ struct UniqueTable {
     table_kind: ManagedTableKind,
 }
 
-#[derive(FromRow)]
 struct UniqueColumn {
     display_name: String,
     physical_name: String,
@@ -67,13 +64,14 @@ pub async fn set_column_unique(
         &table_name,
     )
     .await?;
-    let table = sqlx::query_as::<_, UniqueTable>(
-        r#"SELECT id, row_revision, columns, indexes, table_kind
-           FROM active_table_definitions
-           WHERE id = $1
+    let table = sqlx::query_as!(
+        UniqueTable,
+        r#"SELECT id, row_revision, columns, indexes, table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions
+           WHERE id = $1 AND deleted = FALSE
            FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -97,13 +95,14 @@ pub async fn set_column_unique(
         ));
     }
 
-    let column = sqlx::query_as::<_, UniqueColumn>(
+    let column = sqlx::query_as!(
+        UniqueColumn,
         r#"SELECT display_name, physical_name
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND id = $2 AND child_link_column_id IS NULL"#,
+        table.id,
+        request.column_id,
     )
-    .bind(table.id)
-    .bind(request.column_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
@@ -220,14 +219,14 @@ pub async fn set_column_unique(
     let columns_json = serde_json::to_value(&stored_columns).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table columns: {error}"))
     })?;
-    let row_version = sqlx::query_scalar::<_, i64>(
+    let row_version = sqlx::query_scalar!(
         r#"UPDATE table_definitions
            SET columns = $1
            WHERE id = $2
            RETURNING row_revision"#,
+        sqlx::types::Json(columns_json) as _,
+        table.id,
     )
-    .bind(columns_json)
-    .bind(table.id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table columns: {error}")))?;

@@ -142,31 +142,28 @@ pub async fn get_table_structure_seen_by(
         .map(|name| common::alias::canonical_table_name(name))
         .collect::<Vec<_>>();
     // A profile table shadows a global one with the same canonical name.
-    let mapping_rows = sqlx::query(
+    let mapping_rows = sqlx::query!(
         r#"SELECT DISTINCT ON (definition.canonical_table_name)
-                  definition.id, definition.canonical_table_name, definition.table_name,
-                  definition.columns, definition.table_kind, schema_meta.name AS schema_name
+                  definition.id AS "id!", definition.canonical_table_name AS "canonical_table_name!",
+                  definition.table_name AS "table_name!",
+                  definition.columns AS "columns!", definition.table_kind AS "table_kind!", schema_meta.name AS schema_name
            FROM active_table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
-             AND definition.canonical_table_name = ANY($2)
+             AND definition.canonical_table_name = ANY($2::TEXT[])
            ORDER BY definition.canonical_table_name, definition.is_global ASC"#,
+        schema_id,
+        requested_canonical_names.as_slice(),
     )
-    .bind(schema_id)
-    .bind(&requested_canonical_names)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
     let found_table_names = mapping_rows
         .iter()
-        .map(|row| -> Result<(String, (String, String)), sqlx::Error> {
-            Ok((
-                row.try_get("canonical_table_name")?,
-                (row.try_get("schema_name")?, row.try_get("table_name")?),
-            ))
+        .map(|row| {
+            (row.canonical_table_name.clone(), (row.schema_name.clone(), row.table_name.clone()))
         })
-        .collect::<Result<HashMap<_, _>, _>>()
-        .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
+        .collect::<HashMap<_, _>>();
 
     let missing_tables = requested_table_names
         .iter()
@@ -200,7 +197,7 @@ pub async fn get_table_structure_seen_by(
     // this is the only thing that knows.
     let table_definition_ids = mapping_rows
         .iter()
-        .filter_map(|row| row.try_get::<i64, _>("id").ok())
+        .map(|row| row.id)
         .collect::<Vec<_>>();
     let generated_from_by_table =
         crate::catalog::shared::column_mapping::load_generated_from_by_table(
@@ -261,18 +258,13 @@ pub async fn get_table_structure_seen_by(
     let mut system_tables = HashSet::new();
     let mut declared_storage = HashMap::new();
     for row in mapping_rows {
-        let table_definition_id: i64 = row
-            .try_get("id")
-            .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?;
-        let table_name: String = row
-            .try_get("table_name")
-            .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
+        let table_definition_id = row.id;
+        let table_name = row.table_name;
         table_names_by_id.insert(table_definition_id, table_name.clone());
         if let Some(storage) = storage_by_table.remove(&table_definition_id) {
             declared_storage.insert(table_name.clone(), storage);
         }
-        let table_kind: ManagedTableKind = row
-            .try_get("table_kind")
+        let table_kind = ManagedTableKind::try_from(row.table_kind)
             .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
@@ -282,9 +274,7 @@ pub async fn get_table_structure_seen_by(
             system_tables.insert(table_name.clone());
         }
         let stored_columns: Vec<ColumnDeclaration> =
-            serde_json::from_value(row.try_get("columns").map_err(|e| {
-                crate::error::internal(format!("Failed to read column metadata: {}", e))
-            })?)
+            serde_json::from_value(row.columns)
             .map_err(|e| {
                 crate::error::internal(format!("Failed to parse column metadata: {}", e))
             })?;

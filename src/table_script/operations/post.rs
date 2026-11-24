@@ -2,7 +2,7 @@
 
 use common::blueprint::ScriptEnforcement;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
-use sqlx::{Error as SqlxError, PgPool, Row};
+use sqlx::{Error as SqlxError, PgPool};
 use steel::parser::parser::Parser as SteelParser;
 use tonic::Status;
 
@@ -67,7 +67,6 @@ pub(crate) async fn store_table_script(
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
     // Fetch the table definition
-    #[derive(sqlx::FromRow)]
     struct ScriptTable {
         id: i64,
         table_name: String,
@@ -75,17 +74,18 @@ pub(crate) async fn store_table_script(
         schema_id: i64,
         schema_name: String,
     }
-    let table_def = sqlx::query_as::<_, ScriptTable>(
+    let table_def = sqlx::query_as!(
+        ScriptTable,
         r#"
         SELECT td.id, td.table_name, td.columns, td.schema_id,
                s.name AS schema_name
-        FROM active_table_definitions td
+        FROM table_definitions td
         JOIN schemas s ON s.id = td.schema_id
-        WHERE td.id = $1
+        WHERE td.id = $1 AND td.deleted = FALSE
         FOR UPDATE OF td
         "#,
+        request.table_definition_id,
     )
-    .bind(request.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
@@ -143,17 +143,17 @@ pub(crate) async fn store_table_script(
             &[("v0", format!("{}", request.target_column))],
         ));
     }
-    let target_is_conversion = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (
+    let target_is_conversion = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
              SELECT 1 FROM table_definition_columns target
              WHERE target.table_definition_id = $1 AND target.physical_name = $2
                AND target.generated_role IN ($3, $4)
-         )",
+         ) AS "exists!""#,
+        table_def.id,
+        &request.target_column,
+        crate::table_definition::models::companion_role::CONVERTED,
+        crate::table_definition::models::companion_role::CONVERSION,
     )
-    .bind(table_def.id)
-    .bind(&request.target_column)
-    .bind(crate::table_definition::models::companion_role::CONVERTED)
-    .bind(crate::table_definition::models::companion_role::CONVERSION)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -168,16 +168,16 @@ pub(crate) async fn store_table_script(
 
     let target_physical_column = request.target_column.clone();
 
-    let target_is_projection = sqlx::query_scalar::<_, bool>(
+    let target_is_projection = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
                FROM table_definition_link_projections projection
                JOIN table_definition_columns output ON output.id = projection.output_column_id
                WHERE output.table_definition_id = $1 AND output.physical_name = $2
-           )"#,
+           ) AS "exists!""#,
+        table_def.id,
+        &target_physical_column,
     )
-    .bind(table_def.id)
-    .bind(&target_physical_column)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -282,16 +282,18 @@ pub(crate) async fn store_table_script(
     }
 
     if policy == ScriptWritePolicy::RestoreMissing {
-        let existing = sqlx::query_as::<_, (i64, String, String, Option<String>, String)>(
+        let existing = sqlx::query!(
             "SELECT id, script, target_column_type, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
-        ).bind(table_def.id).bind(&stored_target_column).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-        if let Some((id, script, kind, description, enforcement)) = existing {
-            let kind = crate::table_definition::models::parse_field_type(&kind)?;
-            let enforcement = ScriptEnforcement::from_db(&enforcement)
+            table_def.id,
+            &stored_target_column,
+        ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        if let Some(existing) = existing {
+            let kind = crate::table_definition::models::parse_field_type(&existing.target_column_type)?;
+            let enforcement = ScriptEnforcement::from_db(&existing.enforcement)
                 .ok_or_else(|| crate::error::internal("Unknown stored script enforcement"))?;
-            if script != stored_script
+            if existing.script != stored_script
                 || kind != column_type
-                || description != request.description
+                || existing.description != request.description
                 || enforcement != request.enforcement
             {
                 return Err(crate::i18n::status(
@@ -300,14 +302,14 @@ pub(crate) async fn store_table_script(
                 ));
             }
             return Ok(TableScriptResponse {
-                id,
+                id: existing.id,
                 warnings: String::new(),
             });
         }
     }
 
     // Insert or update the script
-    let script_record = sqlx::query(
+    let script_id = sqlx::query_scalar!(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
          target_column_type, script, description, schema_id, enforcement)
@@ -319,15 +321,15 @@ pub(crate) async fn store_table_script(
             target_column_type = EXCLUDED.target_column_type,
             enforcement = EXCLUDED.enforcement
         RETURNING id"#,
+        request.table_definition_id,
+        &table_def.table_name,
+        &stored_target_column,
+        column_type.to_string(),
+        &stored_script,
+        &request.description,
+        table_def.schema_id,
+        request.enforcement.as_db(),
     )
-    .bind(request.table_definition_id)
-    .bind(&table_def.table_name)
-    .bind(&stored_target_column)
-    .bind(column_type.to_string())
-    .bind(&stored_script)
-    .bind(&request.description)
-    .bind(table_def.schema_id)
-    .bind(request.enforcement.as_db())
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| match e {
@@ -342,11 +344,11 @@ pub(crate) async fn store_table_script(
 
     // A strict script admits no overrides; the stored ones no longer apply.
     if request.enforcement.is_strict() {
-        sqlx::query(
+        sqlx::query!(
             "DELETE FROM table_row_script_overrides WHERE table_definition_id = $1 AND target_column = $2",
+            table_def.id,
+            &stored_target_column,
         )
-        .bind(table_def.id)
-        .bind(&stored_target_column)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -356,9 +358,7 @@ pub(crate) async fn store_table_script(
     analyzer
         .save_dependencies(
             tx,
-            script_record.try_get("id").map_err(|error| {
-                crate::error::internal(format!("Failed to read script id: {}", error))
-            })?,
+            script_id,
             table_def.id,
             &dependencies,
         )
@@ -369,9 +369,7 @@ pub(crate) async fn store_table_script(
     let warnings = generate_warnings(&dependencies);
 
     Ok(TableScriptResponse {
-        id: script_record.try_get("id").map_err(|error| {
-            crate::error::internal(format!("Failed to read script id: {}", error))
-        })?,
+        id: script_id,
         warnings,
     })
 }

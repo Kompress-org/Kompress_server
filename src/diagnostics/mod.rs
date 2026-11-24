@@ -34,14 +34,14 @@ pub fn init_internal_error_recorder(pool: PgPool) {
     }
     tokio::spawn(async move {
         while let Some(record) = receiver.recv().await {
-            if let Err(error) = sqlx::query(
+            if let Err(error) = sqlx::query!(
                 r#"INSERT INTO internal_errors (reference_id, user_id, username, grpc_method, detail)
                    VALUES ($1, $2, (SELECT username FROM users WHERE id = $2), $3, $4)"#,
+                record.reference_id,
+                record.user_id,
+                record.grpc_method.as_deref(),
+                &record.detail,
             )
-            .bind(record.reference_id)
-            .bind(record.user_id)
-            .bind(record.grpc_method.as_deref())
-            .bind(&record.detail)
             .execute(&pool)
             .await
             {

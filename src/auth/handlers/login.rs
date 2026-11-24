@@ -8,7 +8,6 @@ use common::proto::komp_ac::auth::{
 };
 use tonic::{Response, Status};
 
-#[derive(sqlx::FromRow)]
 struct LoginUser {
     id: uuid::Uuid,
     username: String,
@@ -46,14 +45,15 @@ pub async fn login(
             .detail(detail)
     };
 
-    let mut users = sqlx::query_as::<_, LoginUser>(
+    let mut users = sqlx::query_as!(
+        LoginUser,
         r#"
         SELECT id, username, password_hash, role, timezone, phone_country, token_epoch
         FROM users
         WHERE username = $1 OR email = $1
         "#,
+        &identifier,
     )
-    .bind(&identifier)
     .fetch_all(pool)
     .await
     .map_err(crate::error::internal)?;
@@ -112,10 +112,10 @@ pub async fn login(
 
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let current: (i32, Option<String>) =
-        sqlx::query_as("SELECT token_epoch, password_hash FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user.id)
+        sqlx::query!("SELECT token_epoch, password_hash FROM users WHERE id = $1 FOR UPDATE", user.id)
             .fetch_one(&mut *tx)
             .await
+            .map(|row| (row.token_epoch, row.password_hash))
             .map_err(crate::error::internal)?;
     if current != (user.token_epoch, user.password_hash.clone()) {
         return Err(crate::i18n::status(

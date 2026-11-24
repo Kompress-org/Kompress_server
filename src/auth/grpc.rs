@@ -45,7 +45,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         _request: Request<GetServerIdentityRequest>,
     ) -> Result<Response<ServerIdentity>, Status> {
-        let instance_id = sqlx::query_scalar::<_, uuid::Uuid>(
+        let instance_id = sqlx::query_scalar!(
             "SELECT instance_id FROM server_identity WHERE singleton",
         )
         .fetch_optional(&self.db_pool)

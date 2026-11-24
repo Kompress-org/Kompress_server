@@ -3,13 +3,12 @@ use common::proto::komp_ac::table_definition::{
     AliasChangeHistoryEntry, AliasChangeKind, GetAliasChangeHistoryRequest,
     GetAliasChangeHistoryResponse,
 };
-use sqlx::{FromRow, PgPool};
+use sqlx::PgPool;
 use tonic::Status;
 use uuid::Uuid;
 
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 
-#[derive(FromRow)]
 struct AliasChangeHistoryRow {
     id: i64,
     change_set_id: Uuid,
@@ -71,12 +70,13 @@ pub async fn get_alias_change_history(
         value => i64::from(value.min(1_000)),
     };
 
-    let rows = sqlx::query_as::<_, AliasChangeHistoryRow>(
-        r#"SELECT history.id, history.change_set_id, history.alias_kind, history.profile_name,
+    let rows = sqlx::query_as!(
+        AliasChangeHistoryRow,
+        r#"SELECT history.id, history.change_set_id, history.alias_kind AS "alias_kind: AliasKind", history.profile_name,
                   history.table_definition_id, history.table_name, history.column_id, history.column_name,
                   history.option_value, history.old_alias, history.new_alias,
-                  current_option.display_alias AS current_alias, history.changed_by_user_id,
-                  history.changed_by_user_name, history.changed_at
+                  current_option.display_alias AS "current_alias?", history.changed_by_user_id,
+                  history.changed_by_user_name, history.changed_at AS "changed_at: jiff_sqlx::Timestamp"
            FROM alias_change_history history
            LEFT JOIN column_option_value_aliases current_option
              ON current_option.column_id = history.column_id
@@ -88,13 +88,13 @@ pub async fn get_alias_change_history(
              AND ($5::TEXT IS NULL OR history.option_value = $5)
            ORDER BY history.changed_at DESC, history.id DESC
            LIMIT $6"#,
+        &profile_name,
+        request.table_definition_id,
+        request.column_id,
+        alias_kind.map(AliasKind::as_str),
+        option_value.as_deref(),
+        limit,
     )
-    .bind(&profile_name)
-    .bind(request.table_definition_id)
-    .bind(request.column_id)
-    .bind(alias_kind.map(AliasKind::as_str))
-    .bind(option_value)
-    .bind(limit)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to fetch alias history: {error}")))?;

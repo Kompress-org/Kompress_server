@@ -47,10 +47,10 @@ pub async fn revoke_user_sessions(
     let username = request.into_inner().username;
 
     let target =
-        sqlx::query_as::<_, (uuid::Uuid, String)>("SELECT id, role FROM users WHERE username = $1")
-            .bind(&username)
+        sqlx::query!("SELECT id, role FROM users WHERE username = $1", &username)
             .fetch_optional(pool)
             .await
+            .map(|row| row.map(|row| (row.id, row.role)))
             .map_err(|error| {
                 crate::error::internal(format!("Failed to load target user: {error}"))
             })?

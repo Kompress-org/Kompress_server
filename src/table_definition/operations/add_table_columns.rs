@@ -24,7 +24,6 @@ use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 
-#[derive(sqlx::FromRow)]
 struct ExistingTableDefinition {
     id: i64,
     columns: serde_json::Value,
@@ -401,26 +400,28 @@ pub(crate) async fn execute_add_columns(
             .await?;
     }
 
-    let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
+    let table_def = sqlx::query_as!(
+        ExistingTableDefinition,
         r#"
-        SELECT definition.id, definition.columns, definition.indexes, definition.table_kind
-        FROM active_table_definitions definition
-        WHERE definition.id = $1
+        SELECT definition.id, definition.columns, definition.indexes,
+               definition.table_kind AS "table_kind: ManagedTableKind"
+        FROM table_definitions definition
+        WHERE definition.id = $1 AND definition.deleted = FALSE
         FOR UPDATE
         "#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
-    let default_currency = sqlx::query_scalar::<_, Option<String>>(
+    let default_currency = sqlx::query_scalar!(
         "SELECT COALESCE(definition.default_currency, profile.accounting_currency)
          FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE definition.id = $1",
+        table_def.id,
     )
-    .bind(table_def.id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -484,19 +485,20 @@ pub(crate) async fn execute_add_columns(
         }
     }
 
-    let (max_ordinal, max_physical_number) = sqlx::query_as::<_, (i32, i64)>(
-        r#"SELECT COALESCE(MAX(ordinal), 0)::INTEGER,
+    let maxima = sqlx::query!(
+        r#"SELECT COALESCE(MAX(ordinal), 0)::INTEGER AS "max_ordinal!",
                   COALESCE(MAX(
                     CASE WHEN physical_name ~ '^[0-9]+$' THEN physical_name::BIGINT END
-                  ), 0)::BIGINT
+                  ), 0)::BIGINT AS "max_physical_number!"
            FROM table_definition_columns
            WHERE table_definition_id = $1 AND scope_schema_id IS NULL"#,
+        table_def.id,
     )
-    .bind(table_def.id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?;
-    let max_ordinal = max_ordinal.max(stored_columns.len() as i32);
+    let max_physical_number = maxima.max_physical_number;
+    let max_ordinal = maxima.max_ordinal.max(stored_columns.len() as i32);
 
     let modules = crate::capabilities::for_table_on(&mut **tx, table_def.id).await?;
     modules.require_modules(&prepared.required_modules)?;
@@ -560,18 +562,18 @@ pub(crate) async fn execute_add_columns(
             ));
         }
 
-        let linked = sqlx::query_as::<_, (i64, String)>(
+        let linked = sqlx::query!(
             r#"SELECT definition.id, target_schema.name
-               FROM active_table_definitions definition
+               FROM table_definitions definition
                JOIN schemas target_schema ON target_schema.id = definition.schema_id
-               WHERE definition.canonical_table_name = $2
+               WHERE definition.deleted = FALSE AND definition.canonical_table_name = $2
                  AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
                ORDER BY definition.is_global ASC
                LIMIT 1"#,
+            resolved.schema_id,
+            canonical_table_name(&linked_table),
+            resolved.is_global,
         )
-        .bind(resolved.schema_id)
-        .bind(canonical_table_name(&linked_table))
-        .bind(resolved.is_global)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?
@@ -583,7 +585,7 @@ pub(crate) async fn execute_add_columns(
             )
         })?;
 
-        resolved_links.push((column.physical_name.clone(), linked.0, linked.1));
+        resolved_links.push((column.physical_name.clone(), linked.id, linked.name));
     }
     resolve_row_currencies(
         tx,
@@ -667,16 +669,16 @@ pub(crate) async fn execute_add_columns(
             .map_err(|e| crate::error::internal(format!("Column addition failed: {}", e)))?;
     }
 
-    sqlx::query(
+    sqlx::query!(
         r#"
         UPDATE table_definitions
         SET columns = $1, indexes = $2
         WHERE id = $3
         "#,
+        columns_json,
+        indexes_json,
+        table_def.id,
     )
-    .bind(columns_json)
-    .bind(indexes_json)
-    .bind(table_def.id)
     .execute(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to update table definition: {}", e)))?;
@@ -693,13 +695,13 @@ pub(crate) async fn execute_add_columns(
             Some(parent) => match physical_by_display.get(parent.as_str()) {
                 Some(physical) => Some((*physical).to_string()),
                 None => Some(
-                    sqlx::query_scalar::<_, String>(
+                    sqlx::query_scalar!(
                         "SELECT physical_name FROM table_definition_columns
                          WHERE table_definition_id = $1 AND display_name = $2
                            AND child_link_column_id IS NULL",
+                        table_def.id,
+                        parent,
                     )
-                    .bind(table_def.id)
-                    .bind(parent)
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(crate::error::internal)?,
@@ -708,7 +710,7 @@ pub(crate) async fn execute_add_columns(
             None => None,
         };
         let row_currency = crate::column_types::row_currency::stored(&column.row_currency);
-        sqlx::query(
+        sqlx::query!(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type,
@@ -717,31 +719,31 @@ pub(crate) async fn execute_add_columns(
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             "#,
+            table_def.id,
+            column.ordinal,
+            column.physical_name,
+            column.display_name,
+            canonical_alias(&column.display_name),
+            column.field_type.to_string(),
+            column.rounding.as_storage_str(),
+            column.currency,
+            generated_from_physical_column,
+            column.generated_role,
+            row_currency.currency_column,
+            row_currency.fill,
+            row_currency.source_link,
+            row_currency.source_column,
         )
-        .bind(table_def.id)
-        .bind(column.ordinal)
-        .bind(&column.physical_name)
-        .bind(&column.display_name)
-        .bind(canonical_alias(&column.display_name))
-        .bind(column.field_type.to_string())
-        .bind(column.rounding.as_storage_str())
-        .bind(&column.currency)
-        .bind(generated_from_physical_column)
-        .bind(column.generated_role)
-        .bind(row_currency.currency_column)
-        .bind(row_currency.fill)
-        .bind(row_currency.source_link)
-        .bind(row_currency.source_column)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;
 
         if column.field_type == FieldType::CompanySource {
             for alias in crate::modules::company_directory::source_aliases() {
-                sqlx::query("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) SELECT id, $3, $4, $5 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2")
-                    .bind(table_def.id).bind(&column.physical_name)
-                    .bind(&alias.canonical_value).bind(&alias.display_alias)
-                    .bind(canonical_alias(&alias.display_alias))
+                sqlx::query!("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) SELECT id, $3, $4, $5 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+                    table_def.id, column.physical_name,
+                    alias.canonical_value, alias.display_alias,
+                    canonical_alias(&alias.display_alias))
                     .execute(&mut **tx).await.map_err(crate::error::internal)?;
             }
         }
@@ -753,16 +755,16 @@ pub(crate) async fn execute_add_columns(
         );
         let default_cfg = serialize_field_validation(&validation)?;
 
-        sqlx::query(
+        sqlx::query!(
             r#"
             INSERT INTO table_validation_rules (table_def_id, data_key, config)
             VALUES ($1, $2, $3)
             ON CONFLICT (table_def_id, data_key) DO NOTHING
             "#,
+            table_def.id,
+            column.physical_name,
+            default_cfg,
         )
-        .bind(table_def.id)
-        .bind(&column.physical_name)
-        .bind(default_cfg)
         .execute(&mut **tx)
         .await
         .map_err(|e| {
@@ -777,27 +779,27 @@ pub(crate) async fn execute_add_columns(
     // PostTableDefinition gives it.
     let mut link_index_sql = Vec::new();
     for (physical_name, linked_id, _) in &resolved_links {
-        let column_id = sqlx::query_scalar::<_, i64>(
+        let column_id = sqlx::query_scalar!(
             r#"SELECT id FROM table_definition_columns
                WHERE table_definition_id = $1 AND physical_name = $2"#,
+            table_def.id,
+            physical_name,
         )
-        .bind(table_def.id)
-        .bind(physical_name)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Added link column lookup failed: {}", e)))?;
 
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO table_definition_links
                (column_id, source_table_id, linked_table_id, version_column_name, mode)
                VALUES ($1, $2, $3, $4, $5)"#,
+            column_id,
+            table_def.id,
+            linked_id,
+            link_version_column_name(physical_name),
+            additions.iter().find(|column| column.physical_name == *physical_name)
+                .ok_or_else(|| crate::error::internal("Added link has no column"))?.link_mode as i16,
         )
-        .bind(column_id)
-        .bind(table_def.id)
-        .bind(linked_id)
-        .bind(link_version_column_name(physical_name))
-        .bind(additions.iter().find(|column| column.physical_name == *physical_name)
-            .ok_or_else(|| crate::error::internal("Added link has no column"))?.link_mode as i16)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;

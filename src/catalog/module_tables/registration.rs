@@ -89,8 +89,7 @@ async fn register_storage(
     spec.validate()?;
     let (spec, link_targets) = super::processing::resolve(tx, profile_name, spec).await?;
     let spec = &spec;
-    let owner: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1 FOR UPDATE")
-        .bind(schema_id)
+    let owner: String = sqlx::query_scalar!("SELECT name FROM schemas WHERE id = $1 FOR UPDATE", schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -112,16 +111,16 @@ async fn register_storage(
     super::storage_contract::provision_lifecycle(&mut **tx, spec).await?;
     super::storage_contract::validate(&mut **tx, spec).await?;
     let installed_search_tracking = install_search_tracking(tx, schema_id, spec).await?;
-    let existing = sqlx::query(
-        "SELECT definition.id, definition.deleted, binding.owner_module, binding.storage, binding.defaults,
+    let existing = sqlx::query!(
+        r#"SELECT definition.id, definition.deleted, binding.owner_module AS "owner_module?", binding.storage AS "storage?", binding.defaults AS "defaults?",
                 definition.columns, definition.row_display_columns, definition.module_row_display_columns_override
          FROM table_definitions definition
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2
-         FOR UPDATE OF definition",
+         FOR UPDATE OF definition"#,
+        schema_id,
+        common::alias::canonical_table_name(&spec.name),
     )
-    .bind(schema_id)
-    .bind(common::alias::canonical_table_name(&spec.name))
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -130,29 +129,21 @@ async fn register_storage(
     let mut saved_columns = Vec::new();
     let mut display_override: Option<Vec<String>> = None;
     if let Some(row) = &existing {
-        let module: Option<String> = row
-            .try_get("owner_module")
-            .map_err(crate::error::internal)?;
-        if module.as_deref() == Some(owner_module) {
-            saved_columns = super::processing::load_column_settings(
-                tx,
-                row.try_get("id").map_err(crate::error::internal)?,
-            )
-            .await?;
+        if row.owner_module.as_deref() == Some(owner_module) {
+            saved_columns = super::processing::load_column_settings(tx, row.id).await?;
             if spec.storage.catalog_managed() {
-                display_override = row
-                    .try_get("module_row_display_columns_override")
-                    .map_err(crate::error::internal)?;
+                display_override = row.module_row_display_columns_override.clone();
             }
         }
     }
     let configuration =
         super::processing::configure(spec, &saved_columns, display_override.as_deref())?;
     if let Some(row) = &existing {
-        let table_id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-        let hidden: Vec<String> = sqlx::query_scalar(
+        let table_id = row.id;
+        let hidden: Vec<String> = sqlx::query_scalar!(
             "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND hidden_from_forms = TRUE",
-        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            table_id,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for column in &configuration.columns {
             if hidden.contains(&column.storage.physical_name)
                 && (column.required
@@ -188,27 +179,14 @@ async fn register_storage(
         .collect::<Result<Vec<_>, Status>>()?;
     let columns_json = serde_json::to_value(&columns).map_err(crate::error::internal)?;
     if let Some(row) = &existing {
-        let deleted: bool = row.try_get("deleted").map_err(crate::error::internal)?;
-        let module: Option<String> = row
-            .try_get("owner_module")
-            .map_err(crate::error::internal)?;
-        let storage: Option<serde_json::Value> =
-            row.try_get("storage").map_err(crate::error::internal)?;
-        let defaults: Option<serde_json::Value> =
-            row.try_get("defaults").map_err(crate::error::internal)?;
-        let display: Vec<String> = row
-            .try_get("row_display_columns")
-            .map_err(crate::error::internal)?;
-        let stored_columns: serde_json::Value =
-            row.try_get("columns").map_err(crate::error::internal)?;
-        if !deleted
-            && module.as_deref() == Some(owner_module)
-            && storage.as_ref() == Some(&storage_json)
-            && defaults.as_ref() == Some(&defaults_json)
-            && display == configuration.row_display_columns
-            && stored_columns == columns_json
+        if !row.deleted
+            && row.owner_module.as_deref() == Some(owner_module)
+            && row.storage.as_ref() == Some(&storage_json)
+            && row.defaults.as_ref() == Some(&defaults_json)
+            && row.row_display_columns == configuration.row_display_columns
+            && row.columns == columns_json
         {
-            let id = row.try_get("id").map_err(crate::error::internal)?;
+            let id = row.id;
             super::processing::reconcile_required_validations(tx, id, spec, &configuration).await?;
             super::storage_contract::validate_navigation(&mut **tx, spec, id).await?;
             if installed_search_tracking {
@@ -220,12 +198,12 @@ async fn register_storage(
             return Ok(id);
         }
     }
-    let collision: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = $1
-         AND schema_id <> $2 AND (is_global = TRUE OR $3))",
-    ).bind(common::alias::canonical_table_name(&spec.name)).bind(schema_id)
-        .bind(profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
-        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let collision: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND canonical_table_name = $1
+         AND schema_id <> $2 AND (is_global = TRUE OR $3)) AS "exists!""#,
+        common::alias::canonical_table_name(&spec.name), schema_id,
+        profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if collision {
         return Err(crate::i18n::status(
             tonic::Code::AlreadyExists,
@@ -233,46 +211,40 @@ async fn register_storage(
         ));
     }
     let table_id = if let Some(existing) = existing {
-        let previous: Option<String> = existing
-            .try_get("owner_module")
-            .map_err(crate::error::internal)?;
-        let deleted: bool = existing
-            .try_get("deleted")
-            .map_err(crate::error::internal)?;
+        let previous = existing.owner_module;
+        let deleted = existing.deleted;
         if previous.is_none() || (previous.as_deref() != Some(owner_module) && !deleted) {
             return Err(crate::i18n::status(
                 tonic::Code::AlreadyExists,
                 "server-1f205b365877",
             ));
         }
-        let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
+        let id = existing.id;
         if previous.as_deref() != Some(owner_module) {
-            sqlx::query("UPDATE table_definition_columns SET module_required_override = NULL WHERE table_definition_id = $1")
-                .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
-            sqlx::query("UPDATE table_definitions SET module_row_display_columns_override = NULL WHERE id = $1")
-                .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("UPDATE table_definition_columns SET module_required_override = NULL WHERE table_definition_id = $1", id)
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("UPDATE table_definitions SET module_row_display_columns_override = NULL WHERE id = $1", id)
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
-        if let Some(previous) = existing
-            .try_get::<Option<serde_json::Value>, _>("storage")
-            .map_err(crate::error::internal)?
-        {
+        if let Some(previous) = existing.storage {
             let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
             super::processing::validate_change(tx, id, &previous, &spec.storage).await?;
             super::processing::reconcile_required_validations(tx, id, spec, &configuration).await?;
         }
         validate_column_changes(tx, id, spec).await?;
-        sqlx::query("UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1")
-            .bind(id).bind(columns_json)
-            .bind(&configuration.row_display_columns).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1",
+            id, columns_json, &configuration.row_display_columns,
+        ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         let names = spec
             .storage
             .columns
             .iter()
             .map(|column| column.physical_name.clone())
             .collect::<Vec<_>>();
-        let removed = sqlx::query_scalar::<_, String>(
+        let removed = sqlx::query_scalar!(
             "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND NOT (physical_name = ANY($2))",
-        ).bind(id).bind(&names).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            id, &names,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         if !removed.is_empty() {
             crate::capabilities::registry()
                 .remove_columns(
@@ -286,16 +258,16 @@ async fn register_storage(
         crate::catalog::shared::aliasing::stage_column_presentation(tx, id).await?;
         for (index, column) in configuration.columns.iter().enumerate() {
             // Physical identity keeps grants, projections and dependencies attached.
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO table_definition_columns (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type, rounding, hidden_from_forms)
                  VALUES ($1, $2, $3, $4, $5, $6, 'none', $7)
                  ON CONFLICT (table_definition_id, scope_schema_id, physical_name) DO UPDATE
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
-            ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
-                .bind(&column.storage.physical_name).bind(&column.display_name)
-                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage)?.to_string())
-                .bind(spec.defaults.columns.iter().any(|default| default.physical_name == column.storage.physical_name && default.hidden_from_forms))
-                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+                id, i32::try_from(index + 1).map_err(crate::error::internal)?,
+                &column.storage.physical_name, &column.display_name,
+                common::alias::canonical_alias(&column.display_name), super::processing::field_type(spec, &column.storage)?.to_string(),
+                spec.defaults.columns.iter().any(|default| default.physical_name == column.storage.physical_name && default.hidden_from_forms),
+            ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         crate::table_definition::child_references::place_staged_after_columns(tx, id).await?;
         id
@@ -464,11 +436,12 @@ async fn validate_column_changes(
             return Err(Status::failed_precondition(message));
         }
     }
-    let depended_on: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
+    let depended_on: bool = sqlx::query_scalar!(
+        r#"SELECT (EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
          OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)
-         OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = ANY($2))",
-    ).bind(table_id).bind(&changed).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+         OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = ANY($2))) AS "depended_on!""#,
+        table_id, &changed,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if depended_on {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -483,10 +456,11 @@ pub(crate) async fn deactivate(
     schema_id: i64,
     owner_module: &str,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE table_definitions definition SET deleted = TRUE FROM table_storage_bindings binding
          WHERE binding.table_definition_id = definition.id AND definition.schema_id = $1 AND binding.owner_module = $2",
-    ).bind(schema_id).bind(owner_module).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        schema_id, owner_module,
+    ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -495,10 +469,11 @@ pub(crate) async fn validate_deactivation(
     schema_id: i64,
     owner_module: &str,
 ) -> Result<(), Status> {
-    let ids = sqlx::query_scalar::<_, i64>(
-        "SELECT definition.id FROM active_table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND binding.owner_module = $2",
-    ).bind(schema_id).bind(owner_module).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let ids = sqlx::query_scalar!(
+        "SELECT definition.id FROM table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.deleted = FALSE AND definition.schema_id = $1 AND binding.owner_module = $2",
+        schema_id, owner_module,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for &id in &ids {
         let source = crate::catalog::shared::table_source::load(&mut **tx, id).await?;
         let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -508,11 +483,12 @@ pub(crate) async fn validate_deactivation(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let linked: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_definition_links link JOIN active_table_definitions source ON source.id = link.source_table_id
-             WHERE link.linked_table_id = $1 AND NOT (source.id = ANY($2)))
-             OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
-        ).bind(id).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let linked: bool = sqlx::query_scalar!(
+            r#"SELECT (EXISTS (SELECT 1 FROM table_definition_links link JOIN table_definitions source ON source.id = link.source_table_id
+             WHERE source.deleted = FALSE AND link.linked_table_id = $1 AND NOT (source.id = ANY($2)))
+             OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)) AS "linked!""#,
+            id, &ids,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,

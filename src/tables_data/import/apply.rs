@@ -1,6 +1,6 @@
 use common::proto::komp_ac::tables_data::CommitTableDataImportResponse;
 use common::proto::komp_ac::tables_data::{PostTableDataResponse, TableDataImportRow};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -75,17 +75,18 @@ async fn commit_attempt(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to isolate import: {error}")))?;
 
-    let (profile_name, status, inserted_rows) =
-        sqlx::query_as::<_, (String, super::ImportStatus, Option<i64>)>(
-            r#"SELECT profile_name, status, inserted_rows FROM table_data_imports
+    let session = sqlx::query!(
+        r#"SELECT profile_name, status AS "status: super::ImportStatus", inserted_rows FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
-        )
-        .bind(import_id)
-        .bind(actor_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
+        import_id,
+        actor_id,
+    )
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
+    let (profile_name, status, inserted_rows) =
+        (session.profile_name, session.status, session.inserted_rows);
     if status == super::ImportStatus::Committed {
         transaction.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
@@ -98,12 +99,12 @@ async fn commit_attempt(
         });
     }
 
-    let staged_definitions = sqlx::query(
+    let staged_definitions = sqlx::query!(
         r#"SELECT table_name, table_definition_id, import_revision
            FROM table_data_import_staged_tables
            WHERE import_id = $1 ORDER BY table_name"#,
+        import_id,
     )
-    .bind(import_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| {
@@ -111,18 +112,9 @@ async fn commit_attempt(
     })?;
     let mut staged_table_names = HashSet::with_capacity(staged_definitions.len());
     for staged_definition in staged_definitions {
-        let table_name: String = staged_definition.try_get("table_name").map_err(|error| {
-            crate::error::internal(format!("Invalid staged table definition: {error}"))
-        })?;
-        let expected_table_id: i64 = staged_definition
-            .try_get("table_definition_id")
-            .map_err(|error| crate::error::internal(format!("Invalid staged table id: {error}")))?;
-        let expected_revision: i64 =
-            staged_definition
-                .try_get("import_revision")
-                .map_err(|error| {
-                    crate::error::internal(format!("Invalid staged table revision: {error}"))
-                })?;
+        let table_name = staged_definition.table_name;
+        let expected_table_id = staged_definition.table_definition_id;
+        let expected_revision = staged_definition.import_revision;
         let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut *transaction,
             &profile_name,
@@ -136,10 +128,10 @@ async fn commit_attempt(
                 &[("v0", format!("{}", table_name))],
             )
         })?;
-        let current_revision = sqlx::query_scalar::<_, i64>(
-            "SELECT import_revision FROM active_table_definitions WHERE id = $1 FOR SHARE",
+        let current_revision = sqlx::query_scalar!(
+            "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
+            resolved.table_definition_id,
         )
-        .bind(resolved.table_definition_id)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
@@ -156,12 +148,12 @@ async fn commit_attempt(
         staged_table_names.insert(table_name);
     }
 
-    let staged = sqlx::query(
+    let staged = sqlx::query!(
         r#"SELECT table_name, row_payload
            FROM table_data_import_staged_rows
            WHERE import_id = $1 ORDER BY ordinal"#,
+        import_id,
     )
-    .bind(import_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load staged rows: {error}")))?;
@@ -178,12 +170,8 @@ async fn commit_attempt(
         .collect::<HashSet<_>>();
     let mut rows = Vec::with_capacity(staged.len());
     for row in staged {
-        let table_name: String = row
-            .try_get("table_name")
-            .map_err(|error| crate::error::internal(format!("Invalid staged table: {error}")))?;
-        let payload: Vec<u8> = row
-            .try_get("row_payload")
-            .map_err(|error| crate::error::internal(format!("Invalid staged row: {error}")))?;
+        let table_name = row.table_name;
+        let payload = row.row_payload;
         // Authorization happened before the long-running transaction. This exact-set check
         // prevents a concurrently staged table from crossing that boundary.
         if !authorized_tables.contains(table_name.as_str()) {
@@ -220,25 +208,23 @@ async fn commit_attempt(
     let inserted_rows = i64::try_from(responses.len())
         .map_err(|_| crate::error::internal("Committed import row count overflowed"))?;
 
-    sqlx::query("DELETE FROM table_data_import_staged_rows WHERE import_id = $1")
-        .bind(import_id)
+    sqlx::query!("DELETE FROM table_data_import_staged_rows WHERE import_id = $1", import_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to clear staged rows: {error}")))?;
-    sqlx::query("DELETE FROM table_data_import_staged_tables WHERE import_id = $1")
-        .bind(import_id)
+    sqlx::query!("DELETE FROM table_data_import_staged_tables WHERE import_id = $1", import_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to clear staged table definitions: {error}"))
         })?;
-    sqlx::query(
+    sqlx::query!(
         r#"UPDATE table_data_imports
            SET status = 'committed', inserted_rows = $2, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
+        import_id,
+        inserted_rows,
     )
-    .bind(import_id)
-    .bind(inserted_rows)
     .execute(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;

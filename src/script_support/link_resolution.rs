@@ -11,7 +11,7 @@
 //! repeat it.
 
 use common::alias::canonical_alias;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 
 /// What a name written in a script turned out to mean.
@@ -115,18 +115,18 @@ impl LinkResolver {
             .and_then(crate::catalog::repo::required)
             .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
 
-        let rows = sqlx::query(
+        let rows = sqlx::query!(
             r#"SELECT link_column.id AS column_id,
                       link_column.display_name,
                       link_column.physical_name,
                       target.id AS target_table_id,
                       target.table_name AS target_table
                FROM table_definition_links link
-               JOIN active_table_definitions target ON target.id = link.linked_table_id
+               JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
                JOIN table_definition_columns link_column ON link_column.id = link.column_id
                WHERE link.source_table_id = $1"#,
+            source_table_id,
         )
-        .bind(source_table_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
@@ -135,15 +135,14 @@ impl LinkResolver {
         let mut by_physical = HashMap::new();
         let mut by_target: HashMap<String, Vec<Link>> = HashMap::new();
         for row in rows {
-            let read = |error: sqlx::Error| LinkResolutionError::Database(error.to_string());
             let link = Link {
                 column: LinkColumn {
-                    column_id: row.try_get("column_id").map_err(read)?,
-                    display_name: row.try_get("display_name").map_err(read)?,
-                    physical_name: row.try_get("physical_name").map_err(read)?,
+                    column_id: row.column_id,
+                    display_name: row.display_name,
+                    physical_name: row.physical_name,
                 },
-                target_table_id: row.try_get("target_table_id").map_err(read)?,
-                target_table: row.try_get("target_table").map_err(read)?,
+                target_table_id: row.target_table_id,
+                target_table: row.target_table,
             };
             by_target
                 .entry(link.target_table.clone())

@@ -15,7 +15,6 @@ pub(super) struct Table {
     pub kind: TableKind,
 }
 
-#[derive(sqlx::FromRow)]
 struct TableRow {
     id: i64,
     table_name: String,
@@ -102,11 +101,11 @@ impl PermissionContext {
                 context.areas.insert(*area);
             }
         }
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1 AND name <> $2)",
+        let exists: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1 AND name <> $2) AS "exists!""#,
+            profile,
+            GLOBAL_SCHEMA_NAME,
         )
-        .bind(profile)
-        .bind(GLOBAL_SCHEMA_NAME)
         .fetch_one(pool)
         .await
         .map_err(internal)?;
@@ -159,17 +158,19 @@ impl PermissionContext {
         let sees_every_table = self.areas.contains(&StructArea::Table);
         // Everything the per-table checks need comes from this one read, so a
         // profile's table count does not multiply its queries.
-        let records = sqlx::query_as::<_, TableRow>(
-            "SELECT definition.id, definition.table_name, definition.canonical_table_name,
-                    definition.table_kind, definition.is_global, owner.name AS owner,
-                    COALESCE(root.table_name, definition.table_name) AS root_table
+        let records = sqlx::query_as!(
+            TableRow,
+            r#"SELECT definition.id AS "id!", definition.table_name AS "table_name!",
+                    definition.canonical_table_name AS "canonical_table_name!",
+                    definition.table_kind AS "table_kind!", definition.is_global AS "is_global!", owner.name AS owner,
+                    COALESCE(root.table_name, definition.table_name) AS "root_table!"
              FROM active_table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
              LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
              WHERE (owner.name = $1 OR definition.is_global = TRUE)
-             ORDER BY definition.table_name",
+             ORDER BY definition.table_name"#,
+            profile,
         )
-        .bind(profile)
         .fetch_all(pool)
         .await
         .map_err(internal)?;

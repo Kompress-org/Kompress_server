@@ -7,7 +7,6 @@ use crate::table_definition::operations::post_table_definition::{
 use common::proto::komp_ac::table_definition::{DeleteProfileRequest, DeleteProfileResponse};
 use tonic::Status;
 
-#[derive(sqlx::FromRow)]
 struct ProfileTable {
     id: i64,
     table_name: String,
@@ -50,15 +49,18 @@ pub async fn delete_profile(
         )
     })?;
 
-    let profile_tables = sqlx::query_as::<_, ProfileTable>(
-        r#"SELECT definition.id, definition.table_name, definition.table_kind, binding.owner_module
-           FROM active_table_definitions definition
+    let profile_tables = sqlx::query_as!(
+        ProfileTable,
+        r#"SELECT definition.id, definition.table_name,
+                  definition.table_kind AS "table_kind: ManagedTableKind",
+                  binding.owner_module AS "owner_module?"
+           FROM table_definitions definition
            LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-           WHERE definition.schema_id = $1
+           WHERE definition.schema_id = $1 AND definition.deleted = FALSE
            ORDER BY definition.canonical_table_name
            FOR UPDATE OF definition"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile table lookup failed: {error}")))?;
@@ -98,18 +100,18 @@ pub async fn delete_profile(
 
     reject_profile_table_data(&mut transaction, &profile_tables, &sources).await?;
 
-    let profile_table_ids = sqlx::query_scalar::<_, i64>(
+    let profile_table_ids = sqlx::query_scalar!(
         "SELECT id FROM table_definitions WHERE schema_id = $1 FOR UPDATE",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
     if !profile_table_ids.is_empty() {
-        let has_archived_rows = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1))",
+        let has_archived_rows = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1)) AS "exists!""#,
+            &profile_table_ids,
         )
-        .bind(&profile_table_ids)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Archived-row lookup failed: {error}")))?;
@@ -120,20 +122,20 @@ pub async fn delete_profile(
             ));
         }
     }
-    let has_staged_import = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1)",
+    let has_staged_import = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1) AS "exists!""#,
+        profile_name,
     )
-    .bind(&profile_name)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Staged-import lookup failed: {error}")))?;
-    let has_posted_record_history = sqlx::query_scalar::<_, bool>(
+    let has_posted_record_history = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_data_post_idempotency
                WHERE profile_name = $1 AND inserted_id IS NOT NULL
-           )"#,
+           ) AS "exists!""#,
+        profile_name,
     )
-    .bind(&profile_name)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| {
@@ -151,22 +153,19 @@ pub async fn delete_profile(
         .await?;
     crate::capabilities::runtime::configuration::delete_selection(&mut transaction, &profile_name)
         .await?;
-    sqlx::query("DELETE FROM table_scripts WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM table_scripts WHERE schema_id = $1", schema_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Table script cleanup failed: {error}")))?;
-    sqlx::query("DELETE FROM table_data_post_idempotency WHERE profile_name = $1")
-        .bind(&profile_name)
+    sqlx::query!("DELETE FROM table_data_post_idempotency WHERE profile_name = $1", profile_name)
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Post history cleanup failed: {error}")))?;
-    sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1")
-        .bind(&profile_name)
+    sqlx::query!("DELETE FROM search_index_outbox WHERE profile_name = $1", profile_name)
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Search queue cleanup failed: {error}")))?;
-    let removed_profile_grants = sqlx::query_scalar::<_, bool>(
+    let removed_profile_grants = sqlx::query_scalar!(
         r#"WITH RECURSIVE removed(role) AS (
                DELETE FROM role_permissions
                WHERE object = 'journal:' || $1
@@ -185,24 +184,23 @@ pub async fn delete_profile(
                WHERE role IN (SELECT name FROM affected_roles)
                RETURNING id
            )
-           SELECT EXISTS (SELECT 1 FROM removed)"#,
+           SELECT EXISTS (SELECT 1 FROM removed) AS "exists!""#,
+        profile_name,
     )
-    .bind(&profile_name)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile grant cleanup failed: {error}")))?;
-    sqlx::query(
+    sqlx::query!(
         r#"DELETE FROM table_definition_links link
            USING table_definitions source
            WHERE link.source_table_id = source.id
                AND source.schema_id = $1"#,
+        schema_id,
     )
-    .bind(schema_id)
     .execute(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile link cleanup failed: {error}")))?;
-    sqlx::query("DELETE FROM table_definitions WHERE schema_id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM table_definitions WHERE schema_id = $1", schema_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
@@ -219,8 +217,7 @@ pub async fn delete_profile(
         .map_err(|error| {
             crate::error::internal(format!("Profile schema deletion failed: {error}"))
         })?;
-    sqlx::query("DELETE FROM schemas WHERE id = $1")
-        .bind(schema_id)
+    sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {

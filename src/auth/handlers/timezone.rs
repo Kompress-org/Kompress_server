@@ -19,11 +19,11 @@ pub async fn set_timezone(
     let timezone = request.into_inner().timezone;
     validate_timezone(&timezone)?;
 
-    let timezone = sqlx::query_scalar::<_, String>(
+    let timezone = sqlx::query_scalar!(
         "UPDATE users SET timezone = $1 WHERE id = $2 RETURNING timezone",
+        &timezone,
+        user_id,
     )
-    .bind(&timezone)
-    .bind(user_id)
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to save timezone: {}", error)))?

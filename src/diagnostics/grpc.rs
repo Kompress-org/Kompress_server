@@ -107,13 +107,15 @@ pub async fn get_internal_error(
             "server-3d696ea95852",
         ));
     }
-    let row = sqlx::query_as::<_, InternalErrorRow>(
+    let row = sqlx::query_as!(
+        InternalErrorRow,
         r#"SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,
-                  error_entry.grpc_method, error_entry.detail, error_entry.occurred_at
+                  error_entry.grpc_method, error_entry.detail,
+                  error_entry.occurred_at AS "occurred_at: jiff_sqlx::Timestamp"
            FROM internal_errors error_entry
            WHERE error_entry.reference_id = $1"#,
+        reference_id,
     )
-    .bind(reference_id)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?

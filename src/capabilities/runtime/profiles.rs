@@ -19,13 +19,15 @@ impl CapabilityRegistry {
     }
 
     pub(crate) async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
-        let scopes = sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM schemas ORDER BY id")
+        let scopes = sqlx::query!("SELECT id, name FROM schemas ORDER BY id")
             .fetch_all(&mut **tx)
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Failed to load module scopes: {error}"))
             })?;
-        for (schema_id, profile_name) in scopes {
+        for scope in scopes {
+            let schema_id = scope.id;
+            let profile_name = scope.name;
             let selected = super::selection::for_profile_on(&mut **tx, &profile_name).await?;
             selected.validate_data_dependencies()?;
             let context = super::ModuleContext {

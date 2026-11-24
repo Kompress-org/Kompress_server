@@ -763,17 +763,17 @@ pub(crate) async fn execute_table_definition(
 
     let schema_id = existing_schema;
 
-    let conflicting_scope = sqlx::query_scalar::<_, bool>(
+    let conflicting_scope = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
                FROM active_table_definitions definition
                JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
                WHERE definition.canonical_table_name = $1
                  AND definition.is_global <> $2
-           )"#,
+           ) AS "exists!""#,
+        canonical_table_name(&table_name),
+        global,
     )
-    .bind(canonical_table_name(&table_name))
-    .bind(global)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table-scope lookup failed: {error}")))?;
@@ -789,13 +789,13 @@ pub(crate) async fn execute_table_definition(
     let schema_id = match schema_id {
         Some(schema_id) => schema_id,
         None => {
-            let schema_id = sqlx::query_scalar::<_, i64>(
+            let schema_id = sqlx::query_scalar!(
                 r#"INSERT INTO schemas (name)
                    VALUES ($1)
                    ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
                    RETURNING id"#,
+                profile_name,
             )
-            .bind(&profile_name)
             .fetch_one(&mut **tx)
             .await
             .map_err(|e| crate::error::internal(format!("Schema error: {}", e)))?;
@@ -828,10 +828,10 @@ pub(crate) async fn execute_table_definition(
         crate::capabilities::runtime::configuration::activate_profile(tx, schema_id, &profile_name)
             .await?;
     }
-    let profile_currency = sqlx::query_scalar::<_, Option<String>>(
+    let profile_currency = sqlx::query_scalar!(
         "SELECT accounting_currency FROM schemas WHERE id = $1 FOR UPDATE",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -860,17 +860,17 @@ pub(crate) async fn execute_table_definition(
     }
     let mut resolved_links = Vec::new();
     for (linked_table_name, link_name) in links {
-        let linked_table = sqlx::query_scalar::<_, i64>(
+        let linked_table = sqlx::query_scalar!(
             r#"SELECT definition.id
-               FROM active_table_definitions definition
-               WHERE definition.canonical_table_name = $2
+               FROM table_definitions definition
+               WHERE definition.deleted = FALSE AND definition.canonical_table_name = $2
                  AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
                ORDER BY definition.is_global ASC
                LIMIT 1"#,
+            schema_id,
+            canonical_table_name(&linked_table_name),
+            global,
         )
-        .bind(schema_id)
-        .bind(canonical_table_name(&linked_table_name))
-        .bind(global)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;

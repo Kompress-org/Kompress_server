@@ -241,11 +241,12 @@ pub async fn import_profile_blueprint(
                 .map(|table| canonical_table_name(&table.table)),
         )
         .collect::<Vec<_>>();
-    sqlx::query_scalar::<_, i64>(
+    sqlx::query_scalar!(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE definition.canonical_table_name = ANY($1) AND (profile.name = $2 OR definition.is_global = TRUE)
          ORDER BY definition.id FOR UPDATE OF definition",
-    ).bind(names).bind(&target).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
+        &names, target,
+    ).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
     crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
     let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
     if !plan.can_import {
@@ -842,15 +843,16 @@ async fn outgoing_dependencies(
     tx: &mut Transaction<'_, Postgres>,
     source_id: i64,
 ) -> Result<Vec<(i64, String)>, Status> {
-    sqlx::query_as(
-        r#"SELECT linked_table_id, 'table link'::text FROM table_definition_links WHERE source_table_id = $1
+    let rows = sqlx::query!(
+        r#"SELECT linked_table_id AS "id!", 'table link'::text AS "kind!" FROM table_definition_links WHERE source_table_id = $1
            UNION
            SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1"#,
+        source_id,
     )
-    .bind(source_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(internal("Failed to load blueprint dependencies"))
+    .map_err(internal("Failed to load blueprint dependencies"))?;
+    Ok(rows.into_iter().map(|row| (row.id, row.kind)).collect())
 }
 
 async fn family_ids(
@@ -858,10 +860,10 @@ async fn family_ids(
     table: &SourceTable,
 ) -> Result<Vec<i64>, Status> {
     let root = table.root_table_definition_id.unwrap_or(table.id);
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT id FROM table_definitions WHERE id = $1 OR root_table_definition_id = $1",
+        root,
     )
-    .bind(root)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("Failed to load table family"))
@@ -871,27 +873,27 @@ async fn load_source_table_by_id(
     tx: &mut Transaction<'_, Postgres>,
     id: i64,
 ) -> Result<SourceTable, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT definition.id, definition.table_name, definition.columns, definition.indexes,
                   definition.deleted, definition.row_display_columns, definition.default_currency, definition.root_table_definition_id,
                   definition.is_global
            FROM table_definitions definition WHERE definition.id = $1 AND definition.table_kind = 'dynamic'"#,
+        id,
     )
-    .bind(id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("Failed to load blueprint table"))?
     .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-f56ef00fd88b", &[("v0", format!("{}", id))]))?;
     Ok(SourceTable {
-        id: row.get("id"),
-        table_name: row.get("table_name"),
-        global: row.get("is_global"),
-        root_table_definition_id: row.get("root_table_definition_id"),
-        columns: row.get("columns"),
-        indexes: row.get("indexes"),
-        deleted: row.get("deleted"),
-        row_display_columns: row.get("row_display_columns"),
-        default_currency: row.get("default_currency"),
+        id: row.id,
+        table_name: row.table_name,
+        global: row.is_global,
+        root_table_definition_id: row.root_table_definition_id,
+        columns: row.columns,
+        indexes: row.indexes,
+        deleted: row.deleted,
+        row_display_columns: row.row_display_columns,
+        default_currency: row.default_currency,
     })
 }
 
@@ -924,16 +926,17 @@ async fn build_blueprint(
     let mut globals = HashSet::new();
     let module_tables =
         crate::catalog::module_tables::processing::export_customizations(tx, schema_id).await?;
-    let module_ids = sqlx::query_as::<_, (i64, String)>(
-        "SELECT definition.id, definition.table_name FROM active_table_definitions definition
+    let module_ids = sqlx::query!(
+        "SELECT definition.id, definition.table_name FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1",
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?
     .into_iter()
+    .map(|row| (row.id, row.table_name))
     .collect::<HashMap<_, _>>();
     let mut queue = create_ids.iter().copied().collect::<Vec<_>>();
     queue.extend(module_ids.keys().copied());
@@ -1026,16 +1029,17 @@ async fn build_blueprint(
             );
         }
         for (target_id, dependency_kind) in dependencies {
-            let target_metadata = sqlx::query_as::<_, (String, ManagedTableKind, String)>(
-                r#"SELECT definition.table_name, definition.table_kind, schema.name
+            let target_metadata = sqlx::query!(
+                r#"SELECT definition.table_name, definition.table_kind AS "table_kind: ManagedTableKind", schema.name
                    FROM table_definitions definition
                    JOIN schemas schema ON schema.id = definition.schema_id
                    WHERE definition.id = $1"#,
+                target_id,
             )
-            .bind(target_id)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(internal("Failed to inspect blueprint dependency"))?;
+            .map_err(internal("Failed to inspect blueprint dependency"))?
+            .map(|row| (row.table_name, row.table_kind, row.name));
             let Some((target_name, target_kind, target_schema)) = target_metadata else {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,
@@ -1414,15 +1418,13 @@ async fn load_table_contract(
             &[("v0", format!("{}", table.table_name))],
         ));
     }
-    let global: bool = sqlx::query_scalar("SELECT is_global FROM active_table_definitions WHERE id = $1")
-        .bind(id)
+    let global: bool = sqlx::query_scalar!("SELECT is_global FROM table_definitions WHERE id = $1 AND deleted = FALSE", id)
         .fetch_one(&mut **tx)
         .await
         .map_err(internal("Failed to read table scope"))?;
     let root_table = match table.root_table_definition_id {
         Some(root) => Some(
-            sqlx::query_scalar("SELECT table_name FROM table_definitions WHERE id = $1")
-                .bind(root)
+            sqlx::query_scalar!("SELECT table_name FROM table_definitions WHERE id = $1", root)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(internal("Failed to read family root"))?,
@@ -1432,22 +1434,22 @@ async fn load_table_contract(
     let mappings = load_column_mappings(tx, id).await?;
     let mut columns = Vec::new();
     for mapping in mappings {
-        let mut option_aliases = sqlx::query_as::<_, (String, String)>(
+        let mut option_aliases = sqlx::query!(
             r#"SELECT alias.canonical_value, alias.display_alias
                FROM column_option_value_aliases alias
                JOIN table_definition_columns column_meta ON column_meta.id = alias.column_id
                WHERE column_meta.table_definition_id = $1 AND column_meta.physical_name = $2
                ORDER BY alias.canonical_value"#,
+            id,
+            mapping.physical_name,
         )
-        .bind(id)
-        .bind(&mapping.physical_name)
         .fetch_all(&mut **tx)
         .await
         .map_err(internal("Failed to load option aliases"))?
         .into_iter()
         .map(|row| OptionAliasContract {
-            canonical_value: row.0,
-            display_alias: row.1,
+            canonical_value: row.canonical_value,
+            display_alias: row.display_alias,
         })
         .collect::<Vec<_>>();
         option_aliases.sort();
@@ -1468,27 +1470,27 @@ async fn load_table_contract(
             option_aliases,
         });
     }
-    let mut links = sqlx::query(
+    let mut links = sqlx::query!(
         r#"SELECT source_column.physical_name, target.table_name, target.is_global, link.mode
            FROM table_definition_links link
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
            WHERE link.source_table_id = $1 ORDER BY source_column.physical_name"#,
+        id,
     )
-    .bind(id)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("Failed to load blueprint links"))?
     .into_iter()
     .map(|row| Ok(LinkContract {
-        mode: crate::table_definition::models::read_link_mode(&row)?,
-        physical_column: row.get("physical_name"),
-        target_table: row.get("table_name"),
-        target_global: row.get("is_global"),
+        mode: LinkMode::try_from(i32::from(row.mode)).map_err(crate::error::internal)?,
+        physical_column: row.physical_name,
+        target_table: row.table_name,
+        target_global: row.is_global,
     }))
     .collect::<Result<Vec<_>, Status>>()?;
     links.sort();
-    let mut projections = sqlx::query(
+    let mut projections = sqlx::query!(
         r#"SELECT output.physical_name AS output_physical, link_column.physical_name AS link_physical,
                   source_column.physical_name AS source_physical, projection.mode
            FROM table_definition_link_projections projection
@@ -1496,14 +1498,15 @@ async fn load_table_contract(
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
            JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
            WHERE output.table_definition_id = $1 ORDER BY output.physical_name"#,
-    ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint projections"))?
+        id,
+    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint projections"))?
         .into_iter().map(|row| Ok(ProjectionContract {
-            output_physical_column: row.get("output_physical"), link_physical_column: row.get("link_physical"),
-            source_physical_column: row.get("source_physical"),
-            mode: crate::table_definition::models::read_link_mode(&row)?,
+            output_physical_column: row.output_physical, link_physical_column: row.link_physical,
+            source_physical_column: row.source_physical,
+            mode: LinkMode::try_from(i32::from(row.mode)).map_err(crate::error::internal)?,
         })).collect::<Result<Vec<_>, Status>>()?;
     projections.sort();
-    let mut conversions = sqlx::query(
+    let mut conversions = sqlx::query!(
         "SELECT amount.physical_name AS amount, converted.physical_name AS converted,
                 link.physical_name AS link, date_column.physical_name AS date
          FROM table_definition_conversions conversion
@@ -1512,26 +1515,28 @@ async fn load_table_contract(
          JOIN table_definition_columns link ON link.id = conversion.link_column_id
          JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
          WHERE amount.table_definition_id = $1",
-    ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
+        id,
+    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
         .into_iter().map(|row| ConversionContract {
-            amount_physical_column: row.get("amount"),
-            converted_physical_column: row.get("converted"),
-            link_physical_column: row.get("link"),
-            date_physical_column: row.get("date"),
+            amount_physical_column: row.amount,
+            converted_physical_column: row.converted,
+            link_physical_column: row.link,
+            date_physical_column: row.date,
         }).collect::<Vec<_>>();
     conversions.sort();
-    let validations = sqlx::query("SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key")
-        .bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
-        .into_iter().map(|row| ValidationContract { data_key: row.get("data_key"), config: row.get("config"), locked: row.get("locked") }).collect();
-    let scripts = sqlx::query(
+    let validations = sqlx::query!("SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key", id)
+        .fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
+        .into_iter().map(|row| ValidationContract { data_key: row.data_key, config: row.config, locked: row.locked }).collect();
+    let scripts = sqlx::query!(
         "SELECT target_column, target_column_type, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
-    ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint scripts"))?
+        id,
+    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint scripts"))?
         .into_iter().map(|row| Ok(ScriptContract {
-            target_column: row.get("target_column"),
-            target_column_type: crate::table_definition::models::read_field_type(&row, "target_column_type")
+            target_column: row.target_column,
+            target_column_type: FieldType::parse(&row.target_column_type)
                 .map_err(crate::error::internal)?,
-            script: row.get("script"), description: row.get("description"),
-            enforcement: common::blueprint::ScriptEnforcement::try_from(row.get::<String, _>("enforcement"))
+            script: row.script, description: row.description,
+            enforcement: common::blueprint::ScriptEnforcement::try_from(row.enforcement)
                 .map_err(crate::error::internal)?,
         })).collect::<Result<Vec<_>, Status>>()?;
     let settings = crate::capabilities::registry()
@@ -1562,18 +1567,18 @@ async fn load_profile_contract(
     schema_id: i64,
     table_ids: &[i64],
 ) -> Result<ProfileContract, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT description, is_active
         FROM schemas
         WHERE id = $1",
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(internal("Failed to load profile settings"))?;
     Ok(ProfileContract {
-        description: row.get("description"),
-        is_active: row.get::<Option<bool>, _>("is_active").unwrap_or(true),
+        description: row.description,
+        is_active: row.is_active.unwrap_or(true),
         settings: crate::capabilities::registry()
             .export_profile_blueprint(tx, schema_id, table_ids)
             .await?,
@@ -1700,9 +1705,10 @@ async fn plan_in_tx(
                 }
             }
         } else if table.global {
-            let local_conflict = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE)",
-            ).bind(canonical_table_name(&table.name)).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let local_conflict = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE) AS "exists!""#,
+                canonical_table_name(&table.name),
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if local_conflict {
                 TableImportOperation::Conflict {
                     detail: "a local table already uses this globally reserved name".into(),
@@ -2178,9 +2184,10 @@ async fn find_global_table(
     tx: &mut Transaction<'_, Postgres>,
     name: &str,
 ) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar(
-        "SELECT id FROM active_table_definitions WHERE canonical_table_name = $1 AND is_global = TRUE",
-    ).bind(canonical_table_name(name)).fetch_optional(&mut **tx).await
+    sqlx::query_scalar!(
+        "SELECT id FROM table_definitions WHERE canonical_table_name = $1 AND is_global = TRUE AND deleted = FALSE",
+        canonical_table_name(name),
+    ).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to inspect destination global table"))
 }
 
@@ -2266,25 +2273,25 @@ async fn apply_blueprint(
     )
     .await?;
 
-    let module_tables = sqlx::query_as::<_, (String, i64)>(
-        "SELECT definition.table_name, definition.id FROM active_table_definitions definition
+    let module_tables = sqlx::query!(
+        "SELECT definition.table_name, definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1",
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE",
+        target_schema_id,
     )
-    .bind(target_schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     ids.extend(
         module_tables
             .into_iter()
-            .map(|(name, id)| ((false, canonical_table_name(&name)), id)),
+            .map(|row| ((false, canonical_table_name(&row.table_name)), row.id)),
     );
     // Global tables may link to global module tables such as company_directory.
-    let global_module_tables = sqlx::query_as::<_, (String, i64)>(
-        "SELECT definition.table_name, definition.id FROM active_table_definitions definition
+    let global_module_tables = sqlx::query!(
+        "SELECT definition.table_name, definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.is_global = TRUE",
+         WHERE definition.is_global = TRUE AND definition.deleted = FALSE",
     )
     .fetch_all(&mut **tx)
     .await
@@ -2292,7 +2299,7 @@ async fn apply_blueprint(
     ids.extend(
         global_module_tables
             .into_iter()
-            .map(|(name, id)| ((true, canonical_table_name(&name)), id)),
+            .map(|row| ((true, canonical_table_name(&row.table_name)), row.id)),
     );
 
     let copies_quantity_ledger = blueprint.tables.iter().any(|table| {
@@ -2676,12 +2683,14 @@ async fn create_tables(
         restore_column_order(tx, target, table, id).await?;
         if let Some(root) = &table.root_table {
             let root_id = table_id(ids, table.global, root)?;
-            sqlx::query("UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1")
-                .bind(id)
-                .bind(root_id)
-                .execute(&mut **tx)
-                .await
-                .map_err(internal("Failed to restore table family"))?;
+            sqlx::query!(
+                "UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1",
+                id,
+                root_id,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(internal("Failed to restore table family"))?;
         }
         if !table.row_display_columns.is_empty() {
             let mut physical = Vec::with_capacity(table.row_display_columns.len());
@@ -2718,19 +2727,20 @@ async fn catalog_source(
     link_column: &str,
     source_column: &str,
 ) -> Result<Option<LinkedSource>, Status> {
-    let links = sqlx::query_as::<_, (String, i64)>(
+    let links = sqlx::query!(
         "SELECT column_meta.display_name, link.linked_table_id
          FROM table_definition_columns column_meta
          JOIN table_definition_links link ON link.column_id = column_meta.id
          WHERE column_meta.table_definition_id = $1",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("Failed to load linked value link"))?;
-    let Some((_, linked_table_id)) = links
+    let Some(linked_table_id) = links
         .into_iter()
-        .find(|(name, _)| canonical_alias(name) == canonical_alias(link_column))
+        .find(|link| canonical_alias(&link.display_name) == canonical_alias(link_column))
+        .map(|link| link.linked_table_id)
     else {
         return Ok(None);
     };
@@ -2780,17 +2790,20 @@ async fn restore_column_order(
             .position(|column| canonical_alias(&column.definition.name) == canonical_alias(name))
             .unwrap_or(usize::MAX)
     };
-    let stored = sqlx::query_as::<_, (i64, String)>(
+    let stored = sqlx::query!(
         r#"SELECT id, display_name FROM table_definition_columns
            WHERE table_definition_id = $1
              AND (scope_schema_id IS NULL OR scope_schema_id = (SELECT id FROM schemas WHERE name = $2))
            ORDER BY scope_schema_id IS NOT NULL, ordinal"#,
+        id,
+        scope_name(table, target),
     )
-    .bind(id)
-    .bind(scope_name(table, target))
     .fetch_all(&mut **tx)
     .await
-    .map_err(internal("Failed to load imported columns"))?;
+    .map_err(internal("Failed to load imported columns"))?
+    .into_iter()
+    .map(|row| (row.id, row.display_name))
+    .collect::<Vec<_>>();
     let mut ordered = stored.clone();
     ordered.sort_by_key(|(_, name)| position(name));
     if ordered == stored {
@@ -2867,16 +2880,16 @@ async fn physical_column(
     name: &str,
 ) -> Result<(i64, String), Status> {
     let name = canonical_alias(name);
-    sqlx::query_as::<_, (i64, String, String)>(
+    sqlx::query!(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("Failed to load imported columns"))?
     .into_iter()
-    .find(|(_, _, display_name)| canonical_alias(display_name) == name)
-    .map(|(id, physical, _)| (id, physical))
+    .find(|column| canonical_alias(&column.display_name) == name)
+    .map(|column| (column.id, column.physical_name))
     .ok_or_else(|| {
         crate::error::internal(format!(
             "Imported table {table_id} has no column '{name}'"
@@ -3006,17 +3019,20 @@ async fn restore_child_presentation(
         })
         .collect::<HashMap<_, _>>();
     if !renames.is_empty() {
-        let stored = sqlx::query_as::<_, (i64, String)>(
+        let stored = sqlx::query!(
             r#"SELECT id, display_name FROM table_definition_columns
                WHERE table_definition_id = $1
                  AND (scope_schema_id IS NULL OR scope_schema_id = $2)
                ORDER BY scope_schema_id IS NOT NULL, ordinal"#,
+            table_id,
+            target_schema_id,
         )
-        .bind(table_id)
-        .bind(target_schema_id)
         .fetch_all(&mut **tx)
         .await
-        .map_err(internal("Failed to load imported columns"))?;
+        .map_err(internal("Failed to load imported columns"))?
+        .into_iter()
+        .map(|row| (row.id, row.display_name))
+        .collect::<Vec<_>>();
         let expected_row_version = row_revision(tx, table_id).await?;
         crate::table_definition::operations::set_column_presentation::execute_set_column_presentation(
             tx,
@@ -3129,20 +3145,19 @@ async fn ensure_destination_profile(
         ensure_physical_schema(tx, target).await?;
         return Ok((id, false));
     }
-    let id = sqlx::query(
+    let id = sqlx::query_scalar!(
         "INSERT INTO schemas (name, description, is_active)
         VALUES ($1, $2, $3)
         ON CONFLICT (name) DO NOTHING
         RETURNING id",
+        target,
+        source.description,
+        source.is_active,
     )
-    .bind(target)
-    .bind(&source.description)
-    .bind(source.is_active)
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("Failed to create destination profile metadata"))?
-    .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-b9fc838666cc")))?
-    .get("id");
+    .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-b9fc838666cc")))?;
     ensure_physical_schema(tx, target).await?;
     Ok((id, true))
 }

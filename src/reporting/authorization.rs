@@ -45,8 +45,7 @@ impl ReportingServiceImpl {
         let role = rbac::role_of(&self.pool, request).await?;
         let manage = rbac::enforce(&role, rbac::area::ANALYTICS, rbac::MANAGE)
             .map_err(|error| crate::error::internal(error.to_string()))?;
-        let timezone = sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = $1")
-            .bind(id)
+        let timezone = sqlx::query_scalar!("SELECT timezone FROM users WHERE id = $1", id)
             .fetch_optional(&self.pool)
             .await
             .map_err(store::database_error)?

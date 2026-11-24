@@ -1,6 +1,6 @@
 use super::{denied, internal, permission::PermissionContext, projections};
 use common::field_type::FieldType;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::Status;
 use ui_guide::{catalog::Requirement, protocol as g, types::*};
 
@@ -13,25 +13,26 @@ struct Column {
 }
 async fn columns(pool: &PgPool, id: i64) -> Result<Vec<Column>, Status> {
     let requirements = crate::table_script::derived::display_requirements(pool, &[id]).await?.remove(&id).unwrap_or_default();
-    let rows = sqlx::query_as::<_, (String, String, bool)>(
+    let rows = sqlx::query!(
         "SELECT display_name, field_type, hidden_from_forms
          FROM table_definition_columns
          WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
+        id,
     )
-    .bind(id)
     .fetch_all(pool)
     .await
     .map_err(internal)?;
     rows.into_iter()
-        .map(|(name, kind, hidden)| {
+        .map(|row| {
+            let name = row.display_name;
             let required = requirements.contains_key(&name);
             let required_by = requirements.get(&name).cloned().unwrap_or_default();
             Ok(Column {
                 name,
-                kind: FieldType::parse(&kind).map_err(internal)?,
+                kind: FieldType::parse(&row.field_type).map_err(internal)?,
                 required,
                 required_by,
-                hidden,
+                hidden: row.hidden_from_forms,
             })
         })
         .collect()
@@ -120,35 +121,33 @@ pub(super) async fn schema(
             hidden: c.hidden,
         });
     }
-    let links = sqlx::query_as::<_, (String, i64, String)>(
-        "SELECT source.display_name, target.id, target.table_name
+    let links = sqlx::query!(
+        r#"SELECT source.display_name, target.id AS "id!", target.table_name AS "table_name!"
          FROM table_definition_links link
          JOIN table_definition_columns source ON source.id = link.column_id
          JOIN active_table_definitions target ON target.id = link.linked_table_id
-         WHERE link.source_table_id = $1",
+         WHERE link.source_table_id = $1"#,
+        table.id,
     )
-    .bind(table.id)
     .fetch_all(pool)
     .await
     .map_err(internal)?;
-    for (column, target_id, target_table) in links {
-        if ctx.tables.iter().any(|t| t.id == target_id) {
+    for link in links {
+        if ctx.tables.iter().any(|t| t.id == link.id) {
             output.links.push(g::SchemaLink {
-                column: UserText::new(&column),
-                target_table: UserText::new(&target_table),
+                column: UserText::new(&link.display_name),
+                target_table: UserText::new(&link.table_name),
             });
         }
     }
     let indexes: serde_json::Value =
-        sqlx::query_scalar("SELECT indexes FROM active_table_definitions WHERE id = $1")
-            .bind(table.id)
+        sqlx::query_scalar!(r#"SELECT indexes AS "indexes!" FROM active_table_definitions WHERE id = $1"#, table.id)
             .fetch_one(pool)
             .await
             .map_err(internal)?;
     let indexes: Vec<String> = serde_json::from_value(indexes).map_err(internal)?;
     // Stored as display names, the way `generate_index_sql` reads them.
-    let names = sqlx::query_scalar::<_, String>("SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL")
-        .bind(table.id).fetch_all(pool).await.map_err(internal)?;
+    let names = sqlx::query_scalar!("SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL", table.id).fetch_all(pool).await.map_err(internal)?;
     for index in indexes {
         if names.contains(&index) {
             output.indexes.push(g::SchemaIndex {
@@ -156,12 +155,13 @@ pub(super) async fn schema(
             });
         }
     }
-    let targets = sqlx::query_scalar::<_, String>(
+    let targets = sqlx::query_scalar!(
         "SELECT column_meta.display_name FROM table_scripts script
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = script.table_definitions_id
            AND column_meta.physical_name = script.target_column
          WHERE script.table_definitions_id = $1 ORDER BY column_meta.ordinal",
-    ).bind(table.id).fetch_all(pool).await.map_err(internal)?;
+        table.id,
+    ).fetch_all(pool).await.map_err(internal)?;
     output.script_target_columns = targets.iter().map(|v| UserText::new(v)).collect();
     Ok(output)
 }
@@ -178,26 +178,25 @@ pub(super) async fn validation(
     let Some(table) = ctx.table(table) else {
         return Ok(output);
     };
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT column_meta.display_name, validation.config, validation.locked
          FROM table_validation_rules validation
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = validation.table_def_id
            AND column_meta.physical_name = validation.data_key
          WHERE validation.table_def_id = $1 ORDER BY column_meta.ordinal",
-    ).bind(table.id).fetch_all(pool).await.map_err(internal)?;
+        table.id,
+    ).fetch_all(pool).await.map_err(internal)?;
     for row in rows {
-        let name: String = row.try_get("display_name").map_err(internal)?;
+        let name = row.display_name;
         if column.is_some_and(|c| *c != UserText::new(&name)) {
             continue;
         }
-        let config = row.try_get("config").map_err(internal)?;
-        let locked = row.try_get("locked").map_err(internal)?;
         let value =
-            crate::table_validation::config::deserialize_field_validation(name.clone(), config)
+            crate::table_validation::config::deserialize_field_validation(name.clone(), row.config)
                 .map_err(internal)?;
         output
             .rules
-            .extend(projections::validation(&name, &value, locked));
+            .extend(projections::validation(&name, &value, row.locked));
     }
     Ok(output)
 }

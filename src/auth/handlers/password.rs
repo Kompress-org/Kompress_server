@@ -8,7 +8,6 @@ use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
-#[derive(sqlx::FromRow)]
 struct PasswordUser {
     id: uuid::Uuid,
     username: String,
@@ -32,8 +31,7 @@ pub async fn change_password(
         .map_err(super::password_error)?;
     // Keep this device signed in while revoking the user's other sessions.
     let mut transaction = pool.begin().await.map_err(database_error)?;
-    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
-        .bind(user.id)
+    sqlx::query!("SELECT id FROM users WHERE id = $1 FOR UPDATE", user.id)
         .execute(&mut *transaction)
         .await
         .map_err(database_error)?;
@@ -50,13 +48,13 @@ pub async fn change_password(
         user.password_hash.is_none(),
     )
     .await?;
-    let update = sqlx::query(
+    let update = sqlx::query!(
         "UPDATE users SET password_hash = $2
          WHERE id = $1 AND password_hash IS NOT DISTINCT FROM $3",
+        user.id,
+        password_hash,
+        user.password_hash.as_deref(),
     )
-    .bind(user.id)
-    .bind(password_hash)
-    .bind(user.password_hash.as_deref())
     .execute(&mut *transaction)
     .await
     .map_err(database_error)?;
@@ -66,27 +64,28 @@ pub async fn change_password(
             "server-d2e4dcf3ca0e",
         ));
     }
-    sqlx::query(
+    sqlx::query!(
         "UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3)
          WHERE user_id = $1 AND id <> $2",
+        user.id,
+        session_id,
+        crate::connection_management::sessions::now().to_sqlx() as _,
     )
-    .bind(user.id)
-    .bind(session_id)
-    .bind(crate::connection_management::sessions::now().to_sqlx())
     .execute(&mut *transaction)
     .await
     .map_err(database_error)?;
-    sqlx::query("DELETE FROM auth_totp_challenges WHERE user_id = $1")
-        .bind(user.id)
+    sqlx::query!("DELETE FROM auth_totp_challenges WHERE user_id = $1", user.id)
         .execute(&mut *transaction)
         .await
         .map_err(database_error)?;
-    sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
-        .bind(session_id)
-        .bind(crate::connection_management::sessions::now().to_sqlx())
-        .execute(&mut *transaction)
-        .await
-        .map_err(database_error)?;
+    sqlx::query!(
+        "UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1",
+        session_id,
+        crate::connection_management::sessions::now().to_sqlx() as _,
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(database_error)?;
     transaction.commit().await.map_err(database_error)?;
 
     audit::succeeded(
@@ -128,13 +127,13 @@ pub async fn reset_user_password(
         .map_err(super::password_error)?;
     // The expected role makes the authorization decision above concurrency
     // safe, while the single update makes password reset and revocation atomic.
-    let update = sqlx::query(
+    let update = sqlx::query!(
         "UPDATE users SET password_hash = $2, token_epoch = token_epoch + 1
          WHERE id = $1 AND role = $3",
+        target.id,
+        password_hash,
+        &target.role,
     )
-    .bind(target.id)
-    .bind(password_hash)
-    .bind(&target.role)
     .execute(pool)
     .await
     .map_err(database_error)?;
@@ -174,10 +173,11 @@ fn validate_new_password(password: &str, confirmation: &str) -> Result<(), Statu
 }
 
 async fn find_user_by_id(pool: &PgPool, id: uuid::Uuid) -> Result<PasswordUser, Status> {
-    sqlx::query_as::<_, PasswordUser>(
+    sqlx::query_as!(
+        PasswordUser,
         "SELECT id, username, password_hash, role FROM users WHERE id = $1",
+        id,
     )
-    .bind(id)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
@@ -185,10 +185,11 @@ async fn find_user_by_id(pool: &PgPool, id: uuid::Uuid) -> Result<PasswordUser, 
 }
 
 async fn find_user_by_username(pool: &PgPool, username: &str) -> Result<PasswordUser, Status> {
-    sqlx::query_as::<_, PasswordUser>(
+    sqlx::query_as!(
+        PasswordUser,
         "SELECT id, username, password_hash, role FROM users WHERE username = $1",
+        username,
     )
-    .bind(username)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?

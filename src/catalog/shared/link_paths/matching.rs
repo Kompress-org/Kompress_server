@@ -21,7 +21,7 @@
 
 use crate::column_types::temporal::InstantText;
 use crate::table_definition::models::ColumnDeclaration;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
@@ -291,36 +291,34 @@ pub(crate) async fn load_link_targets(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<Vec<LinkTarget>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT link_column.physical_name AS link_name, link_column.display_name,
                   target.id AS target_id,
                   target.table_name AS target_table,
                   target.row_display_columns AS row_display_columns
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN active_table_definitions target ON target.id = link.linked_table_id
-           WHERE link.source_table_id = $1"#,
+           JOIN table_definitions target ON target.id = link.linked_table_id
+           WHERE link.source_table_id = $1 AND target.deleted = FALSE"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load link definitions: {error}")))?;
 
     let mut links = Vec::with_capacity(rows.len());
     for row in rows {
-        let row_error = |error| crate::error::internal(format!("Invalid link definition: {error}"));
-        let target_id: i64 = row.try_get("target_id").map_err(row_error)?;
-        let display_names: Vec<String> = row.try_get("row_display_columns").map_err(row_error)?;
+        let target_id = row.target_id;
         let columns = target_columns(db_pool, target_id).await?;
         links.push(LinkTarget {
-            link_name: row.try_get("link_name").map_err(row_error)?,
-            display_name: row.try_get("display_name").map_err(row_error)?,
+            link_name: row.link_name,
+            display_name: row.display_name,
             target_id,
-            target_table: row.try_get("target_table").map_err(row_error)?,
+            target_table: row.target_table,
             read_source: crate::catalog::shared::table_source::load(db_pool, target_id)
                 .await?
                 .read_sql(),
-            display_columns: display_columns(&columns, &display_names)?,
+            display_columns: display_columns(&columns, &row.row_display_columns)?,
             columns,
         });
     }
@@ -333,18 +331,18 @@ pub(crate) async fn row_reference(
     row_id: i64,
     column: &str,
 ) -> Result<common::proto::komp_ac::tables_data::ImportRowReference, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT schema_meta.name, definition.table_name, definition.row_display_columns
-           FROM active_table_definitions definition
+           FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-           WHERE definition.id = $1"#,
+           WHERE definition.id = $1 AND definition.deleted = FALSE"#,
+        table_id,
     )
-        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let display_columns: Vec<String> = row.try_get("row_display_columns").map_err(crate::error::internal)?;
-    let label = if display_columns.is_empty() { String::new() } else { row_label(tx, table_id, row_id).await? };
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let label = if row.row_display_columns.is_empty() { String::new() } else { row_label(tx, table_id, row_id).await? };
     Ok(common::proto::komp_ac::tables_data::ImportRowReference {
-        profile_name: row.try_get("name").map_err(crate::error::internal)?,
-        table: row.try_get("table_name").map_err(crate::error::internal)?,
+        profile_name: row.name,
+        table: row.table_name,
         row_id,
         label,
         column: column.to_owned(),
@@ -358,18 +356,16 @@ async fn target_columns(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<Vec<(String, DisplayColumn)>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
-    ).bind(table_definition_id).fetch_all(db_pool).await.map_err(crate::error::internal)?;
+        table_definition_id,
+    ).fetch_all(db_pool).await.map_err(crate::error::internal)?;
     let mut columns = Vec::with_capacity(rows.len());
     for row in rows {
-        let row_error = |error| crate::error::internal(format!("Invalid column mapping: {error}"));
-        let display: String = row.try_get("display_name").map_err(row_error)?;
-        let physical: String = row.try_get("physical_name").map_err(row_error)?;
         columns.push((
-            display,
+            row.display_name,
             DisplayColumn {
-                name: physical,
+                name: row.physical_name,
             },
         ));
     }

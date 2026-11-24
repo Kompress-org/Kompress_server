@@ -15,26 +15,31 @@ pub async fn get_dependency_graph_visualization(
     db_pool: &PgPool,
     schema_id: i64,
 ) -> Result<Value, sqlx::Error> {
-    let dependencies = sqlx::query_as::<_, (String, String, String, Option<Value>, i64)>(
+    let dependencies = sqlx::query!(
         r#"SELECT 
-            st.table_name as source_table,
-            tt.table_name as target_table,
+            st.table_name AS "source_table!",
+            tt.table_name AS "target_table!",
             sd.dependency_type,
             sd.context_info,
-            COUNT(*) as dependency_count
+            COUNT(*) AS "dependency_count!"
            FROM script_dependencies sd
            JOIN active_table_definitions st ON sd.source_table_id = st.id
            JOIN active_table_definitions tt ON sd.target_table_id = tt.id
            WHERE st.schema_id = $1
            GROUP BY st.table_name, tt.table_name, sd.dependency_type, sd.context_info
            ORDER BY st.table_name, tt.table_name"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(db_pool)
     .await?;
 
     let mut graph = HashMap::new();
-    for (source_table, target_table, dependency_type, context_info, dependency_count) in dependencies {
+    for row in dependencies {
+        let source_table = row.source_table;
+        let target_table = row.target_table;
+        let dependency_type = row.dependency_type;
+        let context_info = row.context_info;
+        let dependency_count = row.dependency_count;
         let source_entry = graph.entry(source_table.clone()).or_insert_with(|| {
             json!({
                 "table": source_table,
@@ -66,14 +71,14 @@ pub async fn check_schema_for_cycles(
     schema_id: i64,
 ) -> Result<Vec<String>, String> {
     // This is a simplified cycle detection for monitoring purposes
-    let dependencies = sqlx::query_as::<_, (i64, i64, String, String)>(
-        r#"SELECT sd.source_table_id, sd.target_table_id, st.table_name as source_table, tt.table_name as target_table
+    let dependencies = sqlx::query!(
+        r#"SELECT sd.source_table_id, sd.target_table_id, st.table_name AS "source_table!", tt.table_name AS "target_table!"
            FROM script_dependencies sd
            JOIN active_table_definitions st ON sd.source_table_id = st.id
            JOIN active_table_definitions tt ON sd.target_table_id = tt.id
            WHERE st.schema_id = $1"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(db_pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -81,7 +86,11 @@ pub async fn check_schema_for_cycles(
     let mut graph: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut table_names: HashMap<i64, String> = HashMap::new();
 
-    for (source_table_id, target_table_id, source_table, target_table) in dependencies {
+    for row in dependencies {
+        let source_table_id = row.source_table_id;
+        let target_table_id = row.target_table_id;
+        let source_table = row.source_table;
+        let target_table = row.target_table;
         graph
             .entry(source_table_id)
             .or_default()
@@ -157,13 +166,13 @@ pub async fn get_table_processing_order(
 ) -> Result<Vec<String>, sqlx::Error> {
     let all_tables = crate::catalog::repo::tables::list_in_schema(db_pool, schema_id).await?;
 
-    let dependencies = sqlx::query_as::<_, (i64, i64)>(
+    let dependencies = sqlx::query!(
         r#"SELECT source_table_id, target_table_id
            FROM script_dependencies sd
            JOIN active_table_definitions td ON sd.source_table_id = td.id
            WHERE td.schema_id = $1"#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(db_pool)
     .await?;
 
@@ -180,7 +189,9 @@ pub async fn get_table_processing_order(
     }
 
     // Build graph and calculate in-degrees
-    for (source_table_id, target_table_id) in dependencies {
+    for row in dependencies {
+        let source_table_id = row.source_table_id;
+        let target_table_id = row.target_table_id;
         graph
             .entry(target_table_id)
             .or_default()

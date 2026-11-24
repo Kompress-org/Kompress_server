@@ -65,12 +65,12 @@ impl ReportingServiceImpl {
         let asset = store::load(&self.pool, &reference).await?;
         self.published_report(actor, &reference.profile_name, &asset)
             .await?;
-        let views = sqlx::query_scalar::<_, Json<ReportPersonalView>>(
-            "SELECT definition FROM analytics_report_personal_views
-            WHERE asset_id = $1 AND user_id = $2 ORDER BY updated_at DESC, id",
+        let views = sqlx::query_scalar!(
+            r#"SELECT definition AS "definition: sqlx::types::Json<ReportPersonalView>" FROM analytics_report_personal_views
+            WHERE asset_id = $1 AND user_id = $2 ORDER BY updated_at DESC, id"#,
+            asset.id,
+            actor.id,
         )
-        .bind(asset.id)
-        .bind(actor.id)
         .fetch_all(&self.pool)
         .await
         .map_err(store::database_error)?;
@@ -120,25 +120,29 @@ impl ReportingServiceImpl {
             return Err(store::conflict());
         }
         if creating {
-            let count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM analytics_report_personal_views WHERE asset_id = $1 AND user_id = $2",
-            ).bind(asset.id).bind(actor.id).fetch_one(&mut *tx).await.map_err(store::database_error)?;
+            let count: i64 = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "count!" FROM analytics_report_personal_views WHERE asset_id = $1 AND user_id = $2"#,
+                asset.id,
+                actor.id,
+            ).fetch_one(&mut *tx).await.map_err(store::database_error)?;
             if count >= 50 {
                 return Err(crate::i18n::status(
                     tonic::Code::ResourceExhausted,
                     "server-1b895f2a0613",
                 ));
             }
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO analytics_report_personal_views (id, asset_id, user_id, definition, revision)
                 VALUES ($1, $2, $3, $4, $5)",
-            ).bind(id).bind(asset.id).bind(actor.id).bind(Json(&view)).bind(view.revision as i64)
+                id, asset.id, actor.id, Json(&view) as _, view.revision as i64,
+            )
                 .execute(&mut *tx).await.map_err(store::database_error)?;
         } else {
-            let changed = sqlx::query(
+            let changed = sqlx::query!(
                 "UPDATE analytics_report_personal_views SET definition = $1, revision = $2, updated_at = now()
                 WHERE id = $3 AND asset_id = $4 AND user_id = $5 AND revision = $6",
-            ).bind(Json(&view)).bind(view.revision as i64).bind(id).bind(asset.id).bind(actor.id).bind(expected)
+                Json(&view) as _, view.revision as i64, id, asset.id, actor.id, expected,
+            )
                 .execute(&mut *tx).await.map_err(store::database_error)?;
             if changed.rows_affected() != 1 {
                 return Err(store::conflict());
@@ -164,14 +168,14 @@ impl ReportingServiceImpl {
         if current.archived || current.published_version != asset.published_version {
             return Err(store::conflict());
         }
-        let changed = sqlx::query(
+        let changed = sqlx::query!(
             "DELETE FROM analytics_report_personal_views
             WHERE id = $1 AND asset_id = $2 AND user_id = $3 AND revision = $4",
+            store::uuid(&request.view_id)?,
+            asset.id,
+            actor.id,
+            store::revision(request.expected_revision)?,
         )
-        .bind(store::uuid(&request.view_id)?)
-        .bind(asset.id)
-        .bind(actor.id)
-        .bind(store::revision(request.expected_revision)?)
         .execute(&mut *tx)
         .await
         .map_err(store::database_error)?;

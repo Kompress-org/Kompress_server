@@ -46,12 +46,12 @@ pub async fn visible_total(db_pool: &PgPool, source: &NavigationSource) -> Resul
         return Ok(super::direct_navigation::last(db_pool, &source.read_sql).await?.1);
     }
     let table_definition_id = source.table_definition_id;
-    let total = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+    let total = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(visible_count), 0)::BIGINT AS "total!"
            FROM public.table_navigation_blocks
            WHERE table_definition_id = $1 AND block_number = -1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation total query failed: {error}")))?;
@@ -163,7 +163,7 @@ pub async fn id_at_position(
     }
     let position = i64::try_from(position)
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c340124bf4a1"))?;
-    let block = sqlx::query(
+    let block = sqlx::query!(
         r#"WITH block_counts AS (
                SELECT block_number, SUM(visible_count)::BIGINT AS visible_count
                FROM public.table_navigation_blocks
@@ -177,29 +177,22 @@ pub async fn id_at_position(
                        WHERE table_definition_id = $1 AND block_number = -1) AS total_count
                FROM block_counts
            )
-           SELECT block_number,
-                  (cumulative_count - visible_count)::BIGINT AS preceding_count,
-                  total_count::BIGINT AS total_count
+           SELECT block_number AS "block_number!",
+                  (cumulative_count - visible_count)::BIGINT AS "preceding_count!",
+                  total_count::BIGINT AS "total_count!"
            FROM ranked
-           WHERE cumulative_count >= $2
+           WHERE cumulative_count >= $2::BIGINT
            ORDER BY block_number
            LIMIT 1"#,
+        table_definition_id,
+        position,
     )
-    .bind(table_definition_id)
-    .bind(position)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation block lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a86e65ccba36"))?;
-    let block_number: i64 = block
-        .try_get("block_number")
-        .map_err(|error| crate::error::internal(format!("Invalid navigation block: {error}")))?;
-    let preceding_count: i64 = block
-        .try_get("preceding_count")
-        .map_err(|error| crate::error::internal(format!("Invalid preceding count: {error}")))?;
-    let total_count: i64 = block
-        .try_get("total_count")
-        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
+    let (block_number, preceding_count, total_count) =
+        (block.block_number, block.preceding_count, block.total_count);
     let local_offset = position - preceding_count - 1;
     if !(0..NAVIGATION_BLOCK_SIZE).contains(&local_offset) {
         return Err(crate::error::internal(
@@ -248,27 +241,22 @@ pub async fn position_of_id(
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
-    let counts = sqlx::query(
+    let counts = sqlx::query!(
         r#"SELECT
                (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
                 FROM public.table_navigation_blocks
                 WHERE table_definition_id = $1
-                  AND block_number >= 0 AND block_number < $2) AS preceding,
+                  AND block_number >= 0 AND block_number < $2) AS "preceding!",
                (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
                 FROM public.table_navigation_blocks
-                WHERE table_definition_id = $1 AND block_number = -1) AS total"#,
+                WHERE table_definition_id = $1 AND block_number = -1) AS "total!""#,
+        table_definition_id,
+        block_number,
     )
-    .bind(table_definition_id)
-    .bind(block_number)
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation rank metadata failed: {error}")))?;
-    let preceding: i64 = counts
-        .try_get("preceding")
-        .map_err(|error| crate::error::internal(format!("Invalid preceding count: {error}")))?;
-    let total: i64 = counts
-        .try_get("total")
-        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
+    let (preceding, total) = (counts.preceding, counts.total);
     let (local_rank, found) = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT, COALESCE(BOOL_OR(id = $2), FALSE)
            FROM {qualified_table} visible_rows

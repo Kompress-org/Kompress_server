@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_structure::{
 };
 use common::system_column::is_system_column;
 use common::proto::komp_ac::common::CellKind;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::Status;
 
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
@@ -25,15 +25,16 @@ pub async fn get_table_import_descriptor(
     )
     .await?;
     let table_name = resolved.table_name.clone();
-    let (table_revision, columns_json) = sqlx::query_as::<_, (i64, serde_json::Value)>(
-        "SELECT import_revision, columns FROM active_table_definitions WHERE id = $1",
+    let metadata = sqlx::query!(
+        r#"SELECT import_revision AS "import_revision!", columns AS "columns!" FROM active_table_definitions WHERE id = $1"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Import table metadata lookup failed: {error}"))
     })?;
+    let table_revision = metadata.import_revision;
     let mut structures = super::query::get_table_structure(
         db_pool,
         GetTableStructureRequest {
@@ -48,7 +49,7 @@ pub async fn get_table_import_descriptor(
         .ok_or_else(|| crate::error::internal("Import table structure is missing"))?;
 
     let stored_columns: Vec<ColumnDeclaration> =
-        serde_json::from_value(columns_json).map_err(|error| {
+        serde_json::from_value(metadata.columns).map_err(|error| {
             crate::error::internal(format!("Import column metadata is invalid: {error}"))
         })?;
     let mappings =
@@ -64,15 +65,15 @@ pub async fn get_table_import_descriptor(
         .iter()
         .map(|mapping| (mapping.display_name.as_str(), mapping))
         .collect::<HashMap<_, _>>();
-    let script_targets = sqlx::query_scalar::<_, String>(
+    let script_targets = sqlx::query_scalar!(
         r#"SELECT target.physical_name
            FROM table_scripts script
            JOIN table_definition_columns target
              ON target.table_definition_id = script.table_definitions_id
             AND target.physical_name = script.target_column
            WHERE script.table_definitions_id = $1"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -153,10 +154,10 @@ pub async fn get_table_import_descriptor(
         })
         .collect::<Result<Vec<_>, Status>>()?;
 
-    let current_revision = sqlx::query_scalar::<_, i64>(
-        "SELECT import_revision FROM active_table_definitions WHERE id = $1",
+    let current_revision = sqlx::query_scalar!(
+        r#"SELECT import_revision AS "import_revision!" FROM active_table_definitions WHERE id = $1"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
@@ -186,17 +187,17 @@ async fn load_links(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<HashMap<i64, ImportLinkDescriptor>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT link.column_id, target.id AS target_table_id,
+    let rows = sqlx::query!(
+        r#"SELECT link.column_id, target.id AS "target_table_id!",
                   target_schema.name AS target_profile_name,
-                  target.table_name AS target_table_name,
-                  target.row_display_columns
+                  target.table_name AS "target_table_name!",
+                  target.row_display_columns AS "row_display_columns!"
            FROM table_definition_links link
            JOIN active_table_definitions target ON target.id = link.linked_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -205,21 +206,18 @@ async fn load_links(
     let mut links: HashMap<i64, ImportLinkDescriptor> = rows
         .into_iter()
         .map(|row| {
-            let read =
-                |error| crate::error::internal(format!("Import link metadata is invalid: {error}"));
-            let column_id: i64 = row.try_get("column_id").map_err(read)?;
-            Ok((
-                column_id,
+            (
+                row.column_id,
                 ImportLinkDescriptor {
-                    target_table_id: row.try_get("target_table_id").map_err(read)?,
-                    target_profile_name: row.try_get("target_profile_name").map_err(read)?,
-                    target_table_name: row.try_get("target_table_name").map_err(read)?,
-                    target_row_display_columns: row.try_get("row_display_columns").map_err(read)?,
+                    target_table_id: row.target_table_id,
+                    target_profile_name: row.target_profile_name,
+                    target_table_name: row.target_table_name,
+                    target_row_display_columns: row.row_display_columns,
                     target_match_columns: Vec::new(),
                 },
-            ))
+            )
         })
-        .collect::<Result<_, Status>>()?;
+        .collect();
     for link in links.values_mut() {
         let visibility = crate::capabilities::for_table(db_pool, link.target_table_id)
             .await?

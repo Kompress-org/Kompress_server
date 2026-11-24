@@ -30,8 +30,7 @@ fn current<T>(request: &Request<T>) -> Result<Uuid, Status> {
 impl ConnectionManagementService {
     async fn authorize_user<T>(&self, request: &Request<T>, user: Uuid) -> Result<String, Status> {
         let actor = rbac::claims(request)?.sub;
-        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(user)
+        let role: String = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", user)
             .fetch_optional(&self.pool)
             .await
             .map_err(crate::error::internal)?
@@ -82,32 +81,28 @@ impl ConnectionManagement for ConnectionManagementService {
         };
         let role = self.authorize_user(&request, user).await?;
         let session = current(&request)?;
-        let rows = sqlx::query_as::<_, (Uuid, Uuid, String, i32, String, jiff_sqlx::Timestamp, jiff_sqlx::Timestamp, jiff_sqlx::Timestamp, bool)>(
-            "SELECT s.id, s.user_id, s.device_label, s.client_kind, s.client_version, s.created_at,
-             s.last_activity_at, s.expires_at,
-             (s.revoked_at IS NOT NULL OR s.epoch <> u.token_epoch OR s.expires_at <= $3 OR (s.idle_seconds IS NOT NULL AND s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) <= $3))
+        let rows = sqlx::query!(
+            r#"SELECT s.id, s.user_id, s.device_label, s.client_kind, s.client_version, s.created_at AS "created_at: jiff_sqlx::Timestamp",
+             s.last_activity_at AS "last_activity_at: jiff_sqlx::Timestamp", s.expires_at AS "expires_at: jiff_sqlx::Timestamp",
+             (s.revoked_at IS NOT NULL OR s.epoch <> u.token_epoch OR s.expires_at <= $3 OR (s.idle_seconds IS NOT NULL AND s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) <= $3)) AS "revoked!"
              FROM connection_sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.user_id = $1 AND u.role = $2 ORDER BY s.created_at DESC LIMIT 200")
-            .bind(user).bind(role).bind(sessions::now().to_sqlx()).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
+             WHERE s.user_id = $1 AND u.role = $2 ORDER BY s.created_at DESC LIMIT 200"#,
+            user, role, sessions::now().to_sqlx() as _).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
         Ok(Response::new(ListSessionsResponse {
             sessions: rows
                 .into_iter()
-                .map(
-                    |(id, user, label, kind, version, created, activity, expires, revoked)| {
-                        DeviceSession {
-                            id: id.to_string(),
-                            user_id: user.to_string(),
-                            device_label: label,
-                            kind,
-                            client_version: version,
-                            created_at: created.to_jiff().to_string(),
-                            last_activity_at: activity.to_jiff().to_string(),
-                            expires_at: expires.to_jiff().to_string(),
-                            current: id == session,
-                            revoked,
-                        }
-                    },
-                )
+                .map(|row| DeviceSession {
+                    id: row.id.to_string(),
+                    user_id: row.user_id.to_string(),
+                    device_label: row.device_label,
+                    kind: row.client_kind,
+                    client_version: row.client_version,
+                    created_at: row.created_at.to_jiff().to_string(),
+                    last_activity_at: row.last_activity_at.to_jiff().to_string(),
+                    expires_at: row.expires_at.to_jiff().to_string(),
+                    current: row.id == session,
+                    revoked: row.revoked,
+                })
                 .collect(),
         }))
     }
@@ -121,20 +116,19 @@ impl ConnectionManagement for ConnectionManagementService {
         crate::auth::security_policy::require(&self.pool, &request).await?;
         let id = uuid(&request.get_ref().session_id)?;
         let user: Uuid =
-            sqlx::query_scalar("SELECT user_id FROM connection_sessions WHERE id = $1")
-                .bind(id)
+            sqlx::query_scalar!("SELECT user_id FROM connection_sessions WHERE id = $1", id)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(crate::error::internal)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-0969eab86273"))?;
         let role = self.authorize_user(&request, user).await?;
-        let updated = sqlx::query(
+        let updated = sqlx::query!(
             "UPDATE connection_sessions s SET revoked_at = COALESCE(s.revoked_at, $3)
             FROM users u WHERE s.id = $1 AND s.user_id = u.id AND u.role = $2",
+            id,
+            role,
+            sessions::now().to_sqlx() as _,
         )
-        .bind(id)
-        .bind(role)
-        .bind(sessions::now().to_sqlx())
         .execute(&self.pool)
         .await
         .map_err(crate::error::internal)?;
@@ -178,12 +172,12 @@ impl ConnectionManagement for ConnectionManagementService {
         mut request: Request<TouchSessionRequest>,
     ) -> Result<Response<SessionOperationResponse>, Status> {
         crate::auth::middleware::authenticate_for_setup(&self.pool, &mut request).await?;
-        sqlx::query(
+        sqlx::query!(
             "UPDATE connection_sessions SET last_activity_at = $2
-            WHERE id = $1 AND last_activity_at < $2 - INTERVAL '15 seconds' AND revoked_at IS NULL",
+            WHERE id = $1 AND last_activity_at < $2::timestamptz - INTERVAL '15 seconds' AND revoked_at IS NULL",
+            current(&request)?,
+            sessions::now().to_sqlx() as _,
         )
-        .bind(current(&request)?)
-        .bind(sessions::now().to_sqlx())
         .execute(&self.pool)
         .await
         .map_err(crate::error::internal)?;

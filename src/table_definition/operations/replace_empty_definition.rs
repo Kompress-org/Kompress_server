@@ -4,10 +4,9 @@ use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, EmptyTableDefinition, empty_table_column::Column,
 };
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-#[derive(FromRow)]
 struct CatalogColumn {
     id: i64,
     physical_name: String,
@@ -41,14 +40,15 @@ async fn columns(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<CatalogColumn>, Status> {
-    sqlx::query_as::<_, CatalogColumn>(
+    sqlx::query_as!(
+        CatalogColumn,
         r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name,
                   column_meta.generated_from_physical_column
            FROM table_definition_columns column_meta
            WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL
            ORDER BY column_meta.ordinal"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)
@@ -158,10 +158,10 @@ pub(super) async fn apply_order(
         .map(|column| (column.name.clone(), column))
         .collect::<HashMap<_, _>>();
     let mut definitions = Vec::new();
-    sqlx::query(
+    sqlx::query!(
         "UPDATE table_definition_columns SET ordinal = -ordinal WHERE table_definition_id = $1",
+        table_id,
     )
-    .bind(table_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -174,9 +174,7 @@ pub(super) async fn apply_order(
         let ordinal = i32::try_from(index + 1).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-f0cf4e4433c2")
         })?;
-        sqlx::query("UPDATE table_definition_columns SET ordinal = $1 WHERE id = $2")
-            .bind(ordinal)
-            .bind(column.id)
+        sqlx::query!("UPDATE table_definition_columns SET ordinal = $1 WHERE id = $2", ordinal, column.id)
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
@@ -187,12 +185,14 @@ pub(super) async fn apply_order(
             "Stored definition contains unexpected columns",
         ));
     }
-    sqlx::query("UPDATE table_definitions SET columns = $1 WHERE id = $2")
-        .bind(serde_json::to_value(definitions).map_err(crate::error::internal)?)
-        .bind(table_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+    sqlx::query!(
+        "UPDATE table_definitions SET columns = $1 WHERE id = $2",
+        serde_json::to_value(definitions).map_err(crate::error::internal)?,
+        table_id,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     crate::table_definition::recipe::record_reordered(tx, table_id).await?;
     Ok(())
 }

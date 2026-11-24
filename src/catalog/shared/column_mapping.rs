@@ -196,7 +196,7 @@ pub async fn load_generated_from_by_table<'e, E>(
 where
     E: PgExecutor<'e>,
 {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT companion.table_definition_id,
                   companion.display_name AS companion_name,
                   parent.display_name AS parent_name
@@ -206,20 +206,17 @@ where
             AND parent.physical_name = companion.generated_from_physical_column
            WHERE companion.table_definition_id = ANY($1)
              AND companion.generated_from_physical_column IS NOT NULL"#,
+        table_definition_ids,
     )
-    .bind(table_definition_ids)
     .fetch_all(executor)
     .await?;
 
     let mut by_table: HashMap<i64, HashMap<String, String>> = HashMap::new();
     for row in rows {
-        let table_definition_id: i64 = row.try_get("table_definition_id")?;
-        let companion: String = row.try_get("companion_name")?;
-        let parent: String = row.try_get("parent_name")?;
         by_table
-            .entry(table_definition_id)
+            .entry(row.table_definition_id)
             .or_default()
-            .insert(companion, parent);
+            .insert(row.companion_name, row.parent_name);
     }
     Ok(by_table)
 }
@@ -231,12 +228,12 @@ pub async fn load_internal_column_names<'e, E>(
 where
     E: PgExecutor<'e>,
 {
-    let columns = sqlx::query_scalar::<_, String>(
+    let columns = sqlx::query_scalar!(
         r#"SELECT version_column_name
            FROM table_definition_links
            WHERE source_table_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(executor)
     .await?;
     let mut internal = internal_column_names()

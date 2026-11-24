@@ -221,8 +221,7 @@ async fn execute_copy_profile(
             crate::table_definition::recipe::save(tx, new_id, &recipe).await?;
         }
         if table.deleted {
-            sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1")
-                .bind(new_id)
+            sqlx::query!("UPDATE table_definitions SET deleted = TRUE WHERE id = $1", new_id)
                 .execute(&mut **tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -243,12 +242,14 @@ async fn execute_copy_profile(
             continue;
         };
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
-        sqlx::query("UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1")
-            .bind(target_table_id)
-            .bind(target_root_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| crate::error::internal(format!("Failed to copy table family: {}", e)))?;
+        sqlx::query!(
+            "UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1",
+            target_table_id,
+            target_root_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to copy table family: {}", e)))?;
     }
 
     let mut warnings = Vec::new();
@@ -295,12 +296,12 @@ async fn execute_copy_profile(
         let linked_id = linked_target_table_id(link, &table_id_map, &target_existing_tables)?;
         // The copy keeps physical names, so the link's column is found by the
         // name it had in the source profile.
-        let column_id = sqlx::query_scalar::<_, i64>(
+        let column_id = sqlx::query_scalar!(
             r#"SELECT id FROM table_definition_columns
                WHERE table_definition_id = $1 AND physical_name = $2"#,
+            source_id,
+            link.physical_name,
         )
-        .bind(source_id)
-        .bind(&link.physical_name)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to find copied link column: {}", e)))?
@@ -546,7 +547,7 @@ async fn get_or_create_target_schema(
         return Ok((target_schema_id, false));
     }
 
-    let target_schema_id = sqlx::query(
+    let target_schema_id = sqlx::query_scalar!(
         r#"
         INSERT INTO schemas (name, description, is_active, accounting_currency)
         SELECT $1, description, is_active, accounting_currency
@@ -554,13 +555,12 @@ async fn get_or_create_target_schema(
         WHERE id = $2
         RETURNING id
         "#,
+        target_profile_name,
+        source_schema_id,
     )
-    .bind(target_profile_name)
-    .bind(source_schema_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?
-    .get::<i64, _>("id");
+    .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?;
 
     let source_profile_name =
         crate::catalog::repo::profiles::name_by_id(&mut **tx, source_schema_id)
@@ -618,14 +618,14 @@ async fn load_target_table_ids(
     tx: &mut Transaction<'_, Postgres>,
     target_schema_id: i64,
 ) -> Result<HashMap<String, i64>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"
         SELECT id, table_name
         FROM table_definitions
         WHERE schema_id = $1
         "#,
+        target_schema_id,
     )
-    .bind(target_schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load target tables: {}", e)))?;
@@ -633,10 +633,9 @@ async fn load_target_table_ids(
     Ok(rows
         .into_iter()
         .map(|row| {
-            let table_name: String = row.get("table_name");
             (
-                common::alias::canonical_table_name(&table_name),
-                row.get("id"),
+                common::alias::canonical_table_name(&row.table_name),
+                row.id,
             )
         })
         .collect())
@@ -691,7 +690,7 @@ async fn load_source_tables(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Vec<SourceTable>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"
         SELECT definition.id, definition.table_name, definition.is_global, definition.columns,
                definition.indexes, definition.deleted, definition.row_display_columns, definition.default_currency,
@@ -700,8 +699,8 @@ async fn load_source_tables(
         WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'
         ORDER BY definition.id
         "#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load source tables: {}", e)))?;
@@ -709,15 +708,15 @@ async fn load_source_tables(
     Ok(rows
         .into_iter()
         .map(|row| SourceTable {
-            id: row.get("id"),
-            table_name: row.get("table_name"),
-            global: row.get("is_global"),
-            root_table_definition_id: row.get("root_table_definition_id"),
-            columns: row.get("columns"),
-            indexes: row.get("indexes"),
-            deleted: row.get("deleted"),
-            row_display_columns: row.get("row_display_columns"),
-            default_currency: row.get("default_currency"),
+            id: row.id,
+            table_name: row.table_name,
+            global: row.is_global,
+            root_table_definition_id: row.root_table_definition_id,
+            columns: row.columns,
+            indexes: row.indexes,
+            deleted: row.deleted,
+            row_display_columns: row.row_display_columns,
+            default_currency: row.default_currency,
         })
         .collect())
 }
@@ -727,8 +726,7 @@ async fn load_column_mappings(
     table_id: i64,
 ) -> Result<Vec<ColumnMapping>, Status> {
     let stored_columns: Vec<ColumnDeclaration> =
-        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-            .bind(table_id)
+        sqlx::query_scalar!("SELECT columns FROM table_definitions WHERE id = $1", table_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to load stored columns: {}", e)))
@@ -801,7 +799,7 @@ async fn copy_column_option_aliases(
     source_table_id: i64,
     target_table_id: i64,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO column_option_value_aliases
                (column_id, canonical_value, display_alias, canonical_display_alias)
            SELECT target_column.id, alias.canonical_value, alias.display_alias,
@@ -812,9 +810,9 @@ async fn copy_column_option_aliases(
              ON target_column.table_definition_id = $2
             AND target_column.physical_name = source_column.physical_name
            WHERE source_column.table_definition_id = $1"#,
+        source_table_id,
+        target_table_id,
     )
-    .bind(source_table_id)
-    .bind(target_table_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to copy option aliases: {error}")))?;
@@ -825,7 +823,7 @@ async fn load_links(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Vec<Link>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"
         SELECT
             tdl.column_id, tdl.source_table_id, tdl.mode,
@@ -842,8 +840,8 @@ async fn load_links(
         WHERE source.schema_id = $1
         ORDER BY tdl.source_table_id, tdc.ordinal
         "#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load table links: {}", e)))?;
@@ -851,14 +849,15 @@ async fn load_links(
     Ok(rows
         .into_iter()
         .map(|row| Ok(Link {
-            mode: crate::table_definition::models::read_link_mode(&row)?,
-            column_id: row.get("column_id"),
-            source_table_id: row.get("source_table_id"),
-            source_table_name: row.get("source_table_name"),
-            linked_table_id: row.get("linked_table_id"),
-            physical_name: row.get("physical_name"),
-            linked_table_name: row.get("linked_table_name"),
-            linked_table_global: row.get("linked_table_global"),
+            mode: common::proto::komp_ac::table_definition::LinkMode::try_from(i32::from(row.mode))
+                .map_err(crate::error::internal)?,
+            column_id: row.column_id,
+            source_table_id: row.source_table_id,
+            source_table_name: row.source_table_name,
+            linked_table_id: row.linked_table_id,
+            physical_name: row.physical_name,
+            linked_table_name: row.linked_table_name,
+            linked_table_global: row.linked_table_global,
         }))
         .collect::<Result<Vec<_>, Status>>()?)
 }
@@ -935,7 +934,7 @@ async fn copy_link_projections(
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
     for (source_table_id, target_table_id) in table_id_map {
-        let rows = sqlx::query(
+        let rows = sqlx::query!(
             r#"SELECT output.physical_name AS output_physical,
                       link_column.physical_name AS link_physical,
                       source_column.display_name AS source_name, projection.mode
@@ -944,25 +943,13 @@ async fn copy_link_projections(
                JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
                JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
                WHERE output.table_definition_id = $1"#,
+            *source_table_id,
         )
-        .bind(*source_table_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load copied projections: {error}")))?;
         for row in rows {
-            let output_physical: String = row.try_get("output_physical").map_err(|error| {
-                crate::error::internal(format!("Invalid projection output: {error}"))
-            })?;
-            let link_physical: String = row.try_get("link_physical").map_err(|error| {
-                crate::error::internal(format!("Invalid projection link: {error}"))
-            })?;
-            let source_name: String = row.try_get("source_name").map_err(|error| {
-                crate::error::internal(format!("Invalid projection source: {error}"))
-            })?;
-            let mode: i16 = row.try_get("mode").map_err(|error| {
-                crate::error::internal(format!("Invalid projection mode: {error}"))
-            })?;
-            let result = sqlx::query(
+            let result = sqlx::query!(
                 r#"INSERT INTO table_definition_link_projections
                        (output_column_id, link_column_id, source_column_id, mode)
                    SELECT output.id, copied_link.column_id, copied_source.id, $5
@@ -975,12 +962,12 @@ async fn copy_link_projections(
                      ON copied_source.table_definition_id = copied_link.linked_table_id
                     AND copied_source.display_name = $4
                    WHERE output.table_definition_id = $1 AND output.physical_name = $2"#,
+                *target_table_id,
+                row.output_physical,
+                row.link_physical,
+                row.source_name,
+                row.mode,
             )
-            .bind(*target_table_id)
-            .bind(output_physical)
-            .bind(link_physical)
-            .bind(source_name)
-            .bind(mode)
             .execute(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Failed to copy link projection: {error}")))?;
@@ -1071,16 +1058,17 @@ async fn copy_validation_rules(
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
     for (source_id, target_id) in table_id_map {
-        let rules = sqlx::query_as::<_, (String, Value, bool)>(
+        let rules = sqlx::query!(
             "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
-        ).bind(source_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        for (physical, config, locked) in rules {
+            source_id,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for rule in rules {
             crate::table_validation::repo::restore_field_validation(
                 tx,
                 *target_id,
-                &physical,
-                config,
-                locked,
+                &rule.data_key,
+                rule.config,
+                rule.locked,
                 crate::table_validation::repo::RequiredSettingSource::Unchanged,
             )
             .await?;
@@ -1096,7 +1084,7 @@ async fn copy_scripts(
     target_schema_id: i64,
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<i32, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"
         SELECT
             id,
@@ -1111,15 +1099,15 @@ async fn copy_scripts(
         WHERE schema_id = $1
         ORDER BY id
         "#,
+        source_schema_id,
     )
-    .bind(source_schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load scripts: {}", e)))?;
 
     let mut copied = 0;
     for row in rows {
-        let source_table_id = row.get::<i64, _>("table_definitions_id");
+        let source_table_id = row.table_definitions_id;
         let Some(table_definition_id) = table_id_map.get(&source_table_id).copied() else {
             continue;
         };
@@ -1127,11 +1115,11 @@ async fn copy_scripts(
             tx,
             crate::table_script::operations::post::ScriptDefinition {
                 table_definition_id,
-                target_column: row.get("target_column"),
-                script: row.get("script"),
-                description: row.get("description"),
+                target_column: row.target_column,
+                script: row.script,
+                description: row.description,
                 enforcement: common::blueprint::ScriptEnforcement::try_from(
-                    row.get::<String, _>("enforcement"),
+                    row.enforcement,
                 )
                 .map_err(crate::error::internal)?,
             },

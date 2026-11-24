@@ -33,7 +33,6 @@ enum Management {
     ReplaceCodes,
 }
 
-#[derive(sqlx::FromRow)]
 struct Factor {
     secret: Option<Vec<u8>>,
     pending_secret: Option<Vec<u8>>,
@@ -46,13 +45,12 @@ struct Factor {
     blocked_until: Option<jiff_sqlx::Timestamp>,
 }
 async fn factor(connection: &mut PgConnection, user: Uuid) -> Result<Factor, Status> {
-    sqlx::query("INSERT INTO auth_totp (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-        .bind(user)
+    sqlx::query!("INSERT INTO auth_totp (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", user)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
-    sqlx::query_as("SELECT secret, pending_secret, pending_expires, pending_session, pending_epoch, last_step, recovery_hashes, failed_attempts, blocked_until FROM auth_totp WHERE user_id = $1 FOR UPDATE")
-        .bind(user).fetch_one(connection).await.map_err(crate::error::internal)
+    sqlx::query_as!(Factor, r#"SELECT secret, pending_secret, pending_expires AS "pending_expires: jiff_sqlx::Timestamp", pending_session, pending_epoch, last_step, recovery_hashes, failed_attempts, blocked_until AS "blocked_until: jiff_sqlx::Timestamp" FROM auth_totp WHERE user_id = $1 FOR UPDATE"#, user)
+        .fetch_one(connection).await.map_err(crate::error::internal)
 }
 fn rejected() -> Status {
     crate::i18n::status(tonic::Code::Unauthenticated, "server-cbd9b8edf3d7")
@@ -62,24 +60,26 @@ async fn account(
     connection: &mut PgConnection,
     actor: Binding,
 ) -> Result<(String, Option<String>), Status> {
-    let (username, password, epoch): (String, Option<String>, i32) = sqlx::query_as(
+    let (username, password, epoch): (String, Option<String>, i32) = sqlx::query!(
         "SELECT username, password_hash, token_epoch FROM users WHERE id = $1 FOR UPDATE",
+        actor.user,
     )
-    .bind(actor.user)
     .fetch_optional(&mut *connection)
     .await
+    .map(|row| row.map(|row| (row.username, row.password_hash, row.token_epoch)))
     .map_err(crate::error::internal)?
     .ok_or_else(rejected)?;
     if epoch != actor.epoch {
         return Err(rejected());
     }
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
+    let live: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
              SELECT 1 FROM connection_sessions s
              JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id
              WHERE s.id = $1 AND s.user_id = $2 AND s.epoch = $3 AND s.revoked_at IS NULL
-                 AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4))")
-        .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now().to_sqlx()).fetch_one(connection).await.map_err(crate::error::internal)?;
+                 AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) > $4)) AS "live!""#,
+        actor.session, actor.user, actor.epoch, sessions::now().to_sqlx() as _)
+        .fetch_one(connection).await.map_err(crate::error::internal)?;
     if !live {
         return Err(rejected());
     }
@@ -97,8 +97,8 @@ async fn verify_supplied(
         let state = factor(connection, actor.user).await?;
         let recovery = verify(connection, actor.user, &state, Some(proof)).await?;
         used_recovery = recovery;
-        sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1")
-            .bind(actor.session).bind(sessions::now().to_sqlx()).bind(recovery.then(|| sessions::after(300)).transpose()?.map(|time| time.to_sqlx())).execute(connection).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1",
+            actor.session, sessions::now().to_sqlx() as _, recovery.then(|| sessions::after(300)).transpose()?.map(|time| time.to_sqlx()) as _).execute(connection).await.map_err(crate::error::internal)?;
     }
     Ok(used_recovery)
 }
@@ -125,13 +125,15 @@ async fn failure(connection: &mut PgConnection, user: Uuid, state: &Factor) -> R
     } else {
         None
     };
-    sqlx::query("UPDATE auth_totp SET failed_attempts = $2, blocked_until = $3 WHERE user_id = $1")
-        .bind(user)
-        .bind(attempts)
-        .bind(until)
-        .execute(connection)
-        .await
-        .map_err(crate::error::internal)?;
+    sqlx::query!(
+        "UPDATE auth_totp SET failed_attempts = $2, blocked_until = $3 WHERE user_id = $1",
+        user,
+        attempts,
+        until as _,
+    )
+    .execute(connection)
+    .await
+    .map_err(crate::error::internal)?;
     Err(crate::i18n::status(
         tonic::Code::PermissionDenied,
         "server-631186ea6700",
@@ -155,9 +157,7 @@ async fn verify(
                 failure(connection, user, state).await?;
                 unreachable!()
             };
-            sqlx::query("UPDATE auth_totp SET last_step = $2 WHERE user_id = $1")
-                .bind(user)
-                .bind(step)
+            sqlx::query!("UPDATE auth_totp SET last_step = $2 WHERE user_id = $1", user, step)
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::error::internal)?;
@@ -175,9 +175,7 @@ async fn verify(
             };
             let mut remaining = state.recovery_hashes.clone();
             remaining.remove(index);
-            sqlx::query("UPDATE auth_totp SET recovery_hashes = $2 WHERE user_id = $1")
-                .bind(user)
-                .bind(remaining)
+            sqlx::query!("UPDATE auth_totp SET recovery_hashes = $2 WHERE user_id = $1", user, &remaining)
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::error::internal)?;
@@ -188,10 +186,10 @@ async fn verify(
             unreachable!()
         }
     };
-    sqlx::query(
+    sqlx::query!(
         "UPDATE auth_totp SET failed_attempts = 0, blocked_until = NULL WHERE user_id = $1",
+        user,
     )
-    .bind(user)
     .execute(connection)
     .await
     .map_err(crate::error::internal)?;
@@ -206,10 +204,10 @@ pub async fn begin_login_on(
     client: Option<ClientInfo>,
     ssh_key: Option<Uuid>,
 ) -> Result<Option<SecondFactorChallenge>, Status> {
-    let enabled: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM auth_totp WHERE user_id = $1 AND secret IS NOT NULL)",
+    let enabled: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM auth_totp WHERE user_id = $1 AND secret IS NOT NULL) AS "exists!""#,
+        user,
     )
-    .bind(user)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -232,14 +230,12 @@ pub async fn begin_login_on(
     }
     let state = factor(connection, user).await?;
     available(&state)?;
-    sqlx::query("DELETE FROM auth_totp_challenges WHERE expires_at <= $1")
-        .bind(sessions::now().to_sqlx())
+    sqlx::query!("DELETE FROM auth_totp_challenges WHERE expires_at <= $1", sessions::now().to_sqlx() as _)
         .execute(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
     let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM auth_totp_challenges WHERE user_id = $1")
-            .bind(user)
+        sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM auth_totp_challenges WHERE user_id = $1"#, user)
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
@@ -250,13 +246,13 @@ pub async fn begin_login_on(
         ));
     }
     let server: Uuid =
-        sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
+        sqlx::query_scalar!("SELECT instance_id FROM server_identity WHERE singleton")
             .fetch_one(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
     let token = crypto::token()?;
-    sqlx::query("INSERT INTO auth_totp_challenges (token_hash, user_id, epoch, server_id, client, ssh_key_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
-        .bind(crypto::token_hash(&token)?).bind(user).bind(epoch).bind(server).bind(client.map(sqlx::types::Json)).bind(ssh_key).bind(sessions::after(CHALLENGE_SECONDS)?.to_sqlx())
+    sqlx::query!("INSERT INTO auth_totp_challenges (token_hash, user_id, epoch, server_id, client, ssh_key_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        crypto::token_hash(&token)?, user, epoch, server, client.map(sqlx::types::Json) as _, ssh_key, sessions::after(CHALLENGE_SECONDS)?.to_sqlx() as _)
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(Some(SecondFactorChallenge {
         token,
@@ -265,10 +261,9 @@ pub async fn begin_login_on(
 }
 
 async fn revoke_others(connection: &mut PgConnection, actor: Binding) -> Result<(), Status> {
-    sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE user_id = $1 AND id <> $2")
-        .bind(actor.user).bind(actor.session).bind(sessions::now().to_sqlx()).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM auth_totp_challenges WHERE user_id = $1")
-        .bind(actor.user)
+    sqlx::query!("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE user_id = $1 AND id <> $2",
+        actor.user, actor.session, sessions::now().to_sqlx() as _).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query!("DELETE FROM auth_totp_challenges WHERE user_id = $1", actor.user)
         .execute(connection)
         .await
         .map_err(crate::error::internal)?;
@@ -279,8 +274,8 @@ async fn use_recovery_session(
     connection: &mut PgConnection,
     actor: Binding,
 ) -> Result<bool, Status> {
-    let consumed = sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3")
-        .bind(actor.session).bind(actor.user).bind(sessions::now().to_sqlx()).execute(connection).await.map_err(crate::error::internal)?;
+    let consumed = sqlx::query!("UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3",
+        actor.session, actor.user, sessions::now().to_sqlx() as _).execute(connection).await.map_err(crate::error::internal)?;
     if consumed.rows_affected() != 1 {
         return Err(crate::i18n::status(
             tonic::Code::PermissionDenied,
@@ -346,31 +341,29 @@ impl TwoFactorService {
             crypto::recovery_codes()?
         };
         if body.use_recovery_session || used_recovery || body_had_proof {
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE id = $1",
+                actor.session,
+                sessions::now().to_sqlx() as _,
             )
-            .bind(actor.session)
-            .bind(sessions::now().to_sqlx())
             .execute(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
         }
         security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         if operation == Management::Disable {
-            sqlx::query("UPDATE auth_totp SET secret = NULL, pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL, recovery_hashes = '{}', last_step = -1 WHERE user_id = $1")
-                .bind(actor.user).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("UPDATE auth_totp SET secret = NULL, pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL, recovery_hashes = '{}', last_step = -1 WHERE user_id = $1", actor.user)
+                .execute(&mut *tx).await.map_err(crate::error::internal)?;
         } else {
-            sqlx::query("UPDATE auth_totp SET recovery_hashes = $2 WHERE user_id = $1")
-                .bind(actor.user)
-                .bind(hashes)
+            sqlx::query!("UPDATE auth_totp SET recovery_hashes = $2 WHERE user_id = $1", actor.user, &hashes)
                 .execute(&mut *tx)
                 .await
                 .map_err(crate::error::internal)?;
         }
-        sqlx::query(
+        sqlx::query!(
             "UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1",
+            actor.session,
         )
-        .bind(actor.session)
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -408,8 +401,8 @@ impl TwoFactorAuth for TwoFactorService {
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
-        sqlx::query("UPDATE auth_totp SET pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL WHERE user_id = $1 AND pending_session = $2")
-            .bind(actor.user).bind(actor.session).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE auth_totp SET pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL WHERE user_id = $1 AND pending_session = $2", actor.user, actor.session)
+            .execute(&mut *tx).await.map_err(crate::error::internal)?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(TwoFactorEmpty {}))
     }
@@ -469,12 +462,11 @@ impl TwoFactorAuth for TwoFactorService {
             .transpose()?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
-        sqlx::query("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE")
+        sqlx::query!("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE")
             .execute(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
-        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(actor.user)
+        let role: String = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", actor.user)
             .fetch_one(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
@@ -502,20 +494,20 @@ impl TwoFactorAuth for TwoFactorService {
                 let sensitive = sensitive.ok_or_else(|| {
                     crate::i18n::status(tonic::Code::InvalidArgument, "server-83fbdd75a62c")
                 })?;
-                sqlx::query("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
-                    reauthenticate_seconds = $3, refresh_unused_seconds = $4, login_groups = $5, sensitive_groups = $6 WHERE singleton")
-                    .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
-                    .bind(i64::from(policy.refresh_unused)).bind(sqlx::types::Json(login.values())).bind(sqlx::types::Json(sensitive.values())).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                sqlx::query!("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
+                    reauthenticate_seconds = $3, refresh_unused_seconds = $4, login_groups = $5, sensitive_groups = $6 WHERE singleton",
+                    policy.allow_persistent, policy.idle.map(i64::from), policy.reauthenticate.map(i64::from),
+                    i64::from(policy.refresh_unused), sqlx::types::Json(login.values()) as _, sqlx::types::Json(sensitive.values()) as _).execute(&mut *tx).await.map_err(crate::error::internal)?;
             }
             SecurityPolicyScope::User => {
-                sqlx::query("INSERT INTO auth_user_policy (user_id, login_groups, sensitive_groups, allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds)
+                sqlx::query!("INSERT INTO auth_user_policy (user_id, login_groups, sensitive_groups, allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds)
                     VALUES ($1, $2, $3, $4, $5, $6, $7)
                     ON CONFLICT (user_id) DO UPDATE SET login_groups = EXCLUDED.login_groups, sensitive_groups = EXCLUDED.sensitive_groups,
                         allow_persistent_sign_in = EXCLUDED.allow_persistent_sign_in, idle_seconds = EXCLUDED.idle_seconds,
-                        reauthenticate_seconds = EXCLUDED.reauthenticate_seconds, refresh_unused_seconds = EXCLUDED.refresh_unused_seconds")
-                    .bind(actor.user).bind(login.map(|p| sqlx::types::Json(p.values()))).bind(sensitive.map(|p| sqlx::types::Json(p.values())))
-                    .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
-                    .bind(i64::from(policy.refresh_unused)).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                        reauthenticate_seconds = EXCLUDED.reauthenticate_seconds, refresh_unused_seconds = EXCLUDED.refresh_unused_seconds",
+                    actor.user, login.map(|p| sqlx::types::Json(p.values())) as _, sensitive.map(|p| sqlx::types::Json(p.values())) as _,
+                    policy.allow_persistent, policy.idle.map(i64::from), policy.reauthenticate.map(i64::from),
+                    i64::from(policy.refresh_unused)).execute(&mut *tx).await.map_err(crate::error::internal)?;
             }
         }
         let effective = security_policy::load(&mut tx, actor.user).await?;
@@ -626,11 +618,11 @@ impl TwoFactorAuth for TwoFactorService {
     ) -> Result<Response<TwoFactorStatus>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
-        let row: Option<(bool, i32)> = sqlx::query_as("SELECT secret IS NOT NULL, cardinality(recovery_hashes) FROM auth_totp WHERE user_id = $1")
-            .bind(actor.user).fetch_optional(&self.pool).await.map_err(crate::error::internal)?;
+        let row: Option<(bool, i32)> = sqlx::query!(r#"SELECT secret IS NOT NULL AS "enabled!", cardinality(recovery_hashes) AS "remaining!" FROM auth_totp WHERE user_id = $1"#, actor.user)
+            .fetch_optional(&self.pool).await.map(|row| row.map(|row| (row.enabled, row.remaining))).map_err(crate::error::internal)?;
         let (enabled, remaining) = row.unwrap_or((false, 0));
-        let can_replace_codes_from_recovery_session: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM connection_sessions WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3)")
-            .bind(actor.session).bind(actor.user).bind(sessions::now().to_sqlx()).fetch_one(&self.pool).await.map_err(crate::error::internal)?;
+        let can_replace_codes_from_recovery_session: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM connection_sessions WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3) AS "exists!""#,
+            actor.session, actor.user, sessions::now().to_sqlx() as _).fetch_one(&self.pool).await.map_err(crate::error::internal)?;
         Ok(Response::new(TwoFactorStatus {
             enabled,
             recovery_codes_remaining: remaining.max(0) as u32,
@@ -662,10 +654,10 @@ impl TwoFactorAuth for TwoFactorService {
         }
         let secret = totp_rs::Secret::generate();
         let encrypted = crypto::seal(&key, actor.user, secret.as_bytes())?;
-        sqlx::query("UPDATE auth_totp SET pending_secret = $2, pending_expires = $3, pending_session = $4, pending_epoch = $5 WHERE user_id = $1")
-            .bind(actor.user).bind(encrypted).bind(sessions::after(SETUP_SECONDS)?.to_sqlx()).bind(actor.session).bind(actor.epoch).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE auth_totp SET pending_secret = $2, pending_expires = $3, pending_session = $4, pending_epoch = $5 WHERE user_id = $1",
+            actor.user, encrypted, sessions::after(SETUP_SECONDS)?.to_sqlx() as _, actor.session, actor.epoch).execute(&mut *tx).await.map_err(crate::error::internal)?;
         let server: Uuid =
-            sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
+            sqlx::query_scalar!("SELECT instance_id FROM server_identity WHERE singleton")
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -719,11 +711,11 @@ impl TwoFactorAuth for TwoFactorService {
             return Err(result.unwrap_err());
         };
         let (codes, hashes) = crypto::recovery_codes()?;
-        sqlx::query("UPDATE auth_totp SET secret = pending_secret, pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL, last_step = $2, recovery_hashes = $3, failed_attempts = 0, blocked_until = NULL WHERE user_id = $1")
-            .bind(actor.user).bind(step).bind(hashes).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE auth_totp SET secret = pending_secret, pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL, last_step = $2, recovery_hashes = $3, failed_attempts = 0, blocked_until = NULL WHERE user_id = $1",
+            actor.user, step, &hashes).execute(&mut *tx).await.map_err(crate::error::internal)?;
         revoke_others(&mut tx, actor).await?;
-        sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = NULL WHERE id = $1")
-            .bind(actor.session).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = NULL WHERE id = $1",
+            actor.session, sessions::now().to_sqlx() as _).execute(&mut *tx).await.map_err(crate::error::internal)?;
         tx.commit().await.map_err(crate::error::internal)?;
         audit::succeeded(
             &self.pool,
@@ -763,8 +755,7 @@ impl TwoFactorAuth for TwoFactorService {
     ) -> Result<Response<TwoFactorEmpty>, Status> {
         rate_limit::check_login(&request)?;
         let hash = crypto::token_hash(&request.get_ref().token)?;
-        sqlx::query("DELETE FROM auth_totp_challenges WHERE token_hash = $1")
-            .bind(hash)
+        sqlx::query!("DELETE FROM auth_totp_challenges WHERE token_hash = $1", hash)
             .execute(&self.pool)
             .await
             .map_err(crate::error::internal)?;
@@ -777,23 +768,23 @@ impl TwoFactorAuth for TwoFactorService {
         rate_limit::check_login(&request)?;
         let body = request.into_inner();
         let hash = crypto::token_hash(&body.token)?;
-        let user: Uuid = sqlx::query_scalar(
+        let user: Uuid = sqlx::query_scalar!(
             "SELECT user_id FROM auth_totp_challenges WHERE token_hash = $1 AND expires_at > $2",
+            &hash,
+            sessions::now().to_sqlx() as _,
         )
-        .bind(&hash)
-        .bind(sessions::now().to_sqlx())
         .fetch_optional(&self.pool)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(rejected)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
-        let (epoch, username, role, timezone, phone_country): (i32, String, String, String, String) = sqlx::query_as("SELECT token_epoch, username, role, timezone, phone_country FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.ok_or_else(rejected)?;
-        let challenge: Option<(i32, Uuid, Option<sqlx::types::Json<ClientInfo>>, Option<Uuid>)> = sqlx::query_as("SELECT epoch, server_id, client, ssh_key_id FROM auth_totp_challenges WHERE token_hash = $1 AND expires_at > $2 FOR UPDATE")
-            .bind(&hash).bind(sessions::now().to_sqlx()).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
+        let (epoch, username, role, timezone, phone_country): (i32, String, String, String, String) = sqlx::query!("SELECT token_epoch, username, role, timezone, phone_country FROM users WHERE id = $1 FOR UPDATE", user)
+            .fetch_optional(&mut *tx).await.map(|row| row.map(|row| (row.token_epoch, row.username, row.role, row.timezone, row.phone_country))).map_err(crate::error::internal)?.ok_or_else(rejected)?;
+        let challenge: Option<(i32, Uuid, Option<sqlx::types::Json<ClientInfo>>, Option<Uuid>)> = sqlx::query!(r#"SELECT epoch, server_id, client AS "client: sqlx::types::Json<ClientInfo>", ssh_key_id FROM auth_totp_challenges WHERE token_hash = $1 AND expires_at > $2 FOR UPDATE"#,
+            &hash, sessions::now().to_sqlx() as _).fetch_optional(&mut *tx).await.map(|row| row.map(|row| (row.epoch, row.server_id, row.client, row.ssh_key_id))).map_err(crate::error::internal)?;
         let (expected_epoch, server, client, ssh_key) = challenge.ok_or_else(rejected)?;
         let current_server: Uuid =
-            sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
+            sqlx::query_scalar!("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(crate::error::internal)?;
@@ -815,39 +806,42 @@ impl TwoFactorAuth for TwoFactorService {
                 return Err(error);
             }
         };
-        sqlx::query("DELETE FROM auth_totp_challenges WHERE token_hash = $1")
-            .bind(hash)
+        sqlx::query!("DELETE FROM auth_totp_challenges WHERE token_hash = $1", hash)
             .execute(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
         let client = client.map(|v| v.0);
         let mut session = sessions::issue_on(&mut tx, user, epoch, client.clone()).await?;
-        sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1")
-            .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?).bind(sessions::now().to_sqlx()).bind(recovery.then(|| sessions::after(300)).transpose()?.map(|time| time.to_sqlx())).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1",
+            Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?, sessions::now().to_sqlx() as _, recovery.then(|| sessions::after(300)).transpose()?.map(|time| time.to_sqlx()) as _).execute(&mut *tx).await.map_err(crate::error::internal)?;
         if let Some(key) = ssh_key {
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM auth_ssh_keys WHERE id = $1 AND user_id = $2)",
+            let exists: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM auth_ssh_keys WHERE id = $1 AND user_id = $2) AS "exists!""#,
+                key,
+                user,
             )
-            .bind(key)
-            .bind(user)
             .fetch_one(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
             if !exists {
                 return Err(rejected());
             }
-            sqlx::query("INSERT INTO auth_ssh_key_sessions (session_id, key_id) VALUES ($1, $2)")
-                .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?)
-                .bind(key)
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::error::internal)?;
-            sqlx::query("UPDATE auth_ssh_keys SET last_used_at = $2 WHERE id = $1")
-                .bind(key)
-                .bind(sessions::now().to_sqlx())
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::error::internal)?;
+            sqlx::query!(
+                "INSERT INTO auth_ssh_key_sessions (session_id, key_id) VALUES ($1, $2)",
+                Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?,
+                key,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+            sqlx::query!(
+                "UPDATE auth_ssh_keys SET last_used_at = $2 WHERE id = $1",
+                key,
+                sessions::now().to_sqlx() as _,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
         }
         sessions::authenticated_on(&mut tx, user, epoch, &mut session, ssh_key).await?;
         tx.commit().await.map_err(crate::error::internal)?;

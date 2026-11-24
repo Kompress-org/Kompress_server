@@ -25,7 +25,7 @@ fn internal(error: impl std::fmt::Display) -> Status {
 }
 
 pub async fn server_id(pool: &PgPool) -> Result<Uuid, Status> {
-    sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
+    sqlx::query_scalar!("SELECT instance_id FROM server_identity WHERE singleton")
         .fetch_one(pool)
         .await
         .map_err(internal)
@@ -98,7 +98,7 @@ pub(crate) async fn issue_on(
         ));
     }
     let server: Uuid =
-        sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
+        sqlx::query_scalar!("SELECT instance_id FROM server_identity WHERE singleton")
             .fetch_one(&mut *connection)
             .await
             .map_err(internal)?;
@@ -120,15 +120,15 @@ pub(crate) async fn issue_on(
     credentials.idle_expires_at = policy.idle_deadline(created)?.map(|time| time.to_string());
     credentials.persistent = client.remember;
     credentials.requires_security_setup = true;
-    let inserted = sqlx::query(
+    let inserted = sqlx::query!(
         "INSERT INTO connection_sessions
          (id, user_id, server_id, epoch, installation_id, device_label, client_kind, client_version,
           refresh_hash, created_at, last_activity_at, expires_at, idle_seconds, last_refresh_at, persistent)
          SELECT $1, id, $3, token_epoch, $5, $6, $7, $8, $9, $10, $10, $11, $12, $10, $13
-         FROM users WHERE id = $2 AND token_epoch = $4")
-        .bind(id).bind(user).bind(server).bind(epoch).bind(installation).bind(client.device_label.trim())
-        .bind(client.kind).bind(&client.version).bind(token_hash(&refresh)?).bind(created.to_sqlx()).bind(expires.to_sqlx())
-        .bind(idle).bind(client.remember).execute(connection).await.map_err(internal)?;
+         FROM users WHERE id = $2 AND token_epoch = $4",
+        id, user, server, epoch, installation, client.device_label.trim(),
+        client.kind, &client.version, token_hash(&refresh)?, created.to_sqlx() as _, expires.to_sqlx() as _,
+        idle, client.remember).execute(connection).await.map_err(internal)?;
     if inserted.rows_affected() != 1 {
         return Err(crate::i18n::status(
             tonic::Code::Unauthenticated,
@@ -161,7 +161,6 @@ fn credentials(
     })
 }
 
-#[derive(sqlx::FromRow)]
 struct Session {
     user_id: Uuid,
     epoch: i32,
@@ -213,9 +212,9 @@ pub(crate) async fn authenticated_on(
     ssh_key: Option<Uuid>,
 ) -> Result<(), Status> {
     let id = Uuid::parse_str(&credentials.session_id).map_err(internal)?;
-    sqlx::query("UPDATE connection_sessions SET password_verified_at = CASE WHEN $2::uuid IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND password_hash IS NOT NULL) THEN $3 ELSE NULL END,
-        ssh_verified_at = CASE WHEN $2::uuid IS NOT NULL THEN $3 ELSE NULL END, verified_ssh_key_id = $2 WHERE id = $1")
-        .bind(id).bind(ssh_key).bind(now().to_sqlx()).bind(user).execute(&mut *connection).await.map_err(internal)?;
+    sqlx::query!("UPDATE connection_sessions SET password_verified_at = CASE WHEN $2::uuid IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND password_hash IS NOT NULL) THEN $3::timestamptz ELSE NULL END,
+        ssh_verified_at = CASE WHEN $2::uuid IS NOT NULL THEN $3::timestamptz ELSE NULL END, verified_ssh_key_id = $2 WHERE id = $1",
+        id, ssh_key, now().to_sqlx() as _, user).execute(&mut *connection).await.map_err(internal)?;
     credentials.requires_security_setup =
         requires_security_setup(connection, user, id, epoch).await?;
     Ok(())
@@ -226,23 +225,6 @@ struct Current {
     token_epoch: i32,
     role: String,
     session: Option<Session>,
-}
-
-impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Current {
-    fn from_row(row: &'r sqlx::postgres::PgRow) -> sqlx::Result<Self> {
-        use sqlx::{FromRow, Row};
-        // The session columns come from a LEFT JOIN and `user_id` is NOT NULL on
-        // a stored session, so NULL there means no session matched the token.
-        let session = match row.try_get::<Option<Uuid>, _>("user_id")? {
-            Some(_) => Some(Session::from_row(row)?),
-            None => None,
-        };
-        Ok(Self {
-            token_epoch: row.try_get("token_epoch")?,
-            role: row.try_get("role")?,
-            session,
-        })
-    }
 }
 
 /// Rejects a token whose user is gone, whose epoch a revocation has left behind,
@@ -262,15 +244,58 @@ pub(crate) async fn ensure_live_on(
     connection: &mut sqlx::PgConnection,
     claims: &jwt::SessionClaims,
 ) -> Result<String, Status> {
-    let current: Option<Current> = sqlx::query_as(
-        "SELECT u.token_epoch, u.role, s.user_id, s.epoch, s.refresh_hash, s.created_at, s.last_refresh_at,
-             s.last_activity_at, s.expires_at, s.revoked_at, s.server_id, s.persistent
+    let current: Option<Current> = sqlx::query!(
+        r#"SELECT u.token_epoch, u.role, s.user_id AS "user_id?", s.epoch AS "epoch?", s.refresh_hash AS "refresh_hash?",
+             s.created_at AS "created_at?: jiff_sqlx::Timestamp", s.last_refresh_at AS "last_refresh_at?: jiff_sqlx::Timestamp",
+             s.last_activity_at AS "last_activity_at?: jiff_sqlx::Timestamp", s.expires_at AS "expires_at?: jiff_sqlx::Timestamp",
+             s.revoked_at AS "revoked_at?: jiff_sqlx::Timestamp", s.server_id AS "server_id?", s.persistent AS "persistent?"
          FROM users u
          LEFT JOIN (connection_sessions s JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id)
              ON s.id = $1 AND s.user_id = u.id AND s.server_id = $3 AND s.epoch = $4
-         WHERE u.id = $2")
-        .bind(claims.sid).bind(claims.claims.sub).bind(claims.aud).bind(claims.claims.epoch)
-        .fetch_optional(&mut *connection).await.map_err(internal)?;
+         WHERE u.id = $2"#,
+        claims.sid, claims.claims.sub, claims.aud, claims.claims.epoch)
+        .fetch_optional(&mut *connection).await.map_err(internal)?
+        .map(|row| Current {
+            token_epoch: row.token_epoch,
+            role: row.role,
+            // The session columns come from a LEFT JOIN and are NOT NULL on a
+            // stored session, so NULL there means no session matched the token.
+            session: match (
+                row.user_id,
+                row.epoch,
+                row.refresh_hash,
+                row.created_at,
+                row.last_refresh_at,
+                row.last_activity_at,
+                row.expires_at,
+                row.server_id,
+                row.persistent,
+            ) {
+                (
+                    Some(user_id),
+                    Some(epoch),
+                    Some(refresh_hash),
+                    Some(created_at),
+                    Some(last_refresh_at),
+                    Some(last_activity_at),
+                    Some(expires_at),
+                    Some(server_id),
+                    Some(persistent),
+                ) => Some(Session {
+                    user_id,
+                    epoch,
+                    refresh_hash,
+                    created_at,
+                    last_refresh_at,
+                    last_activity_at,
+                    expires_at,
+                    revoked_at: row.revoked_at,
+                    server_id,
+                    persistent,
+                }),
+                _ => None,
+            },
+        });
     let current = current
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))?;
     if current.token_epoch != claims.claims.epoch {
@@ -308,12 +333,13 @@ pub async fn refresh(
         ));
     }
     let mut tx = pool.begin().await.map_err(internal)?;
-    let row: Session = sqlx::query_as(
-        "SELECT user_id, epoch, refresh_hash, created_at, last_refresh_at, last_activity_at,
-             expires_at, revoked_at, server_id, persistent
-         FROM connection_sessions WHERE id = $1 FOR UPDATE",
+    let row: Session = sqlx::query_as!(
+        Session,
+        r#"SELECT user_id, epoch, refresh_hash, created_at AS "created_at: jiff_sqlx::Timestamp", last_refresh_at AS "last_refresh_at: jiff_sqlx::Timestamp", last_activity_at AS "last_activity_at: jiff_sqlx::Timestamp",
+             expires_at AS "expires_at: jiff_sqlx::Timestamp", revoked_at AS "revoked_at: jiff_sqlx::Timestamp", server_id, persistent
+         FROM connection_sessions WHERE id = $1 FOR UPDATE"#,
+        id,
     )
-    .bind(id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?
@@ -321,15 +347,17 @@ pub async fn refresh(
     let (user, epoch) = (row.user_id, row.epoch);
     let policy = Policy::load_for(&mut tx, user).await?;
     if row.refresh_hash != hash {
-        let consumed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM connection_refresh_history WHERE session_id = $1 AND token_hash = $2)")
-            .bind(id).bind(&hash).fetch_one(&mut *tx).await.map_err(internal)?;
+        let consumed: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM connection_refresh_history WHERE session_id = $1 AND token_hash = $2) AS "exists!""#, id, &hash)
+            .fetch_one(&mut *tx).await.map_err(internal)?;
         if consumed {
-            sqlx::query("UPDATE connection_sessions SET revoked_at = $2 WHERE id = $1")
-                .bind(id)
-                .bind(now().to_sqlx())
-                .execute(&mut *tx)
-                .await
-                .map_err(internal)?;
+            sqlx::query!(
+                "UPDATE connection_sessions SET revoked_at = $2 WHERE id = $1",
+                id,
+                now().to_sqlx() as _,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
             tx.commit().await.map_err(internal)?;
             audit::record(
                 pool,
@@ -347,8 +375,7 @@ pub async fn refresh(
         ));
     }
     let current_epoch: Option<i32> =
-        sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
-            .bind(user)
+        sqlx::query_scalar!("SELECT token_epoch FROM users WHERE id = $1", user)
             .fetch_optional(&mut *tx)
             .await
             .map_err(internal)?;
@@ -376,21 +403,19 @@ pub async fn refresh(
         .map(|time| time.to_string());
     response.persistent = row.persistent;
     response.requires_security_setup = requires_security_setup(&mut tx, user, id, epoch).await?;
-    sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")
-        .bind(hash)
-        .bind(id)
+    sqlx::query!("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)", hash, id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-    sqlx::query("UPDATE connection_sessions SET refresh_hash = $2, last_refresh_at = $3, expires_at = $4, idle_seconds = $5 WHERE id = $1")
-        .bind(id).bind(token_hash(&next)?).bind(refreshed.to_sqlx()).bind(expires.to_sqlx()).bind(policy.idle.map(i64::from)).execute(&mut *tx).await.map_err(internal)?;
+    sqlx::query!("UPDATE connection_sessions SET refresh_hash = $2, last_refresh_at = $3, expires_at = $4, idle_seconds = $5 WHERE id = $1",
+        id, token_hash(&next)?, refreshed.to_sqlx() as _, expires.to_sqlx() as _, policy.idle.map(i64::from)).execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(response)
 }
 
 pub async fn revoke(pool: &PgPool, id: Uuid, user: Uuid) -> Result<(), Status> {
-    sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE id = $1 AND user_id = $2")
-        .bind(id).bind(user).bind(now().to_sqlx()).execute(pool).await.map_err(internal)?;
+    sqlx::query!("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE id = $1 AND user_id = $2",
+        id, user, now().to_sqlx() as _).execute(pool).await.map_err(internal)?;
     Ok(())
 }
 

@@ -15,8 +15,7 @@ use crate::auth::jwt::Claims;
 
 /// The epoch a token minted for `user_id` right now must carry.
 pub async fn current_epoch(pool: &PgPool, user_id: Uuid) -> Result<i32, Status> {
-    sqlx::query_scalar::<_, i32>("SELECT token_epoch FROM users WHERE id = $1")
-        .bind(user_id)
+    sqlx::query_scalar!("SELECT token_epoch FROM users WHERE id = $1", user_id)
         .fetch_optional(pool)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to read session epoch: {error}")))?
@@ -29,10 +28,10 @@ pub async fn current_epoch(pool: &PgPool, user_id: Uuid) -> Result<i32, Status> 
 /// The read-modify-write is a single statement so that two concurrent
 /// revocations cannot both read the same epoch and collapse into one bump.
 pub async fn revoke_all(pool: &PgPool, user_id: Uuid) -> Result<i32, Status> {
-    sqlx::query_scalar::<_, i32>(
+    sqlx::query_scalar!(
         "UPDATE users SET token_epoch = token_epoch + 1 WHERE id = $1 RETURNING token_epoch",
+        user_id,
     )
-    .bind(user_id)
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to revoke sessions: {error}")))?
@@ -46,13 +45,13 @@ pub async fn revoke_all_if_role(
     user_id: Uuid,
     expected_role: &str,
 ) -> Result<i32, Status> {
-    sqlx::query_scalar::<_, i32>(
+    sqlx::query_scalar!(
         "UPDATE users SET token_epoch = token_epoch + 1
          WHERE id = $1 AND role = $2
          RETURNING token_epoch",
+        user_id,
+        expected_role,
     )
-    .bind(user_id)
-    .bind(expected_role)
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to revoke sessions: {error}")))?

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use common::alias::canonical_alias;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use crate::column_types::storage::Storage;
 
@@ -19,11 +19,11 @@ pub(crate) async fn lock_table(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_id: i64,
 ) -> Result<(), tonic::Status> {
-    let _: i64 = sqlx::query_scalar(
-        "SELECT id FROM active_table_definitions
-         WHERE id = $1 FOR UPDATE",
+    let _: i64 = sqlx::query_scalar!(
+        "SELECT id FROM table_definitions
+         WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        table_id,
     )
-    .bind(table_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
@@ -48,57 +48,61 @@ pub(crate) async fn store_field_validation(
     use crate::table_definition::models::ColumnDeclaration;
     use tonic::Status;
 
-    let table = sqlx::query(
+    let table = sqlx::query!(
         "SELECT definition.schema_id, owner.name AS profile, definition.table_name, definition.columns,
                 definition.row_revision, definition.deleted, binding.storage
          FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.id = $1 FOR UPDATE OF definition",
-    ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        table_id,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     // Module registration also reaches retired tables, so the source comes from
     // the locked row rather than from a load that skips deleted tables.
     let mut source = crate::catalog::shared::table_source::from_metadata(
-        table.try_get("schema_id").map_err(crate::error::internal)?,
-        table.try_get("profile").map_err(crate::error::internal)?,
-        table
-            .try_get("table_name")
-            .map_err(crate::error::internal)?,
-        table.try_get("storage").map_err(crate::error::internal)?,
+        table.schema_id,
+        table.profile,
+        table.table_name,
+        table.storage,
     )?;
     if let Some(storage) = declared_storage {
         source.storage = Some(storage.clone());
     }
     let source = crate::catalog::shared::link_paths::load(&mut **tx, table_id, true, Some(source)).await?;
-    if origin != RequiredSettingSource::Module
-        && table
-            .try_get::<bool, _>("deleted")
-            .map_err(crate::error::internal)?
-    {
+    if origin != RequiredSettingSource::Module && table.deleted {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-b6946aa0eb35",
         ));
     }
-    let (column_id, alias, field_type, hidden, generated, saved_override): (i64, String, String, bool, Option<String>, Option<bool>) = sqlx::query_as(
+    let column = sqlx::query!(
         "SELECT id, display_name, field_type, hidden_from_forms, generated_from_physical_column, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-    ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        table_id,
+        physical,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a55ebfd6d2bb"))?;
-    let field_type = common::field_type::FieldType::parse(&field_type)
+    let column_id = column.id;
+    let alias = column.display_name;
+    let hidden = column.hidden_from_forms;
+    let generated = column.generated_from_physical_column;
+    let saved_override = column.module_required_override;
+    let field_type = common::field_type::FieldType::parse(&column.field_type)
         .map_err(crate::error::internal)?;
     let mut definitions: Vec<ColumnDeclaration> =
-        serde_json::from_value(table.try_get("columns").map_err(crate::error::internal)?)
+        serde_json::from_value(table.columns)
             .map_err(crate::error::internal)?;
     let definition = definitions
         .iter_mut()
         .find(|column| column.name == alias)
         .ok_or_else(|| crate::error::internal("Column definition is missing"))?;
-    let old = sqlx::query_as::<_, (Value, bool)>(
+    let old = sqlx::query!(
         "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
-    ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        table_id,
+        physical,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let current = old
         .as_ref()
-        .map(|(config, _)| deserialize_field_validation(physical.into(), config.clone()))
+        .map(|row| deserialize_field_validation(physical.into(), row.config.clone()))
         .transpose()
         .map_err(crate::error::internal)?;
     validation.data_key = physical.into();
@@ -198,9 +202,9 @@ pub(crate) async fn store_field_validation(
     let config = serialize_field_validation(&validation)?;
     let changed = old
         .as_ref()
-        .is_none_or(|(previous, locked)| previous != &config || (!*locked && validation.locked));
+        .is_none_or(|row| row.config != config || (!row.locked && validation.locked));
     if changed
-        && (old.as_ref().is_some_and(|(_, locked)| *locked)
+        && (old.as_ref().is_some_and(|row| row.locked)
             || current.as_ref().is_some_and(|current| current.locked))
     {
         return Err(crate::i18n::status_args(
@@ -218,36 +222,38 @@ pub(crate) async fn store_field_validation(
     let metadata_changed = definition.required != validation.required;
     definition.required = validation.required;
     if changed {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO table_validation_rules (table_def_id, data_key, config, locked, updated_at)
              VALUES ($1, $2, $3, $4, now()) ON CONFLICT (table_def_id, data_key) DO UPDATE
              SET config = EXCLUDED.config, locked = table_validation_rules.locked OR EXCLUDED.locked, updated_at = now()",
-        ).bind(table_id).bind(physical).bind(config).bind(validation.locked)
+            table_id,
+            physical,
+            config,
+            validation.locked,
+        )
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     if override_changed {
-        sqlx::query(
+        sqlx::query!(
             "UPDATE table_definition_columns SET module_required_override = $2 WHERE id = $1",
+            column_id,
+            required_override,
         )
-        .bind(column_id)
-        .bind(required_override)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
     }
     if changed || metadata_changed || override_changed {
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "UPDATE table_definitions SET columns = $2 WHERE id = $1 RETURNING row_revision",
+            table_id,
+            serde_json::to_value(definitions).map_err(crate::error::internal)?,
         )
-        .bind(table_id)
-        .bind(serde_json::to_value(definitions).map_err(crate::error::internal)?)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)
     } else {
-        table
-            .try_get("row_revision")
-            .map_err(crate::error::internal)
+        Ok(table.row_revision)
     }
 }
 
@@ -360,9 +366,10 @@ pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
 }
 
 pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
-    let rows = sqlx::query(
+    sqlx::query_as!(
+        ValidationRuleRow,
         r#"
-        SELECT validation.data_key, column_meta.display_name, validation.config,
+        SELECT validation.data_key, column_meta.display_name AS "display_name?", validation.config,
                validation.locked
         FROM table_validation_rules validation
         LEFT JOIN table_definition_columns column_meta
@@ -370,20 +377,11 @@ pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<Valid
          AND column_meta.physical_name = validation.data_key
         WHERE validation.table_def_id = $1
         "#,
+        table_def_id,
     )
-    .bind(table_def_id)
     .fetch_all(db)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| ValidationRuleRow {
-            data_key: r.get("data_key"),
-            display_name: r.get("display_name"),
-            config: r.get("config"),
-            locked: r.get("locked"),
-        })
-        .collect())
+    .await
+    .map_err(Into::into)
 }
 
 pub async fn resolve_column_alias(
@@ -391,21 +389,21 @@ pub async fn resolve_column_alias(
     table_def_id: i64,
     alias: &str,
 ) -> Result<Option<String>> {
-    let rows = sqlx::query_as::<_, (String, String)>(
+    let rows = sqlx::query!(
         r#"
         SELECT display_name, physical_name
         FROM table_definition_columns
         WHERE table_definition_id = $1
         "#,
+        table_def_id,
     )
-    .bind(table_def_id)
     .fetch_all(db)
     .await?;
     let canonical = canonical_alias(alias);
     Ok(rows
         .into_iter()
-        .find(|(display_name, _)| canonical_alias(display_name) == canonical)
-        .map(|(_, physical_name)| physical_name))
+        .find(|row| canonical_alias(&row.display_name) == canonical)
+        .map(|row| row.physical_name))
 }
 
 pub async fn is_field_validation_locked(
@@ -413,18 +411,17 @@ pub async fn is_field_validation_locked(
     table_def_id: i64,
     data_key: &str,
 ) -> Result<bool> {
-    let locked = sqlx::query_scalar::<_, Option<bool>>(
+    let locked = sqlx::query_scalar!(
         r#"
         SELECT locked
         FROM table_validation_rules
         WHERE table_def_id = $1 AND data_key = $2
         "#,
+        table_def_id,
+        data_key,
     )
-    .bind(table_def_id)
-    .bind(data_key)
     .fetch_optional(db)
     .await?
-    .flatten()
     .unwrap_or(false);
 
     Ok(locked)
@@ -434,16 +431,16 @@ pub async fn has_locked_field_validations(
     db: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
 ) -> Result<bool> {
-    let has_locked = sqlx::query_scalar::<_, bool>(
+    let has_locked = sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
             SELECT 1
             FROM table_validation_rules
             WHERE table_def_id = $1 AND locked = TRUE
-        )
+        ) AS "exists!"
         "#,
+        table_def_id,
     )
-    .bind(table_def_id)
     .fetch_one(db)
     .await?;
 
@@ -456,7 +453,7 @@ pub async fn upsert_reusable_rule(
     description: Option<&str>,
     config: Value,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query!(
         r#"
         INSERT INTO validation_rule_definitions (
             schema_id, name, description, config, updated_at
@@ -468,10 +465,10 @@ pub async fn upsert_reusable_rule(
             config = EXCLUDED.config,
             updated_at = now()
         "#,
+        name,
+        description,
+        config,
     )
-    .bind(name)
-    .bind(description)
-    .bind(config)
     .execute(db)
     .await?;
 
@@ -479,7 +476,8 @@ pub async fn upsert_reusable_rule(
 }
 
 pub async fn list_reusable_rules(db: &PgPool) -> Result<Vec<ReusableValidationRuleRow>> {
-    let rows = sqlx::query(
+    sqlx::query_as!(
+        ReusableValidationRuleRow,
         r#"
         SELECT id, name, description, config
         FROM validation_rule_definitions
@@ -488,27 +486,18 @@ pub async fn list_reusable_rules(db: &PgPool) -> Result<Vec<ReusableValidationRu
         "#,
     )
     .fetch_all(db)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| ReusableValidationRuleRow {
-            id: row.get("id"),
-            name: row.get("name"),
-            description: row.get("description"),
-            config: row.get("config"),
-        })
-        .collect())
+    .await
+    .map_err(Into::into)
 }
 
 pub async fn delete_reusable_rule(db: &PgPool, name: &str) -> Result<u64> {
-    let result = sqlx::query(
+    let result = sqlx::query!(
         r#"
         DELETE FROM validation_rule_definitions
         WHERE schema_id IS NULL AND name = $1
         "#,
+        name,
     )
-    .bind(name)
     .execute(db)
     .await?;
 
@@ -523,7 +512,7 @@ pub async fn upsert_validation_set(
 ) -> Result<()> {
     let mut tx = db.begin().await?;
 
-    let set_id: i64 = sqlx::query(
+    let set_id: i64 = sqlx::query_scalar!(
         r#"
         INSERT INTO validation_sets (
             schema_id, name, description, updated_at
@@ -535,47 +524,43 @@ pub async fn upsert_validation_set(
             updated_at = now()
         RETURNING id
         "#,
+        name,
+        description,
     )
-    .bind(name)
-    .bind(description)
     .fetch_one(&mut *tx)
-    .await?
-    .get("id");
+    .await?;
 
-    sqlx::query("DELETE FROM validation_set_rules WHERE set_id = $1")
-        .bind(set_id)
+    sqlx::query!("DELETE FROM validation_set_rules WHERE set_id = $1", set_id)
         .execute(&mut *tx)
         .await?;
 
     for (position, item) in items.iter().enumerate() {
         match item {
             ValidationSetItemInput::GlobalRuleName(rule_name) => {
-                let rule_id: i64 = sqlx::query(
+                let rule_id: i64 = sqlx::query_scalar!(
                     r#"
                     SELECT id
                     FROM validation_rule_definitions
                     WHERE schema_id IS NULL AND name = $1
                     "#,
+                    rule_name,
                 )
-                .bind(rule_name)
                 .fetch_one(&mut *tx)
-                .await?
-                .get("id");
+                .await?;
 
                 insert_global_set_item(&mut tx, set_id, rule_id, position as i32).await?;
             }
             ValidationSetItemInput::GlobalRuleId(rule_id) => {
-                let rule_id: i64 = sqlx::query(
+                let rule_id: i64 = sqlx::query_scalar!(
                     r#"
                     SELECT id
                     FROM validation_rule_definitions
                     WHERE schema_id IS NULL AND id = $1
                     "#,
+                    rule_id,
                 )
-                .bind(rule_id)
                 .fetch_one(&mut *tx)
-                .await?
-                .get("id");
+                .await?;
 
                 insert_global_set_item(&mut tx, set_id, rule_id, position as i32).await?;
             }
@@ -584,19 +569,19 @@ pub async fn upsert_validation_set(
                 description,
                 config,
             } => {
-                sqlx::query(
+                sqlx::query!(
                     r#"
                     INSERT INTO validation_set_rules (
                         set_id, item_kind, position, inline_name, inline_description, inline_config
                     )
                     VALUES ($1, 'inline_rule', $2, $3, $4, $5)
                     "#,
+                    set_id,
+                    position as i32,
+                    name,
+                    description,
+                    config,
                 )
-                .bind(set_id)
-                .bind(position as i32)
-                .bind(name)
-                .bind(description)
-                .bind(config)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -613,15 +598,15 @@ async fn insert_global_set_item(
     rule_id: i64,
     position: i32,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query!(
         r#"
         INSERT INTO validation_set_rules (set_id, item_kind, rule_id, position)
         VALUES ($1, 'global_rule', $2, $3)
         "#,
+        set_id,
+        rule_id,
+        position,
     )
-    .bind(set_id)
-    .bind(rule_id)
-    .bind(position)
     .execute(&mut **tx)
     .await?;
 
@@ -629,17 +614,18 @@ async fn insert_global_set_item(
 }
 
 pub async fn list_validation_sets(db: &PgPool) -> Result<Vec<ValidationSetRow>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        FlatValidationSetRow,
         r#"
         SELECT
             vs.name,
             vs.description,
-            vsr.position,
-            vsr.item_kind,
-            vrd.id AS global_rule_id,
-            vrd.name AS global_rule_name,
+            vsr.position AS "position?",
+            vsr.item_kind AS "item_kind?: ValidationSetItemKind",
+            vrd.id AS "global_rule_id?",
+            vrd.name AS "global_rule_name?",
             vrd.description AS global_rule_description,
-            vrd.config AS global_config,
+            vrd.config AS "global_config?",
             vsr.inline_name,
             vsr.inline_description,
             vsr.inline_config
@@ -660,17 +646,18 @@ pub async fn get_validation_set(
     db: impl sqlx::PgExecutor<'_>,
     name: &str,
 ) -> Result<Option<ValidationSetRow>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        FlatValidationSetRow,
         r#"
         SELECT
             vs.name,
             vs.description,
-            vsr.position,
-            vsr.item_kind,
-            vrd.id AS global_rule_id,
-            vrd.name AS global_rule_name,
+            vsr.position AS "position?",
+            vsr.item_kind AS "item_kind?: ValidationSetItemKind",
+            vrd.id AS "global_rule_id?",
+            vrd.name AS "global_rule_name?",
             vrd.description AS global_rule_description,
-            vrd.config AS global_config,
+            vrd.config AS "global_config?",
             vsr.inline_name,
             vsr.inline_description,
             vsr.inline_config
@@ -680,8 +667,8 @@ pub async fn get_validation_set(
         WHERE vs.schema_id IS NULL AND vs.name = $1
         ORDER BY vsr.position
         "#,
+        name,
     )
-    .bind(name)
     .fetch_all(db)
     .await?;
 
@@ -690,27 +677,41 @@ pub async fn get_validation_set(
 }
 
 pub async fn delete_validation_set(db: &PgPool, name: &str) -> Result<u64> {
-    let result = sqlx::query(
+    let result = sqlx::query!(
         r#"
         DELETE FROM validation_sets
         WHERE schema_id IS NULL AND name = $1
         "#,
+        name,
     )
-    .bind(name)
     .execute(db)
     .await?;
 
     Ok(result.rows_affected())
 }
 
+struct FlatValidationSetRow {
+    name: String,
+    description: Option<String>,
+    position: Option<i32>,
+    item_kind: Option<ValidationSetItemKind>,
+    global_rule_id: Option<i64>,
+    global_rule_name: Option<String>,
+    global_rule_description: Option<String>,
+    global_config: Option<Value>,
+    inline_name: Option<String>,
+    inline_description: Option<String>,
+    inline_config: Option<Value>,
+}
+
 fn validation_set_rows_from_flat_rows(
-    rows: Vec<sqlx::postgres::PgRow>,
+    rows: Vec<FlatValidationSetRow>,
 ) -> Result<Vec<ValidationSetRow>> {
     let mut sets = Vec::new();
 
     for row in rows {
-        let name: String = row.get("name");
-        let description: Option<String> = row.get("description");
+        let name: String = row.name;
+        let description: Option<String> = row.description;
 
         if sets
             .last()
@@ -723,35 +724,34 @@ fn validation_set_rows_from_flat_rows(
             });
         }
 
-        let position: Option<i32> = row.get("position");
+        let position: Option<i32> = row.position;
         let Some(position) = position else {
             continue;
         };
 
-        let item_kind: ValidationSetItemKind = row.try_get("item_kind")?;
+        let item_kind = row
+            .item_kind
+            .ok_or_else(|| anyhow::anyhow!("Validation set item is missing its kind"))?;
         let item = match item_kind {
             ValidationSetItemKind::GlobalRule => ValidationSetItemRow::GlobalRule {
-                id: row.get::<Option<i64>, _>("global_rule_id").ok_or_else(|| {
+                id: row.global_rule_id.ok_or_else(|| {
                     anyhow::anyhow!("Validation set references a missing global rule")
                 })?,
-                name: row
-                    .get::<Option<String>, _>("global_rule_name")
+                name: row.global_rule_name
                     .ok_or_else(|| {
                         anyhow::anyhow!("Validation set references a missing global rule")
                     })?,
-                description: row.get("global_rule_description"),
-                config: row
-                    .get::<Option<Value>, _>("global_config")
+                description: row.global_rule_description,
+                config: row.global_config
                     .ok_or_else(|| {
                         anyhow::anyhow!("Validation set references a missing global rule")
                     })?,
                 position,
             },
             ValidationSetItemKind::InlineRule => ValidationSetItemRow::InlineRule {
-                name: row.get("inline_name"),
-                description: row.get("inline_description"),
-                config: row
-                    .get::<Option<Value>, _>("inline_config")
+                name: row.inline_name,
+                description: row.inline_description,
+                config: row.inline_config
                     .ok_or_else(|| {
                         anyhow::anyhow!("Validation set inline rule is missing config")
                     })?,

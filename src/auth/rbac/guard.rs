@@ -49,8 +49,7 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
             });
     }
     let user_id = claims.sub;
-    sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
-        .bind(user_id)
+    sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", user_id)
         .fetch_optional(pool)
         .await
         .map_err(|error| {
@@ -155,18 +154,19 @@ async fn table_definition_object<'e>(
     pool: impl sqlx::PgExecutor<'e>,
     table_definition_id: i64,
 ) -> Result<Option<String>, Status> {
-    let resolved = sqlx::query_as::<_, (String, String)>(
+    let resolved = sqlx::query!(
         r#"
-        SELECT schema.name, COALESCE(root.table_name, definition.table_name)
+        SELECT schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS "root!"
         FROM active_table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
         WHERE definition.id = $1
         "#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(pool)
     .await
+    .map(|row| row.map(|row| (row.profile, row.root)))
     .map_err(|error| {
         crate::error::internal(format!(
             "Failed to resolve table permission object: {error}"
@@ -214,18 +214,19 @@ pub async fn visible_table_definitions(
     role: &str,
     table_definition_ids: &[i64],
 ) -> Result<HashSet<i64>, Status> {
-    let resolved = sqlx::query_as::<_, (i64, String, String)>(
+    let resolved = sqlx::query!(
         r#"
-        SELECT definition.id, schema.name, COALESCE(root.table_name, definition.table_name)
+        SELECT definition.id AS "id!", schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS "root!"
         FROM active_table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
         WHERE definition.id = ANY($1)
         "#,
+        table_definition_ids,
     )
-    .bind(table_definition_ids)
     .fetch_all(pool)
     .await
+    .map(|rows| rows.into_iter().map(|row| (row.id, row.profile, row.root)).collect::<Vec<_>>())
     .map_err(|error| {
         crate::error::internal(format!(
             "Failed to resolve table permission object: {error}"
@@ -302,14 +303,15 @@ pub async fn authorize_table_for_role(
     action: &str,
 ) -> Result<(), Status> {
     if role == SUPERADMIN && action == action::UPDATE {
-        let configuration: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM active_table_definitions definition
+        let configuration: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
              WHERE profile.name = $1 AND definition.canonical_table_name = $2
                AND storage.owner_module = 'accounting'
-               AND storage.storage->>'relation' = ANY($3))",
-        ).bind(profile).bind(common::alias::canonical_table_name(table)).bind(&CONFIGURATION_RELATIONS[..]).fetch_one(pool).await.map_err(crate::error::internal)?;
+               AND storage.storage->>'relation' = ANY($3)) AS "exists!""#,
+            profile, common::alias::canonical_table_name(table), &CONFIGURATION_RELATIONS[..] as _,
+        ).fetch_one(pool).await.map_err(crate::error::internal)?;
         if configuration {
             return Ok(());
         }
@@ -329,16 +331,16 @@ pub async fn authorize_table_for_role(
 /// The canonical names of a profile's configuration tables, the ones superadmin
 /// may update under the exception in [`authorize_table_for_role`].
 pub async fn configuration_tables(pool: &PgPool, profile: &str) -> Result<HashSet<String>, Status> {
-    let names = sqlx::query_scalar::<_, String>(
-        "SELECT definition.canonical_table_name FROM active_table_definitions definition
+    let names = sqlx::query_scalar!(
+        r#"SELECT definition.canonical_table_name AS "canonical_table_name!" FROM active_table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
          WHERE profile.name = $1
            AND storage.owner_module = 'accounting'
-           AND storage.storage->>'relation' = ANY($2)",
+           AND storage.storage->>'relation' = ANY($2)"#,
+        profile,
+        &CONFIGURATION_RELATIONS[..] as _,
     )
-    .bind(profile)
-    .bind(&CONFIGURATION_RELATIONS[..])
     .fetch_all(pool)
     .await
     .map_err(crate::error::internal)?;

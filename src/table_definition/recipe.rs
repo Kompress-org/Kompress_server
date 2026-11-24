@@ -92,7 +92,11 @@ pub(crate) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Option<TableRecipe>, Status> {
-    read(tx, table_id, "SELECT recipe FROM table_definitions WHERE id = $1").await
+    let value = sqlx::query_scalar!("SELECT recipe FROM table_definitions WHERE id = $1", table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    parse(value)
 }
 
 /// The recipe locked for a change, so concurrent changes to one table's
@@ -101,19 +105,14 @@ async fn load_for_update(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Option<TableRecipe>, Status> {
-    read(tx, table_id, "SELECT recipe FROM table_definitions WHERE id = $1 FOR UPDATE").await
-}
-
-async fn read(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    query: &'static str,
-) -> Result<Option<TableRecipe>, Status> {
-    let value = sqlx::query_scalar::<_, Option<serde_json::Value>>(query)
-        .bind(table_id)
+    let value = sqlx::query_scalar!("SELECT recipe FROM table_definitions WHERE id = $1 FOR UPDATE", table_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+    parse(value)
+}
+
+fn parse(value: Option<serde_json::Value>) -> Result<Option<TableRecipe>, Status> {
     value
         .map(serde_json::from_value)
         .transpose()
@@ -127,12 +126,12 @@ pub(crate) async fn save(
 ) -> Result<(), Status> {
     // Bumping only the import revision keeps the row revision: the recipe
     // follows a table change that already bumped it.
-    sqlx::query(
+    sqlx::query!(
         "UPDATE table_definitions SET recipe = $1, import_revision = import_revision + 1
          WHERE id = $2 AND recipe IS DISTINCT FROM $1",
+        serde_json::to_value(recipe).map_err(crate::error::internal)?,
+        table_id,
     )
-    .bind(serde_json::to_value(recipe).map_err(crate::error::internal)?)
-    .bind(table_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -207,10 +206,10 @@ async fn catalog_names(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<String>, Status> {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)
@@ -377,16 +376,17 @@ async fn incoming_links(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<(i64, String)>, Status> {
-    sqlx::query_as(
+    let rows = sqlx::query!(
         "SELECT column_meta.table_definition_id, column_meta.display_name
          FROM table_definition_links link
          JOIN table_definition_columns column_meta ON column_meta.id = link.column_id
          WHERE link.linked_table_id = $1 ORDER BY column_meta.table_definition_id, column_meta.ordinal",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(crate::error::internal)
+    .map_err(crate::error::internal)?;
+    Ok(rows.into_iter().map(|row| (row.table_definition_id, row.display_name)).collect())
 }
 
 pub(crate) async fn record_renamed(

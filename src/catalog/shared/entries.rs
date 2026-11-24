@@ -16,16 +16,16 @@ pub(crate) async fn remove_catalog_columns(
     table_id: i64,
     physical_names: &[String],
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)",
+        table_id,
+        physical_names,
     )
-    .bind(table_id)
-    .bind(physical_names)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    sqlx::query("DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)")
-        .bind(table_id).bind(physical_names).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query!("DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)", table_id, physical_names)
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
@@ -44,14 +44,14 @@ pub(crate) async fn create_catalog_entry(
                 column.required,
             );
             let default_config = serialize_field_validation(&validation)?;
-            sqlx::query(
+            sqlx::query!(
                 r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
                VALUES ($1, $2, $3)
                ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
+                table_definition_id,
+                &column.physical_name,
+                default_config,
             )
-            .bind(table_definition_id)
-            .bind(&column.physical_name)
-            .bind(default_config)
             .execute(&mut **tx)
             .await
             .map_err(|error| {
@@ -78,20 +78,20 @@ pub(crate) async fn reserve_catalog_entry(
     let stored_indexes_json = serde_json::to_value(&definition.indexes)
         .map_err(|error| crate::error::internal(format!("Failed to serialize indexes: {error}")))?;
 
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
+    let table_definition_id = sqlx::query_scalar!(
         r#"INSERT INTO table_definitions
            (schema_id, table_name, columns, indexes, table_kind, row_display_columns, is_global, default_currency)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            RETURNING id"#,
+        definition.schema_id,
+        &definition.table_name,
+        stored_columns_json,
+        stored_indexes_json,
+        definition.table_kind.as_str(),
+        &definition.row_display_columns,
+        definition.global,
+        definition.default_currency.as_deref(),
     )
-    .bind(definition.schema_id)
-    .bind(&definition.table_name)
-    .bind(stored_columns_json)
-    .bind(stored_indexes_json)
-    .bind(definition.table_kind.as_str())
-    .bind(&definition.row_display_columns)
-    .bind(definition.global)
-    .bind(&definition.default_currency)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -114,7 +114,7 @@ pub(crate) async fn insert_catalog_columns(
     let mut column_ids = HashMap::new();
     for column in columns {
         let row_currency = crate::column_types::row_currency::stored(&column.row_currency);
-        let column_id = sqlx::query_scalar::<_, i64>(
+        let column_id = sqlx::query_scalar!(
             r#"INSERT INTO table_definition_columns (
                    table_definition_id, ordinal, physical_name, display_name, canonical_display_name,
                    field_type, rounding, currency,
@@ -122,30 +122,31 @@ pub(crate) async fn insert_catalog_columns(
                    currency_column, currency_fill, currency_source_link, currency_source_column
                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                RETURNING id"#,
+            table_definition_id,
+            column.ordinal,
+            &column.physical_name,
+            &column.display_name,
+            common::alias::canonical_alias(&column.display_name),
+            column.field_type.to_string(),
+            column.rounding.as_storage_str(),
+            column.currency.as_deref(),
+            column.generated_from_physical_column.as_deref(),
+            column.generated_role.as_deref(),
+            column.hidden_from_forms,
+            column.invoice_template_managed,
+            row_currency.currency_column,
+            row_currency.fill,
+            row_currency.source_link,
+            row_currency.source_column,
         )
-        .bind(table_definition_id)
-        .bind(column.ordinal)
-        .bind(&column.physical_name)
-        .bind(&column.display_name)
-        .bind(common::alias::canonical_alias(&column.display_name))
-        .bind(column.field_type.to_string())
-        .bind(column.rounding.as_storage_str())
-        .bind(&column.currency)
-        .bind(&column.generated_from_physical_column)
-        .bind(&column.generated_role)
-        .bind(column.hidden_from_forms)
-        .bind(column.invoice_template_managed)
-        .bind(row_currency.currency_column)
-        .bind(row_currency.fill)
-        .bind(row_currency.source_link)
-        .bind(row_currency.source_column)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to save column mapping: {error}")))?;
         for alias in &column.option_aliases {
-            sqlx::query("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) VALUES ($1, $2, $3, $4)")
-                .bind(column_id).bind(&alias.canonical_value).bind(&alias.display_alias)
-                .bind(common::alias::canonical_alias(&alias.display_alias)).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) VALUES ($1, $2, $3, $4)",
+                column_id, &alias.canonical_value, &alias.display_alias,
+                common::alias::canonical_alias(&alias.display_alias),
+            ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         column_ids.insert(column.display_name.clone(), column_id);
     }
@@ -194,9 +195,9 @@ pub(crate) async fn attach_catalog_link(
     target_id: i64,
     mode: common::proto::komp_ac::table_definition::LinkMode,
 ) -> Result<(), Status> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name, mode) VALUES ($1, $2, $3, $4, $5)",
-    ).bind(column_id).bind(source_id).bind(target_id).bind(link_version_column_name(physical)).bind(mode as i16)
-        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        column_id, source_id, target_id, link_version_column_name(physical), mode as i16,
+    ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
 }

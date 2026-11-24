@@ -173,9 +173,11 @@ pub(crate) async fn validate_and_normalize_stored_field_validation(
     physical: &str,
     mut validation: FieldValidation,
 ) -> Result<FieldValidation, Status> {
-    let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2)",
-    ).bind(table_id).bind(physical).fetch_one(connection).await.map_err(crate::error::internal)?;
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2) AS "exists!""#,
+        table_id,
+        physical,
+    ).fetch_one(connection).await.map_err(crate::error::internal)?;
     if !exists {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

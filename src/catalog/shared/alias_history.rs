@@ -52,8 +52,7 @@ pub(crate) async fn record_alias_changes(
 
     let actor_name = match context.actor_id {
         Some(actor_id) => {
-            sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id = $1")
-                .bind(actor_id)
+            sqlx::query_scalar!("SELECT username FROM users WHERE id = $1", actor_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|error| {
@@ -76,25 +75,25 @@ pub(crate) async fn record_alias_changes(
                 "Alias history subject is inconsistent",
             ));
         }
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO alias_change_history (
                    change_set_id, alias_kind, profile_name, table_definition_id,
                    table_name, column_id, column_name, option_value,
                    old_alias, new_alias, changed_by_user_id, changed_by_user_name
                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+            change_set_id,
+            change.kind.as_str(),
+            context.profile_name,
+            context.table_definition_id,
+            context.table_name,
+            change.column_id,
+            change.column_name,
+            change.option_value,
+            change.old_alias,
+            change.new_alias,
+            context.actor_id,
+            actor_name,
         )
-        .bind(change_set_id)
-        .bind(change.kind.as_str())
-        .bind(context.profile_name)
-        .bind(context.table_definition_id)
-        .bind(context.table_name)
-        .bind(change.column_id)
-        .bind(change.column_name)
-        .bind(change.option_value)
-        .bind(change.old_alias)
-        .bind(change.new_alias)
-        .bind(context.actor_id)
-        .bind(&actor_name)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

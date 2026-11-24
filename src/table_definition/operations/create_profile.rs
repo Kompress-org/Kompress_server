@@ -27,11 +27,11 @@ pub async fn create_profile(
             &[("v0", format!("{}", profile_name))],
         ));
     }
-    let schema_id = sqlx::query_scalar::<_, i64>(
+    let schema_id = sqlx::query_scalar!(
         "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2) RETURNING id",
+        &profile_name,
+        accounting_currency.as_deref(),
     )
-    .bind(&profile_name)
-    .bind(accounting_currency)
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;

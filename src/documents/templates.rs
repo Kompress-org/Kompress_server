@@ -1,6 +1,6 @@
 use anyhow::Result;
 use jiff::Timestamp;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::DocumentFormat;
@@ -102,41 +102,48 @@ pub(crate) async fn register_on(
         ))
         .execute(&mut *connection)
         .await?;
-    let existing: Option<(i64, String)> = sqlx::query_as(
+    let existing = sqlx::query!(
         "SELECT id, input_table_name FROM doc_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
-    ).bind(name).bind(input.format).fetch_optional(&mut *connection).await?;
+        name,
+        input.format as _,
+    ).fetch_optional(&mut *connection).await?;
     let template_id = match existing {
-        Some((id, input_table)) => {
-            if input_table != table { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
-            id
+        Some(row) => {
+            if row.input_table_name != table { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
+            row.id
         }
-        None => sqlx::query_scalar::<_, i64>(
+        None => sqlx::query_scalar!(
             "INSERT INTO doc_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
-        ).bind(name).bind(&table).bind(input.format).bind(input.created_by).fetch_one(&mut *connection).await?,
+            name, &table, input.format as _, input.created_by,
+        ).fetch_one(&mut *connection).await?,
     };
     let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
-    let latest: Option<(i64, i32, String, String, String, Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>)> = sqlx::query_as(
-        "SELECT id, version, source_sha256, source_code, renderer_version, pdf_layout FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1",
-    ).bind(template_id).fetch_optional(&mut *connection).await?;
-    if let Some((id, _, stored_hash, source, renderer, layout)) = &latest {
-        if *stored_hash == hash
-            && *source == input.source_code
-            && *renderer == input.renderer_version
-            && layout.as_ref().map(|value| &value.0) == input.pdf_layout.as_ref()
+    let latest = sqlx::query!(
+        r#"SELECT id, version, source_sha256, source_code, renderer_version,
+                  pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>"
+           FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1"#,
+        template_id,
+    ).fetch_optional(&mut *connection).await?;
+    if let Some(row) = &latest {
+        if row.source_sha256 == hash
+            && row.source_code == input.source_code
+            && row.renderer_version == input.renderer_version
+            && row.pdf_layout.as_ref().map(|value| &value.0) == input.pdf_layout.as_ref()
         {
-            return get_on(connection, *id)
+            return get_on(connection, row.id)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("Template version disappeared"));
         }
     }
     let version = latest
-        .map(|row| row.1)
+        .map(|row| row.version)
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-feb008e4324e"))?;
-    let id: i64 = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar!(
         "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
-    ).bind(template_id).bind(version).bind(input.source_code).bind(hash).bind(&input.renderer_version).bind(input.created_by).bind(pdf_layout)
+        template_id, version, input.source_code, hash, &input.renderer_version, input.created_by, pdf_layout as _,
+    )
         .fetch_one(&mut *connection).await?;
     get_on(connection, id)
         .await?
@@ -147,16 +154,21 @@ pub(crate) async fn get_on(
     connection: &mut PgConnection,
     id: i64,
 ) -> Result<Option<DocumentTemplateVersionRow>> {
-    let row = sqlx::query(
-        r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
+    let row = sqlx::query_as!(
+        TemplateVersionRecord,
+        r#"SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,
+                  version_row.source_sha256, version_row.renderer_version,
+                  version_row.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
+                  version_row.created_by, version_row.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  template.template_name, template.input_table_name, template.format AS "format: DocumentFormat"
            FROM doc_versions version_row
            JOIN doc_templates template ON template.id = version_row.template_id
            WHERE version_row.id = $1"#,
+        id,
     )
-    .bind(id)
     .fetch_optional(connection)
     .await?;
-    row.map(decode).transpose()
+    Ok(row.map(decode))
 }
 
 pub async fn get_document_template_version(
@@ -187,8 +199,13 @@ pub async fn list_document_templates(
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
     require_available(&mut tx, format).await?;
-    let rows = sqlx::query(
-        r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
+    let rows = sqlx::query_as!(
+        TemplateVersionRecord,
+        r#"SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,
+                  version_row.source_sha256, version_row.renderer_version,
+                  version_row.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
+                  version_row.created_by, version_row.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  template.template_name, template.input_table_name, template.format AS "format: DocumentFormat"
            FROM doc_templates template
            JOIN LATERAL (
                SELECT * FROM doc_versions candidate
@@ -196,13 +213,13 @@ pub async fn list_document_templates(
            ) version_row ON TRUE
            WHERE template.format = $1 AND ($2 = '' OR template.template_name ILIKE '%' || $2 || '%')
            ORDER BY template.template_name LIMIT $3"#,
+        format as _,
+        search.trim(),
+        limit.clamp(1, 1000),
     )
-    .bind(format)
-    .bind(search.trim())
-    .bind(limit.clamp(1, 1000))
     .fetch_all(&mut *tx)
     .await?;
-    let versions = rows.into_iter().map(decode).collect::<Result<_>>()?;
+    let versions = rows.into_iter().map(decode).collect();
     tx.commit().await?;
     Ok(versions)
 }
@@ -213,14 +230,21 @@ pub async fn list_enabled_document_templates(
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let rows = sqlx::query(
-        r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
+    let rows = sqlx::query_as!(
+        TemplateVersionRecord,
+        r#"SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,
+                  version_row.source_sha256, version_row.renderer_version,
+                  version_row.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
+                  version_row.created_by, version_row.created_at AS "created_at: jiff_sqlx::Timestamp",
+                  template.template_name, template.input_table_name, template.format AS "format: DocumentFormat"
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version_row ON version_row.id = enabled.applied_template_version_id
            WHERE enabled.schema_id = $2 AND template.format = $1 ORDER BY template.template_name"#,
-    ).bind(context.format).bind(context.schema_id).fetch_all(&mut *tx).await?;
-    let versions = rows.into_iter().map(decode).collect::<Result<_>>()?;
+        context.format as _,
+        context.schema_id,
+    ).fetch_all(&mut *tx).await?;
+    let versions = rows.into_iter().map(decode).collect();
     tx.commit().await?;
     Ok(versions)
 }
@@ -232,33 +256,35 @@ pub async fn list_document_template_field_bindings(
 ) -> Result<Vec<DocumentTemplateFieldBindingRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT binding.field_path, invoice_column.display_name,
-                  COALESCE(source_table.table_name, '') AS source_table,
-                  COALESCE(source_column.display_name, '') AS source_column,
-                  COALESCE(source_profile.name, '') AS source_profile, binding.source_table_definition_id
+                  COALESCE(source_table.table_name, '') AS "source_table!",
+                  COALESCE(source_column.display_name, '') AS "source_column!",
+                  COALESCE(source_profile.name, '') AS "source_profile!", binding.source_table_definition_id
            FROM doc_bindings binding
            JOIN table_definition_columns invoice_column ON invoice_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN schemas source_profile ON source_profile.id = source_table.schema_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
            WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal"#,
-    ).bind(version).bind(context.schema_id).fetch_all(&mut *tx).await?;
+        version,
+        context.schema_id,
+    ).fetch_all(&mut *tx).await?;
     let bindings = rows
         .into_iter()
         .map(|row| {
-            let field_path: String = row.try_get("field_path")?;
+            let field_path: String = row.field_path;
             let collection_path = common::typst_contract::collection_paths(&field_path)?
                 .pop()
                 .unwrap_or_default();
             Ok(DocumentTemplateFieldBindingRow {
                 field_path,
                 collection_path,
-                column_name: row.try_get("display_name")?,
-                source_table_name: row.try_get("source_table")?,
-                source_column_name: row.try_get("source_column")?,
-                source_profile_name: row.try_get("source_profile")?,
-                source_table_definition_id: row.try_get("source_table_definition_id")?,
+                column_name: row.display_name,
+                source_table_name: row.source_table,
+                source_column_name: row.source_column,
+                source_profile_name: row.source_profile,
+                source_table_definition_id: row.source_table_definition_id,
             })
         })
         .collect::<Result<_>>()?;
@@ -266,23 +292,36 @@ pub async fn list_document_template_field_bindings(
     Ok(bindings)
 }
 
-fn decode(row: sqlx::postgres::PgRow) -> Result<DocumentTemplateVersionRow> {
-    Ok(DocumentTemplateVersionRow {
-        id: row.try_get("id")?,
-        template_id: row.try_get("template_id")?,
-        template_name: row.try_get("template_name")?,
-        input_table_name: row.try_get("input_table_name")?,
-        format: row.try_get("format")?,
-        version: row.try_get("version")?,
-        source_code: row.try_get("source_code")?,
-        source_sha256: row.try_get("source_sha256")?,
-        renderer_version: row.try_get("renderer_version")?,
-        pdf_layout: row.try_get::<Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>, _>("pdf_layout")?.map(|value| value.0),
-        created_by: row.try_get("created_by")?,
-        created_at: row
-            .try_get::<jiff_sqlx::Timestamp, _>("created_at")?
-            .to_jiff(),
-    })
+struct TemplateVersionRecord {
+    id: i64,
+    template_id: i64,
+    template_name: String,
+    input_table_name: String,
+    format: DocumentFormat,
+    version: i32,
+    source_code: String,
+    source_sha256: String,
+    renderer_version: String,
+    pdf_layout: Option<sqlx::types::Json<common::text_pdf::TextPdfLayout>>,
+    created_by: Option<Uuid>,
+    created_at: jiff_sqlx::Timestamp,
+}
+
+fn decode(row: TemplateVersionRecord) -> DocumentTemplateVersionRow {
+    DocumentTemplateVersionRow {
+        id: row.id,
+        template_id: row.template_id,
+        template_name: row.template_name,
+        input_table_name: row.input_table_name,
+        format: row.format,
+        version: row.version,
+        source_code: row.source_code,
+        source_sha256: row.source_sha256,
+        renderer_version: row.renderer_version,
+        pdf_layout: row.pdf_layout.map(|value| value.0),
+        created_by: row.created_by,
+        created_at: row.created_at.to_jiff(),
+    }
 }
 
 pub(crate) fn validate_pdf_layout(

@@ -24,19 +24,19 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
                         continue;
                     }
                 };
-            let result = sqlx::query(
+            let result = sqlx::query!(
                 "DELETE FROM connection_sessions WHERE id IN (
                  SELECT s.id FROM connection_sessions s JOIN users u ON u.id = s.user_id
                  WHERE s.expires_at < $1 OR s.revoked_at < $1
                     OR s.last_activity_at + make_interval(secs => s.idle_seconds::DOUBLE PRECISION) < $1
                     OR (s.epoch <> u.token_epoch AND s.last_activity_at < $1)
-                 ORDER BY s.expires_at LIMIT 1000)")
-                .bind(cutoff.to_sqlx()).execute(&pool).await;
+                 ORDER BY s.expires_at LIMIT 1000)", cutoff.to_sqlx() as _)
+                .execute(&pool).await;
             if let Err(error) = result {
                 tracing::error!(%error, "Connection session cleanup failed");
             }
-            let result = sqlx::query("DELETE FROM auth_totp_challenges WHERE token_hash IN (SELECT token_hash FROM auth_totp_challenges WHERE expires_at <= $1 ORDER BY expires_at LIMIT 1000)")
-                .bind(super::sessions::now().to_sqlx()).execute(&pool).await;
+            let result = sqlx::query!("DELETE FROM auth_totp_challenges WHERE token_hash IN (SELECT token_hash FROM auth_totp_challenges WHERE expires_at <= $1 ORDER BY expires_at LIMIT 1000)", super::sessions::now().to_sqlx() as _)
+                .execute(&pool).await;
             if let Err(error) = result {
                 tracing::error!(%error, "Authenticator challenge cleanup failed");
             }
@@ -49,11 +49,11 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
 pub async fn reset_identity(pool: &PgPool, expected: Uuid) -> Result<Uuid, Status> {
     let next = Uuid::new_v4();
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    let changed = sqlx::query(
+    let changed = sqlx::query!(
         "UPDATE server_identity SET instance_id = $1 WHERE singleton AND instance_id = $2",
+        next,
+        expected,
     )
-    .bind(next)
-    .bind(expected)
     .execute(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -63,11 +63,13 @@ pub async fn reset_identity(pool: &PgPool, expected: Uuid) -> Result<Uuid, Statu
             "server-24f73b4fbeea",
         ));
     }
-    sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $1)")
-        .bind(super::sessions::now().to_sqlx())
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
+    sqlx::query!(
+        "UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $1)",
+        super::sessions::now().to_sqlx() as _,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(next)
 }

@@ -118,14 +118,12 @@ struct Policy {
 
 static ENFORCER: OnceLock<RwLock<Arc<Policy>>> = OnceLock::new();
 
-#[derive(sqlx::FromRow)]
 struct StoredRoleRow {
     name: String,
     kind: String,
     parent: Option<String>,
 }
 
-#[derive(sqlx::FromRow)]
 struct StoredGrantRow {
     role: String,
     object: String,
@@ -146,7 +144,7 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
     let mut grouping = base_grouping();
     let mut policies = base_policies();
 
-    let roles = sqlx::query_as::<_, StoredRoleRow>("SELECT name, kind, parent FROM roles")
+    let roles = sqlx::query_as!(StoredRoleRow, "SELECT name, kind, parent FROM roles")
         .fetch_all(pool)
         .await
         .map_err(|e| AuthError::DatabaseError(e.to_string()))?;
@@ -173,7 +171,7 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
     }
 
     let grants =
-        sqlx::query_as::<_, StoredGrantRow>("SELECT role, object, action FROM role_permissions")
+        sqlx::query_as!(StoredGrantRow, "SELECT role, object, action FROM role_permissions")
             .fetch_all(pool)
             .await
             .map_err(|e| AuthError::DatabaseError(e.to_string()))?;

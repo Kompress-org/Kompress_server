@@ -324,16 +324,16 @@ async fn resolve_for_existing_table(
                     ],
                 )
             })?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN active_table_definitions target ON target.id = link.linked_table_id
+           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1 AND link_column.display_name = $2"#,
+        source_table_id,
+        &projection.link_column,
     )
-    .bind(source_table_id)
-    .bind(&projection.link_column)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve projection link: {error}")))?
@@ -350,9 +350,9 @@ async fn resolve_for_existing_table(
     resolve_source_column(
         tx,
         projection,
-        row.try_get("target_id").map_err(row_error)?,
-        row.try_get("table_name").map_err(row_error)?,
-        row.try_get("schema_name").map_err(row_error)?,
+        row.target_id,
+        row.table_name,
+        row.schema_name,
     )
     .await
 }
@@ -367,17 +367,17 @@ async fn resolve_target_column(
     let profile_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, profile_name)
         .await
         .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT target.id, target.table_name, target_schema.name AS schema_name
-           FROM active_table_definitions target
+           FROM table_definitions target
            JOIN schemas target_schema ON target_schema.id = target.schema_id
-           WHERE target.canonical_table_name = $2
+           WHERE target.deleted = FALSE AND target.canonical_table_name = $2
              AND (target.schema_id = $1 OR (target.is_global = TRUE AND $3 = FALSE))
            ORDER BY target.is_global ASC LIMIT 1"#,
+        profile_id,
+        canonical_table_name(target_table),
+        source_is_global,
     )
-    .bind(profile_id)
-    .bind(canonical_table_name(target_table))
-    .bind(source_is_global)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Projection target lookup failed: {error}")))?
@@ -391,9 +391,9 @@ async fn resolve_target_column(
     resolve_source_column(
         tx,
         projection,
-        row.try_get("id").map_err(row_error)?,
-        row.try_get("table_name").map_err(row_error)?,
-        row.try_get("schema_name").map_err(row_error)?,
+        row.id,
+        row.table_name,
+        row.schema_name,
     )
     .await
 }
@@ -514,10 +514,10 @@ async fn resolve_stored_display_name(
     table_definition_id: i64,
     supplied: &str,
 ) -> Result<Option<String>, Status> {
-    let names = sqlx::query_scalar::<_, String>(
+    let names = sqlx::query_scalar!(
         "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1",
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column alias lookup failed: {error}")))?;
@@ -584,17 +584,21 @@ async fn register_projection(
     if let Some(currency) = &projection.column.row_currency {
         let mut member = projection.clone();
         // The resolver reads the source amount's currency as a scalar companion.
-        member.definition.name = sqlx::query_scalar(
+        member.definition.name = sqlx::query_scalar!(
             "SELECT currency.display_name FROM table_definition_columns amount
              JOIN table_definition_columns currency ON currency.table_definition_id = amount.table_definition_id
                AND currency.physical_name = amount.currency_column
              WHERE amount.table_definition_id = $1 AND amount.display_name = $2",
-        ).bind(source_table_id).bind(&projection.definition.name)
+            source_table_id,
+            &projection.definition.name,
+        )
             .fetch_one(&mut **tx).await.map_err(row_error)?;
         if let common::row_currency::RowCurrency::Amount { currency_column } = &projection.source_row_currency {
-            member.source_column_id = sqlx::query_scalar(
+            member.source_column_id = sqlx::query_scalar!(
                 "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-            ).bind(projection.source_table_id).bind(currency_column)
+                projection.source_table_id,
+                currency_column,
+            )
                 .fetch_one(&mut **tx).await.map_err(row_error)?;
         }
         member.column.name = currency.column.clone();
@@ -613,7 +617,7 @@ async fn register_single_projection(
     source_table_id: i64,
     projection: &ResolvedProjection,
 ) -> Result<(), Status> {
-    let result = sqlx::query(
+    let result = sqlx::query!(
         r#"INSERT INTO table_definition_link_projections
                (output_column_id, link_column_id, source_column_id, mode)
            SELECT output.id, link.column_id, $4, $6
@@ -623,13 +627,13 @@ async fn register_single_projection(
            JOIN table_definition_links link ON link.column_id = link_column.id
            WHERE output.table_definition_id = $1 AND output.display_name = $2
              AND link_column.display_name = $3 AND link.linked_table_id = $5"#,
+        source_table_id,
+        &projection.definition.name,
+        &projection.definition.link_column,
+        projection.source_column_id,
+        projection.source_table_id,
+        projection.definition.mode as i16,
     )
-    .bind(source_table_id)
-    .bind(&projection.definition.name)
-    .bind(&projection.definition.link_column)
-    .bind(projection.source_column_id)
-    .bind(projection.source_table_id)
-    .bind(projection.definition.mode as i16)
     .execute(&mut **tx)
     .await
     .map_err(|error| {

@@ -10,22 +10,21 @@ pub struct TableDefRow {
 }
 
 pub async fn get_table_definition(db: &PgPool, id: i64) -> Result<TableDefRow, anyhow::Error> {
-    let (id, table_name, columns, indexes) =
-        sqlx::query_as::<_, (i64, String, serde_json::Value, serde_json::Value)>(
-            r#"
+    let row = sqlx::query!(
+        r#"
         SELECT id, table_name, columns, indexes
-        FROM active_table_definitions
-        WHERE id = $1
+        FROM table_definitions
+        WHERE id = $1 AND deleted = FALSE
         "#,
-        )
-        .bind(id)
-        .fetch_one(db)
-        .await?;
+        id,
+    )
+    .fetch_one(db)
+    .await?;
 
     Ok(TableDefRow {
-        id,
-        table_name,
-        columns: serde_json::from_value(columns)?,
-        indexes: serde_json::from_value(indexes)?,
+        id: row.id,
+        table_name: row.table_name,
+        columns: serde_json::from_value(row.columns)?,
+        indexes: serde_json::from_value(row.indexes)?,
     })
 }

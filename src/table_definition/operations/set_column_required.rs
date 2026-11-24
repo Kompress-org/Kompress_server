@@ -9,25 +9,20 @@ use crate::table_validation::config::deserialize_field_validation;
 use common::proto::komp_ac::table_definition::{
     SetColumnRequiredRequest, SetColumnRequiredResponse,
 };
-use sqlx::FromRow;
 use tonic::Status;
 
-#[derive(FromRow)]
 struct RequiredTable {
     id: i64,
     row_revision: i64,
     table_kind: ManagedTableKind,
 }
 
-#[derive(FromRow)]
 struct RequiredColumn {
     display_name: String,
     physical_name: String,
-    #[sqlx(try_from = "String")]
-    field_type: FieldType,
+    field_type: String,
 }
 
-#[derive(FromRow)]
 struct ValidationRule {
     config: serde_json::Value,
 }
@@ -87,13 +82,14 @@ pub(crate) async fn execute_set_column_required(
         &table_name,
     )
     .await?;
-    let table = sqlx::query_as::<_, RequiredTable>(
-        r#"SELECT id, row_revision, table_kind
-           FROM active_table_definitions
-           WHERE id = $1
+    let table = sqlx::query_as!(
+        RequiredTable,
+        r#"SELECT id, row_revision, table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions
+           WHERE id = $1 AND deleted = FALSE
            FOR UPDATE"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -117,15 +113,16 @@ pub(crate) async fn execute_set_column_required(
         ));
     }
 
-    let column = sqlx::query_as::<_, RequiredColumn>(
+    let column = sqlx::query_as!(
+        RequiredColumn,
         r#"SELECT column_definition.display_name, column_definition.physical_name,
                   column_definition.field_type
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
              AND column_definition.id = $2 AND column_definition.child_link_column_id IS NULL"#,
+        table.id,
+        request.column_id,
     )
-    .bind(table.id)
-    .bind(request.column_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
@@ -140,14 +137,17 @@ pub(crate) async fn execute_set_column_required(
         )
     })?;
 
-    let validation_rule = sqlx::query_as::<_, ValidationRule>(
+    let field_type = FieldType::try_from(column.field_type)
+        .map_err(|error| crate::error::internal(format!("Invalid column type: {error}")))?;
+    let validation_rule = sqlx::query_as!(
+        ValidationRule,
         r#"SELECT config
            FROM table_validation_rules
            WHERE table_def_id = $1 AND data_key = $2
            FOR UPDATE"#,
+        table.id,
+        &column.physical_name,
     )
-    .bind(table.id)
-    .bind(&column.physical_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Validation lookup failed: {error}")))?;
@@ -161,7 +161,7 @@ pub(crate) async fn execute_set_column_required(
             })?,
         None => crate::table_validation::config::default_field_validation(
             column.physical_name.clone(),
-            &column.field_type,
+            &field_type,
             false,
         ),
     };
@@ -170,7 +170,7 @@ pub(crate) async fn execute_set_column_required(
     validation.required = request.required;
     if requirement_changed
         && crate::capabilities::registry()
-            .intrinsic_options(&column.field_type)
+            .intrinsic_options(&field_type)
             .is_some()
     {
         if let Some(allowed_values) = &mut validation.allowed_values {

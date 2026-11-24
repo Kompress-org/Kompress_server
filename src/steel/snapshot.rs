@@ -38,7 +38,7 @@ pub async fn prepare_script_context(
     row_data: &PhysicalRow<Cell>,
     linked: &mut LinkedInputs,
 ) -> Result<SteelContext, Status> {
-    let target = sqlx::query_as::<_, ScriptTargetMetadata>(
+    let target = sqlx::query!(
         r#"SELECT script.target_column_type, target_column.currency,
                   target_column.rounding, target_column.physical_name
            FROM table_scripts script
@@ -47,11 +47,17 @@ pub async fn prepare_script_context(
              ON target_column.table_definition_id = owner.id
             AND target_column.physical_name = script.target_column
            WHERE script.id = $1"#,
+        script_id,
     )
-    .bind(script_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load script target: {}", error)))?;
+    let target = ScriptTargetMetadata {
+        target_column_type: target.target_column_type.try_into().map_err(crate::error::internal)?,
+        currency: target.currency,
+        rounding: target.rounding.try_into().map_err(crate::error::internal)?,
+        physical_name: target.physical_name,
+    };
     let target_money_currency = if target.target_column_type.is_money() {
         Some(target.currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d733797fcba2")
@@ -60,13 +66,13 @@ pub async fn prepare_script_context(
         None
     };
 
-    let dependencies = sqlx::query(
-        r#"SELECT target.table_name,
+    let dependencies = sqlx::query!(
+        r#"SELECT target.table_name AS "table_name!",
                   target_schema.name AS target_schema_name,
-                  dependency.dependency_type,
-                  dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type, column_meta.currency,
-                  link_column.physical_name AS link_column,
+                  dependency.dependency_type AS "dependency_type: DependencyKind",
+                  dependency.context_info,
+                  column_meta.field_type AS "field_type?", column_meta.currency,
+                  link_column.physical_name AS "link_column?",
                   dependency.link_column_id, dependency.target_table_id
            FROM script_dependencies dependency
            JOIN active_table_definitions target ON target.id = dependency.target_table_id
@@ -77,8 +83,8 @@ pub async fn prepare_script_context(
            LEFT JOIN table_definition_columns link_column
              ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
+        script_id,
     )
-    .bind(script_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load script inputs: {}", error)))?;
@@ -87,23 +93,12 @@ pub async fn prepare_script_context(
     let mut aggregate_values = HashMap::new();
 
     for dependency in dependencies {
-        let table: String = dependency
-            .try_get("table_name")
-            .map_err(internal_row_error)?;
-        let dependency_type: DependencyKind = dependency
-            .try_get("dependency_type")
-            .map_err(internal_row_error)?;
-        let context: serde_json::Value = dependency
-            .try_get("context_info")
-            .map_err(internal_row_error)?;
-        let field_type: Option<String> = dependency
-            .try_get("field_type")
-            .map_err(internal_row_error)?;
-        let field_type = field_type.as_deref().map(crate::table_definition::models::parse_field_type).transpose()?;
-        let currency: Option<String> =
-            dependency.try_get("currency").map_err(internal_row_error)?;
+        let table = dependency.table_name;
+        let context = dependency.context_info.ok_or_else(missing_dependency_context)?;
+        let field_type = dependency.field_type.as_deref().map(crate::table_definition::models::parse_field_type).transpose()?;
+        let currency = dependency.currency;
 
-        match dependency_type {
+        match dependency.dependency_type {
             DependencyKind::ColumnAccess => {
                 let ScriptDependencyContext::ColumnAccess {
                     column,
@@ -127,7 +122,7 @@ pub async fn prepare_script_context(
                     ));
                 }
 
-                let value = if dependency.try_get::<Option<i64>, _>("link_column_id").map_err(internal_row_error)?.is_none() {
+                let value = if dependency.link_column_id.is_none() {
                     let value = row_data.get(&column).unwrap_or(&Cell::Empty);
                     value.script_value(field_type.as_ref())?
                 } else {
@@ -135,8 +130,7 @@ pub async fn prepare_script_context(
                     // script was saved; its column is the one holding the
                     // referenced row's id.
                     let foreign_key: String = dependency
-                        .try_get::<Option<String>, _>("link_column")
-                        .map_err(internal_row_error)?
+                        .link_column
                         .ok_or_else(|| {
                             crate::i18n::status_args(
                                 tonic::Code::FailedPrecondition,
@@ -146,7 +140,7 @@ pub async fn prepare_script_context(
                         })?;
                     match row_data.get(&foreign_key).and_then(Cell::link_id) {
                         Some(row_id) => {
-                            let target_table_id: i64 = dependency.try_get("target_table_id").map_err(internal_row_error)?;
+                            let target_table_id = dependency.target_table_id;
                             linked.get(tx, target_table_id, &column, row_id).await?
                                 .script_value(field_type.as_ref())?
                         }
@@ -241,15 +235,15 @@ async fn explain_script_reads(
 ) -> Result<(String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>), Status> {
     use common::proto::komp_ac::tables_data::ImportScriptInput;
 
-    let owner = sqlx::query(
-        r#"SELECT owner.id, owner.schema_id
+    let owner = sqlx::query!(
+        r#"SELECT owner.id AS "id!", owner.schema_id AS "schema_id!"
            FROM table_scripts script
            JOIN active_table_definitions owner ON owner.id = script.table_definitions_id
            WHERE script.id = $1"#,
-    )
-        .bind(script_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        script_id,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let naming = crate::script_support::naming::ScriptNaming::load(
-        tx, owner.try_get("schema_id").map_err(internal_row_error)?, owner.try_get("id").map_err(internal_row_error)?,
+        tx, owner.schema_id, owner.id,
     ).await?;
     let public_script = naming.to_display(&naming.to_alias(script)?)?;
     let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data, linked).await?;
@@ -264,20 +258,21 @@ async fn explain_script_reads(
         super::execution::execute_script_with_reused_engine(script.to_owned(), context.clone())
             .await.map_err(|error| crate::error::internal(format!("Failed to explain script: {error}")))?;
     }
-    let dependencies = sqlx::query(
-        r#"SELECT target.id AS table_id, target.table_name, dependency.context_info,
-                  link_column.physical_name AS link_column
+    let dependencies = sqlx::query!(
+        r#"SELECT target.id AS "table_id!", target.table_name AS "table_name!", dependency.context_info,
+                  link_column.physical_name AS "link_column?"
            FROM script_dependencies dependency
            JOIN active_table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns link_column ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
-    ).bind(script_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        script_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut inputs = Vec::new();
     for read in context.recorded_reads().map_err(crate::error::internal)? {
         let mut matched = false;
         for dependency in &dependencies {
-            let table: String = dependency.try_get("table_name").map_err(internal_row_error)?;
-            let info: serde_json::Value = dependency.try_get("context_info").map_err(internal_row_error)?;
+            let table = dependency.table_name.as_str();
+            let info = dependency.context_info.clone().ok_or_else(missing_dependency_context)?;
             let info: ScriptDependencyContext = serde_json::from_value(info).map_err(crate::error::internal)?;
             let (column, row, aggregate, aggregated_rows) = match (&read.aggregate, info) {
                 (None, ScriptDependencyContext::ColumnAccess { column, name_in_script })
@@ -286,12 +281,11 @@ async fn explain_script_reads(
                     let row = if table == current_table {
                         None
                     } else {
-                        let link: String = dependency.try_get::<Option<String>, _>("link_column")
-                            .map_err(internal_row_error)?.ok_or_else(|| crate::error::internal("Missing script input link"))?;
+                        let link = dependency.link_column.as_deref().ok_or_else(|| crate::error::internal("Missing script input link"))?;
                         // An empty link reads as empty values from no row.
-                        match row_data.get(&link).and_then(Cell::link_id) {
+                        match row_data.get(link).and_then(Cell::link_id) {
                             Some(id) => Some(crate::catalog::shared::link_paths::row_reference(
-                                tx, dependency.try_get("table_id").map_err(internal_row_error)?, id, &column,
+                                tx, dependency.table_id, id, &column,
                             ).await?),
                             None => None,
                         }
@@ -364,10 +358,12 @@ async fn load_linked_input(
     column: &str,
     row_id: i64,
 ) -> Result<Cell, Status> {
-    let (field_type, currency, table_name): (String, Option<String>, String) = sqlx::query_as(
-        "SELECT c.field_type, c.currency, t.table_name FROM table_definition_columns c JOIN active_table_definitions t ON t.id = c.table_definition_id WHERE c.table_definition_id = $1 AND c.physical_name = $2",
-    ).bind(table_id).bind(column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let field_type = crate::table_definition::models::parse_field_type(&field_type)?;
+    let metadata = sqlx::query!(
+        r#"SELECT c.field_type, c.currency, t.table_name AS "table_name!" FROM table_definition_columns c JOIN active_table_definitions t ON t.id = c.table_definition_id WHERE c.table_definition_id = $1 AND c.physical_name = $2"#,
+        table_id,
+        column,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
@@ -376,10 +372,10 @@ async fn load_linked_input(
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-8222f13d0e36",
-            &[("v0", table_name), ("v1", row_id.to_string())],
+            &[("v0", metadata.table_name), ("v1", row_id.to_string())],
         )
     })?;
-    Cell::read(&row, "value", &field_type, currency.as_deref())
+    Cell::read(&row, "value", &field_type, metadata.currency.as_deref())
 }
 
 fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<String, Status> {
@@ -733,8 +729,8 @@ fn ensure_table_identifier(identifier: &str) -> Result<(), Status> {
     })
 }
 
-fn internal_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read script dependency: {}", error))
+fn missing_dependency_context() -> Status {
+    crate::error::internal("Failed to read script dependency: missing context_info")
 }
 
 #[cfg(test)]

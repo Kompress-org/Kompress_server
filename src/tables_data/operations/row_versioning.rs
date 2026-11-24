@@ -182,25 +182,24 @@ pub async fn archive_table_data(
                     .any(|link| link.version_column == *physical)
         });
     }
-    let archive = sqlx::query(
+    let archived_at = sqlx::query_scalar!(
         r#"INSERT INTO table_row_archives
                (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, archived_by)
            VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (table_definition_id, source_row_id, version_number)
            DO NOTHING
-           RETURNING archived_at"#,
+           RETURNING archived_at AS "archived_at: jiff_sqlx::Timestamp""#,
+        target.table_definition_id,
+        request.id,
+        version,
+        revision,
+        snapshot,
+        actor_id,
     )
-    .bind(target.table_definition_id)
-    .bind(request.id)
-    .bind(version)
-    .bind(revision)
-    .bind(snapshot)
-    .bind(actor_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal("store row archive"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::AlreadyExists, "server-6315c7c6fee2"))?;
-    let archived_at: jiff_sqlx::Timestamp = archive.try_get("archived_at").map_err(row_error)?;
     let affected_profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
     let advance_sql = format!(
         "UPDATE {qualified_table} SET version = version + 1 WHERE id = $1 AND {scope} RETURNING version, row_revision"
@@ -306,10 +305,10 @@ pub(crate) async fn update_impact(
 ) -> Result<UpdateImpact, Status> {
     let changed = match changed {
         Some(changed) => changed,
-        None => sqlx::query_scalar::<_, String>(
+        None => sqlx::query_scalar!(
             "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+            table_definition_id,
         )
-        .bind(table_definition_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(internal("load table columns"))?

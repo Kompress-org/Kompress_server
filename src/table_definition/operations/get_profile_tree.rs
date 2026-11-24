@@ -1,6 +1,7 @@
 // src/table_definition/operations/get_profile_tree.rs
 use crate::auth::rbac;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::get_table_catalog::{CatalogTable, order_tables};
 use common::proto::komp_ac::{
     common::Empty,
@@ -9,7 +10,7 @@ use common::proto::komp_ac::{
         profile_tree_response::{Dependency, EnabledModules, Profile},
     },
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
@@ -40,14 +41,14 @@ pub async fn get_profile_tree(
     let schema_ids = schema_records.iter().map(|schema| schema.id).collect::<Vec<_>>();
 
     // Every table any profile below lists: its own and the global ones.
-    let tables = sqlx::query(
+    let tables = sqlx::query!(
         r#"
         SELECT
-            td.id as table_id,
+            td.id AS table_id,
             td.schema_id,
             td.table_name,
             td.row_display_columns,
-            td.table_kind,
+            td.table_kind AS "table_kind: ManagedTableKind",
             td.is_global,
             owner_schema.name as owner_profile,
             COALESCE(
@@ -58,18 +59,18 @@ pub async fn get_profile_tree(
                     )
                 ) FILTER (WHERE ltd.id IS NOT NULL),
                 '[]'::json
-            ) as dependencies
-        FROM active_table_definitions td
+            ) AS "dependencies!"
+        FROM table_definitions td
         JOIN schemas owner_schema ON owner_schema.id = td.schema_id
         LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
-        LEFT JOIN active_table_definitions ltd ON tdl.linked_table_id = ltd.id
+        LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id AND ltd.deleted = FALSE
         LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-        WHERE (td.schema_id = ANY($1) OR td.is_global = TRUE)
+        WHERE td.deleted = FALSE AND (td.schema_id = ANY($1::bigint[]) OR td.is_global = TRUE)
         GROUP BY td.id, td.schema_id, td.table_name, td.row_display_columns, td.table_kind,
                  td.is_global, owner_schema.name
         "#,
+        schema_ids.as_slice(),
     )
-    .bind(&schema_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;
@@ -79,46 +80,30 @@ pub async fn get_profile_tree(
     } else {
         let table_ids = tables
             .iter()
-            .map(|record| record.try_get::<i64, _>("table_id"))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?;
+            .map(|record| record.table_id)
+            .collect::<Vec<_>>();
         Some(rbac::visible_table_definitions(db_pool, &role, &table_ids).await?)
     };
 
     let mut visible_tables = Vec::with_capacity(tables.len());
     for record in tables {
         if let Some(visible_ids) = &visible_ids {
-            let table_id: i64 = record
-                .try_get("table_id")
-                .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?;
+            let table_id: i64 = record.table_id;
             if !visible_ids.contains(&table_id) {
                 continue;
             }
         }
-        let schema_id: i64 = record
-            .try_get("schema_id")
-            .map_err(|e| crate::error::internal(format!("Failed to read table profile: {}", e)))?;
-        let table_name: String = record.try_get("table_name").map_err(|e| {
-            crate::error::internal(format!("Failed to read table name: {}", e))
-        })?;
-        let dependencies = record
-            .try_get::<Option<serde_json::Value>, _>("dependencies")
-            .map_err(|e| {
-                crate::error::internal(format!("Failed to read dependencies: {}", e))
-            })?
-            .map(serde_json::from_value::<Vec<serde_json::Value>>)
-            .transpose()
+        let schema_id: i64 = record.schema_id;
+        let table_name: String = record.table_name;
+        let dependencies = serde_json::from_value::<Vec<serde_json::Value>>(record.dependencies)
             .map_err(|e| {
                 crate::error::internal(format!(
                     "Failed to parse dependencies for table '{}': {}",
                     table_name, e
                 ))
-            })?
-            .unwrap_or_default();
+            })?;
         let table = CatalogTable {
-            id: record.try_get("table_id").map_err(|e| {
-                crate::error::internal(format!("Failed to read table id: {}", e))
-            })?,
+            id: record.table_id,
             name: table_name,
             depends_on: dependencies
                 .into_iter()
@@ -129,18 +114,10 @@ pub async fn get_profile_tree(
                     })
                 })
                 .collect(),
-            row_display_columns: record.try_get("row_display_columns").map_err(|e| {
-                crate::error::internal(format!("Failed to read row display column: {}", e))
-            })?,
-            table_kind: record.try_get("table_kind").map_err(|e| {
-                crate::error::internal(format!("Failed to read table kind: {}", e))
-            })?,
-            global: record.try_get("is_global").map_err(|e| {
-                crate::error::internal(format!("Failed to read table scope: {}", e))
-            })?,
-            profile_name: record.try_get("owner_profile").map_err(|e| {
-                crate::error::internal(format!("Failed to read owning profile: {}", e))
-            })?,
+            row_display_columns: record.row_display_columns,
+            table_kind: record.table_kind,
+            global: record.is_global,
+            profile_name: record.owner_profile,
         };
         visible_tables.push((schema_id, table));
     }

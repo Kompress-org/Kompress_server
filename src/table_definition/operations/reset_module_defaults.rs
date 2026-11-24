@@ -4,7 +4,6 @@ use common::proto::komp_ac::table_definition::{
     CatalogFeature, ColumnPresentation, ResetModuleDefaultsRequest, ResetModuleDefaultsResponse,
     SetColumnRequiredRequest,
 };
-use sqlx::FromRow;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -14,7 +13,6 @@ use super::post_table_definition::{
 use crate::catalog::module_tables::table_spec::TableDefaults;
 use crate::db::DatabaseContext;
 
-#[derive(FromRow)]
 struct ResetColumn {
     id: i64,
     physical_name: String,
@@ -87,14 +85,16 @@ pub(crate) async fn reset_module_defaults_for_actor(
     )
     .await?;
     let table_id = resolved.table_definition_id;
-    let (mut row_version, display_override): (i64, Option<Vec<String>>) = sqlx::query_as(
+    let table = sqlx::query!(
         "SELECT row_revision, module_row_display_columns_override
-         FROM active_table_definitions WHERE id = $1 FOR UPDATE",
+         FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        table_id,
     )
-    .bind(table_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
+    let mut row_version = table.row_revision;
+    let display_override = table.module_row_display_columns_override;
     let policy = crate::catalog::shared::features::load(&mut *tx, table_id).await?;
     policy.require(CatalogFeature::ResetModuleDefaults)?;
     if row_version != request.expected_row_version {
@@ -127,11 +127,12 @@ pub(crate) async fn reset_module_defaults_for_actor(
         .storage
         .as_ref()
         .ok_or_else(|| crate::error::internal("Module storage binding is missing"))?;
-    let columns = sqlx::query_as::<_, ResetColumn>(
+    let columns = sqlx::query_as!(
+        ResetColumn,
         "SELECT id, physical_name, display_name, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut *tx)
     .await
     .map_err(crate::error::internal)?;

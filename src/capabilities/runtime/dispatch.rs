@@ -493,11 +493,14 @@ impl Module {
                 .required_modules()
                 .any(|module_id| !selected.contains(module_id))
             {
-                sqlx::query(
+                sqlx::query!(
                     "UPDATE table_definitions definition SET deleted = TRUE
                      WHERE schema_id = $1 AND canonical_table_name = $2
                        AND EXISTS (SELECT 1 FROM table_storage_bindings binding WHERE binding.table_definition_id = definition.id AND binding.owner_module = $3)",
-                ).bind(context.schema_id).bind(common::alias::canonical_table_name(table.name())).bind(self.id())
+                    context.schema_id,
+                    common::alias::canonical_table_name(table.name()),
+                    self.id(),
+                )
                     .execute(&mut **tx).await.map_err(crate::error::internal)?;
                 continue;
             }

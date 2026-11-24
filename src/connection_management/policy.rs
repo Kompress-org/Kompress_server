@@ -32,9 +32,11 @@ impl Policy {
     }
 
     pub async fn load(connection: &mut PgConnection) -> Result<Self, Status> {
-        let (allow, idle, reauthenticate, unused): (bool, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        let (allow, idle, reauthenticate, unused): (bool, Option<i64>, Option<i64>, i64) = sqlx::query!(
             "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds FROM auth_security_policy WHERE singleton")
-            .fetch_one(connection).await.map_err(crate::error::internal)?;
+            .fetch_one(connection).await
+            .map(|row| (row.allow_persistent_sign_in, row.idle_seconds, row.reauthenticate_seconds, row.refresh_unused_seconds))
+            .map_err(crate::error::internal)?;
         let duration = |value: i64| u32::try_from(value).map_err(crate::error::internal);
         Self::parse(&SecuritySettings {
             allow_persistent_sign_in: allow,
@@ -48,9 +50,11 @@ impl Policy {
 
     pub async fn load_for(connection: &mut PgConnection, user: uuid::Uuid) -> Result<Self, Status> {
         let minimum = Self::load(connection).await?;
-        let selected: Option<(bool, Option<i64>, Option<i64>, i64)> = sqlx::query_as(
-            "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds FROM auth_user_policy WHERE user_id = $1")
-            .bind(user).fetch_optional(connection).await.map_err(crate::error::internal)?;
+        let selected: Option<(bool, Option<i64>, Option<i64>, i64)> = sqlx::query!(
+            "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds FROM auth_user_policy WHERE user_id = $1", user)
+            .fetch_optional(connection).await
+            .map(|row| row.map(|row| (row.allow_persistent_sign_in, row.idle_seconds, row.reauthenticate_seconds, row.refresh_unused_seconds)))
+            .map_err(crate::error::internal)?;
         let Some((allow, idle, reauthenticate, unused)) = selected else {
             return Ok(minimum);
         };

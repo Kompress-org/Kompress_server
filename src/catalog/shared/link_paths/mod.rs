@@ -302,20 +302,20 @@ pub(crate) async fn virtual_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<std::collections::HashSet<String>, Status> {
-    let rows = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT output.physical_name, link.version_column_name
+    let rows = sqlx::query!(
+        r#"SELECT output.physical_name, link.version_column_name AS "version_column_name?"
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.table_definition_id = $1",
+         WHERE output.table_definition_id = $1"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     Ok(rows
         .into_iter()
-        .flat_map(|(output, version)| std::iter::once(output).chain(version))
+        .flat_map(|row| std::iter::once(row.physical_name).chain(row.version_column_name))
         .collect())
 }
 

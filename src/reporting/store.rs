@@ -5,7 +5,6 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use tonic::Status;
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
 pub(super) struct Asset {
     pub id: Uuid,
     pub schema_id: i64,
@@ -18,7 +17,6 @@ pub(super) struct Asset {
     pub updated_at: jiff_sqlx::Timestamp,
 }
 
-#[derive(sqlx::FromRow)]
 pub(super) struct Version {
     pub definition: Json<ReportDefinition>,
     pub datasets: Json<Vec<ReportDatasetSnapshot>>,
@@ -63,14 +61,16 @@ pub(super) async fn profile_id(pool: &PgPool, profile: &str) -> Result<i64, Stat
 }
 
 pub(super) async fn load(pool: &PgPool, reference: &ReportAssetRef) -> Result<Asset, Status> {
-    sqlx::query_as(
-        "SELECT asset.id, asset.schema_id, asset.created_by, asset.kind, asset.draft, asset.draft_revision,
-            asset.published_version, asset.archived, asset.updated_at
+    sqlx::query_as!(
+        Asset,
+        r#"SELECT asset.id, asset.schema_id, asset.created_by, asset.kind,
+            asset.draft AS "draft: sqlx::types::Json<ReportDefinition>", asset.draft_revision,
+            asset.published_version, asset.archived, asset.updated_at AS "updated_at: jiff_sqlx::Timestamp"
         FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id
-        WHERE asset.id = $1 AND profile.name = $2",
+        WHERE asset.id = $1 AND profile.name = $2"#,
+        uuid(&reference.asset_id)?,
+        &reference.profile_name,
     )
-    .bind(uuid(&reference.asset_id)?)
-    .bind(&reference.profile_name)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
@@ -81,14 +81,16 @@ pub(super) async fn lock(
     tx: &mut Transaction<'_, Postgres>,
     reference: &ReportAssetRef,
 ) -> Result<Asset, Status> {
-    sqlx::query_as(
-        "SELECT asset.id, asset.schema_id, asset.created_by, asset.kind, asset.draft, asset.draft_revision,
-            asset.published_version, asset.archived, asset.updated_at
+    sqlx::query_as!(
+        Asset,
+        r#"SELECT asset.id, asset.schema_id, asset.created_by, asset.kind,
+            asset.draft AS "draft: sqlx::types::Json<ReportDefinition>", asset.draft_revision,
+            asset.published_version, asset.archived, asset.updated_at AS "updated_at: jiff_sqlx::Timestamp"
         FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id
-        WHERE asset.id = $1 AND profile.name = $2 FOR UPDATE OF asset",
+        WHERE asset.id = $1 AND profile.name = $2 FOR UPDATE OF asset"#,
+        uuid(&reference.asset_id)?,
+        &reference.profile_name,
     )
-    .bind(uuid(&reference.asset_id)?)
-    .bind(&reference.profile_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(database_error)?
@@ -96,9 +98,18 @@ pub(super) async fn lock(
 }
 
 pub(super) async fn version(pool: &PgPool, asset: &Asset, version: u64) -> Result<Version, Status> {
-    sqlx::query_as("SELECT definition, datasets FROM analytics_report_versions WHERE asset_id = $1 AND version = $2")
-        .bind(asset.id).bind(revision(version)?).fetch_optional(pool).await.map_err(database_error)?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2f4d4b872c97"))
+    sqlx::query_as!(
+        Version,
+        r#"SELECT definition AS "definition: sqlx::types::Json<ReportDefinition>",
+                  datasets AS "datasets: sqlx::types::Json<Vec<ReportDatasetSnapshot>>"
+           FROM analytics_report_versions WHERE asset_id = $1 AND version = $2"#,
+        asset.id,
+        revision(version)?,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2f4d4b872c97"))
 }
 
 pub(super) async fn published(pool: &PgPool, asset: &Asset) -> Result<Version, Status> {

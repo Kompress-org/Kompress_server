@@ -121,12 +121,12 @@ pub(crate) async fn execute_set_column_option_aliases(
         config,
     )?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0280a03725e5"))?;
-    let old_override_rows = sqlx::query(
+    let old_override_rows = sqlx::query!(
         r#"SELECT canonical_value, display_alias
            FROM column_option_value_aliases
            WHERE column_id = $1"#,
+        request.column_id,
     )
-    .bind(request.column_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -134,16 +134,8 @@ pub(crate) async fn execute_set_column_option_aliases(
     })?;
     let old_overrides = old_override_rows
         .into_iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<String, _>("canonical_value")?,
-                row.try_get::<String, _>("display_alias")?,
-            ))
-        })
-        .collect::<Result<HashMap<_, _>, sqlx::Error>>()
-        .map_err(|error| {
-            crate::error::internal(format!("Invalid current option alias: {error}"))
-        })?;
+        .map(|row| (row.canonical_value, row.display_alias))
+        .collect::<HashMap<_, _>>();
 
     let canonical_values = vocabulary
         .values
@@ -218,23 +210,25 @@ pub(crate) async fn execute_set_column_option_aliases(
         aliases.push(OptionValueAlias { value, alias });
     }
 
-    sqlx::query("DELETE FROM column_option_value_aliases WHERE column_id = $1")
-        .bind(request.column_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to replace option aliases: {error}"))
-        })?;
+    sqlx::query!(
+        "DELETE FROM column_option_value_aliases WHERE column_id = $1",
+        request.column_id,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to replace option aliases: {error}"))
+    })?;
     for alias in &aliases {
-        sqlx::query(
+        sqlx::query!(
             r#"INSERT INTO column_option_value_aliases
                (column_id, canonical_value, display_alias, canonical_display_alias)
                VALUES ($1, $2, $3, $4)"#,
+            request.column_id,
+            &alias.value,
+            &alias.alias,
+            canonical_alias(&alias.alias),
         )
-        .bind(request.column_id)
-        .bind(&alias.value)
-        .bind(&alias.alias)
-        .bind(canonical_alias(&alias.alias))
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -277,10 +271,10 @@ pub(crate) async fn execute_set_column_option_aliases(
     )
     .await?;
 
-    let row_version = sqlx::query_scalar::<_, i64>(
+    let row_version = sqlx::query_scalar!(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
@@ -311,19 +305,21 @@ pub(crate) async fn restore_option_aliases(
     if aliases.is_empty() {
         return Ok(());
     }
-    let (profile_name, table_name, column_id, expected_row_version) = sqlx::query_as::<_, (String, String, i64, i64)>(
-        "SELECT profile.name, definition.table_name, column_meta.id, definition.row_revision
-         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+    let row = sqlx::query!(
+        r#"SELECT profile.name, definition.table_name, column_meta.id, definition.row_revision
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
-         WHERE definition.id = $1 AND column_meta.physical_name = $2",
-    ).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+         WHERE definition.id = $1 AND definition.deleted = FALSE AND column_meta.physical_name = $2"#,
+        table_id,
+        physical,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     execute_set_column_option_aliases(
         tx,
         SetColumnOptionAliasesRequest {
-            profile_name,
-            table_name,
-            column_id,
-            expected_row_version,
+            profile_name: row.name,
+            table_name: row.table_name,
+            column_id: row.id,
+            expected_row_version: row.row_revision,
             aliases: aliases
                 .iter()
                 .map(|alias| OptionValueAlias {

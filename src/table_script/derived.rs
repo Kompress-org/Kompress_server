@@ -22,7 +22,7 @@ pub struct DerivedColumn {
     pub inputs: Vec<Input>,
 }
 
-#[derive(Clone, sqlx::FromRow)]
+#[derive(Clone)]
 pub(crate) struct Column {
     pub(crate) id: i64,
     pub(crate) table_definition_id: i64,
@@ -30,7 +30,7 @@ pub(crate) struct Column {
     pub(crate) display_name: String,
 }
 
-#[derive(Clone, sqlx::FromRow)]
+#[derive(Clone)]
 struct Link {
     column_id: i64,
     linked_table_id: i64,
@@ -117,7 +117,6 @@ pub(crate) enum GraphScope {
     UsedBy,
 }
 
-#[derive(sqlx::FromRow)]
 pub(crate) struct GraphTable {
     pub(crate) id: i64,
     pub(crate) schema_id: i64,
@@ -125,7 +124,6 @@ pub(crate) struct GraphTable {
     pub(crate) profile: String,
 }
 
-#[derive(sqlx::FromRow)]
 pub(crate) struct GraphScript {
     pub(crate) id: i64,
     pub(crate) table_id: i64,
@@ -140,14 +138,12 @@ pub(crate) struct GraphDependency {
     pub(crate) target_table_id: i64,
 }
 
-#[derive(sqlx::FromRow)]
 pub(crate) struct GraphProjection {
     pub(crate) output_column_id: i64,
     pub(crate) link_column_id: i64,
     pub(crate) source_column_id: i64,
 }
 
-#[derive(sqlx::FromRow)]
 struct GraphRule {
     table_def_id: i64,
     data_key: String,
@@ -170,51 +166,83 @@ impl DependencyGraph {
         table_ids: &[i64],
         scope: GraphScope,
     ) -> Result<Self, Status> {
-        let scripts = sqlx::query_as::<_, GraphScript>(match scope {
-            GraphScope::Owned => "SELECT id, table_definitions_id AS table_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
-            GraphScope::UsedBy => "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column
+        let scripts = match scope {
+            GraphScope::Owned => sqlx::query_as!(
+                GraphScript,
+                "SELECT id, table_definitions_id AS table_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
+                table_ids,
+            ).fetch_all(&mut **tx).await,
+            GraphScope::UsedBy => sqlx::query_as!(
+                GraphScript,
+                "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column
              FROM table_scripts script
              WHERE script.schema_id IN (SELECT schema_id FROM active_table_definitions WHERE id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency WHERE dependency.script_id = script.id AND dependency.target_table_id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency JOIN table_definition_columns link ON link.id = dependency.link_column_id WHERE dependency.script_id = script.id AND link.table_definition_id = ANY($1))
              ORDER BY script.id",
-        }).bind(table_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                table_ids,
+            ).fetch_all(&mut **tx).await,
+        }.map_err(crate::error::internal)?;
         let script_ids = scripts.iter().map(|script| script.id).collect::<Vec<_>>();
-        let raw_dependencies = sqlx::query_as::<_, (i64, DependencyKind, serde_json::Value, Option<i64>, i64)>(
-            "SELECT script_id, dependency_type, context_info, link_column_id, target_table_id FROM script_dependencies WHERE script_id = ANY($1) ORDER BY script_id, id",
-        ).bind(&script_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        let dependencies = raw_dependencies.into_iter().map(|(script_id, kind, context, link_column_id, target_table_id)| {
-            Ok(GraphDependency { script_id, context: decode_dependency(kind, context)?, link_column_id, target_table_id })
+        let raw_dependencies = sqlx::query!(
+            r#"SELECT script_id, dependency_type AS "dependency_type: DependencyKind", context_info, link_column_id, target_table_id FROM script_dependencies WHERE script_id = ANY($1) ORDER BY script_id, id"#,
+            script_ids.as_slice(),
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let dependencies = raw_dependencies.into_iter().map(|row| {
+            let context = row.context_info.ok_or_else(|| crate::error::internal("Script dependency is missing its context"))?;
+            Ok(GraphDependency {
+                script_id: row.script_id,
+                context: decode_dependency(row.dependency_type, context)?,
+                link_column_id: row.link_column_id,
+                target_table_id: row.target_table_id,
+            })
         }).collect::<Result<Vec<_>, Status>>()?;
-        let projections = sqlx::query_as::<_, GraphProjection>(match scope {
-            GraphScope::Owned => "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id FROM table_definition_link_projections projection JOIN table_definition_columns output ON output.id = projection.output_column_id WHERE output.table_definition_id = ANY($1)",
-            GraphScope::UsedBy => "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id
+        let projections = match scope {
+            GraphScope::Owned => sqlx::query_as!(
+                GraphProjection,
+                "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id FROM table_definition_link_projections projection JOIN table_definition_columns output ON output.id = projection.output_column_id WHERE output.table_definition_id = ANY($1)",
+                table_ids,
+            ).fetch_all(&mut **tx).await,
+            GraphScope::UsedBy => sqlx::query_as!(
+                GraphProjection,
+                "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id
              FROM table_definition_link_projections projection
              JOIN table_definition_columns output ON output.id = projection.output_column_id
              JOIN table_definition_columns link ON link.id = projection.link_column_id
              JOIN table_definition_columns source ON source.id = projection.source_column_id
              WHERE output.table_definition_id = ANY($1) OR link.table_definition_id = ANY($1) OR source.table_definition_id = ANY($1)",
-        }).bind(table_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                table_ids,
+            ).fetch_all(&mut **tx).await,
+        }.map_err(crate::error::internal)?;
         let mut owners = table_ids.to_vec();
         owners.extend(scripts.iter().map(|script| script.table_id));
         owners.extend(dependencies.iter().map(|dependency| dependency.target_table_id));
-        let links = sqlx::query_as::<_, Link>(
+        let links = sqlx::query_as!(
+            Link,
             "SELECT column_id, linked_table_id FROM table_definition_links WHERE source_table_id = ANY($1)",
-        ).bind(&owners).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            owners.as_slice(),
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         owners.extend(links.iter().map(|link| link.linked_table_id));
         let projection_ids = projections.iter()
             .flat_map(|projection| [projection.output_column_id, projection.link_column_id, projection.source_column_id])
             .collect::<Vec<_>>();
-        let metadata = sqlx::query_as::<_, Column>(
+        let metadata = sqlx::query_as!(
+            Column,
             "SELECT id, table_definition_id, physical_name, display_name FROM table_definition_columns WHERE (table_definition_id = ANY($1) AND child_link_column_id IS NULL) OR id = ANY($2)",
-        ).bind(&owners).bind(&projection_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            owners.as_slice(),
+            projection_ids.as_slice(),
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         owners.extend(metadata.iter().map(|column| column.table_definition_id));
-        let tables = sqlx::query_as(
+        let tables = sqlx::query_as!(
+            GraphTable,
             "SELECT t.id, t.schema_id, t.table_name, s.name AS profile FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE t.id = ANY($1)",
-        ).bind(&owners).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        let rules = sqlx::query_as(
+            owners.as_slice(),
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let rules = sqlx::query_as!(
+            GraphRule,
             "SELECT table_def_id, data_key, config FROM table_validation_rules WHERE table_def_id = ANY($1)",
-        ).bind(table_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            table_ids,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         Ok(Self { tables, scripts, dependencies, projections, metadata, links, rules })
     }
 

@@ -37,28 +37,23 @@ pub struct AnalyticsTableMetadata {
     pub excluded_money_columns: Vec<String>,
 }
 
-#[derive(sqlx::FromRow)]
 struct TableRow {
     id: i64,
     table_name: String,
     physical_schema: String,
 }
 
-#[derive(sqlx::FromRow)]
 struct ColumnRow {
     id: i64,
     table_definition_id: i64,
     physical_name: String,
     display_name: String,
-    #[sqlx(try_from = "String")]
-    field_type: common::field_type::FieldType,
-    #[sqlx(try_from = "String")]
-    rounding: MoneyRounding,
+    field_type: String,
+    rounding: String,
     currency: Option<String>,
     per_row_money: bool,
 }
 
-#[derive(sqlx::FromRow)]
 struct LinkRow {
     source_table_id: i64,
     linked_table: String,
@@ -88,16 +83,17 @@ pub async fn load_profile_catalog(
             ))
         })?;
 
-    let table_rows = sqlx::query_as::<_, TableRow>(
+    let table_rows = sqlx::query_as!(
+        TableRow,
         r#"
-        SELECT definition.id, definition.table_name, owner.name AS physical_schema
+        SELECT definition.id AS "id!", definition.table_name AS "table_name!", owner.name AS physical_schema
         FROM active_table_definitions definition
         JOIN schemas owner ON owner.id = definition.schema_id
         WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
         ORDER BY definition.table_name
         "#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| AnalyticsError::Internal(format!("Table catalog lookup failed: {}", error)))?;
@@ -106,16 +102,17 @@ pub async fn load_profile_catalog(
     let column_rows = if table_ids.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as::<_, ColumnRow>(
+        sqlx::query_as!(
+            ColumnRow,
             r#"
             SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency,
-                   currency_column IS NOT NULL AS per_row_money
+                   currency_column IS NOT NULL AS "per_row_money!"
             FROM table_definition_columns
-            WHERE table_definition_id = ANY($1) AND child_link_column_id IS NULL
+            WHERE table_definition_id = ANY($1::bigint[]) AND child_link_column_id IS NULL
             ORDER BY table_definition_id, ordinal
             "#,
+            table_ids.as_slice(),
         )
-        .bind(&table_ids)
         .fetch_all(db_pool)
         .await
         .map_err(|error| {
@@ -126,13 +123,13 @@ pub async fn load_profile_catalog(
     let option_alias_rows = if table_ids.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as::<_, (i64, String, String)>(
+        sqlx::query!(
             r#"SELECT alias.column_id, alias.canonical_value, alias.display_alias
                FROM column_option_value_aliases alias
                JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
-               WHERE column_definition.table_definition_id = ANY($1)"#,
+               WHERE column_definition.table_definition_id = ANY($1::bigint[])"#,
+            table_ids.as_slice(),
         )
-        .bind(&table_ids)
         .fetch_all(db_pool)
         .await
         .map_err(|error| AnalyticsError::Internal(format!("Option alias catalog lookup failed: {}", error)))?
@@ -141,20 +138,21 @@ pub async fn load_profile_catalog(
     let link_rows = if table_ids.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as::<_, LinkRow>(
+        sqlx::query_as!(
+            LinkRow,
             r#"
             SELECT tdl.source_table_id,
-                   linked.table_name AS linked_table,
+                   linked.table_name AS "linked_table!",
                    tdc.physical_name,
                    tdc.display_name
             FROM table_definition_links tdl
             JOIN active_table_definitions linked ON linked.id = tdl.linked_table_id
             JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-            WHERE tdl.source_table_id = ANY($1)
+            WHERE tdl.source_table_id = ANY($1::bigint[])
             ORDER BY tdl.source_table_id, tdc.ordinal
             "#,
+            table_ids.as_slice(),
         )
-        .bind(&table_ids)
         .fetch_all(db_pool)
         .await
         .map_err(|error| AnalyticsError::Internal(format!("Table link lookup failed: {}", error)))?
@@ -163,13 +161,19 @@ pub async fn load_profile_catalog(
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();
     let mut excluded_money_by_table = HashMap::<i64, Vec<String>>::new();
     let mut option_aliases_by_column = HashMap::<i64, HashMap<String, String>>::new();
-    for (column_id, value, alias) in option_alias_rows {
+    for row in option_alias_rows {
         option_aliases_by_column
-            .entry(column_id)
+            .entry(row.column_id)
             .or_default()
-            .insert(value, alias);
+            .insert(row.canonical_value, row.display_alias);
     }
     for row in column_rows {
+        let field_type = common::field_type::FieldType::try_from(row.field_type).map_err(|error| {
+            AnalyticsError::Internal(format!("Column catalog lookup failed: {}", error))
+        })?;
+        let rounding = MoneyRounding::try_from(row.rounding).map_err(|error| {
+            AnalyticsError::Internal(format!("Column catalog lookup failed: {}", error))
+        })?;
         if row.per_row_money {
             excluded_money_by_table
                 .entry(row.table_definition_id)
@@ -191,8 +195,8 @@ pub async fn load_profile_catalog(
             .push(AnalyticsColumnMetadata {
                 physical_name: row.physical_name,
                 display_name: row.display_name,
-                field_type: row.field_type,
-                rounding: row.rounding,
+                field_type,
+                rounding,
                 currency,
                 option_aliases: option_aliases_by_column.remove(&row.id).unwrap_or_default(),
             });

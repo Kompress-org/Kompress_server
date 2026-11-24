@@ -16,18 +16,18 @@ pub(crate) async fn for_profile_on(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module selection: {error}"))
         })?;
-    let ids = sqlx::query_scalar::<_, Vec<String>>(
+    let ids = sqlx::query_scalar!(
         r#"
         SELECT COALESCE(
             ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
                 FILTER (WHERE selection.module_id IS NOT NULL),
             ARRAY[]::TEXT[]
-        )
+        ) AS "module_ids!"
         FROM profile_modules selection
         WHERE selection.scope_name = $1
         "#,
+        profile_name,
     )
-    .bind(profile_name)
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
@@ -69,16 +69,16 @@ pub(crate) async fn for_profiles(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module selection: {error}"))
         })?;
-    let rows = sqlx::query_as::<_, (String, Vec<String>)>(
+    let rows = sqlx::query!(
         r#"
         SELECT selection.scope_name,
-               ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
+               ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id) AS "module_ids!"
         FROM profile_modules selection
-        WHERE selection.scope_name = ANY($1) AND selection.module_id IS NOT NULL
+        WHERE selection.scope_name = ANY($1::TEXT[]) AND selection.module_id IS NOT NULL
         GROUP BY selection.scope_name
         "#,
+        profile_names as _,
     )
-    .bind(profile_names)
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
@@ -87,7 +87,8 @@ pub(crate) async fn for_profiles(
             "Failed to finish module selection transaction: {error}"
         ))
     })?;
-    let ids_by_profile = rows.into_iter().collect::<std::collections::HashMap<_, _>>();
+    let ids_by_profile = rows.into_iter().map(|row| (row.scope_name, row.module_ids))
+        .collect::<std::collections::HashMap<_, _>>();
     profile_names
         .iter()
         .map(|profile_name| {
@@ -112,21 +113,21 @@ pub(crate) async fn for_schema_on(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module selection: {error}"))
         })?;
-    let (_name, ids) = sqlx::query_as::<_, (String, Vec<String>)>(
+    let ids = sqlx::query_scalar!(
         r#"
-        SELECT scope.name, COALESCE(
+        SELECT COALESCE(
             ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
                 FILTER (WHERE selection.module_id IS NOT NULL),
             ARRAY[]::TEXT[]
-        )
+        ) AS "module_ids!"
         FROM schemas scope
         LEFT JOIN profile_modules selection
             ON selection.scope_name = scope.name
         WHERE scope.id = $1
         GROUP BY scope.name
         "#,
+        schema_id,
     )
-    .bind(schema_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load schema modules: {error}")))?
@@ -163,13 +164,13 @@ pub(crate) async fn for_table_on(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module selection: {error}"))
         })?;
-    let (_name, ids) = sqlx::query_as::<_, (String, Vec<String>)>(
+    let ids = sqlx::query_scalar!(
         r#"
-        SELECT scope.name, COALESCE(
+        SELECT COALESCE(
             ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
                 FILTER (WHERE selection.module_id IS NOT NULL),
             ARRAY[]::TEXT[]
-        )
+        ) AS "module_ids!"
         FROM table_definitions definition
         JOIN schemas scope
             ON scope.id = definition.schema_id
@@ -178,8 +179,8 @@ pub(crate) async fn for_table_on(
         WHERE definition.id = $1
         GROUP BY scope.name
         "#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load table modules: {error}")))?
