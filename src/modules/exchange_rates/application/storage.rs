@@ -51,12 +51,12 @@ pub(crate) async fn source(
     table: &str,
 ) -> Result<Option<(i64, TableSource)>, Status> {
     let row = sqlx::query!(
-        r#"SELECT definition.id AS "id!", definition.schema_id AS "schema_id!",
-                owner.name, definition.table_name AS "table_name!", binding.storage
-         FROM active_table_definitions definition
+        r#"SELECT definition.id, definition.schema_id,
+                owner.name, definition.table_name, binding.storage
+         FROM table_definitions definition
          JOIN schemas owner ON owner.id = definition.schema_id
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE owner.name = $1 AND definition.table_name = $2
+         WHERE definition.deleted = FALSE AND owner.name = $1 AND definition.table_name = $2
            AND binding.owner_module = 'exchange_rates'"#,
         profile,
         table,

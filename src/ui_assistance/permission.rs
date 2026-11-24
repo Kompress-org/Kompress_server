@@ -160,14 +160,15 @@ impl PermissionContext {
         // profile's table count does not multiply its queries.
         let records = sqlx::query_as!(
             TableRow,
-            r#"SELECT definition.id AS "id!", definition.table_name AS "table_name!",
+            r#"SELECT definition.id, definition.table_name,
                     definition.canonical_table_name AS "canonical_table_name!",
-                    definition.table_kind AS "table_kind!", definition.is_global AS "is_global!", owner.name AS owner,
+                    definition.table_kind, definition.is_global, owner.name AS owner,
                     COALESCE(root.table_name, definition.table_name) AS "root_table!"
-             FROM active_table_definitions definition
+             FROM table_definitions definition
              JOIN schemas owner ON owner.id = definition.schema_id
              LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-             WHERE (owner.name = $1 OR definition.is_global = TRUE)
+             WHERE definition.deleted = FALSE
+               AND (owner.name = $1 OR definition.is_global = TRUE)
              ORDER BY definition.table_name"#,
             profile,
         )

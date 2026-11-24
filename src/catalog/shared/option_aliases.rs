@@ -1,7 +1,7 @@
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::OptionValueAlias;
 use common::proto::komp_ac::table_validation::FieldValidation;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -207,18 +207,18 @@ pub(crate) async fn resolve_option_alias_inputs(
     table_definition_id: i64,
     data: &mut HashMap<String, Cell>,
 ) -> Result<(), Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT column_definition.physical_name, alias.canonical_value,
                   alias.display_alias, alias.canonical_display_alias, column_definition.field_type,
-                  column_definition.physical_name, validation.config
+                  validation.config AS "config?"
            FROM column_option_value_aliases alias
            JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
            LEFT JOIN table_validation_rules validation
              ON validation.table_def_id = column_definition.table_definition_id
             AND validation.data_key = column_definition.physical_name
            WHERE column_definition.table_definition_id = $1"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
@@ -227,28 +227,14 @@ pub(crate) async fn resolve_option_alias_inputs(
     let mut overrides = HashMap::<(String, String), String>::with_capacity(rows.len());
     let mut vocabularies = HashMap::<String, OptionVocabulary>::new();
     for row in rows {
-        let column: String = row.try_get("physical_name").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias column: {error}"))
-        })?;
-        let value: String = row.try_get("canonical_value").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias value: {error}"))
-        })?;
-        let alias: String = row.try_get("canonical_display_alias").map_err(|error| {
-            crate::error::internal(format!("Invalid option alias key: {error}"))
-        })?;
-        let display_alias: String = row
-            .try_get("display_alias")
-            .map_err(|error| crate::error::internal(format!("Invalid option alias: {error}")))?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(|error| {
+        let column = row.physical_name;
+        let value = row.canonical_value;
+        let alias = row.canonical_display_alias;
+        let display_alias = row.display_alias;
+        let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type").map_err(|error| {
             crate::error::internal(format!("Invalid option field type: {error}"))
         })?;
-        let physical_name: String = row
-            .try_get("physical_name")
-            .map_err(|error| crate::error::internal(format!("Invalid option data key: {error}")))?;
-        let config: Option<serde_json::Value> = row.try_get("config").map_err(|error| {
-            crate::error::internal(format!("Invalid option validation: {error}"))
-        })?;
-        let vocabulary = option_vocabulary(&field_type, &physical_name, config)?;
+        let vocabulary = option_vocabulary(&field_type, &column, row.config)?;
         if vocabulary
             .as_ref()
             .is_some_and(|vocabulary| vocabulary.values.iter().any(|option| option == &value))

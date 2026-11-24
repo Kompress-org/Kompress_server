@@ -13,7 +13,7 @@ use common::proto::komp_ac::table_definition::{
     CopyProfileRequest, CopyProfileResponse,
 };
 use serde_json::Value;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -735,7 +735,7 @@ async fn load_column_mappings(
                     crate::error::internal(format!("Failed to parse stored columns: {}", e))
                 })
             })?;
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"
         SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
                currency_column, currency_fill, currency_source_link, currency_source_column,
@@ -745,8 +745,8 @@ async fn load_column_mappings(
         WHERE table_definition_id = $1 AND child_link_column_id IS NULL
         ORDER BY ordinal
         "#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
@@ -754,25 +754,30 @@ async fn load_column_mappings(
     rows.into_iter()
         .enumerate()
         .map(|(index, row)| {
-            let field_type = crate::table_definition::models::read_field_type(&row, "field_type").map_err(crate::error::internal)?;
+            let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type").map_err(crate::error::internal)?;
             let stored = stored_columns
                 .get(index)
                 .ok_or_else(|| crate::error::internal("Stored column metadata is incomplete"))?;
             Ok(ColumnMapping {
-                ordinal: row.get("ordinal"),
-                physical_name: row.get("physical_name"),
-                display_name: row.get("display_name"),
+                ordinal: row.ordinal,
+                physical_name: row.physical_name,
+                display_name: row.display_name,
                 field_type,
-                rounding: crate::column_types::money::read_rounding(&row, "rounding").map_err(
+                rounding: row.rounding.parse::<MoneyRounding>().map_err(
                     |error| crate::error::internal(format!("Invalid column rounding: {error}")),
                 )?,
-                currency: row.get("currency"),
-                row_currency: crate::column_types::row_currency::read(&row)
-                    .map_err(crate::error::internal)?,
-                generated_from_physical_column: row.get("generated_from_physical_column"),
-                generated_role: row.get("generated_role"),
-                hidden_from_forms: row.get("hidden_from_forms"),
-                invoice_template_managed: row.get("invoice_template_managed"),
+                currency: row.currency,
+                row_currency: crate::column_types::row_currency::decode(
+                    row.currency_column,
+                    row.currency_fill,
+                    row.currency_source_link,
+                    row.currency_source_column,
+                )
+                .map_err(crate::error::internal)?,
+                generated_from_physical_column: row.generated_from_physical_column,
+                generated_role: row.generated_role,
+                hidden_from_forms: row.hidden_from_forms,
+                invoice_template_managed: row.invoice_template_managed,
                 quantity_ledger: stored.quantity_ledger,
                 boolean_ledger: stored.boolean_ledger,
             })

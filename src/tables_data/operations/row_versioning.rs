@@ -407,33 +407,33 @@ async fn load_incoming_links(
     tx: &mut Transaction<'_, Postgres>,
     target_table_id: i64,
 ) -> Result<Vec<IncomingLink>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
+    let rows = sqlx::query!(
+        r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage AS "storage?",
                   source.is_global, source.id AS source_id, source_column.physical_name, link.version_column_name, link.mode,
                   link.column_id
            FROM table_definition_links link
-           JOIN active_table_definitions source ON source.id = link.source_table_id
+           JOIN table_definitions source ON source.id = link.source_table_id AND source.deleted = FALSE
            JOIN schemas source_schema ON source_schema.id = source.schema_id
            LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = source.id
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
            WHERE link.linked_table_id = $1"#,
+        target_table_id,
     )
-    .bind(target_table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("load incoming links"))?;
     let mut links = Vec::with_capacity(rows.len());
     for row in rows {
-        let source = crate::catalog::shared::table_source::load(&mut **tx, row.get("source_id")).await?;
+        let source = crate::catalog::shared::table_source::load(&mut **tx, row.source_id).await?;
         links.push(IncomingLink {
-            schema: row.try_get("schema_name").map_err(row_error)?,
+            schema: row.schema_name,
             read_source: source.read_sql(),
-            source_table_id: row.try_get("source_id").map_err(row_error)?,
-            source_is_global: row.try_get("is_global").map_err(row_error)?,
-            column_id: row.try_get("column_id").map_err(row_error)?,
-            link_column: row.try_get("physical_name").map_err(row_error)?,
-            version_column: row.try_get("version_column_name").map_err(row_error)?,
-            mode: crate::table_definition::models::read_link_mode(&row)?,
+            source_table_id: row.source_id,
+            source_is_global: row.is_global,
+            column_id: row.column_id,
+            link_column: row.physical_name,
+            version_column: row.version_column_name,
+            mode: crate::table_definition::models::parse_link_mode(row.mode)?,
         });
     }
     Ok(links)

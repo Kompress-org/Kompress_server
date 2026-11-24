@@ -13,7 +13,6 @@ use common::proto::komp_ac::table_structure::{
 };
 use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
-use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -24,6 +23,15 @@ struct DbColumnInfo {
     formatted_data_type: String,
     is_nullable: bool,
     is_primary_key: bool,
+}
+
+struct ProjectionRow {
+    table_definition_id: i64,
+    display_name: String,
+    physical_name: String,
+    field_type: String,
+    link_name: String,
+    source_name: String,
 }
 
 /// A column's per-row currency relationship, as a client is told it.
@@ -144,13 +152,14 @@ pub async fn get_table_structure_seen_by(
     // A profile table shadows a global one with the same canonical name.
     let mapping_rows = sqlx::query!(
         r#"SELECT DISTINCT ON (definition.canonical_table_name)
-                  definition.id AS "id!", definition.canonical_table_name AS "canonical_table_name!",
-                  definition.table_name AS "table_name!",
-                  definition.columns AS "columns!", definition.table_kind AS "table_kind!", schema_meta.name AS schema_name
-           FROM active_table_definitions definition
+                  definition.id, definition.canonical_table_name AS "canonical_table_name!",
+                  definition.table_name,
+                  definition.columns, definition.table_kind, schema_meta.name AS schema_name
+           FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
              AND definition.canonical_table_name = ANY($2::TEXT[])
+             AND definition.deleted = FALSE
            ORDER BY definition.canonical_table_name, definition.is_global ASC"#,
         schema_id,
         requested_canonical_names.as_slice(),
@@ -211,8 +220,9 @@ pub async fn get_table_structure_seen_by(
     let mut storage_by_table =
         crate::catalog::shared::table_source::load_storage_by_table(db_pool, &table_definition_ids)
             .await?;
-    let mut projections_by_table = HashMap::<i64, Vec<sqlx::postgres::PgRow>>::new();
-    for projection in sqlx::query(
+    let mut projections_by_table = HashMap::<i64, Vec<ProjectionRow>>::new();
+    for projection in sqlx::query_as!(
+        ProjectionRow,
         r#"SELECT output.table_definition_id, output.display_name, output.physical_name, output.field_type,
                   link_column.display_name AS link_name, source_column.display_name AS source_name
            FROM table_definition_link_projections projection
@@ -220,16 +230,13 @@ pub async fn get_table_structure_seen_by(
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
            JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
            WHERE output.table_definition_id = ANY($1)"#,
+        &table_definition_ids,
     )
-    .bind(&table_definition_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?
     {
-        let table_definition_id: i64 = projection.try_get("table_definition_id").map_err(|error| {
-            crate::error::internal(format!("Failed to load projection behavior: {error}"))
-        })?;
-        projections_by_table.entry(table_definition_id).or_default().push(projection);
+        projections_by_table.entry(projection.table_definition_id).or_default().push(projection);
     }
     let mut metadata_by_table = crate::capabilities::registry()
         .column_metadata_for_tables(db_pool, &table_definition_ids)
@@ -342,26 +349,20 @@ pub async fn get_table_structure_seen_by(
             .unwrap_or_default();
         for projection in projection_rows {
             if !declared_storage.contains_key(&table_name) {
-                let field_type = crate::table_definition::models::read_field_type(&projection, "field_type")
+                let field_type = crate::table_definition::models::decode_field_type(&projection.field_type, "field_type")
                     .map_err(crate::error::internal)?;
                 virtual_columns.push(DbColumnInfo {
                     table_name: table_name.clone(),
-                    column_name: projection.try_get("physical_name").map_err(crate::error::internal)?,
+                    column_name: projection.physical_name,
                     formatted_data_type: crate::table_definition::models::field_type_sql(&field_type)
                         .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?,
                     is_nullable: true,
                     is_primary_key: false,
                 });
             }
-            let output: String = projection.try_get("display_name").map_err(|error| {
-                crate::error::internal(format!("Invalid projection output: {error}"))
-            })?;
-            let link: String = projection.try_get("link_name").map_err(|error| {
-                crate::error::internal(format!("Invalid projection link: {error}"))
-            })?;
-            let source: String = projection.try_get("source_name").map_err(|error| {
-                crate::error::internal(format!("Invalid projection source: {error}"))
-            })?;
+            let output = projection.display_name;
+            let link = projection.link_name;
+            let source = projection.source_name;
             if let Some(behavior) = behaviors.get_mut(&output) {
                 behavior.generated = false;
                 behavior.read_only = true;
@@ -477,8 +478,9 @@ pub async fn get_table_structure_seen_by(
             AND NOT EXISTS (
                 SELECT 1
                 FROM table_definition_links internal_link
-                JOIN active_table_definitions source_definition
+                JOIN table_definitions source_definition
                   ON source_definition.id = internal_link.source_table_id
+                 AND source_definition.deleted = FALSE
                 JOIN schemas source_schema
                   ON source_schema.id = source_definition.schema_id
                 WHERE source_schema.name = n.nspname

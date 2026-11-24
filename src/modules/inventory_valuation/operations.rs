@@ -60,7 +60,7 @@ async fn authorize_on(
         ));
     }
     for (name, action) in permissions {
-        let id: i64 = sqlx::query_scalar!("SELECT definition.id AS \"id!\" FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2", context.profile_name, name).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+        let id: i64 = sqlx::query_scalar!("SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE definition.deleted = FALSE AND profile.name = $1 AND definition.table_name = $2", context.profile_name, name).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5ce5a32d081b"))?;
         rbac::authorize_catalogue_on(&mut *connection, context.role, id, action).await?;
     }

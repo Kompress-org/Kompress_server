@@ -121,10 +121,10 @@ pub(super) async fn workspace(
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
     let rows = sqlx::query!(
-        "SELECT definition.id AS \"id!\", definition.table_name AS \"table_name!\",
-                definition.table_kind AS \"table_kind!: ManagedTableKind\", profile.name AS profile
-         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE (definition.schema_id = $1 OR profile.name = $2) ORDER BY profile.name, definition.table_name",
+        "SELECT definition.id, definition.table_name,
+                definition.table_kind AS \"table_kind: ManagedTableKind\", profile.name AS profile
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE definition.deleted = FALSE AND (definition.schema_id = $1 OR profile.name = $2) ORDER BY profile.name, definition.table_name",
         schema,
         table_resolution::GLOBAL_SCHEMA_NAME,
     ).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;

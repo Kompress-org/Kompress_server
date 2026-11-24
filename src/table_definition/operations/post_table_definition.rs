@@ -766,10 +766,11 @@ pub(crate) async fn execute_table_definition(
     let conflicting_scope = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM active_table_definitions definition
+               FROM table_definitions definition
                JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
                WHERE definition.canonical_table_name = $1
                  AND definition.is_global <> $2
+                 AND definition.deleted = FALSE
            ) AS "exists!""#,
         canonical_table_name(&table_name),
         global,

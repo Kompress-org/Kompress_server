@@ -1,4 +1,4 @@
-use sqlx::{PgConnection, Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 
 use crate::column_types::stored_decimal::StoredDecimal;
@@ -36,7 +36,7 @@ pub(super) async fn target_table(
     table_id: i64,
 ) -> Result<TargetTable, Status> {
     let name: String = sqlx::query_scalar!(
-        r#"SELECT table_name AS "table_name!" FROM active_table_definitions WHERE id = $1 AND schema_id = $2"#,
+        "SELECT table_name FROM table_definitions WHERE id = $1 AND schema_id = $2 AND deleted = FALSE",
         table_id,
         schema_id,
     )
@@ -69,34 +69,39 @@ pub(super) async fn target_table(
             &[("v0", name.clone())],
         )
     })?;
-    let columns = sqlx::query(
-        "SELECT column_meta.id, column_meta.physical_name, column_meta.display_name, link.linked_table_id,
+    let columns = sqlx::query!(
+        r#"SELECT column_meta.id, column_meta.physical_name, column_meta.display_name, link.linked_table_id AS "linked_table_id?",
                 column_meta.field_type, column_meta.currency, column_meta.currency_column,
                 column_meta.currency_fill, column_meta.currency_source_link, column_meta.currency_source_column
          FROM table_definition_columns column_meta
          LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-         WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.ordinal",
+         WHERE column_meta.table_definition_id = $1 ORDER BY column_meta.ordinal"#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .iter()
+    .into_iter()
     .map(|row| {
         Ok(TargetColumn {
-            id: row.try_get("id").map_err(crate::error::internal)?,
-            physical: row.try_get("physical_name").map_err(crate::error::internal)?,
-            public_name: row.try_get("display_name").map_err(crate::error::internal)?,
-            linked_table: row.try_get("linked_table_id").map_err(crate::error::internal)?,
-            field_type: crate::table_definition::models::read_field_type(row, "field_type")
+            id: row.id,
+            physical: row.physical_name,
+            public_name: row.display_name,
+            linked_table: row.linked_table_id,
+            field_type: crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
                 .map_err(crate::error::internal)?,
-            currency: if crate::column_types::row_currency::read(row)
-                .map_err(crate::error::internal)?
-                .is_row_money()
+            currency: if crate::column_types::row_currency::decode(
+                row.currency_column,
+                row.currency_fill,
+                row.currency_source_link,
+                row.currency_source_column,
+            )
+            .map_err(crate::error::internal)?
+            .is_row_money()
             {
                 Some(currency.clone())
             } else {
-                row.try_get("currency").map_err(crate::error::internal)?
+                row.currency
             },
         })
     })

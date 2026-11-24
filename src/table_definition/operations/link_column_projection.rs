@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, MoneyRounding,
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use common::field_type::FieldType;
@@ -418,15 +418,15 @@ async fn resolve_source_column(
                     ],
                 )
             })?;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT source.id, source.physical_name, source.field_type,
                   source.rounding, source.currency, source.currency_column, source.currency_fill,
                   source.currency_source_link, source.currency_source_column
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
+        target_table_id,
+        &projection.source_column,
     )
-    .bind(target_table_id)
-    .bind(&projection.source_column)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Projection source lookup failed: {error}")))?
@@ -440,7 +440,7 @@ async fn resolve_source_column(
             ],
         )
     })?;
-    let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+    let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(row_error)?;
     if !is_projection_source_type(&field_type) {
         return Err(crate::i18n::status_args(
@@ -454,11 +454,17 @@ async fn resolve_source_column(
     }
     field_type_sql(&field_type)
         .ok_or_else(|| crate::error::internal("Projection source has no storage type"))?;
-    let rounding =
-        crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
-    let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
-    let row_currency = crate::column_types::row_currency::read(&row)
-        .map_err(row_error)?;
+    let rounding = row.rounding.parse::<common::money::MoneyRounding>().map_err(|error| {
+        crate::error::internal(format!("Invalid column rounding: {error}"))
+    })?;
+    let currency = row.currency;
+    let row_currency = crate::column_types::row_currency::decode(
+        row.currency_column,
+        row.currency_fill,
+        row.currency_source_link,
+        row.currency_source_column,
+    )
+    .map_err(row_error)?;
     if !matches!(field_type, FieldType::Link(_))
         && projection.link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup
     {
@@ -467,8 +473,8 @@ async fn resolve_source_column(
     Ok(ResolvedProjection {
         definition: projection.clone(),
         source_table_id: target_table_id,
-        source_column_id: row.try_get("id").map_err(row_error)?,
-        source_physical_name: row.try_get("physical_name").map_err(row_error)?,
+        source_column_id: row.id,
+        source_physical_name: row.physical_name,
         source_row_currency: row_currency.clone(),
         column: ColumnDeclaration {
             name: projection.name.clone(),
@@ -546,7 +552,7 @@ async fn register_projection(
     projection: &ResolvedProjection,
 ) -> Result<(), Status> {
     let mut members = vec![projection.clone()];
-    let companions = sqlx::query(
+    let companions = sqlx::query!(
         r#"SELECT output.display_name, source.id, source.display_name AS source_display,
                   source.physical_name, source.field_type
            FROM table_definition_columns parent
@@ -559,11 +565,11 @@ async fn register_projection(
             AND source.generated_role = output.generated_role
            WHERE parent.table_definition_id = $1 AND parent.display_name = $2
              AND output.generated_role <> 'currency'"#,
+        source_table_id,
+        &projection.definition.name,
+        projection.source_table_id,
+        &projection.source_physical_name,
     )
-    .bind(source_table_id)
-    .bind(&projection.definition.name)
-    .bind(projection.source_table_id)
-    .bind(&projection.source_physical_name)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -571,13 +577,13 @@ async fn register_projection(
     })?;
     for companion in companions {
         let mut member = projection.clone();
-        member.definition.name = companion.try_get("display_name").map_err(row_error)?;
-        member.definition.source_column = companion.try_get("source_display").map_err(row_error)?;
+        member.definition.name = companion.display_name;
+        member.definition.source_column = companion.source_display;
         member.definition.required = false;
-        member.source_column_id = companion.try_get("id").map_err(row_error)?;
-        member.source_physical_name = companion.try_get("physical_name").map_err(row_error)?;
+        member.source_column_id = companion.id;
+        member.source_physical_name = companion.physical_name;
         member.column.name = member.definition.name.clone();
-        member.column.field_type = crate::table_definition::models::read_field_type(&companion, "field_type").map_err(row_error)?;
+        member.column.field_type = crate::table_definition::models::decode_field_type(&companion.field_type, "field_type").map_err(row_error)?;
         member.column.required = false;
         members.push(member);
     }
@@ -656,41 +662,41 @@ pub(crate) async fn validate_ledger_input(
     column_id: i64,
     require_stable: bool,
 ) -> Result<(), Status> {
-    let dependencies = sqlx::query(
-        "WITH RECURSIVE dependencies(id) AS (
+    let dependencies = sqlx::query!(
+        r#"WITH RECURSIVE dependencies(id) AS (
              SELECT $1::BIGINT
              UNION
              SELECT dependency.id FROM dependencies parent
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
-         SELECT column_definition.display_name, owner.columns, link.mode, projection.mode AS projection_mode
+         SELECT column_definition.display_name, owner.columns, link.mode AS "mode?", projection.mode AS "projection_mode?"
          FROM dependencies
          JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id
          JOIN table_definitions owner ON owner.id = column_definition.table_definition_id
          LEFT JOIN table_definition_links link ON link.column_id = column_definition.id
-         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = column_definition.id",
-    ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = column_definition.id"#,
+        column_id,
+    ).fetch_all(connection).await.map_err(crate::error::internal)?;
     let mut ledger = None;
     let mut copied = require_stable;
     for dependency in dependencies {
-        let display_name: String = dependency.try_get("display_name").map_err(row_error)?;
-        let columns = crate::table_script::validation::read_columns(
-            dependency.try_get("columns").map_err(row_error)?,
-        ).map_err(crate::error::internal)?;
+        let display_name = dependency.display_name;
+        let columns = crate::table_script::validation::read_columns(dependency.columns)
+            .map_err(crate::error::internal)?;
         let column = columns.iter().find(|column| column.name == display_name)
             .ok_or_else(|| crate::error::internal("Missing linked value declaration"))?;
         if crate::table_definition::models::is_ledger_backed(column) {
             ledger = Some(display_name);
         }
-        if dependency.try_get::<Option<i16>, _>("mode").map_err(row_error)?.is_some()
-            && crate::table_definition::models::read_link_mode(&dependency)?
+        if let Some(mode) = dependency.mode
+            && crate::table_definition::models::parse_link_mode(mode)?
                 == common::proto::komp_ac::table_definition::LinkMode::Copied
         {
             copied = true;
         }
-        if dependency.try_get::<Option<i16>, _>("projection_mode").map_err(row_error)?.is_some()
-            && crate::table_definition::models::read_link_mode_at(&dependency, "projection_mode")?
+        if let Some(mode) = dependency.projection_mode
+            && crate::table_definition::models::parse_link_mode(mode)?
                 == common::proto::komp_ac::table_definition::LinkMode::Copied
         {
             copied = true;
@@ -713,27 +719,27 @@ pub(crate) async fn require_copied_input(
     input: &str,
 ) -> Result<(), Status> {
     // A linked value reads with its own mode: a COPIED link carries only COPIED values.
-    let links = sqlx::query(
-        "SELECT COALESCE(projection.mode, link.mode) AS mode, column_definition.display_name
+    let links = sqlx::query!(
+        r#"SELECT COALESCE(projection.mode, link.mode) AS "mode!", column_definition.display_name
          FROM table_definition_links link
          JOIN table_definition_columns column_definition ON column_definition.id = link.column_id
          LEFT JOIN table_definition_link_projections projection
            ON projection.output_column_id = $1 AND projection.link_column_id = link.column_id
-         WHERE ($2 AND link.column_id = $1) OR projection.output_column_id IS NOT NULL",
+         WHERE ($2 AND link.column_id = $1) OR projection.output_column_id IS NOT NULL"#,
+        column_id,
+        follow_link,
     )
-    .bind(column_id)
-    .bind(follow_link)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     for link in links {
-        if crate::table_definition::models::read_link_mode(&link)?
+        if crate::table_definition::models::parse_link_mode(link.mode)?
             != common::proto::komp_ac::table_definition::LinkMode::Copied
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-input-requires-copied",
-                &[("input", input.to_string()), ("link", link.try_get::<String, _>("display_name").map_err(crate::error::internal)?)],
+                &[("input", input.to_string()), ("link", link.display_name)],
             ));
         }
     }

@@ -71,13 +71,17 @@ fn field_type_error(error: &ParseFieldTypeError) -> Status {
 
 /// Reads a column type the server stored. A spelling that no longer parses is
 /// corrupt metadata, not a client mistake.
-pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldType, sqlx::Error> {
-    use sqlx::Row;
-    let value: String = row.try_get(name)?;
-    FieldType::parse(&value).map_err(|error| sqlx::Error::ColumnDecode {
+pub fn decode_field_type(value: &str, name: &str) -> Result<FieldType, sqlx::Error> {
+    FieldType::parse(value).map_err(|error| sqlx::Error::ColumnDecode {
         index: name.to_string(),
         source: Box::new(error),
     })
+}
+
+pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldType, sqlx::Error> {
+    use sqlx::Row;
+    let value: String = row.try_get(name)?;
+    decode_field_type(&value, name)
 }
 
 mod link_mode_serde {
@@ -93,6 +97,10 @@ mod link_mode_serde {
     }
 }
 
+pub(crate) fn parse_link_mode(value: i16) -> Result<LinkMode, Status> {
+    LinkMode::try_from(i32::from(value)).map_err(crate::error::internal)
+}
+
 pub(crate) fn read_link_mode(row: &sqlx::postgres::PgRow) -> Result<LinkMode, Status> {
     read_link_mode_at(row, "mode")
 }
@@ -100,7 +108,7 @@ pub(crate) fn read_link_mode(row: &sqlx::postgres::PgRow) -> Result<LinkMode, St
 pub(crate) fn read_link_mode_at(row: &sqlx::postgres::PgRow, column: &str) -> Result<LinkMode, Status> {
     use sqlx::Row;
     let value: i16 = row.try_get(column).map_err(crate::error::internal)?;
-    LinkMode::try_from(i32::from(value)).map_err(crate::error::internal)
+    parse_link_mode(value)
 }
 
 /// A requested column whose type has been read. Everything after the request

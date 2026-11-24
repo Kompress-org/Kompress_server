@@ -579,9 +579,10 @@ pub(crate) async fn settle(
     // The update below is the row's next revision, and the one holding the value.
     let revision = revision + 1;
     let accounting_source = crate::capabilities::for_profile_on(&mut **tx, context.profile_name).await?.contains("accounting")
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE table_definition_id = $1)",
-        ).bind(context.table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        && sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE table_definition_id = $1) AS "exists!""#,
+            context.table_definition_id,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     // Written conversions outside accounting are final; waiting rows try again on every save.
     for (index, conversion) in conversions.iter().enumerate() {
         if let Some(previous) = before.as_ref().and_then(|before| before.get(index)) {

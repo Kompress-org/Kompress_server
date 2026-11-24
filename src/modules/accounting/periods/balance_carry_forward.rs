@@ -16,12 +16,11 @@ use super::PeriodStatus;
 use super::balances::ensure_stored_currency;
 use crate::column_types::money::{IsoMoney, money_from_decimal};
 use crate::column_types::stored_decimal::StoredDecimal;
-use crate::column_types::stored_money::{read_money_in_currency, read_money_pair};
 use carry_forward_rules::YearOpenings;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
@@ -399,13 +398,14 @@ async fn load_closed_balance_rows(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT account_number, currency, closing_balance
+    let rows = sqlx::query!(
+        r#"SELECT account_number AS "account_number: AccountNumber", currency,
+                  closing_balance AS "closing_balance: StoredDecimal"
            FROM period_balances
            WHERE period_id = $1
            ORDER BY currency, account_number"#,
+        period.id,
     )
-    .bind(period.id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -413,7 +413,14 @@ async fn load_closed_balance_rows(
     })?;
     let rows = rows
         .into_iter()
-        .map(|row| read_closed_book_balance(&row, &period.currency))
+        .map(|row| {
+            read_closed_book_balance(
+                row.account_number,
+                &row.currency,
+                row.closing_balance,
+                &period.currency,
+            )
+        })
         .collect::<Result<Vec<_>, Status>>()?;
     ensure_closed_balance_currency(period.id, &period.currency, &rows)?;
     Ok(rows)
@@ -448,13 +455,14 @@ async fn load_closed_denomination_balance_rows(
             &[("v0", format!("{}", period.id))],
         ));
     }
-    let rows = sqlx::query(
-        r#"SELECT account_number, denomination_currency, closing_quantity
+    let rows = sqlx::query!(
+        r#"SELECT account_number AS "account_number: AccountNumber", denomination_currency,
+                  closing_quantity AS "closing_quantity: StoredDecimal"
            FROM denomination_balances
            WHERE period_id = $1
            ORDER BY denomination_currency, account_number"#,
+        period.id,
     )
-    .bind(period.id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -463,26 +471,49 @@ async fn load_closed_denomination_balance_rows(
         ))
     })?;
     rows.into_iter()
-        .map(|row| read_closed_denomination_balance(&row))
+        .map(|row| {
+            read_closed_denomination_balance(
+                row.account_number,
+                &row.denomination_currency,
+                row.closing_quantity,
+            )
+        })
         .collect()
 }
 
+/// Uses the stored currency and rejects a mismatch with the expected currency.
 fn read_closed_book_balance(
-    row: &sqlx::postgres::PgRow,
+    account_number: AccountNumber,
+    stored_currency: &str,
+    closing_balance: StoredDecimal,
     currency: &str,
 ) -> Result<ClosedBalanceRow, Status> {
+    let balance =
+        money_from_decimal(closing_balance.0, stored_currency).map_err(crate::error::internal)?;
+    let expected = crate::column_types::money::require_iso_currency_code(currency)
+        .map_err(crate::error::internal)?;
+    if balance.currency() != expected {
+        return Err(crate::error::data_loss(format!(
+            "Stored money uses {}, but expected {}",
+            balance.currency().iso_alpha_code,
+            expected.iso_alpha_code
+        )));
+    }
     Ok(ClosedBalanceRow {
-        account_number: row.try_get("account_number").map_err(row_error)?,
-        balance: read_money_in_currency(row, "closing_balance", "currency", currency)?,
+        account_number,
+        balance,
     })
 }
 
 fn read_closed_denomination_balance(
-    row: &sqlx::postgres::PgRow,
+    account_number: AccountNumber,
+    denomination_currency: &str,
+    closing_quantity: StoredDecimal,
 ) -> Result<ClosedDenominationBalanceRow, Status> {
     Ok(ClosedDenominationBalanceRow {
-        account_number: row.try_get("account_number").map_err(row_error)?,
-        balance: read_money_pair(row, "closing_quantity", "denomination_currency")?,
+        account_number,
+        balance: money_from_decimal(closing_quantity.0, denomination_currency)
+            .map_err(crate::error::internal)?,
     })
 }
 

@@ -614,38 +614,33 @@ impl DependencyAnalyzer {
         source_table_id: i64,
         dependencies: &mut [Dependency],
     ) -> Result<(), DependencyError> {
-        let source_table = sqlx::query_scalar::<_, String>(
-            "SELECT table_name FROM active_table_definitions WHERE id = $1 AND schema_id = $2",
+        let source_table = sqlx::query_scalar!(
+            "SELECT table_name FROM table_definitions WHERE deleted = FALSE AND id = $1 AND schema_id = $2",
+            source_table_id,
+            self.schema_id,
         )
-        .bind(source_table_id)
-        .bind(self.schema_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| DependencyError::DatabaseError {
             error: error.to_string(),
         })?;
 
-        let links = sqlx::query_as::<_, (String, String, String)>(
-            r#"SELECT source.table_name, target.table_name, link_column.physical_name
+        let links = sqlx::query_as!(
+            RelationshipLink,
+            r#"SELECT source.table_name AS source_table, target.table_name AS target_table,
+                      link_column.physical_name AS fk_column
                FROM table_definition_links link
-               JOIN active_table_definitions source ON source.id = link.source_table_id
-               JOIN active_table_definitions target ON target.id = link.linked_table_id
+               JOIN table_definitions source ON source.id = link.source_table_id AND source.deleted = FALSE
+               JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
                JOIN table_definition_columns link_column ON link_column.id = link.column_id
                WHERE source.schema_id = $1 AND target.schema_id = $1"#,
+            self.schema_id,
         )
-        .bind(self.schema_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| DependencyError::DatabaseError {
             error: error.to_string(),
-        })?
-        .into_iter()
-        .map(|(source_table, target_table, fk_column)| RelationshipLink {
-            source_table,
-            target_table,
-            fk_column,
-        })
-        .collect::<Vec<_>>();
+        })?;
 
         for dependency in dependencies {
             let DependencyType::RelatedAggregate {
@@ -694,11 +689,11 @@ impl DependencyAnalyzer {
                 dependency.dependency_type,
                 DependencyType::RelatedAggregate { .. }
             ) {
-                let target = sqlx::query_as::<_, (i64, String)>(
-                    "SELECT id, table_name FROM active_table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
+                let target = sqlx::query!(
+                    "SELECT id, table_name FROM table_definitions WHERE deleted = FALSE AND schema_id = $1 AND canonical_table_name = $2",
+                    self.schema_id,
+                    common::alias::canonical_table_name(&dependency.name_in_script),
                 )
-                .bind(self.schema_id)
-                .bind(common::alias::canonical_table_name(&dependency.name_in_script))
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|error| DependencyError::DatabaseError {
@@ -709,8 +704,8 @@ impl DependencyAnalyzer {
                     script_context: crate::i18n::text_args("server-detail-72e9901361b4", &[("v0", format!("{}", dependency.name_in_script))]),
                 })?;
                 dependency.resolved = Some(ResolvedLink {
-                    target_table_id: target.0,
-                    target_table: target.1,
+                    target_table_id: target.id,
+                    target_table: target.table_name,
                     link: None,
                 });
                 continue;

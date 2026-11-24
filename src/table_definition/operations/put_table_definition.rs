@@ -328,10 +328,11 @@ async fn rename_table(
     let conflict = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM active_table_definitions candidate
+               FROM table_definitions candidate
                WHERE candidate.id <> $1
                  AND candidate.canonical_table_name = $2
                  AND ($3 OR candidate.is_global OR candidate.schema_id = $4)
+                 AND candidate.deleted = FALSE
            ) AS "exists!""#,
         table.id,
         common::alias::canonical_table_name(new_name),

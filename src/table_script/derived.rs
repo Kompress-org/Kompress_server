@@ -176,7 +176,7 @@ impl DependencyGraph {
                 GraphScript,
                 "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column
              FROM table_scripts script
-             WHERE script.schema_id IN (SELECT schema_id FROM active_table_definitions WHERE id = ANY($1))
+             WHERE script.schema_id IN (SELECT schema_id FROM table_definitions WHERE deleted = FALSE AND id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency WHERE dependency.script_id = script.id AND dependency.target_table_id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency JOIN table_definition_columns link ON link.id = dependency.link_column_id WHERE dependency.script_id = script.id AND link.table_definition_id = ANY($1))
              ORDER BY script.id",

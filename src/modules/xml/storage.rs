@@ -457,10 +457,10 @@ pub(crate) async fn list(
     schema_id: i64,
 ) -> Result<Vec<api::XmlMappingSummary>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT mapping.name, definition.table_name AS "table_name!", mapping.root_element
+        r#"SELECT mapping.name, definition.table_name, mapping.root_element
          FROM xml_mappings mapping
-         JOIN active_table_definitions definition ON definition.id = mapping.table_id
-         WHERE mapping.schema_id = $1 ORDER BY lower(mapping.name)"#,
+         JOIN table_definitions definition ON definition.id = mapping.table_id
+         WHERE definition.deleted = FALSE AND mapping.schema_id = $1 ORDER BY lower(mapping.name)"#,
         schema_id,
     )
     .fetch_all(&mut *connection)

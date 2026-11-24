@@ -111,7 +111,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             r#"SELECT DISTINCT binding.source_table_definition_id AS "source_table_definition_id!",
                       'document template binding'::text AS "reason!"
                FROM doc_bindings binding
-               JOIN active_table_definitions definition ON definition.id = binding.table_definition_id
+               JOIN table_definitions definition ON definition.id = binding.table_definition_id AND definition.deleted = FALSE
                WHERE binding.schema_id = $1 AND definition.schema_id = $1
                  AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL"#,
             schema_id,
@@ -257,9 +257,10 @@ impl BlueprintOperation for DocumentOperation {
                 )
                 .await?;
                 let rows = sqlx::query!(
-                    r#"SELECT definition.table_name AS "table_name!", definition.id AS "id!" FROM active_table_definitions definition
+                    r#"SELECT definition.table_name, definition.id FROM table_definitions definition
                      JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-                     WHERE definition.schema_id = $1 AND binding.owner_module = $2"#,
+                     WHERE definition.deleted = FALSE
+                       AND definition.schema_id = $1 AND binding.owner_module = $2"#,
                     context.target_schema_id,
                     format.module_id(),
                 ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -749,7 +750,7 @@ async fn load_template_contracts(
     Status,
 > {
     let has_enabled_table = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
+        r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
         schema_id,
         crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
     )
@@ -762,7 +763,7 @@ async fn load_template_contracts(
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version ON version.id = enabled.applied_template_version_id
-           JOIN active_table_definitions root ON root.id = enabled.root_table_definition_id
+           JOIN table_definitions root ON root.id = enabled.root_table_definition_id AND root.deleted = FALSE
            WHERE enabled.schema_id = $3 AND enabled.root_table_definition_id = ANY($1) AND template.format = $2 ORDER BY template.canonical_template_name"#;
     let rows = sqlx::query(query)
         .bind(&create_ids.iter().copied().collect::<Vec<_>>())
@@ -884,7 +885,7 @@ async fn plan_document_configuration(
 ) -> Result<(), Status> {
     let has_table = if let Some(schema_id) = schema_id {
         sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
+            r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND schema_id = $1 AND table_name = $2 AND table_kind <> 'dynamic') AS "exists!""#,
             schema_id,
             crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
         )

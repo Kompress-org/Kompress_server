@@ -54,7 +54,7 @@ async fn generate(
     let enabled = sqlx::query!(
         "SELECT applied_template_version_id, root_table_definition_id FROM active_templates
          WHERE schema_id = $1 AND (root_table_definition_id = $2
-             OR EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
+             OR EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND id = $2 AND root_table_definition_id = active_templates.root_table_definition_id))
          ORDER BY root_table_definition_id, applied_template_version_id",
         context.table.schema_id,
         table,

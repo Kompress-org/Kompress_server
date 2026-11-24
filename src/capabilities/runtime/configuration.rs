@@ -331,9 +331,9 @@ async fn enqueue_reindex(
 ) -> Result<(), Status> {
     let tables = sqlx::query_scalar!(
         r#"
-        SELECT table_name AS "table_name!"
-        FROM active_table_definitions
-        WHERE schema_id = $1
+        SELECT table_name
+        FROM table_definitions
+        WHERE deleted = FALSE AND schema_id = $1
         "#,
         schema_id,
     )

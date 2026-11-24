@@ -4,7 +4,6 @@ use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
 };
-use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 use uuid::Uuid;
@@ -87,38 +86,31 @@ pub(crate) async fn execute_set_column_option_aliases(
         ));
     }
 
-    let column = sqlx::query(
+    let column = sqlx::query!(
         r#"SELECT column_definition.field_type, column_definition.physical_name,
                   column_definition.display_name,
-                  validation.config
+                  validation.config AS "config?"
            FROM table_definition_columns column_definition
            LEFT JOIN table_validation_rules validation
              ON validation.table_def_id = column_definition.table_definition_id
             AND validation.data_key = column_definition.physical_name
            WHERE column_definition.id = $1 AND column_definition.child_link_column_id IS NULL
              AND column_definition.table_definition_id = $2"#,
+        request.column_id,
+        resolved.table_definition_id,
     )
-    .bind(request.column_id)
-    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-34d7f8032b81"))?;
-    let field_type = crate::table_definition::models::read_field_type(&column, "field_type")
+    let field_type = crate::table_definition::models::decode_field_type(&column.field_type, "field_type")
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
-    let physical_name: String = column
-        .try_get("physical_name")
-        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
-    let column_name: String = column
-        .try_get("display_name")
-        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
-    let config: Option<serde_json::Value> = column
-        .try_get("config")
-        .map_err(|error| crate::error::internal(format!("Invalid column validation: {error}")))?;
+    let physical_name = column.physical_name;
+    let column_name = column.display_name;
     let vocabulary = crate::catalog::shared::option_aliases::option_vocabulary(
         &field_type,
         &physical_name,
-        config,
+        column.config,
     )?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0280a03725e5"))?;
     let old_override_rows = sqlx::query!(

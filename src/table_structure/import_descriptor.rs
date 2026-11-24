@@ -26,7 +26,7 @@ pub async fn get_table_import_descriptor(
     .await?;
     let table_name = resolved.table_name.clone();
     let metadata = sqlx::query!(
-        r#"SELECT import_revision AS "import_revision!", columns AS "columns!" FROM active_table_definitions WHERE id = $1"#,
+        r#"SELECT import_revision, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
         resolved.table_definition_id,
     )
     .fetch_one(db_pool)
@@ -155,7 +155,7 @@ pub async fn get_table_import_descriptor(
         .collect::<Result<Vec<_>, Status>>()?;
 
     let current_revision = sqlx::query_scalar!(
-        r#"SELECT import_revision AS "import_revision!" FROM active_table_definitions WHERE id = $1"#,
+        r#"SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
         resolved.table_definition_id,
     )
     .fetch_optional(db_pool)
@@ -188,12 +188,12 @@ async fn load_links(
     table_definition_id: i64,
 ) -> Result<HashMap<i64, ImportLinkDescriptor>, Status> {
     let rows = sqlx::query!(
-        r#"SELECT link.column_id, target.id AS "target_table_id!",
+        r#"SELECT link.column_id, target.id AS target_table_id,
                   target_schema.name AS target_profile_name,
-                  target.table_name AS "target_table_name!",
-                  target.row_display_columns AS "row_display_columns!"
+                  target.table_name AS target_table_name,
+                  target.row_display_columns
            FROM table_definition_links link
-           JOIN active_table_definitions target ON target.id = link.linked_table_id
+           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1"#,
         table_definition_id,

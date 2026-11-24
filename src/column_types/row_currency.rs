@@ -35,13 +35,22 @@ pub(crate) struct StoredRowCurrency<'a> {
     pub(crate) source_column: Option<&'a str>,
 }
 
+pub(crate) fn decode(
+    currency_column: Option<String>,
+    fill: Option<String>,
+    source_link: Option<String>,
+    source_column: Option<String>,
+) -> Result<RowCurrency, sqlx::Error> {
+    from_stored(currency_column, fill, source_link, source_column)
+        .map_err(|error| sqlx::Error::Decode(error.into()))
+}
+
 pub(crate) fn read(row: &PgRow) -> Result<RowCurrency, sqlx::Error> {
     let currency_column: Option<String> = row.try_get("currency_column")?;
     let fill: Option<String> = row.try_get("currency_fill")?;
     let source_link: Option<String> = row.try_get("currency_source_link")?;
     let source_column: Option<String> = row.try_get("currency_source_column")?;
-    from_stored(currency_column, fill, source_link, source_column)
-        .map_err(|error| sqlx::Error::Decode(error.into()))
+    decode(currency_column, fill, source_link, source_column)
 }
 
 fn from_stored(
@@ -293,17 +302,17 @@ pub(crate) async fn validate_table(
             .find(|link| link.physical_name == source.link_column)
             .and_then(|link| link.linked_table)
             .ok_or_else(unusable)?;
-        let row = sqlx::query(
+        let stored_type = sqlx::query_scalar!(
             "SELECT field_type FROM table_definition_columns
              WHERE table_definition_id = $1 AND physical_name = $2",
+            linked_table,
+            &source.source_column,
         )
-        .bind(linked_table)
-        .bind(&source.source_column)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(unusable)?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+        let field_type = crate::table_definition::models::decode_field_type(&stored_type, "field_type")
             .map_err(crate::error::internal)?;
         if !can_be_currency_source(&field_type) {
             return Err(unusable());
@@ -319,12 +328,12 @@ pub(crate) async fn resolve_source_column(
     linked_table: i64,
     source_column: &str,
 ) -> Result<String, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT physical_name, field_type FROM table_definition_columns
          WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND display_name = $2",
+        linked_table,
+        source_column,
     )
-    .bind(linked_table)
-    .bind(source_column)
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?;
@@ -336,12 +345,12 @@ pub(crate) async fn resolve_source_column(
         )
     };
     let row = row.ok_or_else(unusable)?;
-    let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+    let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(crate::error::internal)?;
     if !can_be_currency_source(&field_type) {
         return Err(unusable());
     }
-    row.try_get("physical_name").map_err(crate::error::internal)
+    Ok(row.physical_name)
 }
 
 /// The alias a reader selects a money column's currency under, so the amount

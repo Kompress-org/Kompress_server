@@ -83,14 +83,14 @@ pub async fn hydrate_script_dependencies(
     request.table_name = resolved.table_name;
 
     let dependency_rows = sqlx::query!(
-        r#"SELECT target.table_name AS "target_table!", dependency.dependency_type,
+        r#"SELECT target.table_name AS target_table, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name AS "physical_name?",
                   column_meta.field_type AS "field_type?", column_meta.currency,
                   column_meta.physical_name AS "physical_column?",
                   link_column.physical_name AS "link_column?"
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
-           JOIN active_table_definitions target ON target.id = dependency.target_table_id
+           JOIN table_definitions target ON target.id = dependency.target_table_id AND target.deleted = FALSE
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = dependency.context_info->>'column'

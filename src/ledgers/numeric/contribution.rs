@@ -6,10 +6,11 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::table_definition::models::ColumnDeclaration;
 use rust_decimal::Decimal;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::column_types::money::IsoMoney;
+use crate::column_types::stored_decimal::StoredDecimal;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::{
@@ -104,20 +105,22 @@ pub(crate) async fn reconcile_effects(
     effects: &[QuantityLedgerEffect],
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let existing_rows = sqlx::query(
-        r#"SELECT effect_index, target_table_definition_id, target_row_id,
-                  target_physical_column, quantity_type, unit, signed_amount, entry_id
+    let existing_rows = sqlx::query_as!(
+        StoredContributionRow,
+        r#"SELECT script_id, effect_index, target_table_definition_id, target_row_id,
+                  target_physical_column, quantity_type, unit,
+                  signed_amount AS "signed_amount: StoredDecimal", entry_id
            FROM quantity_ledger_contributions
            WHERE source_table_definition_id = $1
              AND source_row_id = $2
              AND script_id IS NOT DISTINCT FROM $3
              AND posting_column_id IS NOT DISTINCT FROM $4
            FOR UPDATE"#,
+        source_table_definition_id,
+        source_row_id,
+        origin.script_id(),
+        origin.posting_column_id(),
     )
-    .bind(source_table_definition_id)
-    .bind(source_row_id)
-    .bind(origin.script_id())
-    .bind(origin.posting_column_id())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -311,15 +314,17 @@ pub(crate) async fn reverse_row_effects(
     source_row_revision: i64,
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        StoredContributionRow,
         r#"SELECT script_id, effect_index, target_table_definition_id, target_row_id,
-                  target_physical_column, quantity_type, unit, signed_amount, entry_id
+                  target_physical_column, quantity_type, unit,
+                  signed_amount AS "signed_amount: StoredDecimal", entry_id
            FROM quantity_ledger_contributions
            WHERE source_table_definition_id = $1 AND source_row_id = $2
            FOR UPDATE"#,
+        source_table_definition_id,
+        source_row_id,
     )
-    .bind(source_table_definition_id)
-    .bind(source_row_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -329,7 +334,7 @@ pub(crate) async fn reverse_row_effects(
     })?;
 
     for row in rows {
-        let script_id = row.try_get("script_id").map_err(internal_row_error)?;
+        let script_id = row.script_id;
         let contribution = stored_contribution_from_row(row)?;
         let source = ledger_source(
             source_table_definition_id,
@@ -442,16 +447,17 @@ async fn resolve_target(
     }
 
     let row = sqlx::query!(
-        r#"SELECT target.id AS "id!", target.table_name AS "table_name!", target.columns AS "columns!",
+        r#"SELECT target.id, target.table_name, target.columns,
                   column_meta.physical_name, column_meta.display_name,
                   column_meta.currency
-           FROM active_table_definitions target
+           FROM table_definitions target
            JOIN schemas profile ON profile.id = target.schema_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = $2
            WHERE target.id = $1
-             AND profile.name = $3"#,
+             AND profile.name = $3
+             AND target.deleted = FALSE"#,
         resolved.target_table_id,
         &effect.target_column,
         profile_name,
@@ -735,39 +741,40 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
         && previous.signed_amount.unit() == target.contribution.unit()
 }
 
-fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {
-    let quantity_type =
-        QuantityType::from_code(row.try_get("quantity_type").map_err(internal_row_error)?)?;
-    let unit: String = row.try_get("unit").map_err(internal_row_error)?;
+struct StoredContributionRow {
+    script_id: Option<i64>,
+    effect_index: i32,
+    target_table_definition_id: i64,
+    target_row_id: i64,
+    target_physical_column: String,
+    quantity_type: i16,
+    unit: String,
+    signed_amount: StoredDecimal,
+    entry_id: Option<i64>,
+}
+
+fn stored_contribution_from_row(row: StoredContributionRow) -> Result<StoredContribution, Status> {
+    let quantity_type = QuantityType::from_code(row.quantity_type)?;
+    let unit = row.unit;
     let signed_amount = match quantity_type.kind() {
         None => Contribution::Money(
-            crate::column_types::stored_money::read_money(&row, "signed_amount", &unit)?,
+            crate::column_types::money::money_from_decimal(row.signed_amount.0, &unit)
+                .map_err(crate::error::internal)?,
         ),
         Some(kind) => Contribution::Quantity {
             kind,
             unit,
-            amount: crate::column_types::stored_decimal::read(&row, "signed_amount")
-                .map_err(internal_row_error)?,
+            amount: row.signed_amount.0,
         },
     };
     Ok(StoredContribution {
-        entry_id: row.try_get("entry_id").map_err(internal_row_error)?,
-        effect_index: row.try_get("effect_index").map_err(internal_row_error)?,
-        target_table_definition_id: row
-            .try_get("target_table_definition_id")
-            .map_err(internal_row_error)?,
-        target_row_id: row.try_get("target_row_id").map_err(internal_row_error)?,
-        target_physical_column: row
-            .try_get("target_physical_column")
-            .map_err(internal_row_error)?,
+        entry_id: row.entry_id,
+        effect_index: row.effect_index,
+        target_table_definition_id: row.target_table_definition_id,
+        target_row_id: row.target_row_id,
+        target_physical_column: row.target_physical_column,
         signed_amount,
     })
-}
-
-fn internal_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!(
-        "Failed to read quantity ledger contribution: {error}"
-    ))
 }
 
 #[cfg(test)]

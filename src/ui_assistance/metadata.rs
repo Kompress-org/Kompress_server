@@ -122,10 +122,10 @@ pub(super) async fn schema(
         });
     }
     let links = sqlx::query!(
-        r#"SELECT source.display_name, target.id AS "id!", target.table_name AS "table_name!"
+        r#"SELECT source.display_name, target.id, target.table_name
          FROM table_definition_links link
          JOIN table_definition_columns source ON source.id = link.column_id
-         JOIN active_table_definitions target ON target.id = link.linked_table_id
+         JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
          WHERE link.source_table_id = $1"#,
         table.id,
     )
@@ -141,7 +141,7 @@ pub(super) async fn schema(
         }
     }
     let indexes: serde_json::Value =
-        sqlx::query_scalar!(r#"SELECT indexes AS "indexes!" FROM active_table_definitions WHERE id = $1"#, table.id)
+        sqlx::query_scalar!(r#"SELECT indexes FROM table_definitions WHERE deleted = FALSE AND id = $1"#, table.id)
             .fetch_one(pool)
             .await
             .map_err(internal)?;

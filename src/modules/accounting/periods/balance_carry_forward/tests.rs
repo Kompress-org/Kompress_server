@@ -39,21 +39,30 @@ fn denomination_keys_cannot_relabel_money() {
 
 #[sqlx::test(migrations = false)]
 async fn frozen_carry_forward_reads_keep_both_money_dimensions(pool: sqlx::PgPool) {
-    let row = sqlx::query("SELECT '31101'::text AS account_number, 'EUR'::text AS currency, 12.345::numeric AS closing_balance, 'CZK'::text AS denomination_currency, 250.001::numeric AS closing_quantity")
+    let (account_number, currency, closing_balance, denomination_currency, closing_quantity): (
+        AccountNumber,
+        String,
+        StoredDecimal,
+        String,
+        StoredDecimal,
+    ) = sqlx::query_as("SELECT '31101'::text, 'EUR'::text, 12.345::numeric, 'CZK'::text, 250.001::numeric")
         .fetch_one(&pool).await.unwrap();
-    let book = read_closed_book_balance(&row, "EUR").unwrap();
-    let denomination = read_closed_denomination_balance(&row).unwrap();
+    let book = read_closed_book_balance(account_number.clone(), &currency, closing_balance, "EUR").unwrap();
+    let denomination = read_closed_denomination_balance(account_number.clone(), &denomination_currency, closing_quantity).unwrap();
     assert_eq!(book.account_number, path(&["311", "01"]));
     assert_eq!(book.balance, money(12345, 3));
     assert_eq!(denomination.account_number, book.account_number);
     assert_eq!(*denomination.balance.amount(), Decimal::new(250001, 3));
     assert_eq!(denomination.balance.currency().iso_alpha_code, "CZK");
-    assert!(read_closed_book_balance(&row, "USD").is_err());
+    assert!(read_closed_book_balance(account_number, &currency, closing_balance, "USD").is_err());
 
-    let row = sqlx::query("SELECT '311'::text AS account_number, 'EUR'::text AS currency, 792281625142643375935439503.36::numeric AS closing_balance, 'AAA'::text AS denomination_currency, 0::numeric AS closing_quantity")
-        .fetch_one(&pool).await.unwrap();
-    assert!(read_closed_book_balance(&row, "EUR").is_err());
-    assert!(read_closed_denomination_balance(&row).is_err());
+    let overflow: Result<StoredDecimal, _> = sqlx::query_scalar("SELECT 792281625142643375935439503.36::numeric")
+        .fetch_one(&pool).await;
+    assert!(overflow.is_err());
+    let (account_number, denomination_currency, closing_quantity): (AccountNumber, String, StoredDecimal) =
+        sqlx::query_as("SELECT '311'::text, 'AAA'::text, 0::numeric")
+            .fetch_one(&pool).await.unwrap();
+    assert!(read_closed_denomination_balance(account_number, &denomination_currency, closing_quantity).is_err());
 }
 
 #[test]

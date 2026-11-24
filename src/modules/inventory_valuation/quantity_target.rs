@@ -69,9 +69,9 @@ impl Projection {
             ));
         }
         let row = sqlx::query!(
-            "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns AS \"columns!\"
-             FROM table_definition_columns column_meta JOIN active_table_definitions definition ON definition.id = column_meta.table_definition_id
-             WHERE column_meta.id = $1 AND definition.id = $2",
+            "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns
+             FROM table_definition_columns column_meta JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+             WHERE definition.deleted = FALSE AND column_meta.id = $1 AND definition.id = $2",
             identity.column_id,
             identity.row.table_id,
         ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?

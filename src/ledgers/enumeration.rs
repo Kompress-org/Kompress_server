@@ -286,13 +286,13 @@ async fn resolve_target_metadata(
     physical_column: &str,
 ) -> Result<EnumTarget, Status> {
     let row = sqlx::query!(
-        r#"SELECT target.table_name AS "table_name!", target.columns AS "columns!", column_meta.display_name
-           FROM active_table_definitions target
+        r#"SELECT target.table_name, target.columns, column_meta.display_name
+           FROM table_definitions target
            JOIN schemas profile ON profile.id = target.schema_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = $2
-           WHERE target.id = $1 AND profile.name = $3"#,
+           WHERE target.id = $1 AND profile.name = $3 AND target.deleted = FALSE"#,
         table_definition_id,
         physical_column,
         profile_name,

@@ -214,14 +214,14 @@ pub(crate) async fn account_source_for_profile(
     profile_name: &str,
 ) -> Result<Option<(String, String)>, Status> {
     sqlx::query!(
-        r#"SELECT definition.table_name AS "table_name!", column_definition.physical_name
+        r#"SELECT definition.table_name, column_definition.physical_name
            FROM profile_account_definitions account_definition
            JOIN schemas profile ON profile.id = account_definition.schema_id
-           JOIN active_table_definitions definition
+           JOIN table_definitions definition
              ON definition.id = account_definition.table_definition_id
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
-           WHERE profile.name = $1"#,
+           WHERE definition.deleted = FALSE AND profile.name = $1"#,
         profile_name,
     )
     .fetch_optional(executor)

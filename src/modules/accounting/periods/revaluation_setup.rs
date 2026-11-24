@@ -16,11 +16,11 @@ pub(crate) async fn provision_currency(
         return Ok(());
     }
     let table = sqlx::query_scalar!(
-        r#"SELECT definition.table_name AS "table_name!"
+        r#"SELECT definition.table_name
            FROM profile_account_definitions account_catalogue
-           JOIN active_table_definitions definition
+           JOIN table_definitions definition
              ON definition.id = account_catalogue.table_definition_id
-           WHERE account_catalogue.schema_id = $1
+           WHERE definition.deleted = FALSE AND account_catalogue.schema_id = $1
              AND NOT EXISTS (
                  SELECT 1
                  FROM table_definition_columns column_definition

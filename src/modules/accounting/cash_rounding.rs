@@ -82,30 +82,35 @@ async fn column(
     schema: i64,
     id: i64,
 ) -> Result<Column, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT column_definition.table_definition_id, column_definition.physical_name,
                 column_definition.display_name, column_definition.field_type, column_definition.currency,
                 column_definition.currency_column, column_definition.currency_fill,
                 column_definition.currency_source_link, column_definition.currency_source_column
          FROM table_definition_columns column_definition
-         JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
-         WHERE column_definition.id = $1 AND definition.schema_id = $2",
+         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+         WHERE column_definition.id = $1 AND definition.schema_id = $2 AND definition.deleted = FALSE",
+        id,
+        schema,
     )
-    .bind(id)
-    .bind(schema)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| Status::invalid_argument("Cash rounding columns must belong to this profile"))?;
     Ok(Column {
-        table_definition_id: row.try_get("table_definition_id").map_err(crate::error::internal)?,
-        physical_name: row.try_get("physical_name").map_err(crate::error::internal)?,
-        display_name: row.try_get("display_name").map_err(crate::error::internal)?,
-        field_type: crate::table_definition::models::read_field_type(&row, "field_type")
+        table_definition_id: row.table_definition_id,
+        physical_name: row.physical_name,
+        display_name: row.display_name,
+        field_type: crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
             .map_err(crate::error::internal)?,
-        currency: row.try_get("currency").map_err(crate::error::internal)?,
-        row_currency: crate::column_types::row_currency::read(&row)
-            .map_err(crate::error::internal)?,
+        currency: row.currency,
+        row_currency: crate::column_types::row_currency::decode(
+            row.currency_column,
+            row.currency_fill,
+            row.currency_source_link,
+            row.currency_source_column,
+        )
+        .map_err(crate::error::internal)?,
     })
 }
 
@@ -137,11 +142,11 @@ async fn bind(
     validate_increment(rule.increment.0)?;
     let valid: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_accounting_definitions accounting
-         JOIN active_table_definitions definition ON definition.id = accounting.table_definition_id
+         JOIN table_definitions definition ON definition.id = accounting.table_definition_id
          JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_definition_columns debit ON debit.table_definition_id = definition.id
              AND debit.physical_name = accounting.debit_physical_column
-         WHERE definition.id = $1 AND definition.schema_id = $2
+         WHERE definition.id = $1 AND definition.schema_id = $2 AND definition.deleted = FALSE
              AND profile.accounting_currency = 'EUR') AS "exists!""#,
         rule.table_id,
         schema,

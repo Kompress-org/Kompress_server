@@ -6,7 +6,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnBehavior, GetProfileDetailsRequest, GetProfileDetailsResponse,
     LinkMode, LinkedValueDefinition, ScriptInfo, TableDetail,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
@@ -236,7 +236,7 @@ pub async fn get_profile_details(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
 
-    let projection_rows = sqlx::query(
+    let projection_rows = sqlx::query!(
         r#"SELECT output.table_definition_id, output.display_name,
                   link_column.display_name AS link_name,
                   source_column.display_name AS source_name, projection.mode
@@ -245,30 +245,18 @@ pub async fn get_profile_details(
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
            JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
            WHERE output.table_definition_id = ANY($1)"#,
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
     let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode)>>::new();
     for projection in projection_rows {
-        let table_id: i64 = projection.try_get("table_definition_id").map_err(|error| {
-            crate::error::internal(format!("Invalid projection table: {error}"))
-        })?;
-        let output: String = projection.try_get("display_name").map_err(|error| {
-            crate::error::internal(format!("Invalid projection output: {error}"))
-        })?;
-        let link: String = projection
-            .try_get("link_name")
-            .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
-        let source: String = projection.try_get("source_name").map_err(|error| {
-            crate::error::internal(format!("Invalid projection source: {error}"))
-        })?;
-        let mode = crate::table_definition::models::read_link_mode(&projection)?;
+        let mode = crate::table_definition::models::parse_link_mode(projection.mode)?;
         projections_by_table
-            .entry(table_id)
+            .entry(projection.table_definition_id)
             .or_default()
-            .push((output, link, source, mode));
+            .push((projection.display_name, projection.link_name, projection.source_name, mode));
     }
 
     let module_column_metadata = crate::capabilities::registry()
@@ -288,13 +276,13 @@ pub async fn get_profile_details(
                 "Failed to load generated column provenance: {error}"
             ))
         })?;
-    let column_id_rows = sqlx::query(
+    let column_id_rows = sqlx::query!(
         r#"SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,
                   hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = ANY($1) AND child_link_column_id IS NULL"#,
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
@@ -309,26 +297,13 @@ pub async fn get_profile_details(
         .map(|table| (table.id, table.table_name.as_str()))
         .collect::<HashMap<_, _>>();
     for row in column_id_rows {
-        let table_id: i64 = row
-            .try_get("table_definition_id")
-            .map_err(|error| crate::error::internal(format!("Invalid column table: {error}")))?;
-        let column_id: i64 = row
-            .try_get("id")
-            .map_err(|error| crate::error::internal(format!("Invalid column id: {error}")))?;
-        let display_name: String = row
-            .try_get("display_name")
-            .map_err(|error| crate::error::internal(format!("Invalid column alias: {error}")))?;
-        let hidden_from_forms: bool = row.try_get("hidden_from_forms").map_err(|error| {
-            crate::error::internal(format!("Invalid column visibility: {error}"))
-        })?;
-        let ordinal: i32 = row
-            .try_get("ordinal")
-            .map_err(|error| crate::error::internal(format!("Invalid column position: {error}")))?;
-        column_ordinals.insert((table_id, display_name.clone()), ordinal);
-        let physical_name: String = row.try_get("physical_name").map_err(|error| {
-            crate::error::internal(format!("Invalid physical column name: {error}"))
-        })?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+        let table_id = row.table_definition_id;
+        let column_id = row.id;
+        let display_name = row.display_name;
+        let hidden_from_forms = row.hidden_from_forms;
+        column_ordinals.insert((table_id, display_name.clone()), row.ordinal);
+        let physical_name = row.physical_name;
+        let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
             .map_err(|error| crate::error::internal(format!("Invalid column type: {error}")))?;
         let table_name = table_names_by_id
             .get(&table_id)
@@ -350,17 +325,17 @@ pub async fn get_profile_details(
             .or_default()
             .insert(display_name, (column_id, hidden_from_forms));
     }
-    let option_vocabulary_rows = sqlx::query(
+    let option_vocabulary_rows = sqlx::query!(
         r#"SELECT column_definition.id AS column_id, column_definition.field_type,
-                  column_definition.physical_name, validation.config
+                  column_definition.physical_name, validation.config AS "config?"
            FROM table_definition_columns column_definition
            LEFT JOIN table_validation_rules validation
              ON validation.table_def_id = column_definition.table_definition_id
             AND validation.data_key = column_definition.physical_name
            WHERE column_definition.table_definition_id = ANY($1)
              AND column_definition.child_link_column_id IS NULL"#,
+        visible_table_ids.as_slice(),
     )
-    .bind(&visible_table_ids)
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -368,25 +343,16 @@ pub async fn get_profile_details(
     })?;
     let mut option_values_by_column = HashMap::<i64, Vec<String>>::new();
     for row in option_vocabulary_rows {
-        let column_id: i64 = row
-            .try_get("column_id")
-            .map_err(|error| crate::error::internal(format!("Invalid option column: {error}")))?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+        let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
             .map_err(|error| {
                 crate::error::internal(format!("Invalid option field type: {error}"))
             })?;
-        let physical_name: String = row
-            .try_get("physical_name")
-            .map_err(|error| crate::error::internal(format!("Invalid option data key: {error}")))?;
-        let config: Option<serde_json::Value> = row.try_get("config").map_err(|error| {
-            crate::error::internal(format!("Invalid option validation: {error}"))
-        })?;
         if let Some(vocabulary) = crate::catalog::shared::option_aliases::option_vocabulary(
             &field_type,
-            &physical_name,
-            config,
+            &row.physical_name,
+            row.config,
         )? {
-            option_values_by_column.insert(column_id, vocabulary.values);
+            option_values_by_column.insert(row.column_id, vocabulary.values);
         }
     }
     let option_alias_rows = sqlx::query!(

@@ -145,7 +145,7 @@ pub(super) async fn setup(
         enabled: true,
         ..Default::default()
     };
-    let config: Vec<i64> = sqlx::query_scalar!(r#"SELECT id AS "id!" FROM active_table_definitions WHERE schema_id = $1 AND table_name = ANY($2::text[]) ORDER BY id"#,
+    let config: Vec<i64> = sqlx::query_scalar!(r#"SELECT id FROM table_definitions WHERE deleted = FALSE AND schema_id = $1 AND table_name = ANY($2::text[]) ORDER BY id"#,
         schema_id, tables::EDITABLE as &[&str]).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in config {
         if let Some(table) = readable_reference(&mut connection, role, id).await? {

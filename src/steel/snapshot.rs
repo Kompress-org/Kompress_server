@@ -42,7 +42,7 @@ pub async fn prepare_script_context(
         r#"SELECT script.target_column_type, target_column.currency,
                   target_column.rounding, target_column.physical_name
            FROM table_scripts script
-           JOIN active_table_definitions owner ON owner.id = script.table_definitions_id
+           JOIN table_definitions owner ON owner.id = script.table_definitions_id AND owner.deleted = FALSE
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = owner.id
             AND target_column.physical_name = script.target_column
@@ -67,7 +67,7 @@ pub async fn prepare_script_context(
     };
 
     let dependencies = sqlx::query!(
-        r#"SELECT target.table_name AS "table_name!",
+        r#"SELECT target.table_name,
                   target_schema.name AS target_schema_name,
                   dependency.dependency_type AS "dependency_type: DependencyKind",
                   dependency.context_info,
@@ -75,7 +75,7 @@ pub async fn prepare_script_context(
                   link_column.physical_name AS "link_column?",
                   dependency.link_column_id, dependency.target_table_id
            FROM script_dependencies dependency
-           JOIN active_table_definitions target ON target.id = dependency.target_table_id
+           JOIN table_definitions target ON target.id = dependency.target_table_id AND target.deleted = FALSE
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
@@ -236,9 +236,9 @@ async fn explain_script_reads(
     use common::proto::komp_ac::tables_data::ImportScriptInput;
 
     let owner = sqlx::query!(
-        r#"SELECT owner.id AS "id!", owner.schema_id AS "schema_id!"
+        r#"SELECT owner.id, owner.schema_id
            FROM table_scripts script
-           JOIN active_table_definitions owner ON owner.id = script.table_definitions_id
+           JOIN table_definitions owner ON owner.id = script.table_definitions_id AND owner.deleted = FALSE
            WHERE script.id = $1"#,
         script_id,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -259,10 +259,10 @@ async fn explain_script_reads(
             .await.map_err(|error| crate::error::internal(format!("Failed to explain script: {error}")))?;
     }
     let dependencies = sqlx::query!(
-        r#"SELECT target.id AS "table_id!", target.table_name AS "table_name!", dependency.context_info,
+        r#"SELECT target.id AS table_id, target.table_name, dependency.context_info,
                   link_column.physical_name AS "link_column?"
            FROM script_dependencies dependency
-           JOIN active_table_definitions target ON target.id = dependency.target_table_id
+           JOIN table_definitions target ON target.id = dependency.target_table_id AND target.deleted = FALSE
            LEFT JOIN table_definition_columns link_column ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
         script_id,
@@ -359,7 +359,10 @@ async fn load_linked_input(
     row_id: i64,
 ) -> Result<Cell, Status> {
     let metadata = sqlx::query!(
-        r#"SELECT c.field_type, c.currency, t.table_name AS "table_name!" FROM table_definition_columns c JOIN active_table_definitions t ON t.id = c.table_definition_id WHERE c.table_definition_id = $1 AND c.physical_name = $2"#,
+        r#"SELECT c.field_type, c.currency, t.table_name
+           FROM table_definition_columns c
+           JOIN table_definitions t ON t.id = c.table_definition_id AND t.deleted = FALSE
+           WHERE c.table_definition_id = $1 AND c.physical_name = $2"#,
         table_id,
         column,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;

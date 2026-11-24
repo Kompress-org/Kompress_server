@@ -72,9 +72,9 @@ pub(crate) async fn journal_lines_definition_id(
     relations: &AccountingRelations,
 ) -> Result<i64, Status> {
     sqlx::query_scalar!(
-        r#"SELECT id AS "id!"
-           FROM active_table_definitions
-           WHERE schema_id = $1
+        r#"SELECT id
+           FROM table_definitions
+           WHERE deleted = FALSE AND schema_id = $1
              AND table_name = $2
              AND table_kind <> 'dynamic'"#,
         relations.schema_id(),
@@ -103,9 +103,9 @@ pub(super) async fn resolve_accounting_relations(
     let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
-           JOIN active_table_definitions definition
+           JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
-           WHERE schema_meta.name = $1
+           WHERE definition.deleted = FALSE AND schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
              AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name
@@ -155,9 +155,9 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
-           JOIN active_table_definitions definition
+           JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
-           WHERE schema_meta.name = $1
+           WHERE definition.deleted = FALSE AND schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
              AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name
@@ -179,9 +179,9 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     let profile = sqlx::query!(
         r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
-           JOIN active_table_definitions definition
+           JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
-           WHERE schema_meta.id = $1
+           WHERE definition.deleted = FALSE AND schema_meta.id = $1
              AND definition.table_name IN ($2, $3)
              AND definition.table_kind <> 'dynamic'
            GROUP BY schema_meta.id, schema_meta.name

@@ -140,10 +140,11 @@ pub async fn apply_invoice_template_table(
     }
 
     let root_table_definition_id = sqlx::query_scalar!(
-        r#"SELECT definition.id AS "id!"
-           FROM active_table_definitions definition
+        r#"SELECT definition.id
+           FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = $2"#,
+           WHERE definition.deleted = FALSE
+             AND profile.name = $1 AND definition.table_name = $2"#,
         &profile_name,
         &root_table_name,
     )
@@ -556,10 +557,11 @@ async fn persist_approved_bindings(
             .get(&binding.collection_path)
             .ok_or_else(|| crate::error::internal("Validated template table scope is missing"))?;
         let table_definition_id = sqlx::query_scalar!(
-            r#"SELECT definition.id AS "id!"
-               FROM active_table_definitions definition
+            r#"SELECT definition.id
+               FROM table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
-               WHERE profile.name = $1
+               WHERE definition.deleted = FALSE
+                 AND profile.name = $1
                  AND definition.canonical_table_name = lower($2)"#,
             profile_name,
             canonical_table_name(table_name),
@@ -612,12 +614,13 @@ async fn persist_approved_bindings(
         let source = match (&binding.source_table_name, &binding.source_column_name) {
             (Some(source_table_name), Some(source_column_name)) => {
                 let source = sqlx::query!(
-                    r#"SELECT source_table.id AS "table_id!", source_column.id AS column_id
-                       FROM active_table_definitions source_table
+                    r#"SELECT source_table.id AS table_id, source_column.id AS column_id
+                       FROM table_definitions source_table
                        JOIN schemas profile ON profile.id = source_table.schema_id
                        JOIN table_definition_columns source_column
                          ON source_column.table_definition_id = source_table.id
-                       WHERE (profile.name = $1 OR source_table.is_global = TRUE)
+                       WHERE source_table.deleted = FALSE
+                         AND (profile.name = $1 OR source_table.is_global = TRUE)
                          AND source_table.canonical_table_name = lower($2)
                          AND source_column.canonical_display_name = $3"#,
                     profile_name,
@@ -721,9 +724,10 @@ async fn link_children_to_root(
         r#"
         UPDATE table_definitions child
         SET root_table_definition_id = root.id
-        FROM active_table_definitions root
+        FROM table_definitions root
         JOIN schemas schema ON schema.id = root.schema_id
-        WHERE schema.name = $1
+        WHERE root.deleted = FALSE
+          AND schema.name = $1
           AND root.table_name = $2
           AND child.schema_id = root.schema_id
           AND child.table_name = ANY($3::text[])

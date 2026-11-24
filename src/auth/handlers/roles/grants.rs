@@ -217,8 +217,9 @@ pub async fn list_grantable_objects(
         r#"
         SELECT schema.name AS "profile_name!", definition.table_name AS "table_name?"
         FROM schemas schema
-        LEFT JOIN active_table_definitions definition
+        LEFT JOIN table_definitions definition
           ON definition.schema_id = schema.id
+         AND definition.deleted = FALSE
          AND definition.root_table_definition_id IS NULL
         WHERE schema.name <> $1
         ORDER BY schema.name, definition.table_name
@@ -231,10 +232,10 @@ pub async fn list_grantable_objects(
 
     let global_tables = sqlx::query_scalar!(
         r#"
-        SELECT definition.table_name AS "table_name!"
-        FROM active_table_definitions definition
+        SELECT definition.table_name
+        FROM table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
-        WHERE schema.name = $1
+        WHERE definition.deleted = FALSE AND schema.name = $1
           AND definition.root_table_definition_id IS NULL
         ORDER BY definition.table_name
         "#,
@@ -386,9 +387,9 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
         r#"
         SELECT EXISTS(
             SELECT 1
-            FROM active_table_definitions definition
+            FROM table_definitions definition
             JOIN schemas schema ON schema.id = definition.schema_id
-            WHERE schema.name = $1
+            WHERE definition.deleted = FALSE AND schema.name = $1
               AND definition.canonical_table_name = $2
               AND definition.root_table_definition_id IS NULL
         ) AS "exists!"

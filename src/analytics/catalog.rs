@@ -86,10 +86,10 @@ pub async fn load_profile_catalog(
     let table_rows = sqlx::query_as!(
         TableRow,
         r#"
-        SELECT definition.id AS "id!", definition.table_name AS "table_name!", owner.name AS physical_schema
-        FROM active_table_definitions definition
+        SELECT definition.id, definition.table_name, owner.name AS physical_schema
+        FROM table_definitions definition
         JOIN schemas owner ON owner.id = definition.schema_id
-        WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
+        WHERE definition.deleted = FALSE AND (definition.schema_id = $1 OR definition.is_global = TRUE)
         ORDER BY definition.table_name
         "#,
         schema_id,
@@ -142,11 +142,11 @@ pub async fn load_profile_catalog(
             LinkRow,
             r#"
             SELECT tdl.source_table_id,
-                   linked.table_name AS "linked_table!",
+                   linked.table_name AS linked_table,
                    tdc.physical_name,
                    tdc.display_name
             FROM table_definition_links tdl
-            JOIN active_table_definitions linked ON linked.id = tdl.linked_table_id
+            JOIN table_definitions linked ON linked.id = tdl.linked_table_id AND linked.deleted = FALSE
             JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
             WHERE tdl.source_table_id = ANY($1::bigint[])
             ORDER BY tdl.source_table_id, tdc.ordinal

@@ -1,7 +1,7 @@
 use common::field_type::FieldType;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use crate::table_definition::models::ColumnDeclaration;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::table_spec::TableSpec;
@@ -399,14 +399,15 @@ async fn validate_column_changes(
     table_id: i64,
     spec: &TableSpec,
 ) -> Result<(), Status> {
-    let columns = sqlx::query(
+    let columns = sqlx::query!(
         "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        table_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let columns = columns.into_iter().map(|row| {
         Ok((
-            row.try_get::<i64, _>("id").map_err(crate::error::internal)?,
-            row.try_get::<String, _>("physical_name").map_err(crate::error::internal)?,
-            crate::table_definition::models::read_field_type(&row, "field_type")
+            row.id,
+            row.physical_name,
+            crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
                 .map_err(crate::error::internal)?,
         ))
     }).collect::<Result<Vec<_>, Status>>()?;

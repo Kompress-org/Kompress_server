@@ -139,9 +139,9 @@ async fn build_search_query(
     .map_err(|e| format!("Table lookup error: {}", e))?;
     let table_def = sqlx::query!(
         r#"
-        SELECT id AS "id!", columns AS "columns!", row_display_columns AS "row_display_columns!"
-        FROM active_table_definitions
-        WHERE id = $1
+        SELECT id, columns, row_display_columns
+        FROM table_definitions
+        WHERE id = $1 AND deleted = FALSE
         "#,
         resolved.table_definition_id,
     )

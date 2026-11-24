@@ -25,9 +25,9 @@ impl SalesService {
             return Ok(setup);
         }
         let tables = sqlx::query!(
-            r#"SELECT t.id AS "id!", t.table_name AS "table_name!" FROM active_table_definitions t
+            r#"SELECT t.id, t.table_name FROM table_definitions t
              LEFT JOIN table_storage_bindings b ON b.table_definition_id = t.id
-             WHERE t.schema_id = $1 AND t.table_kind = 'dynamic' AND b.table_definition_id IS NULL ORDER BY t.table_name"#,
+             WHERE t.deleted = FALSE AND t.schema_id = $1 AND t.table_kind = 'dynamic' AND b.table_definition_id IS NULL ORDER BY t.table_name"#,
             schema)
             .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         let table_ids = tables.iter().map(|table| table.id).collect::<Vec<_>>();
@@ -71,8 +71,8 @@ impl SalesService {
             });
         }
         let config = sqlx::query!(
-            r#"SELECT id AS "id!", table_name AS "table_name!" FROM active_table_definitions
-               WHERE schema_id = $1 AND table_name = ANY($2::text[]) ORDER BY id"#,
+            r#"SELECT id, table_name FROM table_definitions
+               WHERE deleted = FALSE AND schema_id = $1 AND table_name = ANY($2::text[]) ORDER BY id"#,
             schema, tables::ALL as &[&str])
             .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         for table in config {

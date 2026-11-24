@@ -332,7 +332,7 @@ pub(crate) async fn load_table_read_plan(
     };
     all_column_names.extend(ordered_display_names(&column_mappings));
 
-    let link_rows = sqlx::query(
+    let link_rows = sqlx::query!(
         r#"SELECT source_column.display_name, link.version_column_name, link.mode,
                   target.id AS target_table_id, target.table_name AS target_table_name,
                   target.is_global AS target_is_global,
@@ -340,12 +340,12 @@ pub(crate) async fn load_table_read_plan(
                   target_schema.name AS target_schema_name
            FROM table_definition_links link
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
-           JOIN active_table_definitions target ON target.id = link.linked_table_id
+           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
            JOIN schemas target_schema ON target_schema.id = target.schema_id
            WHERE link.source_table_id = $1
            ORDER BY source_column.ordinal"#,
+        resolved.table_definition_id,
     )
-    .bind(resolved.table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Link version lookup error: {error}")))?;
@@ -354,16 +354,16 @@ pub(crate) async fn load_table_read_plan(
         .enumerate()
         .map(|(index, row)| {
             Ok(LinkColumnPlan {
-                mode: crate::table_definition::models::read_link_mode(&row)?,
-                display_name: row.try_get("display_name").map_err(plan_row_error)?,
+                mode: crate::table_definition::models::parse_link_mode(row.mode)?,
+                display_name: row.display_name,
                 target: ResolvedTable {
-                    schema_id: row.try_get("target_schema_id").map_err(plan_row_error)?,
-                    schema_name: row.try_get("target_schema_name").map_err(plan_row_error)?,
-                    table_definition_id: row.try_get("target_table_id").map_err(plan_row_error)?,
-                    table_name: row.try_get("target_table_name").map_err(plan_row_error)?,
-                    is_global: row.try_get("target_is_global").map_err(plan_row_error)?,
+                    schema_id: row.target_schema_id,
+                    schema_name: row.target_schema_name,
+                    table_definition_id: row.target_table_id,
+                    table_name: row.target_table_name,
+                    is_global: row.target_is_global,
                 },
-                version_column: row.try_get("version_column_name").map_err(plan_row_error)?,
+                version_column: row.version_column_name,
                 alias: format!("__link_version_{index}"),
             })
         })

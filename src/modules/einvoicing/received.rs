@@ -126,10 +126,10 @@ async fn current_names(
     schema_id: i64,
 ) -> Result<Names, Status> {
     let rows = sqlx::query!(
-        r#"SELECT definition.table_name AS "table_name!", column_meta.physical_name, column_meta.display_name
+        r#"SELECT definition.table_name, column_meta.physical_name, column_meta.display_name
          FROM table_definition_columns column_meta
-         JOIN active_table_definitions definition ON definition.id = column_meta.table_definition_id
-         WHERE definition.schema_id = $1
+         JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+         WHERE definition.deleted = FALSE AND definition.schema_id = $1
            AND definition.table_name = ANY($2::text[]) AND column_meta.child_link_column_id IS NULL"#,
         schema_id,
         &RESERVED[1..] as &[&str],

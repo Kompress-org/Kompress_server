@@ -55,10 +55,10 @@ pub async fn list_conversion_evidence(
     };
 
     let table_definition_id = sqlx::query_scalar!(
-        r#"SELECT definition.id AS "id!"
-           FROM active_table_definitions definition
+        r#"SELECT definition.id
+           FROM table_definitions definition
            JOIN schemas schema ON schema.id = definition.schema_id
-           WHERE schema.name = $1
+           WHERE definition.deleted = FALSE AND schema.name = $1
              AND definition.canonical_table_name = $2"#,
         &request.profile_name,
         common::alias::canonical_table_name(&request.table_name),

@@ -181,9 +181,9 @@ impl BankReconciliation for BankReconciliationService {
                 Err(error) => return Err(error),
             }
         }
-        let ids: Vec<i64> = sqlx::query_scalar!("SELECT definition.id AS \"id!\" FROM active_table_definitions definition
+        let ids: Vec<i64> = sqlx::query_scalar!("SELECT definition.id FROM table_definitions definition
             LEFT JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
-            WHERE definition.schema_id = $1 AND storage.table_definition_id IS NULL ORDER BY definition.id",
+            WHERE definition.deleted = FALSE AND definition.schema_id = $1 AND storage.table_definition_id IS NULL ORDER BY definition.id",
             schema)
             .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         for id in ids {

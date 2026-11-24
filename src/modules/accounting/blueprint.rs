@@ -288,9 +288,9 @@ async fn plan(
             r#"SELECT EXISTS (
                 SELECT 1
                 FROM profile_account_definitions account_catalog
-                JOIN active_table_definitions definition
+                JOIN table_definitions definition
                   ON definition.id = account_catalog.table_definition_id
-                WHERE account_catalog.schema_id = $1
+                WHERE definition.deleted = FALSE AND account_catalog.schema_id = $1
             ) AS "exists!""#,
             schema_id,
         )

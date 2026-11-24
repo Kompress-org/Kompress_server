@@ -115,20 +115,25 @@ pub(crate) async fn record_declared(
     for posting in declared {
         let source = &posting.source_column;
         let definition = &posting.definition;
-        let source_row = sqlx::query(
+        let source_row = sqlx::query!(
             "SELECT id, currency, currency_column, currency_fill, currency_source_link, currency_source_column
              FROM table_definition_columns
              WHERE table_definition_id = $1 AND child_link_column_id IS NULL AND canonical_display_name = $2",
+            table_definition_id,
+            canonical_alias(source),
         )
-        .bind(table_definition_id)
-        .bind(canonical_alias(source))
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let source_id: i64 = source_row.try_get("id").map_err(crate::error::internal)?;
-        let source_currency: Option<String> = source_row.try_get("currency").map_err(crate::error::internal)?;
-        let source_row_currency = crate::column_types::row_currency::read(&source_row)
-            .map_err(crate::error::internal)?;
+        let source_id = source_row.id;
+        let source_currency = source_row.currency;
+        let source_row_currency = crate::column_types::row_currency::decode(
+            source_row.currency_column,
+            source_row.currency_fill,
+            source_row.currency_source_link,
+            source_row.currency_source_column,
+        )
+        .map_err(crate::error::internal)?;
 
         let link = sqlx::query!(
             "SELECT link.column_id, link.linked_table_id

@@ -31,9 +31,9 @@ async fn tables(
         .await?;
     let role = rbac::role_of(pool, request).await?;
     let definitions = sqlx::query!(
-        r#"SELECT definition.id AS "id!", definition.table_name AS "table_name!", definition.columns AS "columns!"
-         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE profile.name = $1
+        r#"SELECT definition.id, definition.table_name, definition.columns
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE definition.deleted = FALSE AND profile.name = $1
            AND EXISTS (SELECT 1 FROM table_definition_conversions conversion
                        JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
                        WHERE amount.table_definition_id = definition.id)

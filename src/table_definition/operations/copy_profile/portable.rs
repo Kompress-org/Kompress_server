@@ -1706,7 +1706,7 @@ async fn plan_in_tx(
             }
         } else if table.global {
             let local_conflict = sqlx::query_scalar!(
-                r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE) AS "exists!""#,
+                r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE AND deleted = FALSE) AS "exists!""#,
                 canonical_table_name(&table.name),
             ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if local_conflict {
@@ -2744,26 +2744,31 @@ async fn catalog_source(
     else {
         return Ok(None);
     };
-    let columns = sqlx::query(
+    let columns = sqlx::query!(
         "SELECT display_name, field_type, currency,
                 currency_column, currency_fill, currency_source_link, currency_source_column
          FROM table_definition_columns WHERE table_definition_id = $1",
+        linked_table_id,
     )
-    .bind(linked_table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("Failed to load linked value source"))?;
     let Some(row) = columns.into_iter().find(|row| {
-        canonical_alias(row.get::<&str, _>("display_name")) == canonical_alias(source_column)
+        canonical_alias(&row.display_name) == canonical_alias(source_column)
     }) else {
         return Ok(None);
     };
     Ok(Some(LinkedSource {
-        field_type: models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
-        currency: row.get("currency"),
-        row_money: crate::column_types::row_currency::read(&row)
-            .map_err(crate::error::internal)?
-            .is_row_money(),
+        field_type: models::decode_field_type(&row.field_type, "field_type").map_err(crate::error::internal)?,
+        currency: row.currency,
+        row_money: crate::column_types::row_currency::decode(
+            row.currency_column,
+            row.currency_fill,
+            row.currency_source_link,
+            row.currency_source_column,
+        )
+        .map_err(crate::error::internal)?
+        .is_row_money(),
     }))
 }
 

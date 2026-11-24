@@ -100,10 +100,10 @@ async fn initialize_search_indexes_with_writer(
             .await?;
         let mut profile_writer = writers.get_or_open(&profile_name).await?;
         let table_names = sqlx::query_scalar!(
-            r#"SELECT DISTINCT definition.table_name AS "table_name!"
-               FROM active_table_definitions definition
+            r#"SELECT DISTINCT definition.table_name
+               FROM table_definitions definition
                JOIN schemas owner ON owner.id = definition.schema_id
-               WHERE (owner.name = $1 OR definition.is_global = TRUE)
+               WHERE (owner.name = $1 OR definition.is_global = TRUE) AND definition.deleted = FALSE
                ORDER BY definition.table_name"#,
             &profile_name,
         )
@@ -354,10 +354,11 @@ async fn load_indexed_columns(
 ) -> anyhow::Result<Vec<IndexedColumn>> {
     let internal_columns =
         load_internal_column_names(&mut *connection, table_definition_id).await?;
-    let links = sqlx::query(
+    let links = sqlx::query!(
         "SELECT column_id, linked_table_id, version_column_name, mode
          FROM table_definition_links WHERE source_table_id = $1",
-    ).bind(table_definition_id).fetch_all(&mut *connection).await?;
+        table_definition_id,
+    ).fetch_all(&mut *connection).await?;
     load_table_column_mappings(&mut *connection, table_definition_id, &[])
         .await?
         .into_iter()
@@ -371,12 +372,12 @@ async fn load_indexed_columns(
                 IndexedColumnKind::Text
             };
             let link = links.iter().find(|row| matches!(column.field_type, common::field_type::FieldType::Link(_))
-                && row.get::<i64, _>("column_id") == column.id)
+                && row.column_id == column.id)
                 .map(|row| -> anyhow::Result<IndexedLink> {
                     Ok(IndexedLink {
-                        target: row.try_get("linked_table_id")?,
-                        version: row.try_get("version_column_name")?,
-                        mode: crate::table_definition::models::read_link_mode(row)?,
+                        target: row.linked_table_id,
+                        version: row.version_column_name.clone(),
+                        mode: crate::table_definition::models::parse_link_mode(row.mode)?,
                     })
                 }).transpose()?;
             Ok(IndexedColumn { physical_name: column.physical_name, kind, link })
@@ -587,10 +588,10 @@ async fn lock_profile_tables(
     profile_name: &str,
 ) -> anyhow::Result<Vec<(String, i64, String)>> {
     let table_names = sqlx::query_scalar!(
-        r#"SELECT DISTINCT definition.table_name AS "table_name!"
-           FROM active_table_definitions definition
+        r#"SELECT DISTINCT definition.table_name
+           FROM table_definitions definition
            JOIN schemas owner ON owner.id = definition.schema_id
-           WHERE (owner.name = $1 OR definition.is_global = TRUE)
+           WHERE (owner.name = $1 OR definition.is_global = TRUE) AND definition.deleted = FALSE
            ORDER BY definition.table_name"#,
         profile_name,
     )

@@ -510,24 +510,24 @@ async fn load_links(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
 ) -> Result<Vec<LinkMetadata>, Status> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT link.column_id, link.version_column_name,
-                  (link_projection.output_column_id IS NOT NULL) AS virtual_value,
+                  (link_projection.output_column_id IS NOT NULL) AS "virtual_value!",
                   link_column.physical_name AS link_name, link_column.display_name AS link_display_name,
                   target.table_name AS target_table, target.id AS target_table_id,
-                  output.display_name AS output_display,
-                  output.physical_name AS output_physical,
-                  output.field_type AS output_field_type, output.currency AS output_currency,
-                  source_column.physical_name AS source_physical,
-                  source_column.display_name AS source_display,
-                  source_column.currency_column, source_column.currency_fill,
-                  source_column.currency_source_link, source_column.currency_source_column,
-                  source_link.version_column_name AS source_version_column,
-                  source_link.linked_table_id AS source_linked_table_id,
-                  output_link.version_column_name AS output_version_column
+                  output.display_name AS "output_display?",
+                  output.physical_name AS "output_physical?",
+                  output.field_type AS "output_field_type?", output.currency AS "output_currency?",
+                  source_column.physical_name AS "source_physical?",
+                  source_column.display_name AS "source_display?",
+                  source_column.currency_column AS "currency_column?", source_column.currency_fill AS "currency_fill?",
+                  source_column.currency_source_link AS "currency_source_link?", source_column.currency_source_column AS "currency_source_column?",
+                  source_link.version_column_name AS "source_version_column?",
+                  source_link.linked_table_id AS "source_linked_table_id?",
+                  output_link.version_column_name AS "output_version_column?"
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           JOIN active_table_definitions target ON target.id = link.linked_table_id
+           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
            LEFT JOIN table_definition_link_projections link_projection ON link_projection.output_column_id = link.column_id
            LEFT JOIN table_definition_link_projections projection
              ON projection.link_column_id = link.column_id
@@ -539,8 +539,8 @@ async fn load_links(
            LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
            WHERE link.source_table_id = $1
            ORDER BY link.column_id, output.ordinal"#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!(
@@ -550,41 +550,45 @@ async fn load_links(
     let mut links = Vec::<LinkMetadata>::new();
     let mut current_link_id = None;
     for row in rows {
-        let link_id: i64 = row.try_get("column_id").map_err(row_error)?;
+        let link_id = row.column_id;
         if current_link_id != Some(link_id) {
             links.push(LinkMetadata {
-                virtual_value: row.try_get("virtual_value").map_err(row_error)?,
-                physical_name: row.try_get("link_name").map_err(row_error)?,
-                display_name: row.try_get("link_display_name").map_err(row_error)?,
-                version_column: row.try_get("version_column_name").map_err(row_error)?,
-                target_table: row.try_get("target_table").map_err(row_error)?,
-                target_table_id: row.try_get("target_table_id").map_err(row_error)?,
+                virtual_value: row.virtual_value,
+                physical_name: row.link_name,
+                display_name: row.link_display_name,
+                version_column: row.version_column_name,
+                target_table: row.target_table,
+                target_table_id: row.target_table_id,
                 projections: Vec::new(),
             });
             current_link_id = Some(link_id);
         }
-        let output_display: Option<String> = row.try_get("output_display").map_err(row_error)?;
-        if output_display.is_some() {
-            let field_type = crate::table_definition::models::read_field_type(&row, "output_field_type").map_err(row_error)?;
+        if let Some(output_display) = row.output_display {
+            let incomplete = || crate::error::internal("Invalid link projection metadata: incomplete projection");
+            let field_type = crate::table_definition::models::decode_field_type(
+                &row.output_field_type.ok_or_else(incomplete)?,
+                "output_field_type",
+            ).map_err(row_error)?;
             links
                 .last_mut()
                 .expect("link was just inserted")
                 .projections
                 .push(ProjectionMetadata {
-                    output_display: row.try_get("output_display").map_err(row_error)?,
-                    linked_table_id: row.try_get("source_linked_table_id").map_err(row_error)?,
-                    output_physical_name: row.try_get("output_physical").map_err(row_error)?,
-                    source_physical_name: row.try_get("source_physical").map_err(row_error)?,
-                    currency: row.try_get("output_currency").map_err(row_error)?,
-                    row_currency: crate::column_types::row_currency::read(&row).map_err(row_error)?,
+                    output_display,
+                    linked_table_id: row.source_linked_table_id,
+                    output_physical_name: row.output_physical.ok_or_else(incomplete)?,
+                    source_physical_name: row.source_physical.ok_or_else(incomplete)?,
+                    currency: row.output_currency,
+                    row_currency: crate::column_types::row_currency::decode(
+                        row.currency_column,
+                        row.currency_fill,
+                        row.currency_source_link,
+                        row.currency_source_column,
+                    ).map_err(row_error)?,
                     field_type,
-                    source_display_name: row.try_get("source_display").map_err(row_error)?,
-                    source_version_column: row
-                        .try_get("source_version_column")
-                        .map_err(row_error)?,
-                    output_version_column: row
-                        .try_get("output_version_column")
-                        .map_err(row_error)?,
+                    source_display_name: row.source_display.ok_or_else(incomplete)?,
+                    source_version_column: row.source_version_column,
+                    output_version_column: row.output_version_column,
                 });
         }
     }

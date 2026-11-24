@@ -3,7 +3,7 @@ use crate::catalog::shared::object_naming::{column_unique_index_name, foreign_ke
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
-use sqlx::{PgExecutor, Row};
+use sqlx::PgExecutor;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -113,17 +113,18 @@ pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
     table_definition_id: i64,
     stored_columns: &[ColumnDefinition],
 ) -> Result<Vec<TableColumnMapping>, sqlx::Error> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        StoredColumnMapping,
         r#"
-        SELECT id, ordinal, physical_name, display_name, field_type, rounding, currency,
-               currency_column, currency_fill, currency_source_link, currency_source_column,
-               generated_from_physical_column, generated_role
+        SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,
+               rounding, currency, currency_column, currency_fill, currency_source_link,
+               currency_source_column, generated_from_physical_column, generated_role
         FROM table_definition_columns
         WHERE table_definition_id = $1 AND child_link_column_id IS NULL
         ORDER BY ordinal
         "#,
+        table_definition_id,
     )
-    .bind(table_definition_id)
     .fetch_all(executor)
     .await?;
 
@@ -131,7 +132,7 @@ pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
         return Err(sqlx::Error::RowNotFound);
     }
 
-    rows.iter().map(read_table_column_mapping).collect()
+    rows.into_iter().map(read_table_column_mapping).collect()
 }
 
 /// [`load_table_column_mappings`] for many tables in one query, keyed by table.
@@ -140,7 +141,8 @@ pub async fn load_table_column_mappings_by_table<'e, E: PgExecutor<'e>>(
     executor: E,
     table_definition_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<TableColumnMapping>>, sqlx::Error> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        StoredColumnMapping,
         r#"
         SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,
                rounding, currency, currency_column, currency_fill, currency_source_link,
@@ -149,36 +151,58 @@ pub async fn load_table_column_mappings_by_table<'e, E: PgExecutor<'e>>(
         WHERE table_definition_id = ANY($1) AND child_link_column_id IS NULL
         ORDER BY table_definition_id, ordinal
         "#,
+        table_definition_ids,
     )
-    .bind(table_definition_ids)
     .fetch_all(executor)
     .await?;
 
     let mut mappings = HashMap::<i64, Vec<TableColumnMapping>>::new();
-    for row in &rows {
-        let table_definition_id: i64 = row.try_get("table_definition_id")?;
+    for row in rows {
         mappings
-            .entry(table_definition_id)
+            .entry(row.table_definition_id)
             .or_default()
             .push(read_table_column_mapping(row)?);
     }
     Ok(mappings)
 }
 
-fn read_table_column_mapping(
-    row: &sqlx::postgres::PgRow,
-) -> Result<TableColumnMapping, sqlx::Error> {
+struct StoredColumnMapping {
+    table_definition_id: i64,
+    id: i64,
+    ordinal: i32,
+    physical_name: String,
+    display_name: String,
+    field_type: String,
+    rounding: String,
+    currency: Option<String>,
+    currency_column: Option<String>,
+    currency_fill: Option<String>,
+    currency_source_link: Option<String>,
+    currency_source_column: Option<String>,
+    generated_from_physical_column: Option<String>,
+    generated_role: Option<String>,
+}
+
+fn read_table_column_mapping(row: StoredColumnMapping) -> Result<TableColumnMapping, sqlx::Error> {
     Ok(TableColumnMapping {
-        id: row.try_get("id")?,
-        ordinal: row.try_get("ordinal")?,
-        physical_name: row.try_get("physical_name")?,
-        display_name: row.try_get("display_name")?,
-        field_type: crate::table_definition::models::read_field_type(row, "field_type")?,
-        rounding: crate::column_types::money::read_rounding(row, "rounding")?,
-        currency: row.try_get("currency")?,
-        row_currency: crate::column_types::row_currency::read(row)?,
-        generated_from_physical_column: row.try_get("generated_from_physical_column")?,
-        generated_role: row.try_get("generated_role")?,
+        id: row.id,
+        ordinal: row.ordinal,
+        physical_name: row.physical_name,
+        display_name: row.display_name,
+        field_type: crate::table_definition::models::decode_field_type(&row.field_type, "field_type")?,
+        rounding: row.rounding.parse().map_err(|error| sqlx::Error::ColumnDecode {
+            index: "rounding".to_string(),
+            source: Box::new(error),
+        })?,
+        currency: row.currency,
+        row_currency: crate::column_types::row_currency::decode(
+            row.currency_column,
+            row.currency_fill,
+            row.currency_source_link,
+            row.currency_source_column,
+        )?,
+        generated_from_physical_column: row.generated_from_physical_column,
+        generated_role: row.generated_role,
     })
 }
 

@@ -157,10 +157,11 @@ async fn table_definition_object<'e>(
     let resolved = sqlx::query!(
         r#"
         SELECT schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS "root!"
-        FROM active_table_definitions definition
+        FROM table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-        WHERE definition.id = $1
+        WHERE definition.deleted = FALSE
+          AND definition.id = $1
         "#,
         table_definition_id,
     )
@@ -216,11 +217,12 @@ pub async fn visible_table_definitions(
 ) -> Result<HashSet<i64>, Status> {
     let resolved = sqlx::query!(
         r#"
-        SELECT definition.id AS "id!", schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS "root!"
-        FROM active_table_definitions definition
+        SELECT definition.id, schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS "root!"
+        FROM table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-        WHERE definition.id = ANY($1)
+        WHERE definition.deleted = FALSE
+          AND definition.id = ANY($1)
         "#,
         table_definition_ids,
     )
@@ -304,10 +306,11 @@ pub async fn authorize_table_for_role(
 ) -> Result<(), Status> {
     if role == SUPERADMIN && action == action::UPDATE {
         let configuration: bool = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions definition
+            r#"SELECT EXISTS (SELECT 1 FROM table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
-             WHERE profile.name = $1 AND definition.canonical_table_name = $2
+             WHERE definition.deleted = FALSE
+               AND profile.name = $1 AND definition.canonical_table_name = $2
                AND storage.owner_module = 'accounting'
                AND storage.storage->>'relation' = ANY($3)) AS "exists!""#,
             profile, common::alias::canonical_table_name(table), &CONFIGURATION_RELATIONS[..] as _,
@@ -332,10 +335,11 @@ pub async fn authorize_table_for_role(
 /// may update under the exception in [`authorize_table_for_role`].
 pub async fn configuration_tables(pool: &PgPool, profile: &str) -> Result<HashSet<String>, Status> {
     let names = sqlx::query_scalar!(
-        r#"SELECT definition.canonical_table_name AS "canonical_table_name!" FROM active_table_definitions definition
+        r#"SELECT definition.canonical_table_name AS "canonical_table_name!" FROM table_definitions definition
          JOIN schemas profile ON profile.id = definition.schema_id
          JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
-         WHERE profile.name = $1
+         WHERE definition.deleted = FALSE
+           AND profile.name = $1
            AND storage.owner_module = 'accounting'
            AND storage.storage->>'relation' = ANY($2)"#,
         profile,

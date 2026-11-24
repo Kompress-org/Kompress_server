@@ -84,12 +84,12 @@ pub(crate) async fn report_catalogue<'e>(
     profile: &str,
 ) -> Result<(i64, String, String), Status> {
     sqlx::query!(
-        r#"SELECT definition.id AS "id!", definition.table_name AS "table_name!", account_column.physical_name
+        r#"SELECT definition.id, definition.table_name, account_column.physical_name
            FROM profile_account_definitions catalogue
            JOIN schemas profile ON profile.id = catalogue.schema_id
-           JOIN active_table_definitions definition ON definition.id = catalogue.table_definition_id
+           JOIN table_definitions definition ON definition.id = catalogue.table_definition_id
            JOIN table_definition_columns account_column ON account_column.id = catalogue.account_column_id
-           WHERE profile.name = $1"#,
+           WHERE definition.deleted = FALSE AND profile.name = $1"#,
         profile,
     )
     .fetch_optional(executor)

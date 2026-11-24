@@ -156,7 +156,7 @@ pub async fn generate_document(
         );
     }
     let belongs: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3)) AS "belongs!""#,
+        r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3)) AS "belongs!""#,
         primary.table_def_id,
         context.schema_id,
         root_id,
@@ -579,9 +579,10 @@ async fn validate_sources(
             );
         }
         let owner = sqlx::query_scalar!(
-            r#"SELECT definition.id AS "id!" FROM active_table_definitions definition
+            r#"SELECT definition.id FROM table_definitions definition
                JOIN schemas profile ON profile.id = definition.schema_id
-               WHERE definition.id = $1 AND definition.canonical_table_name = lower(btrim($2))
+               WHERE definition.deleted = FALSE
+                 AND definition.id = $1 AND definition.canonical_table_name = lower(btrim($2))
                  AND profile.name = $3 AND (definition.schema_id = $4 OR definition.is_global = TRUE)
                  FOR SHARE OF definition"#,
             source.table_def_id, &source.table_name, &source.profile_name, context.schema_id,

@@ -58,8 +58,8 @@ where
            FROM schemas schema_meta
            JOIN pg_class relation ON relation.oid = schema_meta.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
-           JOIN active_table_definitions definition ON definition.schema_id = schema_meta.id
-           WHERE schema_meta.name = $1
+           JOIN table_definitions definition ON definition.schema_id = schema_meta.id
+           WHERE definition.deleted = FALSE AND schema_meta.name = $1
              AND definition.table_name = $2
              AND definition.table_kind <> 'dynamic'"#,
         profile_name,

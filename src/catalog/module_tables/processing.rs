@@ -4,7 +4,7 @@ use common::blueprint::{
     ModuleColumnCustomization, ModuleTableCustomization, ScriptDeclaration, ValidationDeclaration,
 };
 use common::field_type::FieldType;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::table_spec::{ColumnSpec, StorageSpec, TableSpec};
@@ -409,19 +409,22 @@ async fn require_empty_processing_state(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<(), Status> {
-    let (schema_id, profile, table, storage) =
-        sqlx::query_as::<_, (i64, String, String, Option<serde_json::Value>)>(
-            "SELECT definition.schema_id, profile.name, definition.table_name, binding.storage
+    let metadata = sqlx::query!(
+        r#"SELECT definition.schema_id, profile.name, definition.table_name, binding.storage AS "storage?"
          FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.id = $1",
-        )
-        .bind(table_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    let source =
-        crate::catalog::shared::table_source::from_metadata(schema_id, profile, table, storage)?;
+         WHERE definition.id = $1"#,
+        table_id,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let source = crate::catalog::shared::table_source::from_metadata(
+        metadata.schema_id,
+        metadata.name,
+        metadata.table_name,
+        metadata.storage,
+    )?;
     let populated: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM {} WHERE {})",
         source.physical_relation(),
@@ -430,12 +433,12 @@ async fn require_empty_processing_state(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let dependent: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
+    let dependent: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
          OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)
-         OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
+         OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1) AS "dependent!""#,
+        table_id,
     )
-    .bind(table_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -458,7 +461,6 @@ pub(super) struct TableConfiguration {
     pub row_display_columns: Vec<String>,
 }
 
-#[derive(sqlx::FromRow)]
 pub(super) struct ColumnSettings {
     physical_name: String,
     display_name: String,
@@ -469,11 +471,12 @@ pub(super) async fn load_column_settings(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<ColumnSettings>, Status> {
-    sqlx::query_as(
+    sqlx::query_as!(
+        ColumnSettings,
         "SELECT physical_name, display_name, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)
@@ -605,15 +608,17 @@ pub(super) async fn reconcile_required_validations(
     }
     for column in &configuration.columns {
         let physical = &column.storage.physical_name;
-        let exposed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2)",
-        ).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let exposed: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2) AS "exposed!""#,
+            table_id, physical,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if !exposed {
             continue;
         }
-        let stored = sqlx::query_scalar::<_, serde_json::Value>(
+        let stored = sqlx::query_scalar!(
             "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
-        ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+            table_id, physical,
+        ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let mut validation = match stored {
             Some(config) => crate::table_validation::config::deserialize_field_validation(
                 physical.clone(),
@@ -647,13 +652,16 @@ pub(super) async fn register(
     targets: &[LinkTarget],
     configuration: &TableConfiguration,
 ) -> Result<(), Status> {
-    let columns = sqlx::query_as::<_, (i64, String)>(
+    let columns = sqlx::query!(
         "SELECT id, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(crate::error::internal)?;
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|column| (column.id, column.physical_name))
+    .collect::<Vec<_>>();
     let column_id = |name: &str| -> Result<i64, Status> {
         columns
             .iter()
@@ -681,14 +689,15 @@ pub(super) async fn register(
         })
         .collect::<Result<Vec<_>, Status>>()?;
     desired_links.sort();
-    let stored_links = sqlx::query(
+    let stored_links = sqlx::query!(
         "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1 ORDER BY column_id",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+        table_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
         .into_iter().map(|row| {
-            if crate::table_definition::models::read_link_mode(&row)? != common::proto::komp_ac::table_definition::LinkMode::Copied {
+            if crate::table_definition::models::parse_link_mode(row.mode)? != common::proto::komp_ac::table_definition::LinkMode::Copied {
                 return Err(crate::error::internal("Module table links must be COPIED"));
             }
-            Ok((row.get::<i64, _>("column_id"), row.get::<i64, _>("linked_table_id"), row.get::<String, _>("version_column_name")))
+            Ok((row.column_id, row.linked_table_id, row.version_column_name))
         }).collect::<Result<Vec<_>, Status>>()?;
 
     let mut desired_projections = Vec::with_capacity(spec.storage.projections.len());
@@ -702,24 +711,23 @@ pub(super) async fn register(
             .ok_or_else(|| {
                 Status::invalid_argument(crate::i18n::text("server-extra-d4ed59eeba8c"))
             })?;
-        let source = sqlx::query(
-            "SELECT column_meta.id, column_meta.field_type, link.linked_table_id
+        let source = sqlx::query!(
+            r#"SELECT column_meta.id, column_meta.field_type, link.linked_table_id AS "linked_table_id?"
              FROM table_definition_columns column_meta
              LEFT JOIN table_definition_links link ON link.column_id = column_meta.id
-             WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2",
+             WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2"#,
+            target_id,
+            &projection.source_column,
         )
-        .bind(target_id)
-        .bind(&projection.source_column)
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-2c1166c6ce69")))?;
         let source = (
-            source.try_get::<i64, _>("id").map_err(crate::error::internal)?,
-            crate::table_definition::models::read_field_type(&source, "field_type")
+            source.id,
+            crate::table_definition::models::decode_field_type(&source.field_type, "field_type")
                 .map_err(crate::error::internal)?,
-            source.try_get::<Option<i64>, _>("linked_table_id")
-                .map_err(crate::error::internal)?,
+            source.linked_table_id,
         );
         let output = spec
             .storage
@@ -749,10 +757,10 @@ pub(super) async fn register(
                 "server-extra-e073ad2212c6",
             )));
         }
-        let scripted: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2)",
-        ).bind(table_id).bind(&projection.output_column)
-            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let scripted: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2) AS "scripted!""#,
+            table_id, &projection.output_column,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if scripted {
             return Err(Status::failed_precondition(crate::i18n::text(
                 "server-extra-137e6ec64187",
@@ -761,42 +769,51 @@ pub(super) async fn register(
         desired_projections.push((output_id, link_id, source.0));
     }
     desired_projections.sort();
-    let stored_projections = sqlx::query_as::<_, (i64, i64, i64)>(
+    let stored_projections = sqlx::query!(
         "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id
          FROM table_definition_link_projections projection
          JOIN table_definition_columns output ON output.id = projection.output_column_id
          WHERE output.table_definition_id = $1 ORDER BY projection.output_column_id",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(crate::error::internal)?;
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|projection| {
+        (
+            projection.output_column_id,
+            projection.link_column_id,
+            projection.source_column_id,
+        )
+    })
+    .collect::<Vec<_>>();
     if desired_links != stored_links || desired_projections != stored_projections {
         require_empty_processing_state(tx, table_id).await?;
-        sqlx::query("DELETE FROM table_definition_link_projections projection USING table_definition_columns output WHERE output.id = projection.output_column_id AND output.table_definition_id = $1")
-            .bind(table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("DELETE FROM table_definition_link_projections projection USING table_definition_columns output WHERE output.id = projection.output_column_id AND output.table_definition_id = $1", table_id)
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
         for (column, target, version) in &desired_links {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name, mode)
                  VALUES ($1, $2, $3, $4, $5) ON CONFLICT (column_id) DO UPDATE
                  SET linked_table_id = EXCLUDED.linked_table_id, version_column_name = EXCLUDED.version_column_name, mode = EXCLUDED.mode",
-            ).bind(column).bind(table_id).bind(target).bind(version)
-                .bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
-                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+                *column, table_id, *target, version,
+                common::proto::komp_ac::table_definition::LinkMode::Copied as i16,
+            ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         let desired_columns = desired_links
             .iter()
             .map(|(column, _, _)| *column)
             .collect::<Vec<_>>();
-        sqlx::query("DELETE FROM table_definition_links WHERE source_table_id = $1 AND NOT (column_id = ANY($2))")
-            .bind(table_id).bind(desired_columns).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        sqlx::query!("DELETE FROM table_definition_links WHERE source_table_id = $1 AND NOT (column_id = ANY($2))", table_id, &desired_columns)
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
         crate::table_definition::child_references::sync_for_child_table(tx, table_id).await?;
         for (output, link, source) in &desired_projections {
             // Module links are COPIED, so their linked values are too.
-            sqlx::query("INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id, mode) VALUES ($1, $2, $3, $4)")
-                .bind(output).bind(link).bind(source)
-                .bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
-                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query!("INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id, mode) VALUES ($1, $2, $3, $4)",
+                *output, *link, *source,
+                common::proto::komp_ac::table_definition::LinkMode::Copied as i16,
+            ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
     }
     if !desired_projections.is_empty() || !stored_projections.is_empty() {
@@ -809,9 +826,10 @@ pub(super) async fn register(
                 &field_type(spec, &column.storage)?,
                 column.required,
             );
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2)",
-            ).bind(table_id).bind(&column.storage.physical_name).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            let exists: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2) AS "exists!""#,
+                table_id, &column.storage.physical_name,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if !exists {
                 crate::table_validation::repo::store_field_validation(
                     tx,
@@ -897,59 +915,62 @@ pub(crate) async fn export_customizations(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Vec<ModuleTableCustomization>, Status> {
-    let tables = sqlx::query_as::<_, (i64, String, String, Option<Vec<String>>, serde_json::Value)>(
+    let tables = sqlx::query!(
         "SELECT definition.id, binding.owner_module, definition.table_name, definition.module_row_display_columns_override, binding.defaults
-         FROM active_table_definitions definition
+         FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE
          ORDER BY binding.owner_module, definition.table_name",
-    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        schema_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut customizations = Vec::new();
-    for (table_id, module, table, row_display_columns, defaults) in tables {
+    for stored in tables {
+        let (table_id, module, table, row_display_columns) = (
+            stored.id,
+            stored.owner_module,
+            stored.table_name,
+            stored.module_row_display_columns_override,
+        );
         let defaults: super::table_spec::TableDefaults =
-            serde_json::from_value(defaults).map_err(crate::error::internal)?;
+            serde_json::from_value(stored.defaults).map_err(crate::error::internal)?;
         let mut columns = BTreeMap::new();
         let mut field_types = std::collections::HashMap::new();
-        let rows = sqlx::query(
+        let rows = sqlx::query!(
             "SELECT id, physical_name, field_type, display_name, module_required_override, hidden_from_forms
              FROM table_definition_columns
              WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
-        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            table_id,
+        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for row in rows {
-            let physical: String = row.try_get("physical_name").map_err(crate::error::internal)?;
-            let display_name: String =
-                row.try_get("display_name").map_err(crate::error::internal)?;
+            let physical = row.physical_name;
+            let display_name = row.display_name;
             field_types.insert(
                 physical.clone(),
-                crate::table_definition::models::read_field_type(&row, "field_type")
+                crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
                     .map_err(crate::error::internal)?,
             );
-            let aliases = sqlx::query_as::<_, (String, String)>(
+            let aliases = sqlx::query!(
                 "SELECT canonical_value, display_alias FROM column_option_value_aliases WHERE column_id = $1 ORDER BY canonical_value",
-            ).bind(row.try_get::<i64, _>("id").map_err(crate::error::internal)?)
-                .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                row.id,
+            ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
             let default = defaults
                 .columns
                 .iter()
                 .find(|column| column.physical_name == physical);
-            let hidden: bool = row.try_get("hidden_from_forms").map_err(crate::error::internal)?;
+            let hidden = row.hidden_from_forms;
             let column = ModuleColumnCustomization {
                 alias: (default.map(|column| column.display_name.as_str())
                     != Some(display_name.as_str()))
                 .then_some(display_name),
-                required: row
-                    .try_get("module_required_override")
-                    .map_err(crate::error::internal)?,
+                required: row.module_required_override,
                 hidden_from_forms: (default.map(|column| column.hidden_from_forms)
                     != Some(hidden))
                 .then_some(hidden),
                 option_aliases: aliases
                     .into_iter()
-                    .map(|(canonical_value, display_alias)| {
-                        common::blueprint::OptionAliasContract {
-                            canonical_value,
-                            display_alias,
-                        }
+                    .map(|alias| common::blueprint::OptionAliasContract {
+                        canonical_value: alias.canonical_value,
+                        display_alias: alias.display_alias,
                     })
                     .collect(),
             };
@@ -961,10 +982,12 @@ pub(crate) async fn export_customizations(
         let mut validations = Vec::new();
         let mut scripts = Vec::new();
         if features.supports(common::proto::komp_ac::table_definition::CatalogFeature::Validation) {
-            let rows = sqlx::query_as::<_, (String, serde_json::Value, bool)>(
+            let rows = sqlx::query!(
                 "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
-            ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-            for (data_key, config, locked) in rows {
+                table_id,
+            ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            for rule in rows {
+                let (data_key, config, locked) = (rule.data_key, rule.config, rule.locked);
                 let stored = crate::table_validation::config::deserialize_field_validation(
                     data_key.clone(),
                     config,
@@ -988,21 +1011,22 @@ pub(crate) async fn export_customizations(
                     });
                 }
             }
-            let rows = sqlx::query_as::<_, (String, String, Option<String>, String)>(
+            let rows = sqlx::query!(
                 "SELECT target_column, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
-            ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                table_id,
+            ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
             if !rows.is_empty() {
                 // The columns of the profile's own tables get new physical
                 // names on import, so scripts travel in display names.
                 let naming =
                     crate::script_support::naming::ScriptNaming::load(tx, schema_id, table_id)
                         .await?;
-                for (column, script, description, enforcement) in rows {
+                for row in rows {
                     scripts.push(ScriptDeclaration {
-                        column,
-                        script: naming.to_alias(&script)?,
-                        description,
-                        enforcement: common::blueprint::ScriptEnforcement::try_from(enforcement)
+                        column: row.target_column,
+                        script: naming.to_alias(&row.script)?,
+                        description: row.description,
+                        enforcement: common::blueprint::ScriptEnforcement::try_from(row.enforcement)
                             .map_err(crate::error::internal)?,
                     });
                 }
@@ -1042,13 +1066,16 @@ pub(crate) async fn apply_customization(
     };
     validate_customization(customization)?;
     let table_id = customization_table(tx, schema_id, customization).await?;
-    let columns = sqlx::query_as::<_, (String, i64, String)>(
+    let columns = sqlx::query!(
         "SELECT physical_name, id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
+        table_id,
     )
-    .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(crate::error::internal)?;
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|column| (column.physical_name, column.id, column.display_name))
+    .collect::<Vec<_>>();
     let ids = columns
         .iter()
         .map(|(physical, id, _)| (physical.clone(), *id))
@@ -1199,12 +1226,12 @@ async fn customization_table(
     schema_id: i64,
     customization: &ModuleTableCustomization,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT definition.id FROM active_table_definitions definition
+    sqlx::query_scalar!(
+        "SELECT definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 FOR UPDATE OF definition",
-    ).bind(schema_id).bind(&customization.table).bind(&customization.module)
-        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 AND definition.deleted = FALSE FOR UPDATE OF definition",
+        schema_id, &customization.table, &customization.module,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-a3ca8e714704", &[("v0", format!("{}", customization.table))]))
 }
 
@@ -1222,21 +1249,20 @@ pub(crate) async fn restore_validation_changes(
     physical: &str,
     validation: &ValidationDeclaration,
 ) -> Result<(), Status> {
-    let row = sqlx::query(
-        "SELECT column_meta.field_type, rule.config
+    let row = sqlx::query!(
+        r#"SELECT column_meta.field_type, rule.config AS "config?"
          FROM table_definition_columns column_meta
          LEFT JOIN table_validation_rules rule ON rule.table_def_id = column_meta.table_definition_id AND rule.data_key = column_meta.physical_name
-         WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2",
+         WHERE column_meta.table_definition_id = $1 AND column_meta.child_link_column_id IS NULL AND column_meta.physical_name = $2"#,
+        table_id,
+        physical,
     )
-    .bind(table_id)
-    .bind(physical)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
+    let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(crate::error::internal)?;
-    let stored: Option<serde_json::Value> = row.try_get("config").map_err(crate::error::internal)?;
-    let mut base = match stored {
+    let mut base = match row.config {
         Some(config) => {
             crate::table_validation::config::deserialize_field_validation(physical.to_owned(), config)
                 .map_err(crate::error::internal)?

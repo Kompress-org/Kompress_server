@@ -59,9 +59,9 @@ impl FinancialReportsService {
     ) -> Result<(), Status> {
         let exists: bool = sqlx::query_scalar!(
             r#"SELECT EXISTS (
-                   SELECT 1 FROM active_table_definitions definition
+                   SELECT 1 FROM table_definitions definition
                    JOIN schemas profile ON profile.id = definition.schema_id
-                   WHERE definition.id = $1 AND profile.name = $2
+                   WHERE definition.deleted = FALSE AND definition.id = $1 AND profile.name = $2
                ) AS "exists!""#,
             id,
             profile,

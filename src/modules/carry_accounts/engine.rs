@@ -391,9 +391,9 @@ async fn post(
         relations.schema_id(), format!("C{}", &Uuid::new_v4().simple().to_string()[..9]), currency, description, period,
     ).fetch_one(&mut **tx).await.map_err(db)?;
     let table: i64 = sqlx::query_scalar!(
-        r#"SELECT definition.id AS "id!" FROM active_table_definitions definition
+        r#"SELECT definition.id FROM table_definitions definition
          JOIN carry_account_runs run ON run.schema_id = definition.schema_id
-         WHERE run.id = $1 AND definition.canonical_table_name = 'carry_account_runs'"#,
+         WHERE definition.deleted = FALSE AND run.id = $1 AND definition.canonical_table_name = 'carry_account_runs'"#,
         run,
     ).fetch_one(&mut **tx).await.map_err(db)?;
     for (index, line) in spec.lines.iter().enumerate() {

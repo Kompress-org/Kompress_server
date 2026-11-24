@@ -418,8 +418,8 @@ pub(crate) async fn execute_add_columns(
 
     let default_currency = sqlx::query_scalar!(
         "SELECT COALESCE(definition.default_currency, profile.accounting_currency)
-         FROM active_table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
-         WHERE definition.id = $1",
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE definition.id = $1 AND definition.deleted = FALSE",
         table_def.id,
     )
     .fetch_one(&mut **tx)

@@ -69,21 +69,25 @@ async fn linked_source_of(
     tx: &mut Transaction<'_, Postgres>,
     column_id: i64,
 ) -> Result<LinkedSource, Status> {
-    use sqlx::Row;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT field_type, currency, currency_column, currency_fill, currency_source_link, currency_source_column
          FROM table_definition_columns WHERE id = $1",
+        column_id,
     )
-    .bind(column_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     Ok(LinkedSource {
-        field_type: models::read_field_type(&row, "field_type").map_err(crate::error::internal)?,
-        currency: row.get("currency"),
-        row_money: crate::column_types::row_currency::read(&row)
-            .map_err(crate::error::internal)?
-            .is_row_money(),
+        field_type: models::decode_field_type(&row.field_type, "field_type").map_err(crate::error::internal)?,
+        currency: row.currency,
+        row_money: crate::column_types::row_currency::decode(
+            row.currency_column,
+            row.currency_fill,
+            row.currency_source_link,
+            row.currency_source_column,
+        )
+        .map_err(crate::error::internal)?
+        .is_row_money(),
     })
 }
 

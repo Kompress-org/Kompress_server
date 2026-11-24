@@ -183,7 +183,7 @@ impl Binding {
         tables.sort_unstable();
         tables.dedup();
         let available: Vec<i64> = sqlx::query_scalar!(
-            "SELECT id AS \"id!\" FROM active_table_definitions WHERE id = ANY($1) ORDER BY id",
+            "SELECT id FROM table_definitions WHERE deleted = FALSE AND id = ANY($1) ORDER BY id",
             tables.as_slice(),
         )
         .fetch_all(&mut *connection)

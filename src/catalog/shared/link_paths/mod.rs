@@ -1,7 +1,7 @@
 //! Query-time link paths: virtual values, frozen snapshots and batched row labels.
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::catalog::shared::table_source::TableSource;
-use sqlx::{PgExecutor, Postgres, Row, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use std::collections::{BTreeSet, HashMap};
 use tonic::Status;
 
@@ -27,7 +27,22 @@ impl CompiledSource {
 
 struct CatalogTable {
     source: TableSource,
-    projections: Vec<sqlx::postgres::PgRow>,
+    projections: Vec<CatalogProjection>,
+}
+
+struct CatalogProjection {
+    output: String,
+    output_version: Option<String>,
+    link: String,
+    version_column_name: String,
+    source: String,
+    target_id: i64,
+    field_type: common::field_type::FieldType,
+    mode: common::proto::komp_ac::table_definition::LinkMode,
+    row_currency: common::row_currency::RowCurrency,
+    currency_target_id: Option<i64>,
+    currency_version: Option<String>,
+    source_version: Option<String>,
 }
 
 pub(crate) async fn load(
@@ -55,8 +70,8 @@ async fn load_selected(
     include_deleted: bool,
     replacement: Option<TableSource>,
 ) -> Result<TableSource, Status> {
-    let rows = sqlx::query(
-        "WITH RECURSIVE root AS (SELECT definition.id FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
+    let rows = sqlx::query!(
+        r#"WITH RECURSIVE root AS (SELECT definition.id FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
               WHERE ($2 OR definition.deleted = FALSE)
                 AND (definition.id = $1 OR ($1 IS NULL AND definition.canonical_table_name = $4
                      AND (owner.name = $3 OR definition.is_global = TRUE)))
@@ -76,16 +91,16 @@ async fn load_selected(
                    AND dependency.table_definition_id = currency_link.linked_table_id
                    AND dependency.physical_name = source.currency_source_column)
          )
-         SELECT definition.id, (SELECT id FROM root) AS root_id, definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage,
-                output.physical_name AS output, output.field_type, link_column.physical_name AS link,
-                link.version_column_name, projection.mode AS projection_mode, source_column.physical_name AS source,
-                source_column.currency_column, source_column.currency_fill,
-                source_column.currency_source_link, source_column.currency_source_column,
-                currency_link.linked_table_id AS currency_target_id,
-                currency_link.version_column_name AS currency_version,
-                source_column.table_definition_id AS target_id,
-                source_link.version_column_name AS source_version,
-                output_link.version_column_name AS output_version
+         SELECT definition.id, (SELECT id FROM root) AS "root_id!", definition.schema_id, schema.name AS schema_name, definition.table_name, binding.storage AS "storage?",
+                output.physical_name AS "output?", output.field_type AS "field_type?", link_column.physical_name AS "link?",
+                link.version_column_name AS "version_column_name?", projection.mode AS "projection_mode?", source_column.physical_name AS "source?",
+                source_column.currency_column AS "currency_column?", source_column.currency_fill AS "currency_fill?",
+                source_column.currency_source_link AS "currency_source_link?", source_column.currency_source_column AS "currency_source_column?",
+                currency_link.linked_table_id AS "currency_target_id?",
+                currency_link.version_column_name AS "currency_version?",
+                source_column.table_definition_id AS "target_id?",
+                source_link.version_column_name AS "source_version?",
+                output_link.version_column_name AS "output_version?"
          FROM reachable
          JOIN table_definitions definition ON definition.id = reachable.id
          JOIN schemas schema ON schema.id = definition.schema_id
@@ -102,24 +117,52 @@ async fn load_selected(
          LEFT JOIN table_definition_links currency_link ON currency_link.column_id = currency_link_column.id
          LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
          LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
-         ORDER BY definition.id, output.ordinal",
-    ).bind(table_id).bind(include_deleted).bind(profile).bind(table).fetch_all(executor).await.map_err(crate::error::internal)?;
+         ORDER BY definition.id, output.ordinal"#,
+        table_id, include_deleted, profile, table,
+    ).fetch_all(executor).await.map_err(crate::error::internal)?;
     let table_id: i64 = rows.first().ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?
-        .try_get("root_id").map_err(crate::error::internal)?;
+        .root_id;
     let mut catalog = HashMap::new();
     for row in rows {
-        let id = row.try_get("id").map_err(crate::error::internal)?;
+        let id = row.id;
         if !catalog.contains_key(&id) {
             let source = crate::catalog::shared::table_source::from_metadata(
-                row.try_get("schema_id").map_err(crate::error::internal)?,
-                row.try_get("schema_name").map_err(crate::error::internal)?,
-                row.try_get("table_name").map_err(crate::error::internal)?,
-                row.try_get("storage").map_err(crate::error::internal)?,
+                row.schema_id,
+                row.schema_name,
+                row.table_name,
+                row.storage,
             )?;
             catalog.insert(id, CatalogTable { source, projections: Vec::new() });
         }
-        if row.try_get::<Option<String>, _>("output").map_err(crate::error::internal)?.is_some() {
-            catalog.get_mut(&id).unwrap().projections.push(row);
+        if let Some(output) = row.output {
+            let missing = || crate::error::internal("Linked value metadata is incomplete");
+            let projection = CatalogProjection {
+                output,
+                output_version: row.output_version,
+                link: row.link.ok_or_else(missing)?,
+                version_column_name: row.version_column_name.ok_or_else(missing)?,
+                source: row.source.ok_or_else(missing)?,
+                target_id: row.target_id.ok_or_else(missing)?,
+                field_type: crate::table_definition::models::decode_field_type(
+                    &row.field_type.ok_or_else(missing)?,
+                    "field_type",
+                )
+                .map_err(crate::error::internal)?,
+                mode: crate::table_definition::models::parse_link_mode(
+                    row.projection_mode.ok_or_else(missing)?,
+                )?,
+                row_currency: crate::column_types::row_currency::decode(
+                    row.currency_column,
+                    row.currency_fill,
+                    row.currency_source_link,
+                    row.currency_source_column,
+                )
+                .map_err(crate::error::internal)?,
+                currency_target_id: row.currency_target_id,
+                currency_version: row.currency_version,
+                source_version: row.source_version,
+            };
+            catalog.get_mut(&id).unwrap().projections.push(projection);
         }
     }
     if let Some(source) = replacement {
@@ -145,42 +188,29 @@ fn compile_table(
         return Ok(owner);
     }
     let physical = owner.physical_relation();
-    let rows = &table.projections;
-    let mut pending = Vec::new();
-    for row in rows {
-        let output: String = row.try_get("output").map_err(crate::error::internal)?;
-        let output_version: Option<String> = row
-            .try_get("output_version")
-            .map_err(crate::error::internal)?;
-        pending.push((output, output_version, row));
-    }
+    let mut pending = table.projections.iter().collect::<Vec<_>>();
     let mut select = format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate());
     let mut snapshot_select = format!("SELECT * FROM jsonb_populate_record(NULL::{physical}, link_snapshot.value)");
     while !pending.is_empty() {
         let ready = pending
             .iter()
-            .position(|(_, _, row)| {
-                let link: String = row.get("link");
-                !pending.iter().any(|(output, _, _)| output == &link)
-            })
+            .position(|row| !pending.iter().any(|other| other.output == row.link))
             .ok_or_else(|| Status::invalid_argument("Linked value dependency cycle"))?;
-        let (output, output_version, row) = pending.remove(ready);
-        let target_id: i64 = row.try_get("target_id").map_err(crate::error::internal)?;
+        let row = pending.remove(ready);
+        let output = row.output.clone();
+        let output_version = row.output_version.clone();
+        let target_id = row.target_id;
         let target = compile_table(target_id, catalog, compiled, visiting)?;
-        let link: String = row.try_get("link").map_err(crate::error::internal)?;
-        let version: String = row
-            .try_get("version_column_name")
-            .map_err(crate::error::internal)?;
-        let source: String = row.try_get("source").map_err(crate::error::internal)?;
-        let field_type = crate::table_definition::models::read_field_type(&row, "field_type")
-            .map_err(crate::error::internal)?;
+        let link = row.link.clone();
+        let version = row.version_column_name.clone();
+        let source = row.source.clone();
+        let field_type = row.field_type.clone();
         let sql_type = crate::table_definition::models::field_type_sql(&field_type)
             .ok_or_else(|| crate::error::internal("Linked value has no scalar SQL type"))?;
         // A COPIED link carries only COPIED values, so the value's own mode is how it reads.
-        let mode = crate::table_definition::models::read_link_mode_at(row, "projection_mode")?;
-        let row_currency = crate::column_types::row_currency::read(row)
-            .map_err(crate::error::internal)?;
-        let currency_target_id: Option<i64> = row.try_get("currency_target_id").map_err(crate::error::internal)?;
+        let mode = row.mode;
+        let row_currency = row.row_currency.clone();
+        let currency_target_id = row.currency_target_id;
         // Only an amount locked to its source reads the currency through the
         // link; the catalog loads that table for exactly this case.
         let currency_target = match currency_target_id {
@@ -194,7 +224,8 @@ fn compile_table(
                 let sources = if let Some(currency_target) = &currency_target {
                     let currency_source = row_currency.amount_source().unwrap();
                     let relation = if frozen && currency_target.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-                        let version: String = row.try_get("currency_version").map_err(crate::error::internal)?;
+                        let version = row.currency_version.clone()
+                            .ok_or_else(|| crate::error::internal("Linked currency has no version column"))?;
                         format!("(SELECT currency_frozen.* FROM {} currency_current {} WHERE {})",
                             currency_target.physical_relation(),
                             join_at_version(currency_target, currency_target_id.unwrap(), "currency_current",
@@ -202,7 +233,8 @@ fn compile_table(
                             currency_target.owner_column().map(|column| format!("currency_current.{} = {}", quote(column), currency_target.schema_id))
                                 .unwrap_or_else(|| "TRUE".into()))
                     } else if frozen {
-                        let version: String = row.try_get("currency_version").map_err(crate::error::internal)?;
+                        let version = row.currency_version.clone()
+                            .ok_or_else(|| crate::error::internal("Linked currency has no version column"))?;
                         format!("(SELECT * FROM {} currency_current WHERE {alias}.{} = 1)",
                             currency_target.read_sql(), quote(&version))
                     } else { currency_target.read_sql() };
@@ -243,9 +275,8 @@ fn compile_table(
         let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false)?, quote(&output));
         let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true)?, quote(&output));
         if let Some(output_version) = output_version {
-            let source_version: String = row
-                .try_get("source_version")
-                .map_err(crate::error::internal)?;
+            let source_version = row.source_version.clone()
+                .ok_or_else(|| crate::error::internal("Linked value source has no version column"))?;
             live_columns.push_str(&format!(
                 ", {} AS {}", lookup(&source_version, "BIGINT", false)?, quote(&output_version)
             ));
@@ -270,28 +301,29 @@ pub(crate) async fn validate_definition(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<(), Status> {
-    let columns = sqlx::query(
+    let columns = sqlx::query!(
         "SELECT output.id, output.display_name, link_column.display_name AS link, link.mode, projection.mode AS projection_mode
          FROM table_definition_columns output
          JOIN table_definition_link_projections projection ON projection.output_column_id = output.id
          JOIN table_definition_links link ON link.column_id = projection.link_column_id
          JOIN table_definition_columns link_column ON link_column.id = link.column_id
          WHERE output.table_definition_id = $1",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        table_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for column in columns {
-        let mode = crate::table_definition::models::read_link_mode_at(&column, "projection_mode")?;
-        if !crate::table_definition::models::read_link_mode(&column)?.carries(mode) {
+        let mode = crate::table_definition::models::parse_link_mode(column.projection_mode)?;
+        if !crate::table_definition::models::parse_link_mode(column.mode)?.carries(mode) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-copied-link-lookup-value",
                 &[
-                    ("value", column.try_get::<String, _>("display_name").map_err(crate::error::internal)?),
-                    ("link", column.try_get::<String, _>("link").map_err(crate::error::internal)?),
+                    ("value", column.display_name),
+                    ("link", column.link),
                 ],
             ));
         }
         crate::table_definition::operations::link_column_projection::validate_ledger_input(
-            &mut **tx, column.try_get("id").map_err(crate::error::internal)?, false,
+            &mut **tx, column.id, false,
         ).await?;
     }
     load(&mut **tx, table_id, true, None).await?;

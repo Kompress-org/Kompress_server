@@ -35,11 +35,11 @@ pub async fn get_dependencies_for_script(
     let rows = sqlx::query!(
         r#"
         SELECT sd.script_id, sd.source_table_id, sd.target_table_id,
-               td.table_name AS "target_table_name!",
+               td.table_name AS target_table_name,
                link_column.display_name AS "link_column?",
                sd.dependency_type, sd.context_info
         FROM script_dependencies sd
-        JOIN active_table_definitions td ON td.id = sd.target_table_id
+        JOIN table_definitions td ON td.id = sd.target_table_id AND td.deleted = FALSE
         LEFT JOIN table_definition_columns link_column ON link_column.id = sd.link_column_id
         WHERE script_id = $1
         ORDER BY sd.source_table_id, sd.target_table_id

@@ -255,15 +255,16 @@ pub(crate) fn label_rows<'a>(
             .collect::<Result<Vec<_>, _>>()?;
         let currencies = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &mappings).await?;
         let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *connection, table_id).await?;
-        let link_rows = sqlx::query(
+        let link_rows = sqlx::query!(
             "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1",
-        ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+            table_id,
+        ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         let mut links = HashMap::new();
         for row in link_rows {
-            links.insert(row.try_get::<i64, _>("column_id").map_err(crate::error::internal)?, (
-                row.try_get::<i64, _>("linked_table_id").map_err(crate::error::internal)?,
-                row.try_get::<String, _>("version_column_name").map_err(crate::error::internal)?,
-                crate::table_definition::models::read_link_mode(&row)?,
+            links.insert(row.column_id, (
+                row.linked_table_id,
+                row.version_column_name,
+                crate::table_definition::models::parse_link_mode(row.mode)?,
             ));
         }
         let mut selections = vec!["requested.id AS __id".into(), "requested.saved_version AS __version".into()];
