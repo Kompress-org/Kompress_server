@@ -899,7 +899,10 @@ pub(crate) async fn execute_table_definition(
         table_kind,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
-    if table_kind == ManagedTableKind::Dynamic {
+    if matches!(
+        table_kind,
+        ManagedTableKind::Dynamic | ManagedTableKind::SystemEditable
+    ) {
         crate::table_definition::recipe::record_created(
             tx,
             created_table.table_definition_id,

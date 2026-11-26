@@ -1564,7 +1564,6 @@ mod single_entry_scenarios {
 
 #[tokio::test]
 async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
-    use common::proto::komp_ac::document_data::SourceRecord;
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
 
     let pool = setup_isolated_db().await;
@@ -1648,25 +1647,23 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
     )
     .await
     .unwrap();
-    let draft = generate_document(
+    let drafts = server::documents::list_documents(
         &pool,
-        GeneratedDocumentInput {
-            profile_name: profile_name.clone(),
-            template_name,
-            expected_template_version_id: template.id,
-            source_records: vec![SourceRecord {
-                profile_name: profile_name.clone(),
-                table_name: "sales_invoice".into(),
-                table_def_id: table_id,
-                record_id: inserted.inserted_id,
-            }],
-            data: json!({"invoice": {"number": "INV-001"}}),
-            created_by: None,
-        },
+        &profile_name,
+        Some(&template_name),
+        None,
+        None,
+        10,
     )
     .await
-    .unwrap()
-    .snapshot;
+    .unwrap();
+    assert_eq!(drafts.len(), 1);
+    let draft = drafts.into_iter().next().unwrap();
+    assert_eq!(draft.template_version_id, template.id);
+    assert_eq!(draft.data["invoice"]["number"], "INV-001");
+    assert_eq!(draft.source_records.len(), 1);
+    assert_eq!(draft.source_records[0].table_def_id, table_id);
+    assert_eq!(draft.source_records[0].record_id, inserted.inserted_id);
     assert_eq!(draft.state, DocumentState::Draft);
     let archived: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive")
         .fetch_one(&pool)
@@ -2254,23 +2251,27 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
         )
         .await
         .unwrap();
-        let source = insert_source_row(&pool, profile, "invoices", &[(&alias, Kind::Text("123".into()))]).await;
-        drafts.push(
-            generate_document(
-                &pool,
-                GeneratedDocumentInput {
-                    profile_name: profile.clone(),
-                    template_name: template.template_name.clone(),
-                    expected_template_version_id: template.id,
-                    source_records: vec![source],
-                    data: json!({"invoice": {"number": index + 1}}),
-                    created_by: None,
-                },
-            )
-            .await
-            .unwrap()
-            .snapshot,
-        );
+        let source = insert_source_row(
+            &pool,
+            profile,
+            "invoices",
+            &[(&alias, Kind::Text(format!("{}", index + 1)))],
+        )
+        .await;
+        let auto_generated = list_documents(
+            &pool,
+            profile,
+            Some(&template.template_name),
+            None,
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(auto_generated.len(), 1);
+        let draft = auto_generated.into_iter().next().unwrap();
+        assert_eq!(draft.source_records[0].record_id, source.record_id);
+        drafts.push(draft);
     }
     assert_ne!(drafts[0].document_run_id, drafts[1].document_run_id);
     for (index, profile) in profiles.iter().enumerate() {

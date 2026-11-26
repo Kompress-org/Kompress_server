@@ -1097,6 +1097,15 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
+        sqlx::query!(
+            "UPDATE table_definitions SET table_kind = 'system_editable'
+             WHERE schema_id = $1 AND (id = $2 OR root_table_definition_id = $2) AND table_kind = 'dynamic'",
+            schema_id,
+            root_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(internal("Failed to mark enabled template table as system editable"))?;
         repo::ensure_enabled_template(
             tx,
             schema_id,

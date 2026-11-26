@@ -876,8 +876,20 @@ async fn load_source_table_by_id(
     let row = sqlx::query!(
         r#"SELECT definition.id, definition.table_name, definition.columns, definition.indexes,
                   definition.deleted, definition.row_display_columns, definition.default_currency, definition.root_table_definition_id,
-                  definition.is_global
-           FROM table_definitions definition WHERE definition.id = $1 AND definition.table_kind = 'dynamic'"#,
+                  definition.is_global,
+                  definition.table_kind AS "table_kind: ManagedTableKind"
+           FROM table_definitions definition
+           WHERE definition.id = $1
+             AND (
+                 definition.table_kind = 'dynamic'
+                 OR (
+                     definition.table_kind = 'system_editable'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM table_storage_bindings binding
+                         WHERE binding.table_definition_id = definition.id
+                     )
+                 )
+             )"#,
         id,
     )
     .fetch_optional(&mut **tx)
@@ -894,6 +906,7 @@ async fn load_source_table_by_id(
         deleted: row.deleted,
         row_display_columns: row.row_display_columns,
         default_currency: row.default_currency,
+        table_kind: row.table_kind,
     })
 }
 
@@ -1030,7 +1043,11 @@ async fn build_blueprint(
         }
         for (target_id, dependency_kind) in dependencies {
             let target_metadata = sqlx::query!(
-                r#"SELECT definition.table_name, definition.table_kind AS "table_kind: ManagedTableKind", schema.name
+                r#"SELECT definition.table_name, definition.table_kind AS "table_kind: ManagedTableKind", schema.name,
+                          EXISTS (
+                              SELECT 1 FROM table_storage_bindings binding
+                              WHERE binding.table_definition_id = definition.id
+                          ) AS "has_storage_binding!"
                    FROM table_definitions definition
                    JOIN schemas schema ON schema.id = definition.schema_id
                    WHERE definition.id = $1"#,
@@ -1039,8 +1056,8 @@ async fn build_blueprint(
             .fetch_optional(&mut **tx)
             .await
             .map_err(internal("Failed to inspect blueprint dependency"))?
-            .map(|row| (row.table_name, row.table_kind, row.name));
-            let Some((target_name, target_kind, target_schema)) = target_metadata else {
+            .map(|row| (row.table_name, row.table_kind, row.name, row.has_storage_binding));
+            let Some((target_name, target_kind, target_schema, has_storage_binding)) = target_metadata else {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,
                     "server-extra-e5a802d367c2",
@@ -1060,7 +1077,9 @@ async fn build_blueprint(
             {
                 continue;
             }
-            if target_kind != ManagedTableKind::Dynamic {
+            if target_kind != ManagedTableKind::Dynamic
+                && !(target_kind == ManagedTableKind::SystemEditable && !has_storage_binding)
+            {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,
                     "server-extra-e6373eb30201",

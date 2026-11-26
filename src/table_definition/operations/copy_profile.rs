@@ -2,6 +2,7 @@ use common::field_type::FieldType;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use crate::ledgers::numeric::provision_quantity_ledger_system_table;
+use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::models::ColumnDeclaration;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::{
@@ -35,6 +36,7 @@ struct SourceTable {
     deleted: bool,
     row_display_columns: Vec<String>,
     default_currency: Option<String>,
+    table_kind: crate::table_definition::managed_table::ManagedTableKind,
 }
 
 struct ColumnMapping {
@@ -213,7 +215,7 @@ async fn execute_copy_profile(
             links: Vec::new(),
             default_currency: table.default_currency.clone(),
             row_display_columns: table.row_display_columns.clone(),
-            table_kind: crate::table_definition::managed_table::ManagedTableKind::Dynamic,
+            table_kind: table.table_kind,
         };
         let new_id =
             crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await?;
@@ -694,9 +696,20 @@ async fn load_source_tables(
         r#"
         SELECT definition.id, definition.table_name, definition.is_global, definition.columns,
                definition.indexes, definition.deleted, definition.row_display_columns, definition.default_currency,
-               definition.root_table_definition_id
+               definition.root_table_definition_id,
+               definition.table_kind AS "table_kind: ManagedTableKind"
         FROM table_definitions definition
-        WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'
+        WHERE definition.schema_id = $1
+          AND (
+              definition.table_kind = 'dynamic'
+              OR (
+                  definition.table_kind = 'system_editable'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM table_storage_bindings binding
+                      WHERE binding.table_definition_id = definition.id
+                  )
+              )
+          )
         ORDER BY definition.id
         "#,
         schema_id,
@@ -717,6 +730,7 @@ async fn load_source_tables(
             deleted: row.deleted,
             row_display_columns: row.row_display_columns,
             default_currency: row.default_currency,
+            table_kind: row.table_kind,
         })
         .collect())
 }
