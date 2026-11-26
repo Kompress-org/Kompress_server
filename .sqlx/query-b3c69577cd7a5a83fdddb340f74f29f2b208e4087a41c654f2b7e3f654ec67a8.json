@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE table_definitions SET table_kind = 'system_editable'\n             WHERE schema_id = $1 AND (id = $2 OR root_table_definition_id = $2) AND table_kind = 'dynamic'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b3c69577cd7a5a83fdddb340f74f29f2b208e4087a41c654f2b7e3f654ec67a8"
+}

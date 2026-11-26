@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.account_ref AS account_id, journal.currency,\n                      COALESCE(\n                          COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)\n                          - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0),\n                          0\n                      ) AS \"balance!: StoredDecimal\"\n               FROM journal_lines line\n               JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1\n               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id\n               WHERE line.schema_id = $1 AND period.period_end < $2\n                 AND journal.closed_at IS NOT NULL\n                 AND NOT (journal.id = ANY($3::BIGINT[]))\n                 AND line.deleted = FALSE\n               GROUP BY line.account_ref, journal.currency",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "account_ref"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "journal_books",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "balance!: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "74c5f884ac721e60a1c6f69bde8f2cfcdeae689cab361a8d57f44fa3fba3af47"
+}

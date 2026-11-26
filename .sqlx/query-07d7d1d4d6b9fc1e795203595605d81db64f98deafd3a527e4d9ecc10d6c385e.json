@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line.account_ref AS account_id,\n                  COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency) AS \"currency!\",\n                  COALESCE(SUM(COALESCE(CASE WHEN $4 THEN line.original_amount END, line.amount))\n                      FILTER (WHERE line.side = 'debit'), 0) AS \"debit!: StoredDecimal\",\n                  COALESCE(SUM(COALESCE(CASE WHEN $4 THEN line.original_amount END, line.amount))\n                      FILTER (WHERE line.side = 'credit'), 0) AS \"credit!: StoredDecimal\"\n           FROM journal_lines line\n           JOIN journal_books journal ON journal.id = line.journal_book_id AND journal.schema_id = $1\n           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id\n           WHERE line.schema_id = $1 AND line.deleted = FALSE\n             AND (NOT $5 OR journal.closed_at IS NOT NULL)\n             AND (\n                 ($3::DATE IS NULL AND period.period_end < $2)\n                 OR (period.period_start >= $2 AND period.period_end <= $3)\n             )\n             AND ($6::BOOLEAN IS NULL OR $6 = (journal.id = ANY($9::BIGINT[])))\n             AND ($7::BOOLEAN IS NULL OR $7 = (journal.id = ANY($10::BIGINT[])))\n             AND (NOT $8 OR NOT (journal.id = ANY($11::BIGINT[])))\n           GROUP BY line.account_ref, COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "account_ref"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "debit!: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "credit!: StoredDecimal",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date",
+        "Date",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "07d7d1d4d6b9fc1e795203595605d81db64f98deafd3a527e4d9ecc10d6c385e"
+}

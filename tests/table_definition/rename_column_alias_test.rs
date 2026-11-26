@@ -1571,3 +1571,71 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
         "the dependency should name the link the way it is named now"
     );
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn ledger_accounts_column_presentation_allows_renaming_with_currency_column() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("ledger_accounts_alias");
+    provision_accounting(&pool, &profile_name).await;
+
+    let (table_id, row_revision): (i64, i64) = sqlx::query_as(
+        r#"SELECT td.id, td.row_revision
+           FROM table_definitions td
+           JOIN schemas s ON td.schema_id = s.id
+           WHERE s.name = $1 AND td.table_name = 'ledger_accounts' AND td.deleted = FALSE"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("ledger_accounts should be provisioned for the profile");
+
+    let columns: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT id, physical_name, display_name, currency_fill
+           FROM table_definition_columns
+           WHERE table_definition_id = $1
+             AND (scope_schema_id IS NULL
+                  OR scope_schema_id = (SELECT id FROM schemas WHERE name = $2))
+           ORDER BY ordinal"#,
+    )
+    .bind(table_id)
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("ledger_accounts columns should exist");
+
+    assert!(
+        columns
+            .iter()
+            .any(|(_, physical, _, fill)| physical == "denomination_currency" && fill.is_none()),
+        "module currency columns intentionally have no row currency fill"
+    );
+
+    let requested: Vec<ColumnPresentation> = columns
+        .iter()
+        .rev()
+        .map(|(id, physical, display_name, _)| ColumnPresentation {
+            column_id: *id,
+            alias: if physical == "denomination_currency" {
+                "Account currency".to_string()
+            } else {
+                display_name.clone()
+            },
+        })
+        .collect();
+
+    let response = set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "ledger_accounts".to_string(),
+            columns: requested.clone(),
+            expected_row_version: row_revision,
+        },
+    )
+    .await
+    .expect("renaming columns on ledger_accounts must succeed");
+
+    assert!(response.success);
+    assert_eq!(response.columns, requested);
+}

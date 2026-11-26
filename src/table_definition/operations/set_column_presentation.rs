@@ -337,7 +337,7 @@ pub(crate) async fn execute_set_column_presentation(
     }
     crate::table_definition::recipe::record_reordered(tx, table.id).await?;
 
-    crate::column_types::row_currency::validate_table(&mut **tx, table.id).await?;
+    crate::column_types::row_currency::validate_source_field_aliases(&mut **tx, table.id).await?;
 
     let rename_list = |names: Vec<String>| {
         names

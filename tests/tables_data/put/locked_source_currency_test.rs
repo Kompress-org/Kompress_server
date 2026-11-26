@@ -835,3 +835,112 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
     }
     import(exported).await.expect("the untouched blueprint must import");
 }
+
+#[tokio::test]
+async fn renaming_columns_cannot_shadow_a_source_currency_field() {
+    use common::proto::komp_ac::table_definition::{
+        ColumnPresentation, SetColumnPresentationRequest,
+    };
+    use server::table_definition::set_column_presentation;
+
+    let pool = setup_isolated_db().await;
+    let profile_name = customers_and_invoices(&pool).await;
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "payments".to_string(),
+            columns: vec![column("invoice", "link(invoices)")],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("payments child table must be created");
+
+    let (table_id, row_revision): (i64, i64) = sqlx::query_as(
+        r#"SELECT td.id, td.row_revision
+           FROM table_definitions td
+           JOIN schemas s ON td.schema_id = s.id
+           WHERE s.name = $1 AND td.table_name = 'invoices' AND td.deleted = FALSE"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let columns: Vec<(i64, String, bool)> = sqlx::query_as(
+        r#"SELECT id, display_name, child_link_column_id IS NOT NULL
+           FROM table_definition_columns
+           WHERE table_definition_id = $1
+           ORDER BY ordinal"#,
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        columns.iter().any(|(_, name, child)| name == "payments" && *child),
+        "invoices should have a child reference column for payments"
+    );
+
+    let rename_one = |target: &str, new_alias: &str| {
+        columns
+            .iter()
+            .map(|(id, name, _)| ColumnPresentation {
+                column_id: *id,
+                alias: if name == target {
+                    new_alias.to_string()
+                } else {
+                    name.clone()
+                },
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for (target, colliding_alias, reason) in [
+        ("note", "MENA", "a regular column cannot shadow a source currency field"),
+        ("payments", "mena", "a child reference column cannot shadow a source currency field"),
+    ] {
+        let error = set_column_presentation(
+            &pool,
+            SetColumnPresentationRequest {
+                profile_name: profile_name.clone(),
+                table_name: "invoices".to_string(),
+                columns: rename_one(target, colliding_alias),
+                expected_row_version: row_revision,
+            },
+        )
+        .await
+        .expect_err(reason);
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert_eq!(
+            error.message(),
+            server::i18n::text_args("server-row-currency-shared", &[("v0", "mena".to_string())])
+        );
+    }
+
+    let renamed: Vec<ColumnPresentation> = columns
+        .iter()
+        .map(|(id, name, _)| ColumnPresentation {
+            column_id: *id,
+            alias: match name.as_str() {
+                "note" => "memo".to_string(),
+                "payments" => "settlements".to_string(),
+                _ => name.clone(),
+            },
+        })
+        .collect();
+    let response = set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name,
+            table_name: "invoices".to_string(),
+            columns: renamed.clone(),
+            expected_row_version: row_revision,
+        },
+    )
+    .await
+    .expect("non-colliding renames must succeed");
+    assert!(response.success);
+    assert_eq!(response.columns, renamed);
+}

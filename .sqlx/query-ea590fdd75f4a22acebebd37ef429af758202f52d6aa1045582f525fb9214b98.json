@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT definition.id, definition.table_name, definition.is_global, definition.columns,\n               definition.indexes, definition.deleted, definition.row_display_columns, definition.default_currency,\n               definition.root_table_definition_id\n        FROM table_definitions definition\n        WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'\n        ORDER BY definition.id\n        ",
+  "query": "SELECT definition.id, definition.table_name, definition.columns, definition.indexes,\n                  definition.deleted, definition.row_display_columns, definition.default_currency, definition.root_table_definition_id,\n                  definition.is_global,\n                  definition.table_kind AS \"table_kind: ManagedTableKind\"\n           FROM table_definitions definition\n           WHERE definition.id = $1\n             AND (\n                 definition.table_kind = 'dynamic'\n                 OR (\n                     definition.table_kind = 'system_editable'\n                     AND NOT EXISTS (\n                         SELECT 1 FROM table_storage_bindings binding\n                         WHERE binding.table_definition_id = definition.id\n                     )\n                 )\n             )",
   "describe": {
     "columns": [
       {
@@ -27,17 +27,6 @@
       },
       {
         "ordinal": 2,
-        "name": "is_global",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "table_definitions",
-            "name": "is_global"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
         "name": "columns",
         "type_info": "Jsonb",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "indexes",
         "type_info": "Jsonb",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "deleted",
         "type_info": "Bool",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "row_display_columns",
         "type_info": "TextArray",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "default_currency",
         "type_info": "Text",
         "origin": {
@@ -92,13 +81,35 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "root_table_definition_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
             "table": "table_definitions",
             "name": "root_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "is_global",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "is_global"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "table_kind: ManagedTableKind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_kind"
           }
         }
       }
@@ -115,10 +126,11 @@
       false,
       false,
       false,
-      false,
       true,
-      true
+      true,
+      false,
+      false
     ]
   },
-  "hash": "c297b39b18c9e97810b52744febbc23efffd42e2c4e85f41f0717522953230de"
+  "hash": "ea590fdd75f4a22acebebd37ef429af758202f52d6aa1045582f525fb9214b98"
 }

@@ -222,6 +222,41 @@ fn validate_source_fields<'a>(
     Ok(())
 }
 
+pub(crate) async fn validate_source_field_aliases(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    let rows = sqlx::query!(
+        "SELECT display_name, currency_column, currency_fill, currency_source_link, currency_source_column
+         FROM table_definition_columns
+         WHERE table_definition_id = $1",
+        table_definition_id,
+    )
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let aliases = rows
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.display_name,
+                decode(
+                    row.currency_column,
+                    row.currency_fill,
+                    row.currency_source_link,
+                    row.currency_source_column,
+                )?,
+            ))
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(crate::error::internal)?;
+    validate_source_fields(
+        aliases
+            .iter()
+            .map(|(alias, currency)| (alias.as_str(), currency)),
+    )
+}
+
 /// The rules a table's currency setup must meet however it got that setup:
 /// created, extended or imported from a blueprint.
 pub(crate) async fn validate_table(

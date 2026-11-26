@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\" FROM (\n               SELECT row.opening_journal_id AS id\n               FROM carry_account_rows row\n               JOIN carry_account_runs run ON run.id = row.run_id\n               WHERE run.schema_id = $1 AND row.opening_journal_id IS NOT NULL\n               UNION\n               SELECT row.opening_reversal_id AS id\n               FROM carry_account_rows row\n               JOIN carry_account_runs run ON run.id = row.run_id\n               WHERE run.schema_id = $1 AND row.opening_reversal_id IS NOT NULL\n           ) ids",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "243a94574e3963b2debea86b55b0d029bd12daaab4cdc7b8f597f6753d710770"
+}

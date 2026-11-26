@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\" FROM (\n               SELECT journal_id AS id FROM carryover_postings WHERE schema_id = $1\n               UNION\n               SELECT reversal_journal_id AS id FROM carryover_postings\n               WHERE schema_id = $1 AND reversal_journal_id IS NOT NULL\n           ) ids",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "aee8be3d09e2c5b014943d2643dcd9cd9dad15957c79c8c71da75c5489da561a"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency,\n                   currency_column IS NOT NULL AS \"per_row_money!\"\n            FROM table_definition_columns\n            WHERE table_definition_id = ANY($1::bigint[]) AND child_link_column_id IS NULL\n            ORDER BY table_definition_id, ordinal\n            ",
+  "query": "\n            SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency,\n                   currency_column IS NOT NULL AS \"per_row_money!\"\n            FROM table_definition_columns\n            WHERE table_definition_id = ANY($1::bigint[])\n              AND child_link_column_id IS NULL\n              AND NOT EXISTS (\n                  SELECT 1 FROM table_definition_link_projections p\n                  WHERE p.output_column_id = table_definition_columns.id\n              )\n            ORDER BY table_definition_id, ordinal\n            ",
   "describe": {
     "columns": [
       {
@@ -103,5 +103,5 @@
       null
     ]
   },
-  "hash": "64881fdd7ff99147ed2b455f789e39206bb82edbb98351523146360bbe1c8f22"
+  "hash": "6e3da4318eee7fb305e5b2a9fed74bd696d965cd545480b0c637823ab07e385a"
 }
