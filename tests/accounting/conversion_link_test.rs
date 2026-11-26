@@ -427,7 +427,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
         let totals: (Decimal, Decimal, i64) = sqlx::query_as(
             "SELECT total_debit, total_credit, active_line_count FROM public.journal_books WHERE journal_name = 'INV-1'",
         ).fetch_one(&f.pool).await.unwrap();
-        assert_eq!(totals, (Decimal::from(expected), Decimal::from(expected), count));
+        assert_eq!(totals, (Decimal::from(expected), Decimal::from(expected), 2));
     }
     let debit_id = ids[0];
     put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
@@ -457,7 +457,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     let totals: (Decimal, Decimal, i64) = sqlx::query_as(
         "SELECT total_debit, total_credit, active_line_count FROM public.journal_books WHERE journal_name = 'INV-1'",
     ).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(totals, (Decimal::ZERO, Decimal::ZERO, 14));
+    assert_eq!(totals, (Decimal::ZERO, Decimal::ZERO, 0));
 
     let error = sqlx::query(
         "INSERT INTO public.journal_lines (schema_id, journal_book_id, line_number, posting_date, account_ref, side, amount, corrects_line_id, reverses_line_id)

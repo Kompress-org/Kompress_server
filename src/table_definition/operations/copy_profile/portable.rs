@@ -1798,6 +1798,35 @@ async fn plan_in_tx(
     let accounting_currency = prospective
         .plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings)
         .await?;
+    for table in &blueprint.tables {
+        let own_columns = table
+            .columns
+            .iter()
+            .filter(|column| column.linked_value.is_none())
+            .map(|column| models::ColumnDeclaration::from_request(column.to_definition()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let declared = crate::column_types::conversion::declared(&own_columns, table.global)?;
+        if declared.is_empty() {
+            continue;
+        }
+        let aliases = models::GeneratedAliases::new(&creation_aliases(
+            table,
+            &own_columns,
+            &prospective,
+        )?)?;
+        let expanded =
+            models::expand_generated_columns_with_modules(own_columns, &aliases, &prospective)?
+                .into_iter()
+                .map(|column| column.definition)
+                .collect::<Vec<_>>();
+        for conversion in &declared {
+            crate::column_types::conversion::validate_declared(
+                conversion,
+                &expanded,
+                accounting_currency.as_deref(),
+            )?;
+        }
+    }
     let modules = prospective
         .plan_profile_blueprint(
             tx,
