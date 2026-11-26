@@ -213,11 +213,13 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
                     side: JournalSide::Debit as i32,
                     account: "221".to_string(),
                     amount: money("100", "EUR"),
+                    ..Default::default()
                 },
                 JournalLineInput {
                     side: JournalSide::Credit as i32,
                     account: "311".to_string(),
                     amount: money("100", "EUR"),
+                    ..Default::default()
                 },
             ],
             accounting_date: "2026-01-15".into(),
