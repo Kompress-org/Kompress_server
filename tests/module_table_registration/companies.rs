@@ -6,6 +6,26 @@ use server::modules::companies::grpc::CompaniesService;
 #[serial_test::serial]
 async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separate(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
+    // The test database also serves as the data database for SK and CZ registry lookups.
+    let sk_sql = include_str!("../../migrations/data/20261110114837_companies_sk.sql").replacen(
+        "CREATE FUNCTION company_search_fold",
+        "CREATE OR REPLACE FUNCTION company_search_fold",
+        1,
+    );
+    sqlx::raw_sql(&sk_sql).execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/data/20261110181956_companies_cz.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO sk_sync (feed, full_export_on) VALUES ('rpo', DATE '2026-10-31');
+         INSERT INTO cz_sync (feed, applied_through) VALUES ('file', DATE '2026-10-31');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     server::table_definition::post_table_definition(
         &db,
         td::PostTableDefinitionRequest {

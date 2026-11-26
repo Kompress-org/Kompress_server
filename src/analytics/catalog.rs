@@ -108,7 +108,12 @@ pub async fn load_profile_catalog(
             SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency,
                    currency_column IS NOT NULL AS "per_row_money!"
             FROM table_definition_columns
-            WHERE table_definition_id = ANY($1::bigint[]) AND child_link_column_id IS NULL
+            WHERE table_definition_id = ANY($1::bigint[])
+              AND child_link_column_id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM table_definition_link_projections p
+                  WHERE p.output_column_id = table_definition_columns.id
+              )
             ORDER BY table_definition_id, ordinal
             "#,
             table_ids.as_slice(),

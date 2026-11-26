@@ -18,6 +18,7 @@ struct ResetColumn {
     physical_name: String,
     display_name: String,
     module_required_override: Option<bool>,
+    child_reference: bool,
 }
 
 fn validate_selection(request: &ResetModuleDefaultsRequest) -> Result<(), Status> {
@@ -127,11 +128,19 @@ pub(crate) async fn reset_module_defaults_for_actor(
         .storage
         .as_ref()
         .ok_or_else(|| crate::error::internal("Module storage binding is missing"))?;
+    let caller_schema_id =
+        crate::table_definition::child_references::profile_schema_id(&mut *tx, &resolved.schema_name)
+            .await?;
     let columns = sqlx::query_as!(
         ResetColumn,
-        "SELECT id, physical_name, display_name, module_required_override
-         FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
+        r#"SELECT id, physical_name, display_name, module_required_override,
+                  child_link_column_id IS NOT NULL AS "child_reference!"
+           FROM table_definition_columns
+           WHERE table_definition_id = $1
+             AND (scope_schema_id IS NULL OR scope_schema_id = $2)
+           ORDER BY ordinal"#,
         table_id,
+        caller_schema_id,
     )
     .fetch_all(&mut *tx)
     .await
@@ -151,10 +160,11 @@ pub(crate) async fn reset_module_defaults_for_actor(
                     &[("v0", format!("{}", id))],
                 )
             })?;
-        if !defaults
-            .columns
-            .iter()
-            .any(|default| default.physical_name == column.physical_name)
+        if column.child_reference
+            || !defaults
+                .columns
+                .iter()
+                .any(|default| default.physical_name == column.physical_name)
             || !storage
                 .columns
                 .iter()
