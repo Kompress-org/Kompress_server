@@ -144,13 +144,13 @@ pub async fn preview(
     quote_with_provider(&mut **tx, request, module_id, &provider).await
 }
 
-pub(crate) async fn row_rate_available(
+pub(crate) async fn quote_row(
     tx: &mut Transaction<'_, Postgres>,
     request: &ConversionRequest,
-) -> Result<bool, Status> {
+) -> Result<Option<ConversionQuote>, Status> {
     let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (_, provider) = selected.currency_conversion()?;
-    Ok(provider.quote_row(&mut **tx, request).await?.is_some())
+    provider.quote_row(&mut **tx, request).await
 }
 
 async fn quote_with_provider(

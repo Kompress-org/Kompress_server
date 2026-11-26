@@ -290,6 +290,52 @@ async fn put_table_data_attempt(
     .await
 }
 
+async fn enforce_version_impact(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    record_id: i64,
+    row_version: i64,
+    changed: std::collections::BTreeSet<String>,
+    confirmed: bool,
+    expected_affected_profiles: &[String],
+) -> Result<(), Status> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let impact = super::row_versioning::update_impact(
+        tx,
+        table_definition_id,
+        record_id,
+        row_version,
+        Some(changed),
+    )
+    .await?;
+    if impact.refused {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-a8f87ed39a56",
+        ));
+    }
+    // A confirmation may name more profiles than this edit reaches, e.g.
+    // when it came from the impact preview, which counts every column.
+    let affected = impact.profiles.into_iter().collect::<Vec<_>>();
+    if !affected.is_empty()
+        && (!confirmed
+            || !affected
+                .iter()
+                .all(|profile| expected_affected_profiles.contains(profile)))
+    {
+        return Err(super::versioned_update_confirmation_status(
+            crate::i18n::text_args(
+                "server-detail-81237c035382",
+                &[("v0", format!("{}", affected.join(", ")))],
+            ),
+            &affected,
+        ));
+    }
+    Ok(())
+}
+
 async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     mut request: PutTableDataRequest,
@@ -634,47 +680,34 @@ async fn put_table_data_attempt_with_transaction(
         )));
     }
 
+    let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
+        crate::error::internal(format!("Failed to read current row version: {}", e))
+    })?;
+    let mut base_changed = std::collections::BTreeSet::new();
     if !data.is_empty() || capability_options.is_some() {
-        let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
-            crate::error::internal(format!("Failed to read current row version: {}", e))
-        })?;
         // What this edit really changes; scripts run later, so their targets count.
-        let mut changed = data
+        base_changed = data
             .iter()
             .filter(|(column, value)| current_row_data.get(*column) != Some(*value))
             .map(|(column, _)| column.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        changed.extend(accepted_link_versions.keys().cloned());
-        changed.extend(scripts.iter().map(|script| script.target_column.clone()));
-        changed.extend(projection_writes.iter().map(|projection| projection.output_physical_name.clone()));
-        let impact = super::row_versioning::update_impact(
+        base_changed.extend(accepted_link_versions.keys().cloned());
+        base_changed.extend(scripts.iter().map(|script| script.target_column.clone()));
+        base_changed.extend(
+            projection_writes
+                .iter()
+                .map(|projection| projection.output_physical_name.clone()),
+        );
+        enforce_version_impact(
             &mut tx,
             table_def.id,
             record_id,
             row_version,
-            Some(changed),
+            base_changed.clone(),
+            confirmed,
+            expected_affected_profiles,
         )
         .await?;
-        if impact.refused {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-a8f87ed39a56",
-            ));
-        }
-        // A confirmation may name more profiles than this edit reaches, e.g.
-        // when it came from the impact preview, which counts every column.
-        let affected = impact.profiles.into_iter().collect::<Vec<_>>();
-        if !affected.is_empty()
-            && (!confirmed || !affected.iter().all(|profile| expected_affected_profiles.contains(profile)))
-        {
-            return Err(super::versioned_update_confirmation_status(
-                crate::i18n::text_args(
-                    "server-detail-81237c035382",
-                    &[("v0", format!("{}", affected.join(", ")))],
-                ),
-                &affected,
-            ));
-        }
     }
 
     // Create final context by merging current data with updates
@@ -1080,72 +1113,89 @@ async fn put_table_data_attempt_with_transaction(
             .iter()
             .any(crate::column_types::conversion::SavedConversion::is_waiting);
         if has_waiting_conversion {
-            crate::column_types::conversion::settle(
+            let save_context = crate::column_types::conversion::SaveContext {
+                profile_name: &profile_name,
+                table_definition_id: table_def.id,
+                source: &source,
+                names: &column_names,
+                record_id,
+                actor: selected_by_user_id,
+            };
+            let plan = crate::column_types::conversion::plan_settlement(
                 &mut tx,
                 &conversions,
                 &sources,
-                crate::column_types::conversion::SaveContext {
-                    profile_name: &profile_name,
-                    table_definition_id: table_def.id,
-                    source: &source,
-                    names: &column_names,
-                    record_id,
-                    actor: selected_by_user_id,
-                },
-                Some(saved_conversions),
+                &save_context,
+                Some(&saved_conversions),
             )
             .await?;
-            let revision_sql = format!(
-                "SELECT row_revision FROM {} current_source WHERE id = $1",
-                qualified_table
-            );
-            let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
-                .bind(record_id)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|error| {
-                    crate::error::internal(format!("Failed to read updated row revision: {error}"))
-                })?;
-            let script_overrides =
-                super::script_overrides::warnings(&mut **tx, table_def.id, record_id).await?;
-            if row_revision != current_revision {
-                enqueue_search_index_job(
+            if !plan.is_empty() {
+                enforce_version_impact(
                     &mut tx,
-                    &profile_name,
-                    &table_name,
+                    table_def.id,
                     record_id,
-                    SearchIndexOperation::Upsert,
+                    row_version,
+                    plan.changed_columns().clone(),
+                    confirmed,
+                    expected_affected_profiles,
                 )
-                .await
-                .map_err(|error| {
-                    crate::error::internal(format!(
-                        "Failed to persist search indexing job: {error}"
-                    ))
-                })?;
-            }
-            if let TransactionScope::Owned(tx) = transaction {
-                tx.commit().await.map_err(|error| {
-                    crate::error::internal(format!("Transaction commit failed: {error}"))
-                })?;
+                .await?;
+                crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
+                    .await?;
+                let revision_sql = format!(
+                    "SELECT row_revision FROM {} current_source WHERE id = $1",
+                    qualified_table
+                );
+                let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+                    .bind(record_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(|error| {
+                        crate::error::internal(format!(
+                            "Failed to read updated row revision: {error}"
+                        ))
+                    })?;
+                let script_overrides =
+                    super::script_overrides::warnings(&mut **tx, table_def.id, record_id).await?;
                 if row_revision != current_revision {
-                    notify_indexer(
-                        indexer_tx,
-                        IndexCommand::AddOrUpdate(IndexCommandData {
-                            profile_name: profile_name.clone(),
-                            table_name: table_name.clone(),
-                            row_id: record_id,
-                        }),
-                    );
+                    enqueue_search_index_job(
+                        &mut tx,
+                        &profile_name,
+                        &table_name,
+                        record_id,
+                        SearchIndexOperation::Upsert,
+                    )
+                    .await
+                    .map_err(|error| {
+                        crate::error::internal(format!(
+                            "Failed to persist search indexing job: {error}"
+                        ))
+                    })?;
                 }
+                if let TransactionScope::Owned(tx) = transaction {
+                    tx.commit().await.map_err(|error| {
+                        crate::error::internal(format!("Transaction commit failed: {error}"))
+                    })?;
+                    if row_revision != current_revision {
+                        notify_indexer(
+                            indexer_tx,
+                            IndexCommand::AddOrUpdate(IndexCommandData {
+                                profile_name: profile_name.clone(),
+                                table_name: table_name.clone(),
+                                row_id: record_id,
+                            }),
+                        );
+                    }
+                }
+                return Ok(PutTableDataResponse {
+                    success: true,
+                    message: crate::i18n::text("server-final-e5b951565823").into(),
+                    updated_id: record_id,
+                    row_revision,
+                    module_records: Vec::new(),
+                    script_overrides,
+                });
             }
-            return Ok(PutTableDataResponse {
-                success: true,
-                message: crate::i18n::text("server-final-e5b951565823").into(),
-                updated_id: record_id,
-                row_revision,
-                module_records: Vec::new(),
-                script_overrides,
-            });
         }
         return Ok(PutTableDataResponse {
             success: true,
@@ -1317,21 +1367,37 @@ async fn put_table_data_attempt_with_transaction(
         }
     }
 
-    crate::column_types::conversion::settle(
+    let save_context = crate::column_types::conversion::SaveContext {
+        profile_name: &profile_name,
+        table_definition_id: table_def.id,
+        source: &source,
+        names: &column_names,
+        record_id: updated_id,
+        actor: selected_by_user_id,
+    };
+    let settlement_plan = crate::column_types::conversion::plan_settlement(
         &mut tx,
         &conversions,
         &sources,
-        crate::column_types::conversion::SaveContext {
-            profile_name: &profile_name,
-            table_definition_id: table_def.id,
-            source: &source,
-            names: &column_names,
-            record_id: updated_id,
-            actor: selected_by_user_id,
-        },
-        Some(saved_conversions),
+        &save_context,
+        Some(&saved_conversions),
     )
     .await?;
+    if !settlement_plan.changed_columns().is_empty() {
+        base_changed.extend(settlement_plan.changed_columns().iter().cloned());
+        enforce_version_impact(
+            &mut tx,
+            table_def.id,
+            updated_id,
+            row_version,
+            base_changed,
+            confirmed,
+            expected_affected_profiles,
+        )
+        .await?;
+    }
+    crate::column_types::conversion::apply_settlement(&mut tx, settlement_plan, &save_context)
+        .await?;
 
     let revision_sql = format!(
         "SELECT row_revision FROM {} current_source WHERE id = $1",

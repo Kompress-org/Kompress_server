@@ -2817,6 +2817,10 @@ pub async fn list_carry_forward(
     validate_period_id(request.target_period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(internal_start)?;
     let year_id =
         crate::modules::accounting::periods::closing::opening_period_id(&mut tx, request.target_period_id).await?;
     let year = load_period_context(&mut tx, year_id).await?;

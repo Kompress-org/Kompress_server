@@ -567,17 +567,46 @@ pub(crate) struct SaveContext<'a> {
     pub(crate) actor: Option<Uuid>,
 }
 
-/// Fills the generated columns of a row just written. Runs in the save's
-/// transaction, so a row never has a value without its proof.
-pub(crate) async fn settle(
+enum PlannedWrite {
+    Clear {
+        rate_date: Option<Date>,
+    },
+    Convert {
+        request: ConversionRequest,
+    },
+}
+
+pub(crate) struct SettlementPlan<'a> {
+    revision: i64,
+    writes: Vec<(&'a ConversionColumn, PlannedWrite)>,
+    changed_columns: std::collections::BTreeSet<String>,
+}
+
+impl SettlementPlan<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+
+    pub(crate) fn changed_columns(&self) -> &std::collections::BTreeSet<String> {
+        &self.changed_columns
+    }
+}
+
+/// Computes which generated conversion columns a save will actually write,
+/// without persisting proofs or modifying the row yet.
+pub(crate) async fn plan_settlement<'a>(
     tx: &mut Transaction<'_, Postgres>,
-    conversions: &[ConversionColumn],
+    conversions: &'a [ConversionColumn],
     currency_sources: &CurrencySources,
-    context: SaveContext<'_>,
-    before: Option<Vec<SavedConversion>>,
-) -> Result<(), Status> {
+    context: &SaveContext<'_>,
+    before: Option<&[SavedConversion]>,
+) -> Result<SettlementPlan<'a>, Status> {
     if conversions.is_empty() {
-        return Ok(());
+        return Ok(SettlementPlan {
+            revision: 0,
+            writes: Vec::new(),
+            changed_columns: std::collections::BTreeSet::new(),
+        });
     }
     let (revision, current) = read_row(tx, conversions, currency_sources, context.source, context.record_id).await?;
     // The update below is the row's next revision, and the one holding the value.
@@ -589,7 +618,7 @@ pub(crate) async fn settle(
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     // Written conversions outside accounting are final; waiting rows try again on every save.
     for (index, conversion) in conversions.iter().enumerate() {
-        if let Some(previous) = before.as_ref().and_then(|before| before.get(index)) {
+        if let Some(previous) = before.and_then(|before| before.get(index)) {
             if let Some(proof) = previous.link {
                 let final_error = || -> Result<Status, Status> {
                     Ok(crate::i18n::status_args(
@@ -606,8 +635,9 @@ pub(crate) async fn settle(
         }
     }
     let mut writes = Vec::new();
+    let mut changed_columns = std::collections::BTreeSet::new();
     for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
-        let previous = before.as_ref().and_then(|before| before.get(index));
+        let previous = before.and_then(|before| before.get(index));
         if previous.is_some_and(|previous| previous.link.is_some()
             && (!accounting_source || !previous.inputs_differ(saved))) {
             continue;
@@ -625,8 +655,24 @@ pub(crate) async fn settle(
                 context.names.alias(&conversion.rate_mode)?, context.names.alias(&conversion.rate_date)?, context.names.alias(&conversion.rate)?)?;
             None
         };
-        let write = match outcome(conversion, saved, names)? {
-            Outcome::Empty => (None, None, matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate).then_some(saved.rate_date).flatten()),
+        match outcome(conversion, saved, names)? {
+            Outcome::Empty => {
+                let rate_date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate)
+                    .then_some(saved.rate_date)
+                    .flatten();
+                if (None, None, rate_date) != (saved.converted, saved.link, saved.rate_date) {
+                    if saved.converted.is_some() {
+                        changed_columns.insert(conversion.converted.clone());
+                    }
+                    if saved.link.is_some() {
+                        changed_columns.insert(conversion.link.clone());
+                    }
+                    if rate_date != saved.rate_date {
+                        changed_columns.insert(conversion.rate_date.clone());
+                    }
+                    writes.push((conversion, PlannedWrite::Clear { rate_date }));
+                }
+            }
             Outcome::Convert { amount, date } => {
                 let currency = saved
                     .currency
@@ -642,9 +688,41 @@ pub(crate) async fn settle(
                     purpose: ConversionPurpose::RowValue,
                     options,
                 };
-                if !crate::currency_conversion::row_rate_available(tx, &request).await? {
+                let Some(quoted) = crate::currency_conversion::quote_row(tx, &request).await? else {
                     continue;
+                };
+                if Some(*quoted.converted.amount()) != saved.converted {
+                    changed_columns.insert(conversion.converted.clone());
                 }
+                changed_columns.insert(conversion.link.clone());
+                if quoted.details.rate_date != saved.rate_date {
+                    changed_columns.insert(conversion.rate_date.clone());
+                }
+                writes.push((conversion, PlannedWrite::Convert { request }));
+            }
+        }
+    }
+    Ok(SettlementPlan {
+        revision,
+        writes,
+        changed_columns,
+    })
+}
+
+/// Applies a [`SettlementPlan`], recording conversion proofs and updating the row.
+pub(crate) async fn apply_settlement(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: SettlementPlan<'_>,
+    context: &SaveContext<'_>,
+) -> Result<(), Status> {
+    if plan.writes.is_empty() {
+        return Ok(());
+    }
+    let mut writes = Vec::with_capacity(plan.writes.len());
+    for (conversion, planned) in plan.writes {
+        let write = match planned {
+            PlannedWrite::Clear { rate_date } => (None, None, rate_date),
+            PlannedWrite::Convert { request } => {
                 let actor = context.actor.ok_or_else(|| {
                     crate::error::internal("Currency conversion requires an acting user")
                 })?;
@@ -656,21 +734,20 @@ pub(crate) async fn settle(
                         target: ConversionTarget::Record(RecordReference {
                             table_definition_id: context.table_definition_id,
                             record_id: context.record_id,
-                            row_revision: revision,
+                            row_revision: plan.revision,
                             column_physical_name: conversion.converted.clone(),
                         }),
                     },
                 )
                 .await?;
-                (Some(*receipt.conversion.converted.amount()), Some(receipt.evidence_id), receipt.conversion.details.rate_date)
+                (
+                    Some(*receipt.conversion.converted.amount()),
+                    Some(receipt.evidence_id),
+                    receipt.conversion.details.rate_date,
+                )
             }
         };
-        if write != (saved.converted, saved.link, saved.rate_date) || write.1.is_some() {
-            writes.push((conversion, write));
-        }
-    }
-    if writes.is_empty() {
-        return Ok(());
+        writes.push((conversion, write));
     }
     let assignments = writes
         .iter()
@@ -702,6 +779,19 @@ pub(crate) async fn settle(
     }
     query.execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())
+}
+
+/// Fills the generated columns of a row just written. Runs in the save's
+/// transaction, so a row never has a value without its proof.
+pub(crate) async fn settle(
+    tx: &mut Transaction<'_, Postgres>,
+    conversions: &[ConversionColumn],
+    currency_sources: &CurrencySources,
+    context: SaveContext<'_>,
+    before: Option<Vec<SavedConversion>>,
+) -> Result<(), Status> {
+    let plan = plan_settlement(tx, conversions, currency_sources, &context, before.as_deref()).await?;
+    apply_settlement(tx, plan, &context).await
 }
 
 fn validate_choice_inputs(mode: RateMode, date: Option<Date>, rate: Option<i64>, mode_alias: &str, date_alias: &str, rate_alias: &str) -> Result<(), Status> {
