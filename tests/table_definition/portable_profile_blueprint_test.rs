@@ -16,6 +16,211 @@ const GLOBAL_TABLE: &str = "portable_tax_codes";
 const LOCAL_TABLE: &str = "portable_orders";
 const ACCOUNT_TABLE: &str = "portable_accounting";
 
+async fn ensure_rbac(pool: &DatabaseContext) {
+    match rbac::init_rbac(pool).await {
+        Ok(()) => {}
+        Err(AuthError::ConfigError(message)) if message == "RBAC already initialized" => {}
+        Err(error) => panic!("initialize blueprint test RBAC: {error}"),
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_import_preserves_lookup_name_when_child_reference_has_same_name() {
+    let pool = setup_isolated_db().await;
+    ensure_rbac(&pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let target_profile = unique_profile_name();
+    let blueprint_json = serde_json::json!({
+        "format": common::blueprint::FORMAT,
+        "version": common::blueprint::VERSION,
+        "source_profile": "inventory",
+        "profile": { "is_active": true },
+        "tables": [
+            {
+                "name": "Sk_Osnova",
+                "columns": [{ "name": "Tovar", "field_type": "text" }]
+            },
+            {
+                "name": "Skladova_karta",
+                "columns": [
+                    { "name": "C.Karty", "field_type": "text" },
+                    { "name": "C.Tovaru", "field_type": "link(Sk_Osnova)" },
+                    { "name": "Tovar", "linked_value": {
+                        "link_column": "C.Tovaru", "source_column": "Tovar"
+                    } }
+                ]
+            },
+            {
+                "name": "Tovar",
+                "columns": [
+                    { "name": "PocetMJ", "field_type": "numeric" },
+                    { "name": "C.Karty", "field_type": "link(Skladova_karta)" },
+                    { "name": "Tovar", "linked_value": {
+                        "link_column": "C.Karty", "source_column": "Tovar"
+                    } }
+                ]
+            }
+        ],
+        "reports": [],
+        "modules": [],
+        "module_tables": []
+    })
+    .to_string();
+    let plan = plan_profile_blueprint_import(
+        &pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+            keep_existing_tables: Vec::new(),
+        },
+    )
+    .await
+    .expect("import preflight");
+    assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+
+    import_profile_blueprint(
+        &pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+            keep_existing_tables: Vec::new(),
+        },
+        actor,
+    )
+    .await
+    .expect("blueprint import");
+
+    let tables = get_profile_details(
+        &pool,
+        superadmin_request(GetProfileDetailsRequest { profile_name: target_profile }),
+    )
+    .await
+    .expect("imported profile details")
+    .into_inner()
+    .tables;
+    for (table_name, link_column) in [("Skladova_karta", "C.Tovaru"), ("Tovar", "C.Karty")] {
+        let table = tables.iter().find(|table| table.name == table_name).unwrap();
+        let lookup = table.columns.iter().find(|column| column.name == "Tovar").unwrap();
+        let linked = lookup.linked_value.as_ref().expect("declared lookup");
+        assert_eq!(linked.link_column, link_column);
+        assert_eq!(linked.source_column, "Tovar");
+    }
+    let stock_card = tables.iter().find(|table| table.name == "Skladova_karta").unwrap();
+    let child = stock_card.columns.iter()
+        .find(|column| column.name == "Tovar (C.Karty)")
+        .and_then(|column| column.child_reference.as_ref())
+        .expect("generated child reference");
+    assert_eq!(child.table_name, "Tovar");
+    assert_eq!(child.link_column, "C.Karty");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_import_names_child_references_in_restored_column_order() {
+    let pool = setup_isolated_db().await;
+    ensure_rbac(&pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let target_profile = unique_profile_name();
+    let blueprint_json = serde_json::json!({
+        "format": common::blueprint::FORMAT,
+        "version": common::blueprint::VERSION,
+        "source_profile": "inventory",
+        "profile": { "is_active": true },
+        "tables": [
+            {
+                "name": "Sk_Osnova",
+                "columns": [{ "name": "Kod", "field_type": "text" }]
+            },
+            {
+                "name": "Karta_A",
+                "columns": [
+                    { "name": "C.Tovaru", "field_type": "link(Sk_Osnova)" }
+                ]
+            },
+            {
+                "name": "Tovar",
+                "columns": [
+                    { "name": "Karta_B", "field_type": "link(Karta_B)" },
+                    { "name": "Karta_A", "field_type": "link(Karta_A)" },
+                    { "name": "Osnova_prva", "linked_value": {
+                        "link_column": "Karta_B", "source_column": "C.Tovaru"
+                    } },
+                    { "name": "Osnova_druha", "linked_value": {
+                        "link_column": "Karta_A", "source_column": "C.Tovaru"
+                    } }
+                ]
+            },
+            {
+                "name": "Karta_B",
+                "columns": [
+                    { "name": "Karta_A", "field_type": "link(Karta_A)" },
+                    { "name": "C.Tovaru", "linked_value": {
+                        "link_column": "Karta_A", "source_column": "C.Tovaru"
+                    } }
+                ]
+            }
+        ],
+        "reports": [],
+        "modules": [],
+        "module_tables": []
+    })
+    .to_string();
+    let plan = plan_profile_blueprint_import(
+        &pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+            keep_existing_tables: Vec::new(),
+        },
+    )
+    .await
+    .expect("import preflight");
+    assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+
+    import_profile_blueprint(
+        &pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+            keep_existing_tables: Vec::new(),
+        },
+        actor,
+    )
+    .await
+    .expect("blueprint import");
+
+    let tables = get_profile_details(
+        &pool,
+        superadmin_request(GetProfileDetailsRequest { profile_name: target_profile }),
+    )
+    .await
+    .expect("imported profile details")
+    .into_inner()
+    .tables;
+    let base = tables.iter().find(|table| table.name == "Sk_Osnova").unwrap();
+    let first = base.columns.iter()
+        .find(|column| column.name == "Tovar")
+        .and_then(|column| column.child_reference.as_ref())
+        .expect("first declared link gets the plain child reference name");
+    assert_eq!(first.table_name, "Tovar");
+    assert_eq!(first.link_column, "Osnova_prva");
+    let second = base.columns.iter()
+        .find(|column| column.name == "Tovar (Osnova_druha)")
+        .and_then(|column| column.child_reference.as_ref())
+        .expect("later declared link gets the disambiguated name");
+    assert_eq!(second.table_name, "Tovar");
+    assert_eq!(second.link_column, "Osnova_druha");
+}
+
 #[tokio::test]
 #[parallel(db)]
 async fn portable_ledger_dependency_requires_account_catalog_in_export_and_import() {

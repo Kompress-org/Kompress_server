@@ -10,7 +10,9 @@ use tonic::Status;
 use common::field_type::FieldType;
 use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest, field_type_sql};
 
-use super::add_table_columns::{execute_add_columns, prepare_typed_add_columns};
+use super::add_table_columns::{
+    ChildReferenceCreation, execute_add_columns, prepare_typed_add_columns,
+};
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
 #[derive(Clone)]
@@ -199,7 +201,10 @@ pub(crate) async fn add_table_columns(
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    let response = execute_add_table_columns_with_projections(&mut tx, request).await?;
+    let response = execute_add_table_columns_with_projections(
+        &mut tx, request, ChildReferenceCreation::Immediate,
+    )
+    .await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
@@ -209,6 +214,7 @@ pub(crate) async fn add_table_columns(
 pub(crate) async fn execute_add_table_columns_with_projections(
     tx: &mut Transaction<'_, Postgres>,
     mut request: AddTableColumnsRequest,
+    child_reference_creation: ChildReferenceCreation,
 ) -> Result<TableDefinitionResponse, Status> {
     let recipe_columns = request.columns.clone();
     let projection_columns = request
@@ -255,6 +261,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     let mut prepared = prepare_typed_add_columns(request)?;
     prepared.recipe_columns = recipe_columns;
+    prepared.child_reference_creation = child_reference_creation;
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
         register_projection(tx, source.table_definition_id, projection).await?;

@@ -14,7 +14,7 @@ use tonic::Status;
 
 use crate::catalog::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::operations::add_table_columns::{
-    execute_add_columns, prepare_add_columns,
+    ChildReferenceCreation, execute_add_columns, prepare_add_columns,
 };
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
@@ -269,7 +269,7 @@ async fn execute_put(
             PreparedPutAdditions::Ordinary(prepared) => execute_add_columns(tx, prepared).await?,
             PreparedPutAdditions::WithProjections(request) => {
                 super::link_column_projection::execute_add_table_columns_with_projections(
-                    tx, request,
+                    tx, request, ChildReferenceCreation::Immediate,
                 )
                 .await?
             }

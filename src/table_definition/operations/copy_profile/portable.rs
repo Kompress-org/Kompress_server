@@ -11,6 +11,7 @@ use crate::script_support::naming::ScriptNaming;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::child_references;
 use crate::table_definition::models;
+use crate::table_definition::operations::add_table_columns::ChildReferenceCreation;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
 use crate::table_definition::recipe::{self, LinkedSource, TableRecipe};
@@ -2765,6 +2766,12 @@ async fn create_tables(
             .await?;
         }
     }
+
+    // Generate reverse links after declared columns have claimed their names and order.
+    for table in created {
+        let id = table_id(ids, table.global, &table.name)?;
+        child_references::sync_for_child_table(tx, id).await?;
+    }
     Ok(())
 }
 
@@ -2795,7 +2802,8 @@ async fn catalog_source(
     let columns = sqlx::query!(
         "SELECT display_name, field_type, currency,
                 currency_column, currency_fill, currency_source_link, currency_source_column
-         FROM table_definition_columns WHERE table_definition_id = $1",
+         FROM table_definition_columns
+         WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
         linked_table_id,
     )
     .fetch_all(&mut **tx)
@@ -2913,6 +2921,7 @@ async fn add_columns(
             indexes: Vec::new(),
             generated_aliases,
         },
+        ChildReferenceCreation::Deferred,
     )
     .await?;
     Ok(())

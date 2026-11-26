@@ -69,8 +69,15 @@ struct SqlColumnAddition {
     unique: bool,
 }
 
+pub(crate) enum ChildReferenceCreation {
+    Immediate,
+    /// The caller synchronizes child references in the same transaction.
+    Deferred,
+}
+
 pub(crate) struct PreparedAddColumns {
     pub(super) recipe_columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition>,
+    pub(super) child_reference_creation: ChildReferenceCreation,
     recipe_aliases: Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>,
     profile_name: String,
     table_name: String,
@@ -336,6 +343,7 @@ pub(crate) fn prepare_typed_add_columns(
 
     Ok(PreparedAddColumns {
         recipe_columns,
+        child_reference_creation: ChildReferenceCreation::Immediate,
         recipe_aliases,
         profile_name,
         table_name,
@@ -804,7 +812,9 @@ pub(crate) async fn execute_add_columns(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;
 
-        crate::table_definition::child_references::ensure_for_link(tx, column_id, None).await?;
+        if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate) {
+            crate::table_definition::child_references::ensure_for_link(tx, column_id, None).await?;
+        }
 
         if additions.iter().any(|column| column.physical_name == *physical_name && column.virtual_value) {
             continue;
