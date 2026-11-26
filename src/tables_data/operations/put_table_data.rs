@@ -1076,6 +1076,77 @@ async fn put_table_data_attempt_with_transaction(
     }
 
     if set_clauses.is_empty() {
+        let has_waiting_conversion = saved_conversions
+            .iter()
+            .any(crate::column_types::conversion::SavedConversion::is_waiting);
+        if has_waiting_conversion {
+            crate::column_types::conversion::settle(
+                &mut tx,
+                &conversions,
+                &sources,
+                crate::column_types::conversion::SaveContext {
+                    profile_name: &profile_name,
+                    table_definition_id: table_def.id,
+                    source: &source,
+                    names: &column_names,
+                    record_id,
+                    actor: selected_by_user_id,
+                },
+                Some(saved_conversions),
+            )
+            .await?;
+            let revision_sql = format!(
+                "SELECT row_revision FROM {} current_source WHERE id = $1",
+                qualified_table
+            );
+            let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+                .bind(record_id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(|error| {
+                    crate::error::internal(format!("Failed to read updated row revision: {error}"))
+                })?;
+            let script_overrides =
+                super::script_overrides::warnings(&mut **tx, table_def.id, record_id).await?;
+            if row_revision != current_revision {
+                enqueue_search_index_job(
+                    &mut tx,
+                    &profile_name,
+                    &table_name,
+                    record_id,
+                    SearchIndexOperation::Upsert,
+                )
+                .await
+                .map_err(|error| {
+                    crate::error::internal(format!(
+                        "Failed to persist search indexing job: {error}"
+                    ))
+                })?;
+            }
+            if let TransactionScope::Owned(tx) = transaction {
+                tx.commit().await.map_err(|error| {
+                    crate::error::internal(format!("Transaction commit failed: {error}"))
+                })?;
+                if row_revision != current_revision {
+                    notify_indexer(
+                        indexer_tx,
+                        IndexCommand::AddOrUpdate(IndexCommandData {
+                            profile_name: profile_name.clone(),
+                            table_name: table_name.clone(),
+                            row_id: record_id,
+                        }),
+                    );
+                }
+            }
+            return Ok(PutTableDataResponse {
+                success: true,
+                message: crate::i18n::text("server-final-e5b951565823").into(),
+                updated_id: record_id,
+                row_revision,
+                module_records: Vec::new(),
+                script_overrides,
+            });
+        }
         return Ok(PutTableDataResponse {
             success: true,
             message: crate::i18n::text("server-final-e5b951565823").into(),

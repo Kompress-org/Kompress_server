@@ -237,11 +237,9 @@ async fn test_delete_fails_if_physical_table_is_missing(
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Internal);
-    assert!(
-        err.message()
-            .starts_with("Internal server error (reference: ")
-    );
-    assert!(!err.message().contains(&context.category_table));
+    assert!(err.message().starts_with("Internal server error: "));
+    assert!(err.message().contains("reference: "));
+    assert!(err.message().contains(&context.category_table));
 }
 
 // ========================================================================

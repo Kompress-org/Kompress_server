@@ -241,6 +241,11 @@ async fn calculate_open_period_denomination_balances(
     }
 
     let closing_accounts = crate::modules::carry_accounts::touches_source(tx, period.schema_id).await?;
+    let closing_ids = if closing_accounts {
+        super::balances::load_carry_closing_journal_ids(tx, period.schema_id).await?
+    } else {
+        Vec::new()
+    };
     let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(line.original_currency, journal.currency) AS "currency!",
@@ -253,19 +258,14 @@ async fn calculate_open_period_denomination_balances(
            JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
            WHERE line.schema_id = $1 AND period.period_start >= $2 AND period.period_end <= $3
              AND journal.closed_at IS NOT NULL
-             AND (NOT $4 OR NOT EXISTS (
-                 SELECT 1 FROM carry_account_rows row
-                 JOIN carry_account_runs run ON run.id = row.run_id
-                 WHERE run.source_schema_id = journal.schema_id
-                   AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
-             ))
+             AND NOT (journal.id = ANY($4::BIGINT[]))
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
         relations.schema_id(),
         period.start.to_sqlx() as _,
         period.end.to_sqlx() as _,
-        closing_accounts,
+        &closing_ids,
     )
     .fetch_all(&mut **tx)
     .await
@@ -304,18 +304,13 @@ async fn calculate_open_period_denomination_balances(
                JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
                WHERE line.schema_id = $1 AND period.period_end < $2
                  AND journal.closed_at IS NOT NULL
-                 AND (NOT $3 OR NOT EXISTS (
-                     SELECT 1 FROM carry_account_rows row
-                     JOIN carry_account_runs run ON run.id = row.run_id
-                     WHERE run.source_schema_id = journal.schema_id
-                       AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
-                 ))
+                 AND NOT (journal.id = ANY($3::BIGINT[]))
                  AND line.deleted = FALSE
                GROUP BY line.account_ref,
                         COALESCE(line.original_currency, journal.currency)"#,
             relations.schema_id(),
             period.start.to_sqlx() as _,
-            closing_accounts,
+            &closing_ids,
         )
         .fetch_all(&mut **tx)
         .await
@@ -579,6 +574,11 @@ async fn calculate_open_period_balances(
     let root_period = matches!(&carry, OpeningCarry::None);
 
     let closing_accounts = crate::modules::carry_accounts::touches_source(tx, period.schema_id).await?;
+    let closing_ids = if closing_accounts {
+        super::balances::load_carry_closing_journal_ids(tx, period.schema_id).await?
+    } else {
+        Vec::new()
+    };
     let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id, journal.currency,
                   COALESCE(
@@ -591,18 +591,13 @@ async fn calculate_open_period_balances(
            JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
            WHERE line.schema_id = $1 AND period.period_start >= $2 AND period.period_end <= $3
              AND journal.closed_at IS NOT NULL
-             AND (NOT $4 OR NOT EXISTS (
-                 SELECT 1 FROM carry_account_rows row
-                 JOIN carry_account_runs run ON run.id = row.run_id
-                 WHERE run.source_schema_id = journal.schema_id
-                   AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
-             ))
+             AND NOT (journal.id = ANY($4::BIGINT[]))
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
         relations.schema_id(),
         period.start.to_sqlx() as _,
         period.end.to_sqlx() as _,
-        closing_accounts,
+        &closing_ids,
     )
     .fetch_all(&mut **tx)
     .await
@@ -635,17 +630,12 @@ async fn calculate_open_period_balances(
                JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
                WHERE line.schema_id = $1 AND period.period_end < $2
                  AND journal.closed_at IS NOT NULL
-                 AND (NOT $3 OR NOT EXISTS (
-                     SELECT 1 FROM carry_account_rows row
-                     JOIN carry_account_runs run ON run.id = row.run_id
-                     WHERE run.source_schema_id = journal.schema_id
-                       AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
-                 ))
+                 AND NOT (journal.id = ANY($3::BIGINT[]))
                  AND line.deleted = FALSE
                GROUP BY line.account_ref, journal.currency"#,
             relations.schema_id(),
             period.start.to_sqlx() as _,
-            closing_accounts,
+            &closing_ids,
         )
         .fetch_all(&mut **tx)
         .await

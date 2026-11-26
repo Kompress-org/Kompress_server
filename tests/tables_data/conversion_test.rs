@@ -296,7 +296,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn every_mode_converts_and_keeps_the_actual_rate_date() {
     let f = Fixture::new().await;
     f.quotes().await;
@@ -324,7 +324,7 @@ async fn every_mode_converts_and_keeps_the_actual_rate_date() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn missing_publications_wait_and_retry_on_each_save() {
     let f = Fixture::new().await;
     f.quotes().await;
@@ -343,7 +343,7 @@ async fn missing_publications_wait_and_retry_on_each_save() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
     let f = Fixture::new().await;
     f.quotes().await;
@@ -374,7 +374,7 @@ async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn every_written_conversion_input_is_final() {
     let f = Fixture::new().await;
     f.quotes().await;
@@ -401,7 +401,7 @@ async fn every_written_conversion_input_is_final() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn a_table_can_only_declare_a_conversion_it_can_carry() {
     let fixture = Fixture::new().await;
     let refused = |result: Result<(), tonic::Status>, key: &str| {
@@ -456,7 +456,7 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn the_columns_of_a_conversion_cannot_be_removed_from_under_it() {
     let fixture = Fixture::new().await;
     fixture
@@ -504,7 +504,7 @@ async fn the_columns_of_a_conversion_cannot_be_removed_from_under_it() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn a_conversion_needs_the_exchange_rates_module_and_keeps_it_on() {
     use common::proto::komp_ac::table_definition::{
         GetModuleConfigurationRequest, ModuleScope, SetModuleConfigurationRequest, module_scope,
@@ -555,7 +555,7 @@ async fn a_conversion_needs_the_exchange_rates_module_and_keeps_it_on() {
 /// One verified ECB publication, so a save with no rate choice has something to find.
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn an_imported_row_converts_like_a_saved_one() {
     let fixture = Fixture::new().await;
     fixture
@@ -639,7 +639,7 @@ async fn an_imported_row_converts_like_a_saved_one() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
     use common::proto::komp_ac::exchange_rates::{
         exchange_rate_service_server::ExchangeRateService, WaitingConversionsRequest,
@@ -681,7 +681,7 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
         .bind(format!("data:{}/*", fixture.profile)).execute(&fixture.pool).await.unwrap();
     server::auth::rbac::reload(&fixture.pool).await.unwrap();
     publish_ecb_rate(&fixture.pool, "2026-10-30", "USD", "1.10").await;
-    fixture.put("quotes", waiting_id, revision, quote_row("110.00")).await.unwrap();
+    let resaved_revision = fixture.put("quotes", waiting_id, revision, quote_row("110.00")).await.unwrap();
     let stored = fixture.stored("quotes", waiting_id).await;
     assert_eq!(stored.0.as_deref(), Some("100"));
     let proof_id = stored.1.unwrap();
@@ -694,14 +694,15 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
     let read = fixture.service.get_table_data(authorized(fixture.actor, GetTableDataRequest {
         profile_name: fixture.profile.clone(), table_name: "quotes".into(), id: waiting_id,
     })).await.unwrap().into_inner();
-    assert_eq!(read.data["row_revision"], (revision + 1).to_string());
+    assert!(resaved_revision > revision);
+    assert_eq!(read.data["row_revision"], resaved_revision.to_string());
     assert_eq!(proof.get::<String, _>("revision"), read.data["row_revision"]);
     assert_eq!(read.resolved_links["Price in EUR conversion"].id, proof_id);
     assert!(service.list_waiting_conversions(request()).await.unwrap().into_inner().rows.is_empty());
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn written_row_currency_is_final() {
     let f = Fixture::new().await;
     let mut price = converted_price("", "EUR");
@@ -719,7 +720,7 @@ async fn written_row_currency_is_final() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn rate_companions_keep_their_roles_under_public_aliases() {
     use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
     use common::proto::komp_ac::table_structure::{CompanionRole, GetTableStructureRequest};
@@ -753,7 +754,7 @@ async fn rate_companions_keep_their_roles_under_public_aliases() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn saved_rates_convert_in_the_reverse_direction_too() {
     let f = Fixture::new().await;
     f.create("quotes", vec![quote_date(), converted_price("EUR", "USD")]).await.unwrap();
@@ -768,7 +769,7 @@ async fn saved_rates_convert_in_the_reverse_direction_too() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
     let f = Fixture::new().await;
     let mut price = converted_price("", "EUR");
@@ -783,7 +784,7 @@ async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn nobody_writes_the_generated_value_or_proof() {
     let f = Fixture::new().await;
     f.quotes().await;

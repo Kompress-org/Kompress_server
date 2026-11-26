@@ -443,7 +443,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn binding_provisions_a_read_only_companion_and_invalidates_cached_reads() {
     let f = Fixture::new(true, false, "EUR").await;
     let sale = f.post("sales", f.sale("10")).await.unwrap();
@@ -510,7 +510,7 @@ async fn binding_provisions_a_read_only_companion_and_invalidates_cached_reads()
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn no_exchange_rates_means_no_companion() {
     let f = Fixture::new(false, false, "EUR").await;
     let binding = f.binding().await.unwrap();
@@ -529,7 +529,7 @@ async fn no_exchange_rates_means_no_companion() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn a_generated_name_clash_rolls_back_the_binding_save() {
     let f = Fixture::new(true, true, "EUR").await;
     let error = f.binding().await.unwrap_err();
@@ -543,9 +543,10 @@ async fn a_generated_name_clash_rolls_back_the_binding_save() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears_it() {
     let f = Fixture::new(true, false, "USD").await;
+    crate::common::saved_rate_fixture(&f.db, &f.profile, "2026-11-02", "USD", "2").await;
     let binding = f.binding().await.unwrap();
     f.published(&binding, "USD").await;
     let sale = f.accepted(binding.inserted_id, "USD").await;
@@ -614,7 +615,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn same_currency_acceptance_keeps_empty_link_and_original_revision() {
     let f = Fixture::new(true, false, "EUR").await;
     let binding = f.binding().await.unwrap();
@@ -628,7 +629,7 @@ async fn same_currency_acceptance_keeps_empty_link_and_original_revision() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles() {
     let f = Fixture::new(true, false, "EUR").await;
     f.binding().await.unwrap();
@@ -710,7 +711,7 @@ async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles()
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn imported_bindings_also_provision_the_companion_after_commit() {
     let f = Fixture::new(true, false, "EUR").await;
     let import_id = f

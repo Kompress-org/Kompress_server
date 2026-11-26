@@ -525,6 +525,7 @@ async fn one_link_can_supply_two_distinct_currencies() {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn resolving_currency_requires_source_table_read_permission() {
     use common::proto::komp_ac::tables_data::{ResolveRowCurrencyRequest, resolve_row_currency_request};
     use common::proto::komp_ac::tables_data::tables_data_server::TablesData;

@@ -151,8 +151,10 @@ pub(crate) async fn store_field_validation(
                 &[("v0", format!("{}", alias))],
             ));
         }
-        if origin != RequiredSettingSource::Module
-            && (generated.is_some()
+        if !matches!(
+            origin,
+            RequiredSettingSource::Module | RequiredSettingSource::Unchanged
+        ) && (generated.is_some()
                 || !crate::table_definition::models::column_semantics(&field_type, None).renameable)
         {
             return Err(crate::i18n::status_args(

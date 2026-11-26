@@ -187,7 +187,7 @@ fn quote_row(price: &str) -> Vec<(&'static str, CellValue)> {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn portable_conversion_round_trip_and_copy() {
     use common::proto::komp_ac::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,

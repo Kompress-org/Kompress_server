@@ -428,6 +428,10 @@ pub(crate) struct SavedConversion {
 }
 
 impl SavedConversion {
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.link.is_none()
+    }
+
     fn inputs_differ(&self, other: &Self) -> bool {
         self.amount != other.amount || self.currency != other.currency || self.date != other.date
             || self.rate_mode != other.rate_mode || self.rate_date != other.rate_date || self.rate != other.rate || self.rate_version != other.rate_version

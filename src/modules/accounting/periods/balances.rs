@@ -402,6 +402,21 @@ async fn load_journal_activity(
         ActivityRange::Before(start) => (start, None, None, None),
     };
     let denomination = expected_currency.is_none();
+    let manual_ids = if manual_opening.is_some() {
+        load_manual_carry_journal_ids(tx, relations.schema_id()).await?
+    } else {
+        Vec::new()
+    };
+    let account_opening_ids = if account_opening.is_some() {
+        load_account_opening_journal_ids(tx, relations.schema_id()).await?
+    } else {
+        Vec::new()
+    };
+    let closing_ids = if closing_accounts {
+        load_carry_closing_journal_ids(tx, relations.schema_id()).await?
+    } else {
+        Vec::new()
+    };
     let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency) AS "currency!",
@@ -418,19 +433,9 @@ async fn load_journal_activity(
                  ($3::DATE IS NULL AND period.period_end < $2)
                  OR (period.period_start >= $2 AND period.period_end <= $3)
              )
-             AND ($6::BOOLEAN IS NULL OR $6 = EXISTS (SELECT 1 FROM carryover_postings posting WHERE posting.schema_id = journal.schema_id AND (posting.journal_id = journal.id OR posting.reversal_journal_id = journal.id)))
-             AND ($7::BOOLEAN IS NULL OR $7 = EXISTS (
-                 SELECT 1 FROM carry_account_rows row
-                 JOIN carry_account_runs run ON run.id = row.run_id
-                 WHERE run.schema_id = journal.schema_id
-                   AND (row.opening_journal_id = journal.id OR row.opening_reversal_id = journal.id)
-             ))
-             AND (NOT $8 OR NOT EXISTS (
-                 SELECT 1 FROM carry_account_rows row
-                 JOIN carry_account_runs run ON run.id = row.run_id
-                 WHERE run.source_schema_id = journal.schema_id
-                   AND (row.closing_journal_id = journal.id OR row.closing_reversal_id = journal.id)
-             ))
+             AND ($6::BOOLEAN IS NULL OR $6 = (journal.id = ANY($9::BIGINT[])))
+             AND ($7::BOOLEAN IS NULL OR $7 = (journal.id = ANY($10::BIGINT[])))
+             AND (NOT $8 OR NOT (journal.id = ANY($11::BIGINT[])))
            GROUP BY line.account_ref, COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency)"#,
         relations.schema_id(),
         start.to_sqlx() as _,
@@ -440,6 +445,9 @@ async fn load_journal_activity(
         manual_opening,
         account_opening,
         closing_accounts,
+        &manual_ids,
+        &account_opening_ids,
+        &closing_ids,
     )
     .fetch_all(&mut **tx)
     .await
@@ -457,6 +465,70 @@ async fn load_journal_activity(
             Ok((row.account_id, debit, credit))
         })
         .collect()
+}
+
+async fn load_manual_carry_journal_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM (
+               SELECT journal_id AS id FROM carryover_postings WHERE schema_id = $1
+               UNION
+               SELECT reversal_journal_id AS id FROM carryover_postings
+               WHERE schema_id = $1 AND reversal_journal_id IS NOT NULL
+           ) ids"#,
+        schema_id,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load carry-forward postings: {error}")))
+}
+
+async fn load_account_opening_journal_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM (
+               SELECT row.opening_journal_id AS id
+               FROM carry_account_rows row
+               JOIN carry_account_runs run ON run.id = row.run_id
+               WHERE run.schema_id = $1 AND row.opening_journal_id IS NOT NULL
+               UNION
+               SELECT row.opening_reversal_id AS id
+               FROM carry_account_rows row
+               JOIN carry_account_runs run ON run.id = row.run_id
+               WHERE run.schema_id = $1 AND row.opening_reversal_id IS NOT NULL
+           ) ids"#,
+        schema_id,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load carry-account openings: {error}")))
+}
+
+pub(super) async fn load_carry_closing_journal_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM (
+               SELECT row.closing_journal_id AS id
+               FROM carry_account_rows row
+               JOIN carry_account_runs run ON run.id = row.run_id
+               WHERE run.source_schema_id = $1 AND row.closing_journal_id IS NOT NULL
+               UNION
+               SELECT row.closing_reversal_id AS id
+               FROM carry_account_rows row
+               JOIN carry_account_runs run ON run.id = row.run_id
+               WHERE run.source_schema_id = $1 AND row.closing_reversal_id IS NOT NULL
+           ) ids"#,
+        schema_id,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load carry-account closings: {error}")))
 }
 
 pub(super) fn ensure_stored_currency(money: &IsoMoney, expected_currency: &str) -> Result<(), Status> {

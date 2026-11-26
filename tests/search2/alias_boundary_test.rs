@@ -973,7 +973,7 @@ async fn account_number_search_uses_catalog_column_and_current_alias() {
     .unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
     let mut ids = Vec::new();
-    for path in ["221100", "521100"] {
+    for path in ["221100", "521199"] {
         let response = server::tables_data::post_table_data(
             &pool,
             PostTableDataRequest {
@@ -1033,7 +1033,7 @@ async fn account_number_search_uses_catalog_column_and_current_alias() {
             let expected = if hit.id == ids[0] {
                 "221100"
             } else {
-                "521100"
+                "521199"
             };
             let content: serde_json::Value = serde_json::from_str(&hit.content_json).unwrap();
             assert_eq!(content[alias], expected);

@@ -212,7 +212,7 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
     .fetch_one(pool)
     .await
     .expect("generic link metadata must be readable");
-    assert_eq!(generic_link_count, 1);
+    assert_eq!(generic_link_count, 3);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name
@@ -1050,7 +1050,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     .fetch_one(&pool)
     .await
     .expect("generic links must be readable");
-    assert_eq!(generic_link_count, 1);
+    assert_eq!(generic_link_count, 3);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name
@@ -2318,7 +2318,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 27);
+    assert_eq!(column_count, 29);
 
     let validation_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT

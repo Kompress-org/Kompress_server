@@ -364,8 +364,8 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     let credit = f.account("6041", "USD").await;
     let replacement = f.account("3121", "USD").await;
     let first_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
-    let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "4").await;
-    let third_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "5").await;
+    let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "USD", "4").await;
+    let third_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-10", "USD", "5").await;
     let mut ids = Vec::new();
     for (account, side) in [(&debit, "debit"), (&credit, "credit")] {
         let mut request = f.row(account, "100", "USD");
@@ -470,7 +470,20 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
 #[tokio::test]
 #[serial]
 async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
-    let f = fixture().await;
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_accounting(&pool, &profile_name).await;
+    configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2027-12-31").await;
+    let actor = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ('conversion-link-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let (indexer, _indexer_rx) = channel(8);
+    let f = Fixture { pool, profile_name, actor, indexer, _indexer_rx };
     let account = f.account("2211", "EUR").await;
     let mut definition = accounting_table(&f.profile_name);
     definition.table_name = "converted_sources".into();

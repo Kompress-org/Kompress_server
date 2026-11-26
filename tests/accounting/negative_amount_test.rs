@@ -150,7 +150,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
     use common::proto::komp_ac::tables_data::PutTableDataRequest;
     use server::tables_data::put_table_data_confirmed_for_timezone;
 
-    let (pool, profile_name) = setup_accounting_db(&["221"]).await;
+    let (pool, profile_name) = setup_accounting_db(&["221", "311"]).await;
     crate::common::set_single_column_alias(
         &pool,
         crate::common::SingleColumnAliasChange {
@@ -175,9 +175,66 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
         .expect("the existing account must be readable");
     assert_eq!(account.data["Mena"], "EUR");
 
-    for currency in [text_value("USD"), Value {
-        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
-    }] {
+    // Clearing the currency is always rejected.
+    let cleared = put_table_data_confirmed_for_timezone(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            id: account.data["id"].parse().unwrap(),
+            expected_revision: account.data["row_revision"].parse().unwrap(),
+            data: std::collections::HashMap::from([(
+                "Mena".into(),
+                Value {
+                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                },
+            )]),
+        },
+        &indexer_tx,
+        "UTC",
+        None,
+        vec![profile_name.clone()],
+    )
+    .await
+    .expect_err("an existing account's currency must not be cleared");
+    assert_eq!(cleared.code(), Code::InvalidArgument, "{cleared}");
+
+    // Once the account has posted journal lines, changing its currency is rejected too.
+    post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Lock account currency".to_string(),
+            journal_name: "LOCK01".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit as i32,
+                    account: "221".to_string(),
+                    amount: money("100", "EUR"),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit as i32,
+                    account: "311".to_string(),
+                    amount: money("100", "EUR"),
+                },
+            ],
+            accounting_date: "2026-01-15".into(),
+        },
+    )
+    .await
+    .expect("posting must succeed");
+
+    for (currency, expected_code) in [
+        (text_value("USD"), Code::FailedPrecondition),
+        (
+            Value {
+                kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+            },
+            Code::InvalidArgument,
+        ),
+    ] {
         let refused = put_table_data_confirmed_for_timezone(
             &pool,
             PutTableDataRequest {
@@ -193,8 +250,8 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
             vec![profile_name.clone()],
         )
         .await
-        .expect_err("an existing account's currency must not change or be cleared");
-        assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+        .expect_err("a posted account's currency must not change or be cleared");
+        assert_eq!(refused.code(), expected_code, "{refused}");
 
         let unchanged = get_table_data_by_position(&pool, account_request.clone())
             .await
