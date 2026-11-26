@@ -75,7 +75,7 @@ impl CatalogFeatures {
                 if self.bound_storage {
                     self.managed_history && self.write_error.is_none()
                 } else {
-                    self.dynamic
+                    self.dynamic || self.editable_system
                 }
             }
             CatalogFeature::ColumnPresentation | CatalogFeature::ColumnOptionAliases => true,
@@ -83,7 +83,9 @@ impl CatalogFeatures {
             | CatalogFeature::ColumnFormVisibility
             | CatalogFeature::RowDisplayColumns
             | CatalogFeature::Validation
-            | CatalogFeature::Scripts => self.dynamic || self.catalog_managed,
+            | CatalogFeature::Scripts => {
+                self.dynamic || self.catalog_managed || (!self.bound_storage && self.editable_system)
+            }
             CatalogFeature::AddColumns
             | CatalogFeature::ReplaceDefinition
             | CatalogFeature::Indexes
