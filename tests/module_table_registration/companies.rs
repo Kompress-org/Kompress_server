@@ -12,7 +12,10 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         "CREATE OR REPLACE FUNCTION company_search_fold",
         1,
     );
-    sqlx::raw_sql(&sk_sql).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sk_sql))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!(
         "../../migrations/data/20261110181956_companies_cz.sql"
     ))
