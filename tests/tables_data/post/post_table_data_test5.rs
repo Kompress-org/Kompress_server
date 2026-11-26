@@ -28,11 +28,11 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
         columns: vec![
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "small_int".into(), field_type: "int".into(), currency: String::new(),},      // i32
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "big_int".into(), field_type: "bigint".into(), currency: String::new(),},    // i64
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_int".into(), field_type: "int".into(), currency: String::new(),},       // i32 (alias)
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),}, // i64 (alias)
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "small_int".into(), field_type: "int".into(), currency: String::new(),},      // i32
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "big_int".into(), field_type: "bigint".into(), currency: String::new(),},    // i64
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_int".into(), field_type: "int".into(), currency: String::new(),},       // i32 (alias)
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),}, // i64 (alias)
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -49,9 +49,9 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
         columns: vec![
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -68,9 +68,9 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),
         columns: vec![
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, row_currency: None, conversion: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),

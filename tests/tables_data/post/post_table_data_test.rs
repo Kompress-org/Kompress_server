@@ -62,6 +62,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -77,6 +78,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -92,6 +94,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -107,6 +110,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -122,6 +126,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -137,6 +142,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -152,6 +158,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -167,6 +174,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -182,6 +190,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -197,6 +206,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -212,6 +222,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -227,6 +238,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -242,6 +254,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -257,6 +270,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -272,6 +286,7 @@ async fn create_adresar_table(
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),

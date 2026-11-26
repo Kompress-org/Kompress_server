@@ -132,6 +132,7 @@ async fn existing_table(
         columns: vec![TableColumnDefinition {
             link_mode: 0,
             linked_value: None,
+            child_reference: None,
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),
@@ -243,6 +244,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         columns: vec![TableColumnDefinition {
             link_mode: 0,
             linked_value: None,
+            child_reference: None,
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),
@@ -272,6 +274,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             TableColumnDefinition {
                 link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
@@ -287,6 +290,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             TableColumnDefinition {
                 link_mode: 0,
                 linked_value: None,
+                child_reference: None,
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
