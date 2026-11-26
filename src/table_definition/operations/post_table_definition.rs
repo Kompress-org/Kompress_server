@@ -1608,7 +1608,11 @@ mod tests {
         // what it is rather than what it is called.
         assert_eq!(
             prepared.links,
-            vec![(LEDGER_ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string())]
+            vec![
+                (LEDGER_ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string()),
+                ("conversions".to_string(), "conversion".to_string()),
+                ("custom_rates".to_string(), "rate".to_string()),
+            ]
         );
         let account = prepared
             .sql_columns
@@ -1695,10 +1699,14 @@ mod tests {
         assert!(accounting_definition(&prepared).accounting);
         assert_eq!(
             prepared.links,
-            vec![(
-                LEDGER_ACCOUNTS_TABLE_NAME.to_string(),
-                ACCOUNT_API_COLUMN.to_string()
-            )]
+            vec![
+                (
+                    LEDGER_ACCOUNTS_TABLE_NAME.to_string(),
+                    ACCOUNT_API_COLUMN.to_string()
+                ),
+                ("conversions".to_string(), "conversion".to_string()),
+                ("custom_rates".to_string(), "rate".to_string()),
+            ]
         );
         let account = prepared
             .sql_columns

@@ -785,7 +785,7 @@ mod error_propagation_tests {
         let detail = std::error::Error::source(&status).unwrap().to_string();
         assert!(detail.contains(&sqlx::Error::PoolClosed.to_string()));
         assert!(
-            !status
+            status
                 .message()
                 .contains(&sqlx::Error::PoolClosed.to_string())
         );

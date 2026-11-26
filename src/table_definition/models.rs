@@ -935,7 +935,17 @@ mod tests {
 
         assert_eq!(
             names(&expanded),
-            ["name", "tax_point_date", "md", "dal", "ucet", "conversion", "currency"]
+            [
+                "name",
+                "tax_point_date",
+                "md",
+                "dal",
+                "ucet",
+                "conversion",
+                "rate mode",
+                "rate date",
+                "rate",
+            ]
         );
         // What a column *is* does not move with its name: the account link is
         // still the link, and is still the one companion a row must have.
@@ -1298,7 +1308,13 @@ mod tests {
                 ("debit", &FieldType::Money),
                 ("credit", &FieldType::Money),
                 ("account", &FieldType::Link("ledger_accounts".into())),
-                ("currency", &FieldType::Currency),
+                ("conversion", &FieldType::Link("conversions".into())),
+                (
+                    "rate mode",
+                    &FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode),
+                ),
+                ("rate date", &FieldType::Date),
+                ("rate", &FieldType::Link("custom_rates".into())),
             ]
         );
     }

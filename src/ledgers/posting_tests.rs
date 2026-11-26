@@ -9,6 +9,7 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest,
 };
+use crate::catalog::shared::cell::Cell;
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::{post_table_definition, set_column_ledger_postings};
@@ -721,7 +722,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
             table_name: "card".to_string(),
             data: HashMap::from([
                 ("code".to_string(), text("K1")),
-                ("unit_cost".to_string(), Value { kind: None }),
+                ("unit_cost".to_string(), Cell::Empty.to_proto()),
             ]),
         },
         &indexer_tx,

@@ -969,6 +969,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             columns: vec![ColumnDefinition {
                 name: "entry".into(),
                 field_type: "LINK(accounts)".into(),
+                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
                 ..Default::default()
             }],
             row_display_columns: vec!["entry".into()],

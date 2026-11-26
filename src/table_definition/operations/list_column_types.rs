@@ -170,12 +170,13 @@ mod tests {
         assert_eq!(account.generated_columns[0].field_type, "account_currency");
     }
 
-    /// Only link takes an argument; every other type is spelled by its own name.
+    /// Only link and enum_ledger take arguments; every other type is spelled by its own name.
     #[tokio::test]
     async fn only_link_takes_an_argument() {
         for entry in column_types().await {
             let expected = match entry.name.as_str() {
                 "link" => ColumnTypeSpelling::Link,
+                "enum_ledger" => ColumnTypeSpelling::Options,
                 _ => ColumnTypeSpelling::Bare,
             };
             assert_eq!(entry.spelling(), expected, "`{}`", entry.name);
@@ -242,6 +243,10 @@ mod tests {
                 ("debit", "money", false),
                 ("credit", "money", false),
                 ("account", "link(ledger_accounts)", false),
+                ("conversion", "link(conversions)", false),
+                ("rate mode", "exchange_rate_mode", false),
+                ("rate date", "date", false),
+                ("rate", "link(custom_rates)", false),
             ]
         );
     }

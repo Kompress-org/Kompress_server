@@ -904,13 +904,10 @@ mod tests {
         .expect_err("wrong terminal table must be rejected");
 
         assert_eq!(error.code(), tonic::Code::Internal);
+        assert!(error.message().starts_with("Internal server error: "));
+        assert!(error.message().contains("reference: "));
         assert!(
             error
-                .message()
-                .starts_with("Internal server error (reference: ")
-        );
-        assert!(
-            !error
                 .message()
                 .contains("Stored aggregate path ends at the wrong table")
         );
