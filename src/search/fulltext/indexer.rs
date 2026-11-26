@@ -1778,7 +1778,7 @@ mod tests {
                 );
             }
             let query = tantivy::query::TermQuery::new(
-                Term::from_field_text(fields.all_text, "assets"),
+                Term::from_field_text(fields.all_text, "221201"),
                 tantivy::schema::IndexRecordOption::Basic,
             );
             assert_eq!(
