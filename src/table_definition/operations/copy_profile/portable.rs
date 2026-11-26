@@ -1823,7 +1823,7 @@ async fn plan_in_tx(
             crate::column_types::conversion::validate_declared(
                 conversion,
                 &expanded,
-                accounting_currency.as_deref(),
+                accounting_currency.map(|currency| currency.iso_alpha_code),
             )?;
         }
     }
