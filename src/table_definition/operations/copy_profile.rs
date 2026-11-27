@@ -349,6 +349,7 @@ async fn execute_copy_profile(
 
     copy_link_projections(tx, &table_id_map).await?;
     copy_carry_rules(tx, target_profile_name, &source_tables, &table_id_map).await?;
+    crate::table_definition::lifecycle_policy::copy_lifecycle_policies(tx, &table_id_map).await?;
     for (source_table_id, target_table_id) in &table_id_map {
         crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
     }

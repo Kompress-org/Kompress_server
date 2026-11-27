@@ -179,6 +179,19 @@ async fn delete_table_data_attempt_with_transaction(
         crate::tables_data::row_locks::RowMutationKind::Delete,
     )
     .await?;
+    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut **tx,
+        resolved.table_definition_id,
+    )
+    .await?;
+    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+        &mut tx,
+        &source,
+        resolved.table_definition_id,
+        &lifecycle,
+        request.record_id,
+    )
+    .await?;
     if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {

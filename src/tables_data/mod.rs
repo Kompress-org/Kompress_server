@@ -14,6 +14,7 @@ pub mod row_locks;
 pub(crate) mod status;
 
 pub use operations::{
+    RowLifecycleOutcome, freeze_row, seal_row, unfreeze_row,
     snapshot_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,

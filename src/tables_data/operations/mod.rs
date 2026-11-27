@@ -10,6 +10,7 @@ pub(crate) mod link_projections;
 pub mod post_table_data;
 pub mod put_table_data;
 pub(crate) mod row_batch;
+pub mod row_lifecycle;
 pub mod row_versioning;
 pub(crate) mod script_overrides;
 
@@ -47,4 +48,5 @@ pub use put_table_data::{
     put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
     put_table_data_for_timezone,
 };
+pub use row_lifecycle::{RowLifecycleOutcome, freeze_row, seal_row, unfreeze_row};
 pub use row_versioning::{snapshot_row_version, table_update_impact};

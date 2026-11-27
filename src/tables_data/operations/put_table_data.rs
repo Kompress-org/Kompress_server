@@ -292,6 +292,65 @@ async fn enforce_version_impact(
     Ok(())
 }
 
+/// Applies the table's versioning mode to an edit of `changed` columns.
+/// Returns whether the row is saved as a version before it changes; an
+/// edit that goes in place is refused or needs confirmation as
+/// [`enforce_version_impact`] decides.
+#[allow(clippy::too_many_arguments)]
+async fn version_before_write(
+    tx: &mut Transaction<'_, Postgres>,
+    policy: &crate::table_definition::lifecycle_policy::TableLifecyclePolicy,
+    table_definition_id: i64,
+    record_id: i64,
+    row_version: i64,
+    changed: std::collections::BTreeSet<String>,
+    confirmed: bool,
+    expected_affected_profiles: &[String],
+) -> Result<bool, Status> {
+    use crate::table_definition::lifecycle_policy::VersioningMode;
+    if changed.is_empty() {
+        return Ok(false);
+    }
+    match policy.versioning_mode {
+        VersioningMode::Manual => {
+            enforce_version_impact(
+                tx,
+                table_definition_id,
+                record_id,
+                row_version,
+                changed,
+                confirmed,
+                expected_affected_profiles,
+            )
+            .await?;
+            Ok(false)
+        }
+        // The saved version keeps what pinned links read, so nothing to refuse.
+        VersioningMode::AutoOnEveryEdit => Ok(true),
+        // Any saved record the edit would reach keeps reading the saved version.
+        VersioningMode::AutoOnCopiedImpact => {
+            let impact = super::row_versioning::update_impact(
+                tx,
+                table_definition_id,
+                record_id,
+                row_version,
+                Some(changed),
+            )
+            .await?;
+            if impact.refused || !impact.profiles.is_empty() {
+                return Ok(true);
+            }
+            super::row_versioning::version_has_copied_references(
+                tx,
+                table_definition_id,
+                record_id,
+                row_version,
+            )
+            .await
+        }
+    }
+}
+
 async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     mut request: PutTableDataRequest,
@@ -366,6 +425,9 @@ async fn put_table_data_attempt_with_transaction(
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    let lifecycle =
+        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table_def.id)
+            .await?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -639,9 +701,13 @@ async fn put_table_data_attempt_with_transaction(
         )));
     }
 
-    let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
+    let mut row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
         crate::error::internal(format!("Failed to read current row version: {}", e))
     })?;
+    // Whether the row is saved as a version before it changes, and whether
+    // that has happened.
+    let mut snapshot_before_write = false;
+    let mut versioned = false;
     let mut base_changed = std::collections::BTreeSet::new();
     if !data.is_empty() || capability_options.is_some() {
         // What this edit really changes; scripts run later, so their targets count.
@@ -657,8 +723,9 @@ async fn put_table_data_attempt_with_transaction(
                 .iter()
                 .map(|projection| projection.output_physical_name.clone()),
         );
-        enforce_version_impact(
+        snapshot_before_write = version_before_write(
             &mut tx,
+            &lifecycle,
             table_def.id,
             record_id,
             row_version,
@@ -1010,6 +1077,21 @@ async fn put_table_data_attempt_with_transaction(
         .map(|(column, _)| column.clone())
         .chain(link_version_writes.iter().map(|(column, _)| column.clone()))
         .collect::<Vec<_>>();
+    // Neither the line's current parent nor the one it moves to may be frozen.
+    if let Some(link_column) = &lifecycle.parent_freeze_link_column {
+        let parents = [current_row_data.get(link_column), data.get(link_column)]
+            .into_iter()
+            .flatten()
+            .filter_map(crate::tables_data::row_locks::linked_row_id)
+            .collect::<Vec<_>>();
+        crate::tables_data::row_locks::guard_parent_freeze_in_tx(
+            &mut tx,
+            table_def.id,
+            &lifecycle,
+            &parents,
+        )
+        .await?;
+    }
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,
         schema_id,
@@ -1105,8 +1187,9 @@ async fn put_table_data_attempt_with_transaction(
             )
             .await?;
             if !plan.is_empty() {
-                enforce_version_impact(
+                if version_before_write(
                     &mut tx,
+                    &lifecycle,
                     table_def.id,
                     record_id,
                     row_version,
@@ -1114,7 +1197,17 @@ async fn put_table_data_attempt_with_transaction(
                     confirmed,
                     expected_affected_profiles,
                 )
-                .await?;
+                .await?
+                {
+                    super::row_versioning::snapshot_row_version_in_tx(
+                        &mut tx,
+                        &resolved,
+                        &source,
+                        record_id,
+                        selected_by_user_id.unwrap_or_else(Uuid::nil),
+                    )
+                    .await?;
+                }
                 crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
                     .await?;
                 let revision_sql = format!(
@@ -1185,6 +1278,20 @@ async fn put_table_data_attempt_with_transaction(
             )
             .await?,
         });
+    }
+
+    // A row that really changes is saved as its current version first.
+    if snapshot_before_write && !lock_changed_columns.is_empty() {
+        row_version = super::row_versioning::snapshot_row_version_in_tx(
+            &mut tx,
+            &resolved,
+            &source,
+            record_id,
+            selected_by_user_id.unwrap_or_else(Uuid::nil),
+        )
+        .await?
+        .current_version;
+        versioned = true;
     }
 
     // Execute the UPDATE query
@@ -1371,10 +1478,12 @@ async fn put_table_data_attempt_with_transaction(
         Some(&saved_conversions),
     )
     .await?;
-    if !settlement_plan.changed_columns().is_empty() {
+    // Once the row is saved as a version, saved records keep reading it.
+    if !versioned && !settlement_plan.changed_columns().is_empty() {
         base_changed.extend(settlement_plan.changed_columns().iter().cloned());
-        enforce_version_impact(
+        if version_before_write(
             &mut tx,
+            &lifecycle,
             table_def.id,
             updated_id,
             row_version,
@@ -1382,7 +1491,17 @@ async fn put_table_data_attempt_with_transaction(
             confirmed,
             expected_affected_profiles,
         )
-        .await?;
+        .await?
+        {
+            super::row_versioning::snapshot_row_version_in_tx(
+                &mut tx,
+                &resolved,
+                &source,
+                updated_id,
+                selected_by_user_id.unwrap_or_else(Uuid::nil),
+            )
+            .await?;
+        }
     }
     crate::column_types::conversion::apply_settlement(&mut tx, settlement_plan, &save_context)
         .await?;

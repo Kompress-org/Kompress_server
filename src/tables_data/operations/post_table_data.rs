@@ -520,6 +520,9 @@ async fn post_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
     let table_def = table_def
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    let lifecycle =
+        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table_def.id)
+            .await?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -1035,6 +1038,21 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
+    // A line cannot be added to a frozen parent.
+    if let Some(link_column) = &lifecycle.parent_freeze_link_column {
+        let parents = data
+            .get(link_column)
+            .and_then(crate::tables_data::row_locks::linked_row_id)
+            .into_iter()
+            .collect::<Vec<_>>();
+        crate::tables_data::row_locks::guard_parent_freeze_in_tx(
+            &mut *tx,
+            table_def.id,
+            &lifecycle,
+            &parents,
+        )
+        .await?;
+    }
 
     for (col, cell) in data.into_inner() {
         let column_label = column_names.alias(&col)?;
@@ -1281,6 +1299,28 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
+    // An append-only row is sealed once everything its insert writes is in place.
+    if lifecycle.freeze_mode == crate::table_definition::lifecycle_policy::FreezeMode::OnInsert
+        && crate::tables_data::row_locks::supports_row_locks(&mut *tx, &source).await?
+    {
+        crate::tables_data::row_locks::acquire_row_lock(
+            &mut *tx,
+            &source,
+            schema_id,
+            table_def.id,
+            inserted_id,
+            crate::tables_data::row_locks::RowLockSpec {
+                owner_module: "lifecycle".into(),
+                owner_ref: "append_only".into(),
+                lock_level: crate::tables_data::row_locks::RowLockLevel::Sealed,
+                locked_columns: Vec::new(),
+                allow_projection_columns: Vec::new(),
+                locked_by: None,
+                reason: "append_only_table".into(),
+            },
+        )
+        .await?;
+    }
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id)
         .fetch_one(&mut **tx)

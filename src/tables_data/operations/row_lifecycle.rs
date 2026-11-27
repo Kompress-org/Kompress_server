@@ -1,0 +1,312 @@
+//! Freezing, unfreezing and sealing one row by hand, as its table's
+//! lifecycle policy allows. The row's lock is held by the `manual` owner, so
+//! module locks on the same row are left alone.
+
+use sqlx::{PgPool, Postgres, Transaction};
+use tonic::{Code, Status};
+use uuid::Uuid;
+
+use crate::catalog::shared::table_resolution::{
+    ResolvedTable, require_data_scope, resolve_visible_table,
+};
+use crate::catalog::shared::table_source::TableSource;
+use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use crate::table_definition::lifecycle_policy::{
+    FreezeMode, TableLifecyclePolicy, UnfreezePolicy, load_table_lifecycle_policy,
+};
+use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
+
+const MANUAL_OWNER: &str = "manual";
+const FREEZE_REF: &str = "freeze";
+const SEAL_REF: &str = "seal";
+
+/// The row after a lifecycle change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLifecycleOutcome {
+    pub row_revision: i64,
+    pub freeze_state: FreezeState,
+}
+
+struct OpenedRow {
+    target: ResolvedTable,
+    source: TableSource,
+    policy: TableLifecyclePolicy,
+}
+
+/// Freezes the row. A table whose frozen rows accept ledger projections lets
+/// them into its ledger-backed columns.
+pub async fn freeze_row(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    expected_revision: i64,
+    actor_id: Option<Uuid>,
+    reason: &str,
+) -> Result<RowLifecycleOutcome, Status> {
+    let (mut tx, row) =
+        open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
+    if row.policy.freeze_mode == FreezeMode::None {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-lifecycle-freeze-disabled",
+        ));
+    }
+    let allow_projection_columns = if row.policy.allow_ledger_projections_when_frozen {
+        ledger_backed_columns(&mut tx, row.target.table_definition_id).await?
+    } else {
+        Vec::new()
+    };
+    row_locks::acquire_row_lock(
+        &mut tx,
+        &row.source,
+        row.target.schema_id,
+        row.target.table_definition_id,
+        row_id,
+        RowLockSpec {
+            owner_module: MANUAL_OWNER.into(),
+            owner_ref: FREEZE_REF.into(),
+            lock_level: RowLockLevel::Frozen,
+            locked_columns: Vec::new(),
+            allow_projection_columns,
+            locked_by: actor_id,
+            reason: reason.trim().to_string(),
+        },
+    )
+    .await?;
+    finish(tx, &row, row_id).await
+}
+
+/// Releases the manual freeze. The row reopens only when no other frozen or
+/// sealed lock remains. An audited table needs a reason and saves the frozen
+/// state as a version as the row reopens, so the amendment goes into the
+/// next version.
+pub async fn unfreeze_row(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    expected_revision: i64,
+    actor_id: Option<Uuid>,
+    reason: &str,
+) -> Result<RowLifecycleOutcome, Status> {
+    let (mut tx, row) =
+        open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
+    match row.policy.unfreeze_policy {
+        UnfreezePolicy::Forbidden => {
+            return Err(crate::i18n::status(
+                Code::FailedPrecondition,
+                "server-lifecycle-unfreeze-forbidden",
+            ));
+        }
+        UnfreezePolicy::AuditedWithReason if reason.trim().is_empty() => {
+            return Err(crate::i18n::status(
+                Code::InvalidArgument,
+                "server-lifecycle-unfreeze-reason",
+            ));
+        }
+        UnfreezePolicy::AuditedWithReason | UnfreezePolicy::Allowed => {}
+    }
+    row_locks::release_row_lock(
+        &mut tx,
+        &row.source,
+        row.target.schema_id,
+        row.target.table_definition_id,
+        row_id,
+        MANUAL_OWNER,
+        FREEZE_REF,
+    )
+    .await?;
+    // A row another lock keeps frozen cannot advance its version, and still
+    // shows the frozen state anyway.
+    if row.policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason
+        && row_state(&mut tx, &row.source, row_id).await?.freeze_state == FreezeState::Open
+    {
+        let saved = super::row_versioning::snapshot_row_version_in_tx(
+            &mut tx,
+            &row.target,
+            &row.source,
+            row_id,
+            actor_id.unwrap_or_else(Uuid::nil),
+        )
+        .await?;
+        tracing::info!(
+            profile = %row.target.schema_name,
+            table = %row.target.table_name,
+            row_id,
+            actor = ?actor_id,
+            archived_version = saved.archived_version,
+            reason = %reason.trim(),
+            "Row unfrozen for amendment"
+        );
+    }
+    finish(tx, &row, row_id).await
+}
+
+/// Seals the row permanently.
+pub async fn seal_row(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    expected_revision: i64,
+    actor_id: Option<Uuid>,
+    reason: &str,
+) -> Result<RowLifecycleOutcome, Status> {
+    let (mut tx, row) =
+        open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
+    row_locks::acquire_row_lock(
+        &mut tx,
+        &row.source,
+        row.target.schema_id,
+        row.target.table_definition_id,
+        row_id,
+        RowLockSpec {
+            owner_module: MANUAL_OWNER.into(),
+            owner_ref: SEAL_REF.into(),
+            lock_level: RowLockLevel::Sealed,
+            locked_columns: Vec::new(),
+            allow_projection_columns: Vec::new(),
+            locked_by: actor_id,
+            reason: reason.trim().to_string(),
+        },
+    )
+    .await?;
+    finish(tx, &row, row_id).await
+}
+
+/// Starts a serializable transaction holding the live row at the revision
+/// the caller loaded.
+async fn open_row(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    expected_revision: i64,
+) -> Result<(Transaction<'static, Postgres>, OpenedRow), Status> {
+    if expected_revision < 1 {
+        return Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-a5be743ab7ed",
+        ));
+    }
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
+    require_data_scope(&mut *tx, profile_name).await?;
+    let target = resolve_visible_table(&mut *tx, profile_name, table_name).await?;
+    let source =
+        crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
+    let current: Option<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision, deleted FROM {} WHERE id = $1 AND {} FOR UPDATE",
+        source.physical_relation(),
+        source.scope_predicate()
+    )))
+    .bind(row_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let Some((revision, deleted)) = current else {
+        return Err(crate::i18n::status(Code::NotFound, "server-43bf7c34cc60"));
+    };
+    if deleted {
+        return Err(super::row_stale_status(crate::i18n::text_args(
+            "server-detail-fcc3736dc10b",
+            &[("v0", row_id.to_string())],
+        )));
+    }
+    if revision != expected_revision {
+        return Err(super::row_stale_status(crate::i18n::text_args(
+            "server-detail-1cd51e15d842",
+            &[
+                ("v0", row_id.to_string()),
+                ("v1", expected_revision.to_string()),
+                ("v2", revision.to_string()),
+            ],
+        )));
+    }
+    let policy = load_table_lifecycle_policy(&mut *tx, target.table_definition_id).await?;
+    Ok((
+        tx,
+        OpenedRow {
+            target,
+            source,
+            policy,
+        },
+    ))
+}
+
+async fn finish(
+    mut tx: Transaction<'static, Postgres>,
+    row: &OpenedRow,
+    row_id: i64,
+) -> Result<RowLifecycleOutcome, Status> {
+    let outcome = row_state(&mut tx, &row.source, row_id).await?;
+    if row.source.storage.is_none() {
+        enqueue_search_index_job(
+            &mut tx,
+            &row.target.schema_name,
+            &row.target.table_name,
+            row_id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(crate::error::internal)?;
+    }
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(outcome)
+}
+
+async fn row_state(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    row_id: i64,
+) -> Result<RowLifecycleOutcome, Status> {
+    let (row_revision, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision, freeze_state FROM {} WHERE id = $1 AND {}",
+        source.physical_relation(),
+        source.scope_predicate()
+    )))
+    .bind(row_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(RowLifecycleOutcome {
+        row_revision,
+        freeze_state: FreezeState::parse(&state)?,
+    })
+}
+
+/// Physical names of the table's ledger-backed columns, the ones ledger
+/// projections write.
+async fn ledger_backed_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+) -> Result<Vec<String>, Status> {
+    let columns: serde_json::Value =
+        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_definition_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+    let declarations = crate::table_script::validation::read_columns(columns)?;
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut **tx,
+        table_definition_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(declarations
+        .iter()
+        .filter(|column| crate::table_definition::models::is_ledger_backed(column))
+        .filter_map(|column| {
+            mappings
+                .iter()
+                .find(|mapping| mapping.display_name == column.name)
+                .map(|mapping| mapping.physical_name.clone())
+        })
+        .collect())
+}
