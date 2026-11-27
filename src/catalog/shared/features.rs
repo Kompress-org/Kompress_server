@@ -51,6 +51,9 @@ impl CatalogFeatures {
         }
     }
 
+    /// The wire feature `CatalogFeature::ArchiveRows` enables row version snapshots.
+    /// Future row retirement via `archived_at` and document retention in
+    /// `legal_archive` have separate lifecycles.
     pub(crate) fn supports(&self, feature: CatalogFeature) -> bool {
         match feature {
             CatalogFeature::Unspecified => false,

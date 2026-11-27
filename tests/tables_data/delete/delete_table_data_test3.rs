@@ -590,7 +590,7 @@ async fn test_delete_maintains_foreign_key_constraints(
     let delete_error = delete_table_data(&context.pool, delete_req.clone()).await.unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
 
-    let archived = archive_table_data(
+    let archived = snapshot_row_version(
         &context.pool,
         ArchiveTableDataRequest {
             profile_name: context.profile_name.clone(),

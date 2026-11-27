@@ -130,7 +130,7 @@ pub(crate) async fn rate_by_id(
         .collect::<Vec<_>>().join(", ");
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {fields} FROM {} rates
-         LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = $3
+         LEFT JOIN table_row_versions archive_row ON archive_row.table_definition_id = $3
            AND archive_row.source_row_id = rates.id AND archive_row.version_number = $2
          LEFT JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) archived ON archive_row.id IS NOT NULL
          WHERE rates.id = $1 AND ($2::BIGINT IS NULL OR rates.version = $2 OR archive_row.id IS NOT NULL)

@@ -451,7 +451,7 @@ async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_clea
             ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = server::tables_data::snapshot_row_version(&pool, ArchiveTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
         expected_revision: invoice.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();

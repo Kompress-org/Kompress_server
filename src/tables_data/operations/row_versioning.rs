@@ -34,7 +34,7 @@ pub async fn table_update_impact(
     })
 }
 
-pub async fn archive_table_data(
+pub async fn snapshot_row_version(
     db_pool: &PgPool,
     request: ArchiveTableDataRequest,
     actor_id: Uuid,
@@ -182,13 +182,13 @@ pub async fn archive_table_data(
                     .any(|link| link.version_column == *physical)
         });
     }
-    let archived_at = sqlx::query_scalar!(
-        r#"INSERT INTO table_row_archives
-               (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, archived_by)
+    let snapshotted_at = sqlx::query_scalar!(
+        r#"INSERT INTO table_row_versions
+               (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, snapshotted_by)
            VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (table_definition_id, source_row_id, version_number)
            DO NOTHING
-           RETURNING archived_at AS "archived_at: jiff_sqlx::Timestamp""#,
+           RETURNING snapshotted_at AS "snapshotted_at: jiff_sqlx::Timestamp""#,
         target.table_definition_id,
         request.id,
         version,
@@ -226,7 +226,7 @@ pub async fn archive_table_data(
     Ok(ArchiveTableDataResponse {
         success: true,
         archived_version: version,
-        archived_at: archived_at.to_jiff().to_string(),
+        archived_at: snapshotted_at.to_jiff().to_string(),
         affected_profiles: affected_profiles.into_iter().collect(),
         current_version,
         row_revision: new_revision,

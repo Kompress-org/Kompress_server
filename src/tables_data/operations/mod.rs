@@ -47,4 +47,4 @@ pub use put_table_data::{
     put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
     put_table_data_for_timezone,
 };
-pub use row_versioning::{archive_table_data, table_update_impact};
+pub use row_versioning::{snapshot_row_version, table_update_impact};

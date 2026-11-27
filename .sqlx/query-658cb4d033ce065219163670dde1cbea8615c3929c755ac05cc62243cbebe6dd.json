@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1)) AS \"exists!\"",
+  "query": "SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1) AS \"exists!\"",
   "describe": {
     "columns": [
       {
@@ -12,12 +12,12 @@
     ],
     "parameters": {
       "Left": [
-        "Int8Array"
+        "Int8"
       ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "ac76149c7a963b823f12e7786240b70de302f1096599bc39f46f4db1421275fc"
+  "hash": "658cb4d033ce065219163670dde1cbea8615c3929c755ac05cc62243cbebe6dd"
 }

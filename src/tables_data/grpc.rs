@@ -15,8 +15,9 @@ use crate::tables_data::operations::get_last_table_data::{
 use crate::tables_data::operations::get_table_data::load_table_data_version_with_resolved;
 use crate::tables_data::operations::get_table_data_by_position::get_table_data_by_position_with_resolved;
 use crate::tables_data::operations::get_table_data_count::get_table_data_count_with_resolved;
+use crate::tables_data::operations::row_versioning;
 use crate::tables_data::operations::{
-    archive_table_data, delete_table_data, post_table_data_idempotent_for_timezone,
+    delete_table_data, post_table_data_idempotent_for_timezone,
     put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
     table_update_impact,
 };
@@ -643,6 +644,7 @@ impl TablesData for TablesDataService {
         ))
     }
 
+    /// Implements the wire RPC for snapshotting the current row version.
     async fn archive_table_data(
         &self,
         request: Request<ArchiveTableDataRequest>,
@@ -656,7 +658,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(
-            archive_table_data(&self.db_pool, request.into_inner(), actor_id).await?,
+            row_versioning::snapshot_row_version(&self.db_pool, request.into_inner(), actor_id).await?,
         ))
     }
 

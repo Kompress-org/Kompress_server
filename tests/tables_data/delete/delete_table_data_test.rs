@@ -23,7 +23,7 @@ use common::proto::komp_ac::tables_data::{
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_table_data, delete_table_data as delete_table_data_handler, post_table_data,
+    snapshot_row_version, delete_table_data as delete_table_data_handler, post_table_data,
     put_table_data,
 };
 use uuid::Uuid;

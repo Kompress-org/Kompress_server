@@ -16,7 +16,7 @@ pub(super) async fn profile_snapshot(db: &DatabaseContext, profile: &str) -> ser
              'links', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.column_id) FROM table_definition_links l
                  JOIN table_definitions t ON t.id = l.source_table_id WHERE t.schema_id = p.id),
              'archives', (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.table_definition_id, a.source_row_id, a.version_number)
-                 FROM table_row_archives a JOIN table_definitions t ON t.id = a.table_definition_id WHERE t.schema_id = p.id),
+                 FROM table_row_versions a JOIN table_definitions t ON t.id = a.table_definition_id WHERE t.schema_id = p.id),
              'documents', (SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM doc_runs d WHERE d.schema_id = p.id),
              'outbox', (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM search_index_outbox o WHERE o.profile_name = p.name)
          ) FROM schemas p WHERE p.name = $1",

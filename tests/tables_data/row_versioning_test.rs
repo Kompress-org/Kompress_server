@@ -17,7 +17,7 @@ use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_table_data, delete_table_data, get_table_data, get_table_data_by_position,
+    snapshot_row_version, delete_table_data, get_table_data, get_table_data_by_position,
     get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,
     post_table_data, put_table_data, put_table_data_confirmed_for_timezone, table_update_impact,
 };
@@ -91,7 +91,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         1
     );
 
-    let archived = archive_table_data(
+    let archived = snapshot_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -460,7 +460,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         );
     }
 
-    let archived = archive_table_data(
+    let archived = snapshot_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -1137,7 +1137,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = archive_table_data(
+    let archived = snapshot_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: first_profile.clone(),
@@ -1385,7 +1385,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = archive_table_data(
+    let archived = snapshot_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -1575,7 +1575,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         .unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
 
-    let archived_current = archive_table_data(
+    let archived_current = snapshot_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -1650,7 +1650,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     assert!(deleted_current_link.newer.is_none());
 
     sqlx::query(
-        "DELETE FROM table_row_archives WHERE table_definition_id = (\
+        "DELETE FROM table_row_versions WHERE table_definition_id = (\
              SELECT definition.id FROM table_definitions definition \
              JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
              WHERE schema_meta.name = $1 AND definition.table_name = $2\
@@ -1791,7 +1791,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     .await
     .unwrap();
 
-    let archived = archive_table_data(
+    let archived = snapshot_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),

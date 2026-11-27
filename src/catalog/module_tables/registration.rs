@@ -487,7 +487,7 @@ pub(crate) async fn validate_deactivation(
         let linked: bool = sqlx::query_scalar!(
             r#"SELECT (EXISTS (SELECT 1 FROM table_definition_links link JOIN table_definitions source ON source.id = link.source_table_id
              WHERE source.deleted = FALSE AND link.linked_table_id = $1 AND NOT (source.id = ANY($2)))
-             OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)) AS "linked!""#,
+             OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1)) AS "linked!""#,
             id, &ids,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {

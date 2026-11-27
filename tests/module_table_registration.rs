@@ -1501,7 +1501,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
             .code(),
         Code::FailedPrecondition
     );
-    let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, archived_by FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = 1")
+    let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, snapshotted_by FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = 1")
         .bind(table_id).fetch_one(&pool).await.unwrap();
     assert_eq!(actor, writer);
     assert_eq!(snapshot["title"], "Original");
@@ -1765,7 +1765,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         .await
         .unwrap();
     let stored_actor: Uuid =
-        sqlx::query_scalar("SELECT archived_by FROM table_row_archives LIMIT 1")
+        sqlx::query_scalar("SELECT snapshotted_by FROM table_row_versions LIMIT 1")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -4124,7 +4124,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         .await
         .unwrap()
         .into_inner();
-    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = $2")
+    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2")
         .bind(first_table).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(snapshot["target_version"], 1);
     assert!(snapshot.get("profile_id").is_none());

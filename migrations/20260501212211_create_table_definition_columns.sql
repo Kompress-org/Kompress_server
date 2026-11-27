@@ -92,7 +92,7 @@ CREATE INDEX idx_table_definition_columns_scope_schema
     ON table_definition_columns (scope_schema_id)
     WHERE scope_schema_id IS NOT NULL;
 
-CREATE TABLE table_row_archives (
+CREATE TABLE table_row_versions (
     id BIGSERIAL PRIMARY KEY,
     table_definition_id BIGINT NOT NULL
         REFERENCES table_definitions(id) ON DELETE RESTRICT,
@@ -100,10 +100,24 @@ CREATE TABLE table_row_archives (
     version_number BIGINT NOT NULL,
     source_row_revision BIGINT NOT NULL,
     snapshot JSONB NOT NULL,
-    archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    archived_by UUID NOT NULL,
+    snapshotted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    snapshotted_by UUID NOT NULL,
     UNIQUE (table_definition_id, source_row_id, version_number)
 );
 
-CREATE INDEX table_row_archives_source
-    ON table_row_archives (table_definition_id, source_row_id, archived_at DESC);
+CREATE INDEX table_row_versions_source
+    ON table_row_versions (table_definition_id, source_row_id, snapshotted_at DESC);
+
+-- OFFSET 0 keeps the compatibility view from being automatically updatable.
+CREATE VIEW table_row_archives AS
+SELECT
+    id,
+    table_definition_id,
+    source_row_id,
+    version_number,
+    source_row_revision,
+    snapshot,
+    snapshotted_by AS archived_by,
+    snapshotted_at AS archived_at
+FROM table_row_versions
+OFFSET 0;

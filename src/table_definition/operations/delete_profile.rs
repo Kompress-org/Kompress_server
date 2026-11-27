@@ -109,7 +109,7 @@ pub async fn delete_profile(
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
     if !profile_table_ids.is_empty() {
         let has_archived_rows = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1)) AS "exists!""#,
+            r#"SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = ANY($1)) AS "exists!""#,
             &profile_table_ids,
         )
         .fetch_one(&mut *transaction)

@@ -1009,7 +1009,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         .fetch_one(&pool)
         .await
         .unwrap();
-    let archived = crate::tables_data::archive_table_data(
+    let archived = crate::tables_data::snapshot_row_version(
         &db,
         ArchiveTableDataRequest {
             profile_name: "books".into(),

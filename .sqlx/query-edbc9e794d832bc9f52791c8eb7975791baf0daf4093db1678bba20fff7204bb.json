@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_row_versions\n               (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, snapshotted_by)\n           VALUES ($1, $2, $3, $4, $5, $6)\n           ON CONFLICT (table_definition_id, source_row_id, version_number)\n           DO NOTHING\n           RETURNING snapshotted_at AS \"snapshotted_at: jiff_sqlx::Timestamp\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "snapshotted_at: jiff_sqlx::Timestamp",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "table_row_versions",
+            "name": "snapshotted_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "edbc9e794d832bc9f52791c8eb7975791baf0daf4093db1678bba20fff7204bb"
+}

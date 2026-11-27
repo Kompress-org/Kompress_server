@@ -13,7 +13,7 @@ pub(crate) mod retry;
 pub(crate) mod status;
 
 pub use operations::{
-    archive_table_data, delete_table_data, get_adjacent_table_data, get_last_table_data,
+    snapshot_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,
     get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,

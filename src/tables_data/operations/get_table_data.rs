@@ -861,7 +861,7 @@ async fn load_table_data_payload_with_plan(
 
     let sql = if archived {
         format!(
-            "SELECT {} FROM table_row_archives archive_row \
+            "SELECT {} FROM table_row_versions archive_row \
              CROSS JOIN LATERAL {} restored \
              WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
                AND archive_row.version_number = $3",

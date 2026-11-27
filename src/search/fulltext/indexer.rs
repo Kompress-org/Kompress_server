@@ -128,7 +128,7 @@ async fn initialize_search_indexes_with_writer(
             row_ids.extend(
                 sqlx::query_scalar!(
                     r#"SELECT DISTINCT source_row_id
-                       FROM table_row_archives
+                       FROM table_row_versions
                        WHERE table_definition_id = $1"#,
                     resolved.table_definition_id,
                 )
@@ -550,7 +550,7 @@ pub async fn indexer_task(
 }
 
 async fn lock_rebuild_catalog(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
-    sqlx::query("LOCK TABLE schemas, table_definitions, table_row_archives IN SHARE MODE")
+    sqlx::query("LOCK TABLE schemas, table_definitions, table_row_versions IN SHARE MODE")
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -616,7 +616,7 @@ async fn next_rebuild_row_ids(
                SELECT id AS row_id FROM {qualified_table} indexed_rows WHERE id > $1
                UNION
                SELECT source_row_id
-               FROM table_row_archives
+               FROM table_row_versions
                WHERE table_definition_id = $2 AND source_row_id > $1
            ) source
            ORDER BY source.row_id
@@ -1405,7 +1405,7 @@ async fn load_archived_rows(
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
     let query = format!(
         "SELECT archive.source_row_id AS archive_row_id, archive.version_number AS archive_version, {}
-         FROM table_row_archives archive CROSS JOIN LATERAL {} t
+         FROM table_row_versions archive CROSS JOIN LATERAL {} t
          WHERE archive.table_definition_id = $1 AND archive.source_row_id = ANY($2)
          ORDER BY archive.source_row_id, archive.version_number",
         indexed_row_select(columns), source.snapshot_sql("archive.snapshot"),

@@ -77,7 +77,7 @@ pub(crate) async fn build(
         plan.blockers.push(blocker(BlockerKind::HasRows));
     }
     let history: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1) AS "exists!""#,
+        r#"SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1) AS "exists!""#,
         id,
     )
     .fetch_one(&mut **tx)

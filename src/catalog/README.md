@@ -132,7 +132,7 @@ combine it with `scope_predicate()` to enforce profile ownership.
 | `DeletionPolicy::SoftDelete` | Reads respect a non-null `BOOLEAN deleted`; the shared delete API stays disabled. |
 | `DeletionPolicy::ManagedSoftDelete` | Enables the shared delete API and provisions `deleted`, `row_revision`, and revision tracking. |
 | `HistoryPolicy::CurrentOnly` | Generic row/link version is always 1; other versions are unavailable. No managed archive lookup occurs. |
-| `HistoryPolicy::ManagedVersions` | Enables the shared archive API, reuses `table_row_archives`, and provisions standard lifecycle columns and revision tracking. |
+| `HistoryPolicy::ManagedVersions` | Enables row version snapshots through the shared API, uses `table_row_versions`, and provisions standard lifecycle columns and revision tracking. |
 | `NavigationPolicy::Direct` | Counts and positions are calculated from the scoped read source. |
 | `NavigationPolicy::Tracked` | Reuses navigation counters and requires the existing trigger bound to this catalog ID and soft-delete storage. Profile-filtered shared relations use direct navigation. |
 
@@ -221,9 +221,10 @@ storage, including catalog names that differ from physical table names.
 | Opt-in | Provisioned storage | Shared operation |
 | --- | --- | --- |
 | `.soft_delete()` | `deleted BOOLEAN NOT NULL DEFAULT FALSE`, `row_revision BIGINT NOT NULL DEFAULT 1`, revision trigger | `DeleteTableData` checks the revision and incoming references, then soft-deletes the row. Requires the ordinary `delete` grant. |
-| `.versioned()` | The above storage plus `version BIGINT NOT NULL DEFAULT 1` and `created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP` | `ArchiveTableData` snapshots the current version and actor into `table_row_archives`, advances the version, and returns the new revision. Requires the ordinary `update` grant. |
+| `.versioned()` | The above storage plus `version BIGINT NOT NULL DEFAULT 1` and `created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP` | `ArchiveTableData` snapshots the current version and actor into `table_row_versions`, advances the version, and returns the new revision. Requires the ordinary `update` grant. |
 
-Versioning includes archiving; soft-delete API access is a separate opt-in.
+The `search` crate reads snapshots through the `table_row_archives` compatibility
+view. Soft-delete API access is a separate opt-in.
 A plain physical `deleted` column enables read filtering without enabling client
 deletion. Ordinary SQL updates increment `row_revision`; snapshots and version
 advancement happen when the archive operation is requested. SQL `DELETE` remains

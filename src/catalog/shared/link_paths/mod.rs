@@ -359,7 +359,7 @@ pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str
         "CASE WHEN {version} = {current}.version THEN to_jsonb({current}) ELSE {alias}_archive.snapshot END"
     ));
     format!(
-        "LEFT JOIN table_row_archives {alias}_archive ON {alias}_archive.table_definition_id = {table_id} \
+        "LEFT JOIN table_row_versions {alias}_archive ON {alias}_archive.table_definition_id = {table_id} \
            AND {alias}_archive.source_row_id = {current}.id AND {alias}_archive.version_number = {version} \
          LEFT JOIN LATERAL {snapshot} {alias} ON {version} = {current}.version OR {alias}_archive.id IS NOT NULL"
     )
