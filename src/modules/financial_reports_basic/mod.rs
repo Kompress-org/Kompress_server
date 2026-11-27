@@ -54,4 +54,26 @@ impl Capability for ReportsCapability {
         }
         Ok(())
     }
+
+    /// Finalized reports outlive everything else in the profile.
+    async fn delete_profile(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<(), Status> {
+        let finalized: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM financial_report_snapshots WHERE schema_id = $1) AS "exists!""#,
+            schema_id,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if finalized {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-6fe34540e76a",
+            ));
+        }
+        Ok(())
+    }
 }

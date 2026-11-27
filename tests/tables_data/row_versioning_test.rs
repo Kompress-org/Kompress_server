@@ -1649,6 +1649,13 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     assert_eq!(deleted_current_version.data["name"], "New name");
     assert!(deleted_current_link.newer.is_none());
 
+    // Saved versions are immutable for every writer; only the table owner can
+    // simulate a lost version by lifting the trigger inside one transaction.
+    let mut lost_version = pool.pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE table_row_versions DISABLE TRIGGER table_row_versions_immutable")
+        .execute(&mut *lost_version)
+        .await
+        .unwrap();
     sqlx::query(
         "DELETE FROM table_row_versions WHERE table_definition_id = (\
              SELECT definition.id FROM table_definitions definition \
@@ -1659,9 +1666,14 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     .bind(&profile)
     .bind(&companies)
     .bind(company.inserted_id)
-    .execute(&pool)
+    .execute(&mut *lost_version)
     .await
     .unwrap();
+    sqlx::query("ALTER TABLE table_row_versions ENABLE TRIGGER table_row_versions_immutable")
+        .execute(&mut *lost_version)
+        .await
+        .unwrap();
+    lost_version.commit().await.unwrap();
     let unavailable_document = get_table_data(
         &pool,
         GetTableDataRequest {

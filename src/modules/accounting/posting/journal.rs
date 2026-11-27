@@ -761,6 +761,37 @@ pub async fn soft_delete_journal_line(
         resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
     lock_mutable_journal(&mut tx, &relations, request.journal_id).await?;
     ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
+    let source_table_definition_id = sqlx::query_scalar!(
+        r#"SELECT source_table_definition_id
+           FROM journal_lines
+           WHERE schema_id = $1 AND id = $2 AND journal_book_id = $3 AND deleted = FALSE
+           FOR UPDATE"#,
+        relations.schema_id(),
+        request.journal_line_id,
+        request.journal_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to lock journal line: {error}")))?
+    .ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-6a9be19c1f4d",
+            &[
+                ("v0", format!("{}", request.journal_line_id)),
+                ("v1", format!("{}", request.journal_id)),
+            ],
+        )
+    })?;
+    // A source-backed line follows its managed row; unhooking it here would
+    // free the row from the journal and period locks.
+    if source_table_definition_id.is_some() {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-e1887592fe1a",
+            &[("v0", format!("{}", request.journal_line_id))],
+        ));
+    }
     let deleted_line = sqlx::query_scalar!(
         r#"UPDATE journal_lines
            SET deleted = TRUE,

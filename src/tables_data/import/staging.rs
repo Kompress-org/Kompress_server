@@ -227,7 +227,8 @@ pub(crate) async fn stage(
             row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(
                 row.data,
                 &column_names,
-                &["deleted"],
+                // Imported rows are created live, like posted rows.
+                &[],
             )?
             .into_inner();
             staged_link_matches.translate(&mut row)?;

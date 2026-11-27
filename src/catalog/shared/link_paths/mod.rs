@@ -248,23 +248,28 @@ fn compile_table(
         let target_scope = target.owner_column().map(|column| {
             format!(" AND current_row.{} = {}", quote(column), target.schema_id)
         }).unwrap_or_default();
+        // A deleted target reads as NULL unless the link pins an archived
+        // version, which outlives the live row; this matches link labels.
         let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
             if !frozen_link(mode, frozen) {
                 return Ok(format!(
-                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
+                    "(SELECT {value}::{sql_type} FROM {target} current_row \
+                     WHERE current_row.id = {owner_alias}.{link} AND current_row.deleted = FALSE)",
                     value = value("current_row", column, false)?, target = target.read_sql(), link = quote(&link),
                 ));
             }
             if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
                 return Ok(format!(
-                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} AND {owner_alias}.{version} = 1)",
+                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} \
+                     AND {owner_alias}.{version} = 1 AND current_row.deleted = FALSE)",
                     value = value("current_row", column, true)?, target = target.read_sql(),
                     link = quote(&link), version = quote(&version),
                 ));
             }
             Ok(format!(
                 "(SELECT {value}::{sql_type} FROM {target} current_row {at_version} \
-             WHERE current_row.id = {owner_alias}.{link}{target_scope})",
+             WHERE current_row.id = {owner_alias}.{link}{target_scope} \
+               AND (current_row.deleted = FALSE OR frozen_row_archive.id IS NOT NULL))",
                 value = value("frozen_row", column, true)?,
                 target = target.physical_relation(),
                 at_version = join_at_version(&target, target_id, "current_row",

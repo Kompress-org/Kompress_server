@@ -80,26 +80,27 @@ DECLARE
 BEGIN
     IF TG_OP = 'INSERT' THEN
         EXECUTE format(
-            'SELECT closed_at FROM %I.journal_books WHERE id = $1 FOR UPDATE',
+            'SELECT closed_at FROM %I.journal_books WHERE schema_id = $1 AND id = $2 FOR UPDATE',
             TG_TABLE_SCHEMA
-        ) INTO journal_closed_at USING NEW.journal_book_id;
+        ) INTO journal_closed_at USING NEW.schema_id, NEW.journal_book_id;
         IF journal_closed_at IS NOT NULL THEN
             closed_journal_id := NEW.journal_book_id;
         END IF;
     ELSIF TG_OP = 'DELETE' THEN
         EXECUTE format(
-            'SELECT closed_at FROM %I.journal_books WHERE id = $1 FOR UPDATE',
+            'SELECT closed_at FROM %I.journal_books WHERE schema_id = $1 AND id = $2 FOR UPDATE',
             TG_TABLE_SCHEMA
-        ) INTO journal_closed_at USING OLD.journal_book_id;
+        ) INTO journal_closed_at USING OLD.schema_id, OLD.journal_book_id;
         IF journal_closed_at IS NOT NULL THEN
             closed_journal_id := OLD.journal_book_id;
         END IF;
     ELSE
         FOR journal_state IN EXECUTE format(
             'SELECT id, closed_at FROM %I.journal_books
-             WHERE id = ANY($1) ORDER BY id FOR UPDATE',
+             WHERE (schema_id = $1 AND id = $2) OR (schema_id = $3 AND id = $4)
+             ORDER BY id FOR UPDATE',
             TG_TABLE_SCHEMA
-        ) USING ARRAY[OLD.journal_book_id, NEW.journal_book_id]
+        ) USING OLD.schema_id, OLD.journal_book_id, NEW.schema_id, NEW.journal_book_id
         LOOP
             IF journal_state.closed_at IS NOT NULL
                 AND closed_journal_id IS NULL THEN

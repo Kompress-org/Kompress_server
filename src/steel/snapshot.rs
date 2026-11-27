@@ -141,7 +141,13 @@ pub async fn prepare_script_context(
                     match row_data.get(&foreign_key).and_then(Cell::link_id) {
                         Some(row_id) => {
                             let target_table_id = dependency.target_table_id;
-                            linked.get(tx, target_table_id, &column, row_id).await?
+                            let link_column_id = dependency.link_column_id.ok_or_else(|| {
+                                crate::error::internal("Linked script input has no link column")
+                            })?;
+                            let saved_version = saved_link_version(
+                                tx, link_column_id, row_data, current_row_id,
+                            ).await?;
+                            linked.get(tx, target_table_id, &column, row_id, saved_version).await?
                                 .script_value(field_type.as_ref())?
                         }
                         None => ScriptValue::Empty,
@@ -331,25 +337,102 @@ async fn explain_script_reads(
 /// decisions and script contexts load each linked value once.
 #[derive(Default)]
 pub(crate) struct LinkedInputs {
-    values: HashMap<(i64, String, i64), Cell>,
+    values: HashMap<(i64, String, i64, Option<i64>), Cell>,
 }
 
 impl LinkedInputs {
+    /// `saved_version` is the target version a COPIED link pinned, from
+    /// [`saved_link_version`]; `None` reads the live target row.
     pub(crate) async fn get(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
         column: &str,
         row_id: i64,
+        saved_version: Option<i64>,
     ) -> Result<Cell, Status> {
-        let key = (table_id, column.to_owned(), row_id);
+        let key = (table_id, column.to_owned(), row_id, saved_version);
         if let Some(value) = self.values.get(&key) {
             return Ok(value.clone());
         }
-        let value = load_linked_input(tx, table_id, column, row_id).await?;
+        let value = match saved_version {
+            Some(version) => load_linked_input_at(tx, table_id, column, row_id, version).await?,
+            None => load_linked_input(tx, table_id, column, row_id).await?,
+        };
         self.values.insert(key, value.clone());
         Ok(value)
     }
+}
+
+/// The target version a COPIED link keeps for this row: the version the
+/// written link names, else the one stored with the row while the stored link
+/// still points at the same target. `None` reads the live target: a LOOKUP
+/// link, a new row, or a link this write moved to another target.
+pub(crate) async fn saved_link_version(
+    tx: &mut Transaction<'_, Postgres>,
+    link_column_id: i64,
+    row_data: &PhysicalRow<Cell>,
+    current_row_id: Option<i64>,
+) -> Result<Option<i64>, Status> {
+    let link = sqlx::query!(
+        r#"SELECT link.source_table_id, link.mode, link.version_column_name,
+                  link_column.physical_name AS link_name,
+                  EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = link.column_id) AS "virtual_link!"
+           FROM table_definition_links link
+           JOIN table_definition_columns link_column ON link_column.id = link.column_id
+           WHERE link.column_id = $1"#,
+        link_column_id,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if crate::table_definition::models::parse_link_mode(link.mode)?
+        != common::proto::komp_ac::table_definition::LinkMode::Copied
+    {
+        return Ok(None);
+    }
+    let Some(Cell::Link { id, version }) = row_data.get(&link.link_name) else {
+        return Ok(None);
+    };
+    if version.is_some() {
+        return Ok(*version);
+    }
+    if let Some(Cell::Integer(version)) = row_data.get(&link.version_column_name) {
+        return Ok(Some(*version));
+    }
+    // A projected link stores no version of its own.
+    if link.virtual_link {
+        return Ok(None);
+    }
+    let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
+        Some(Cell::Integer(id)) => Some(*id),
+        _ => None,
+    });
+    let Some(current_row_id) = current_row_id else {
+        return Ok(None);
+    };
+    ensure_identifier(&link.link_name, "physical column")?;
+    ensure_identifier(&link.version_column_name, "physical column")?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, link.source_table_id).await?;
+    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{}\"::BIGINT AS link, \"{}\"::BIGINT AS version FROM {} WHERE id = $1 AND {}",
+        link.link_name,
+        link.version_column_name,
+        source.physical_relation(),
+        source.scope_predicate(),
+    )))
+    .bind(current_row_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let stored_link: Option<i64> = stored.try_get("link").map_err(crate::error::internal)?;
+    if stored_link != Some(*id) {
+        return Ok(None);
+    }
+    stored.try_get("version").map_err(crate::error::internal)
 }
 
 async fn load_linked_input(
@@ -383,6 +466,66 @@ async fn load_linked_input(
     let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
+    let row = row.ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-8222f13d0e36",
+            &[("v0", metadata.table_name), ("v1", row_id.to_string())],
+        )
+    })?;
+    Cell::read(&row, "value", &field_type, metadata.currency.as_deref())
+}
+
+/// Reads `column` of the target row at `version`: the live row while it is
+/// that version and not deleted, else its saved version, like a COPIED
+/// projection reads it.
+async fn load_linked_input_at(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    column: &str,
+    row_id: i64,
+    version: i64,
+) -> Result<Cell, Status> {
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+        && version == 1
+    {
+        // Without saved versions the first version is the live row.
+        return load_linked_input(tx, table_id, column, row_id).await;
+    }
+    let metadata = sqlx::query!(
+        r#"SELECT c.field_type, c.currency, t.table_name
+           FROM table_definition_columns c
+           JOIN table_definitions t ON t.id = c.table_definition_id AND t.deleted = FALSE
+           WHERE c.table_definition_id = $1 AND c.physical_name = $2"#,
+        table_id,
+        column,
+    ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
+    ensure_identifier(column, "physical column")?;
+    let row = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
+        let at_version = crate::catalog::shared::link_paths::join_at_version(
+            &source, table_id, "current_row", "$2::BIGINT", "frozen_row",
+        );
+        // Lock the row like a live read: the result rests on this version.
+        let sql = format!(
+            "SELECT frozen_row.\"{column}\"{cast} AS value FROM {physical} current_row {at_version} \
+             WHERE current_row.id = $1{scope} AND frozen_row.id IS NOT NULL \
+               AND (current_row.deleted = FALSE OR frozen_row_archive.id IS NOT NULL) \
+             FOR SHARE OF current_row",
+            cast = read_cast(&field_type),
+            physical = source.physical_relation(),
+            scope = source.owner_column().map(|owner| format!(
+                " AND current_row.{} = {}",
+                crate::catalog::shared::schema_qualifier::quote_identifier(owner),
+                source.schema_id,
+            )).unwrap_or_default(),
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).bind(version).fetch_optional(&mut **tx)
+            .await.map_err(crate::error::internal)?
+    } else {
+        None
+    };
     let row = row.ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

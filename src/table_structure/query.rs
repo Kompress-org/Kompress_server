@@ -610,7 +610,7 @@ pub async fn get_table_structure_seen_by(
             .cloned()
             .or_else(|| (db_col.column_name == "deleted").then_some(FieldType::Boolean));
         let writable = !read_only && !db_col.is_primary_key
-            && (!is_system_column(&db_col.column_name) || db_col.column_name == "deleted");
+            && !is_system_column(&db_col.column_name);
         // Read-only columns keep their type too: imports verify projected values against it.
         let field_type = logical_type.as_ref().map(ToString::to_string).unwrap_or_default();
         let currency = currencies_by_table.get(&table_name)

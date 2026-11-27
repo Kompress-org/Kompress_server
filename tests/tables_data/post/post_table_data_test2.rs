@@ -20,21 +20,21 @@ async fn create_test_indexer_channel() -> mpsc::Sender<IndexCommand> {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_boolean_system_column_validation(#[future] test_context: TestContext) {
+async fn test_post_rejects_deleted_system_column(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
 
-    // Test setting the deleted flag with string (should fail)
-    let mut data = HashMap::new();
-    data.insert("firma".into(), "System Test Company".to_string());
-    data.insert("deleted".into(), "true".to_string()); // String instead of boolean
+    // A new row is always live: `deleted` is not writable on POST, whatever its value.
+    for value in ["true", "false"] {
+        let mut data = HashMap::new();
+        data.insert("firma".into(), "System Test Company".to_string());
+        data.insert("deleted".into(), value.to_string());
 
-    let result = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await;
-    assert!(result.is_err());
-
-    if let Err(err) = result {
+        let err = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx)
+            .await
+            .expect_err("POST must reject the deleted system column");
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Column 'deleted' requires true or false."));
+        assert_eq!(err.message(), "Invalid column: deleted");
     }
 }
 

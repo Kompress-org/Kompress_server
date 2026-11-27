@@ -481,6 +481,24 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     )
     .await
     .unwrap();
+    // Saving a version rewrites the row, which agreed Sales data forbids.
+    let snapshot = crate::tables_data::snapshot_row_version(
+        &pool,
+        common::proto::komp_ac::tables_data::ArchiveTableDataRequest {
+            profile_name: "sales_rules".into(),
+            table_name: "quotes".into(),
+            id: inserted.inserted_id,
+            expected_revision: accepted.row_revision,
+        },
+        uuid::Uuid::nil(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(snapshot.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        snapshot.message(),
+        "Save draft changes separately; agreed Sales data is locked"
+    );
     let edit_binding = |data: HashMap<String, Value>, revision| PutTableDataRequest {
         profile_name: "sales_rules".into(),
         table_name: "sales_rules".into(),

@@ -27,6 +27,12 @@ CREATE TABLE stock_results (
 CREATE INDEX inventory_results_event ON stock_results (schema_id, pool_id, event_id, id);
 CREATE INDEX inventory_results_calculation ON stock_results (schema_id, calculation_id);
 
+CREATE TRIGGER stock_results_immutable BEFORE UPDATE OR DELETE ON stock_results
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_stock_history_mutation();
+
+CREATE TRIGGER stock_results_no_truncate BEFORE TRUNCATE ON stock_results
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_stock_history_mutation();
+
 CREATE TABLE result_outputs (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),

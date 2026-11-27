@@ -274,6 +274,15 @@ async fn delete_table_data_attempt_with_transaction(
             request.record_id,
         )
         .await?;
+        // The raw temporal input belongs to the live row, like its overrides.
+        sqlx::query!(
+            "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2",
+            resolved.table_definition_id,
+            request.record_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         let source_row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT row_revision FROM {} WHERE id = $1 AND {scope}",
             qualified_table

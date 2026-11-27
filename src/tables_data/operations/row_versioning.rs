@@ -138,6 +138,8 @@ pub async fn snapshot_row_version(
         .map_err(row_error)?
         .parse::<i64>()
         .map_err(crate::error::internal)?;
+    guard_locked_row(&mut tx, &request.profile_name, &target, &source, &columns, request.id, revision, actor_id)
+        .await?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
     let typed = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
     let values = snapshot
@@ -231,6 +233,79 @@ pub async fn snapshot_row_version(
         current_version,
         row_revision: new_revision,
     })
+}
+
+/// Saving a version advances `version` and `row_revision`, so a module that
+/// locks the row (an issued document, a confirmed match) must refuse it like
+/// any other write. The hooks see every user column rewritten with its
+/// current value. Only `BeforeWrite` runs: no business value changes, so
+/// there is nothing to repost or recalculate afterwards.
+#[allow(clippy::too_many_arguments)]
+async fn guard_locked_row(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    row_id: i64,
+    revision: i64,
+    actor_id: Uuid,
+) -> Result<(), Status> {
+    let logical_types: std::collections::HashMap<_, _> = columns
+        .iter()
+        .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+        .collect();
+    let mut required_columns: std::collections::HashSet<String> =
+        logical_types.keys().cloned().collect();
+    required_columns.extend(["id", "deleted", "row_revision"].map(str::to_string));
+    let (columns_clause, _) = crate::catalog::shared::row_data::stored_row_select(
+        &mut **tx,
+        target.table_definition_id,
+        &required_columns,
+        &logical_types,
+        columns,
+        "current_source.",
+    )
+    .await?;
+    let read_sql = source.read_sql();
+    let current = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {columns_clause} FROM {read_sql} current_source WHERE id = $1"
+    )))
+    .bind(row_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal("load row for archive guards"))?;
+    let previous = crate::catalog::shared::row_data::read_stored_row(
+        &current,
+        &required_columns,
+        &logical_types,
+        columns,
+    )?;
+    let mut changes = previous.clone();
+    changes.retain(|column, _| logical_types.contains_key(column));
+    crate::capabilities::registry()
+        .row(
+            tx,
+            crate::capabilities::RowPhase::BeforeWrite,
+            &crate::capabilities::RowContext {
+                table: crate::capabilities::TableContext {
+                    schema_id: target.schema_id,
+                    profile_name,
+                    table_definition_id: target.table_definition_id,
+                    table_name: &target.table_name,
+                    qualified_table: &read_sql,
+                },
+                mutation: crate::capabilities::RowMutation::Update,
+                record_id: Some(row_id),
+                revision,
+                actor_id: Some(actor_id),
+                previous: Some(&previous),
+                changes: Some(&changes),
+                options: None,
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 pub async fn row_has_lookup_references(

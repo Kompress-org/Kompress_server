@@ -1,0 +1,326 @@
+use std::collections::HashMap;
+
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, LinkMode, LinkedValueDefinition, PostTableDefinitionRequest,
+};
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use common::proto::komp_ac::tables_data::{
+    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+};
+use server::db::DatabaseContext;
+use server::table_definition::post_table_definition;
+use server::table_script::post_table_script;
+use server::tables_data::{get_table_data, post_table_data, put_table_data, snapshot_row_version};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::common::{link_cell, setup_isolated_db, test_profile_name};
+
+fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.to_string(),
+        field_type: field_type.to_string(),
+        ..Default::default()
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::Text(value.to_string())),
+    }
+}
+
+async fn define(
+    pool: &DatabaseContext,
+    profile: &str,
+    table: &str,
+    columns: Vec<ColumnDefinition>,
+) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.to_string(),
+            table_name: table.to_string(),
+            columns,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn table_id(pool: &DatabaseContext, profile: &str, table: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition \
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
+         WHERE schema_meta.name = $1 AND definition.table_name = $2",
+    )
+    .bind(profile)
+    .bind(table)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn assert_immutable(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) {
+    let error = result.expect_err("saved row versions must be immutable");
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("55000")
+    );
+}
+
+#[tokio::test]
+async fn saved_row_versions_reject_update_delete_and_truncate() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let companies = format!("companies_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+    define(&pool, &profile, &companies, vec![column("name", "text")]).await;
+    let company = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            data: HashMap::from([("name".to_string(), text("Acme"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    snapshot_row_version(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            expected_revision: company.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+
+    assert_immutable(
+        sqlx::query("UPDATE table_row_versions SET snapshot = '{}' WHERE source_row_id = $1")
+            .bind(company.inserted_id)
+            .execute(&pool)
+            .await,
+    );
+    assert_immutable(
+        sqlx::query("DELETE FROM table_row_versions WHERE source_row_id = $1")
+            .bind(company.inserted_id)
+            .execute(&pool)
+            .await,
+    );
+    assert_immutable(
+        sqlx::query("TRUNCATE table_row_versions")
+            .execute(&pool)
+            .await,
+    );
+    let kept: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM table_row_versions WHERE source_row_id = $1")
+            .bind(company.inserted_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+async fn lookup_projection_reads_empty_once_its_target_is_deleted() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let companies = format!("companies_{}", &suffix[..8]);
+    let orders = format!("orders_{}", &suffix[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+    define(&pool, &profile, &companies, vec![column("name", "text")]).await;
+    define(
+        &pool,
+        &profile,
+        &orders,
+        vec![
+            column("company", &format!("link({companies})")),
+            ColumnDefinition {
+                name: "company_name".into(),
+                linked_value: Some(LinkedValueDefinition {
+                    link_column: "company".into(),
+                    source_column: "name".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+    )
+    .await;
+    let company = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            data: HashMap::from([("name".to_string(), text("Acme"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let order = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: orders.clone(),
+            data: HashMap::from([("company".to_string(), link_cell(company.inserted_id))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let read = || {
+        get_table_data(
+            &pool,
+            GetTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: orders.clone(),
+                id: order.inserted_id,
+            },
+        )
+    };
+    assert_eq!(read().await.unwrap().data["company_name"], "Acme");
+
+    // The public API refuses to delete a row a LOOKUP link uses; any other
+    // writer that soft-deletes it must not leave the live value readable.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{profile}\".\"{companies}\" SET deleted = TRUE WHERE id = $1"
+    )))
+    .bind(company.inserted_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(read().await.unwrap().data["company_name"], "");
+}
+
+#[tokio::test]
+async fn scripts_read_a_copied_link_at_its_saved_version() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let companies = format!("companies_{}", &suffix[..8]);
+    let documents = format!("documents_{}", &suffix[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+    define(&pool, &profile, &companies, vec![column("name", "text")]).await;
+    define(
+        &pool,
+        &profile,
+        &documents,
+        vec![
+            ColumnDefinition {
+                link_mode: LinkMode::Copied as i32,
+                ..column("customer", &format!("link({companies})"))
+            },
+            column("customer_name", "text"),
+            column("note", "text"),
+        ],
+    )
+    .await;
+    post_table_script(
+        &pool,
+        PostTableScriptRequest {
+            table_definition_id: table_id(&pool, &profile, &documents).await,
+            target_column: "customer_name".into(),
+            script: r#"(steel_get_column "customer" "name")"#.into(),
+            description: String::new(),
+            enforcement: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let company = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            data: HashMap::from([("name".to_string(), text("Old name"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let document = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            data: HashMap::from([
+                ("customer".to_string(), link_cell(company.inserted_id)),
+                ("customer_name".to_string(), text("Old name")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let archived = snapshot_row_version(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            expected_revision: company.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            data: HashMap::from([("name".to_string(), text("New name"))]),
+            expected_revision: archived.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+
+    let read_document = || {
+        get_table_data(
+            &pool,
+            GetTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: documents.clone(),
+                id: document.inserted_id,
+            },
+        )
+    };
+    let revision: i64 = read_document().await.unwrap().data["row_revision"]
+        .parse()
+        .unwrap();
+
+    // Recalculating the document reads the customer it saved, not the newer one.
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: document.inserted_id,
+            data: HashMap::from([("note".to_string(), text("recalculate"))]),
+            expected_revision: revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read_document().await.unwrap().data["customer_name"],
+        "Old name"
+    );
+}

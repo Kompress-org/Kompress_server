@@ -548,7 +548,8 @@ async fn post_table_data_attempt(
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
             request_cells(data)?,
             &column_names,
-            &["deleted"],
+            // Rows are created live; deletion goes through `delete_table_data`.
+            &[],
         )?,
         IncomingRow::Physical(data) => data,
     };
@@ -642,9 +643,8 @@ async fn post_table_data_attempt(
     .await?;
     validate_money_input(&data, &column_mappings)?;
 
-    // A link is a user column, named by its alias like any other, so the only
-    // system columns a request may name are these.
-    let system_columns = ["deleted".to_string()];
+    // A link is a user column, named by its alias like any other. A new row
+    // is always live, so no system column may be written.
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
     source.validate_input(&data, &column_names)?;
     let qualified_table = source.read_sql();
@@ -705,12 +705,9 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let system_columns_set: std::collections::HashSet<_> =
-        system_columns.iter().map(|s| s.as_str()).collect();
-
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
     for key in data.keys() {
-        if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
+        if !user_columns.contains(&&key.to_string()) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-9d4241e07afd",
@@ -1040,36 +1037,19 @@ async fn post_table_data_attempt(
         .await?;
 
     for (col, cell) in data.into_inner() {
-        let column_label = if system_columns_set.contains(col.as_str()) {
-            col.as_str()
-        } else {
-            column_names.alias(&col)?
-        };
+        let column_label = column_names.alias(&col)?;
         let sql_column_name = col.as_str();
-        let storage = if system_columns_set.contains(col.as_str()) {
-            match col.as_str() {
-                "deleted" => Storage::Boolean,
-                _ if col.ends_with("_id") => Storage::BigInt,
-                _ => {
-                    return Err(crate::i18n::status(
-                        tonic::Code::InvalidArgument,
-                        "server-98ef13664fef",
-                    ));
-                }
-            }
-        } else {
-            columns
-                .iter()
-                .find(|(name, _)| name == &col)
-                .map(|(_, storage)| *storage)
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-b201b9e8514a",
-                        &[("v0", format!("{}", column_label))],
-                    )
-                })?
-        };
+        let storage = columns
+            .iter()
+            .find(|(name, _)| name == &col)
+            .map(|(_, storage)| *storage)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-b201b9e8514a",
+                    &[("v0", format!("{}", column_label))],
+                )
+            })?;
 
         let column = BoundColumn {
             label: column_label,

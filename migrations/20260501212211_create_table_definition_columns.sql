@@ -97,8 +97,8 @@ CREATE TABLE table_row_versions (
     table_definition_id BIGINT NOT NULL
         REFERENCES table_definitions(id) ON DELETE RESTRICT,
     source_row_id BIGINT NOT NULL,
-    version_number BIGINT NOT NULL,
-    source_row_revision BIGINT NOT NULL,
+    version_number BIGINT NOT NULL CHECK (version_number >= 1),
+    source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
     snapshot JSONB NOT NULL,
     snapshotted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     snapshotted_by UUID NOT NULL,
@@ -107,6 +107,25 @@ CREATE TABLE table_row_versions (
 
 CREATE INDEX table_row_versions_source
     ON table_row_versions (table_definition_id, source_row_id, snapshotted_at DESC);
+
+-- Saved versions are append-only history; the trigger enforces that for
+-- every writer. Profile and table deletion refuse while versions exist.
+
+CREATE FUNCTION prevent_table_row_version_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Saved row versions cannot be changed or deleted'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER table_row_versions_immutable BEFORE UPDATE OR DELETE ON table_row_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+
+CREATE TRIGGER table_row_versions_no_truncate BEFORE TRUNCATE ON table_row_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
 
 -- OFFSET 0 keeps the compatibility view from being automatically updatable.
 CREATE VIEW table_row_archives AS

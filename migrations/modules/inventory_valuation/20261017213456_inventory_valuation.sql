@@ -170,6 +170,23 @@ CREATE INDEX inventory_events_history ON stock_moves (schema_id, pool_id, effect
 CREATE INDEX inventory_events_source ON stock_moves (schema_id, source_table_id, source_row_id);
 CREATE UNIQUE INDEX inventory_events_external ON stock_moves (schema_id, external_identity) WHERE external_identity IS NOT NULL;
 
+-- Movements are corrected through `stock_move_versions`, never in place.
+CREATE FUNCTION prevent_stock_history_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Inventory history cannot be changed or deleted'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER stock_moves_immutable BEFORE UPDATE OR DELETE ON stock_moves
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_stock_history_mutation();
+
+CREATE TRIGGER stock_moves_no_truncate BEFORE TRUNCATE ON stock_moves
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_stock_history_mutation();
+
 CREATE TABLE cost_acceptances (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),

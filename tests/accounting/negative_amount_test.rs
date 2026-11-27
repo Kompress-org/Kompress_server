@@ -299,7 +299,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         .expect("test superadmin must exist");
     let service = TablesDataService {
         db_pool: pool.clone(),
-        indexer_tx,
+        indexer_tx: indexer_tx.clone(),
     };
     let deleted_account = || TableDataImportRow {
         data: std::collections::HashMap::from([
@@ -309,6 +309,10 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
+    let table = format!(
+        r#""{}"."chart_of_accounts""#,
+        profile_name.replace('"', "\"\"")
+    );
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
     let import_id = service
@@ -322,7 +326,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         .expect("import must begin")
         .into_inner()
         .import_id;
-    service
+    let staged = service
         .stage_table_data_import(import_request(
             actor_id,
             StageTableDataImportRequest {
@@ -333,21 +337,33 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             },
         ))
         .await
-        .expect("duplicate deleted accounts must stage");
-    let committed = service
-        .commit_table_data_import(import_request(
-            actor_id,
-            CommitTableDataImportRequest { import_id },
-        ))
-        .await
-        .expect("duplicate deleted accounts must import")
-        .into_inner();
-    assert_eq!(committed.inserted_rows, 2);
+        .expect_err("imported rows are created live; deleted must not stage");
+    assert_eq!(staged.code(), Code::InvalidArgument);
+    assert!(staged.message().contains("deleted"), "{}", staged.message());
 
-    let table = format!(
-        r#""{}"."chart_of_accounts""#,
-        profile_name.replace('"', "\"\"")
-    );
+    // Duplicate deleted copies arise from deleting live rows, one at a time.
+    for _ in 0..2 {
+        let inserted = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: "chart_of_accounts".into(),
+                data: std::collections::HashMap::from([("code".into(), text_value("000"))]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect("account must post")
+        .inserted_id;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET deleted = TRUE WHERE id = $1"
+        )))
+        .bind(inserted)
+        .execute(&pool)
+        .await
+        .expect("account must soft-delete");
+    }
+
     let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {table} ORDER BY id"
     )))
@@ -911,7 +927,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
         .expect("test superadmin must exist");
     let service = TablesDataService {
         db_pool: pool.clone(),
-        indexer_tx,
+        indexer_tx: indexer_tx.clone(),
     };
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "atomic_journal_rows").await;
@@ -1123,7 +1139,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         ("900", "USD", false),
         ("901", "EUR", true),
     ] {
-        post_table_data(
+        let inserted = post_table_data(
             &pool,
             PostTableDataRequest {
                 profile_name: profile.clone(),
@@ -1131,13 +1147,23 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
                 data: std::collections::HashMap::from([
                     ("code".into(), text_value(path)),
                     ("Account currency".into(), text_value(currency)),
-                    ("deleted".into(), bool_value(deleted)),
                 ]),
             },
             &indexer_tx,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .inserted_id;
+        if deleted {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{}"."chart_of_accounts" SET deleted = TRUE WHERE id = $1"#,
+                profile.replace('"', "\"\"")
+            )))
+            .bind(inserted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
     }
     let inactive_id: i64 = sqlx::query_scalar(
         "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '901'",
@@ -1199,7 +1225,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         .unwrap();
     let service = TablesDataService {
         db_pool: pool.clone(),
-        indexer_tx,
+        indexer_tx: indexer_tx.clone(),
     };
     let row = |name: &str, value: &str, mode: ImportReferenceMatch| TableDataImportRow {
         data: std::collections::HashMap::from([

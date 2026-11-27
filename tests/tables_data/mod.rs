@@ -6,4 +6,5 @@ pub mod delete;
 pub mod get;
 pub mod post;
 pub mod put;
+mod row_integrity_test;
 mod row_versioning_test;
