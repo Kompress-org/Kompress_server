@@ -2,6 +2,7 @@ use common::field_type::FieldType;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use common::proto::komp_ac::table_definition::{MoneyRounding};
 use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
+use crate::tables_data::row_locks::ROW_FREEZE_STATE_COLUMN;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -140,6 +141,11 @@ pub(crate) fn managed_system_ddl(profile_name: &str, table_name: &str) -> Manage
         "{} BIGINT NOT NULL DEFAULT 1",
         quote_identifier(ROW_VERSION_COLUMN),
     ));
+    leading_columns.push(format!(
+        "{} TEXT NOT NULL DEFAULT 'open' CHECK ({} IN ('open', 'frozen', 'sealed'))",
+        quote_identifier(ROW_FREEZE_STATE_COLUMN),
+        quote_identifier(ROW_FREEZE_STATE_COLUMN),
+    ));
 
     ManagedSystemDdl {
         leading_columns,
@@ -147,10 +153,16 @@ pub(crate) fn managed_system_ddl(profile_name: &str, table_name: &str) -> Manage
             .iter()
             .map(|column| column.definition.to_string())
             .collect(),
-        post_create_statements: vec![format!(
-            "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
-            qualified_table
-        )],
+        post_create_statements: vec![
+            format!(
+                "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
+                qualified_table
+            ),
+            format!(
+                "CREATE TRIGGER enforce_row_immutability BEFORE UPDATE OR DELETE ON {} FOR EACH ROW EXECUTE FUNCTION public.enforce_row_immutability()",
+                qualified_table
+            ),
+        ],
         index_statements: Vec::new(),
     }
 }
@@ -501,7 +513,7 @@ mod tests {
                 .any(|column| column.contains("account_id"))
         );
         assert!(ddl.index_statements.is_empty());
-        assert_eq!(ddl.post_create_statements.len(), 1);
+        assert_eq!(ddl.post_create_statements.len(), 2);
     }
 
     #[test]

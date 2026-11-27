@@ -122,6 +122,20 @@ pub async fn delete_profile(
             ));
         }
     }
+    // Row locks are shared across profiles, so the lookup binds this profile.
+    let has_row_locks: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1)",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Row-lock lookup failed: {error}")))?;
+    if has_row_locks {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-profile-row-locks",
+        ));
+    }
     let has_staged_import = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1) AS "exists!""#,
         profile_name,

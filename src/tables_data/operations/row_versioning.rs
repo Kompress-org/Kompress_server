@@ -87,7 +87,7 @@ pub async fn snapshot_row_version(
         "('version', to_jsonb(current_row.version))".to_owned(),
     ];
     for column in &columns {
-        if common::system_column::is_internal_column(&column.physical_name)
+        if crate::tables_data::row_locks::is_internal_column(&column.physical_name)
             || column.field_type.is_temporal()
         {
             continue;
@@ -138,6 +138,15 @@ pub async fn snapshot_row_version(
         .map_err(row_error)?
         .parse::<i64>()
         .map_err(crate::error::internal)?;
+    crate::tables_data::row_locks::guard_row_mutation(
+        &mut tx,
+        target.schema_id,
+        target.table_definition_id,
+        request.id,
+        &[],
+        crate::tables_data::row_locks::RowMutationKind::SnapshotVersion,
+    )
+    .await?;
     guard_locked_row(&mut tx, &request.profile_name, &target, &source, &columns, request.id, revision, actor_id)
         .await?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
@@ -210,7 +219,10 @@ pub async fn snapshot_row_version(
         .bind(request.id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(internal("advance row version"))?;
+        .map_err(|error| {
+            crate::tables_data::row_locks::immutability_status(&error)
+                .unwrap_or_else(|| internal("advance row version")(error))
+        })?;
     let current_version: i64 = advanced.try_get("version").map_err(row_error)?;
     let new_revision: i64 = advanced.try_get("row_revision").map_err(row_error)?;
     if source.storage.is_none() {

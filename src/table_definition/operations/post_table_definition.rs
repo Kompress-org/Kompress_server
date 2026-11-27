@@ -18,7 +18,7 @@ use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
-use common::system_column::{is_system_column, system_column_name_list, system_column_names};
+use crate::tables_data::row_locks::{is_system_column, system_column_name_list, system_column_names};
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;

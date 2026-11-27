@@ -1,6 +1,8 @@
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
+use crate::tables_data::row_locks::ROW_FREEZE_STATE_COLUMN;
+
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 
 #[derive(Clone)]
@@ -207,6 +209,7 @@ pub(crate) async fn validate(
         || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete
     {
         require("row_revision", "int8", true)?;
+        require(ROW_FREEZE_STATE_COLUMN, "text", true)?;
     }
     if spec.storage.navigation == NavigationPolicy::Tracked {
         require("deleted", "bool", true)?;
@@ -287,6 +290,11 @@ pub(crate) async fn provision_lifecycle(
     let mut definitions = vec![
         ("deleted", "BOOLEAN NOT NULL DEFAULT FALSE", "FALSE"),
         ("row_revision", "BIGINT NOT NULL DEFAULT 1", "1"),
+        (
+            ROW_FREEZE_STATE_COLUMN,
+            "TEXT NOT NULL DEFAULT 'open' CHECK (freeze_state IN ('open', 'frozen', 'sealed'))",
+            "'open'::text",
+        ),
     ];
     if versioned {
         definitions.extend([
@@ -364,6 +372,32 @@ pub(crate) async fn provision_lifecycle(
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"
+            ))).execute(&mut *connection).await.map_err(crate::error::internal)?;
+        }
+    }
+    // Row locks mirror their state into `freeze_state`; this trigger enforces
+    // it for every writer. It fires after `bump_row_revision` (alphabetical).
+    let immutability: Option<bool> = sqlx::query_scalar(
+        "SELECT tgfoid = 'public.enforce_row_immutability'::regproc AND tgtype = 27 AND tgenabled = 'O'
+                AND tgnargs = 0 AND tgqual IS NULL AND tgattr = ''::int2vector
+         FROM pg_trigger WHERE tgrelid = to_regclass($1) AND tgname = 'enforce_row_immutability'",
+    )
+    .bind(&relation)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    match immutability {
+        Some(true) => {}
+        Some(false) => {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-row-lock-trigger-conflict",
+                &[("relation", relation)],
+            ));
+        }
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TRIGGER enforce_row_immutability BEFORE UPDATE OR DELETE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.enforce_row_immutability()"
             ))).execute(&mut *connection).await.map_err(crate::error::internal)?;
         }
     }

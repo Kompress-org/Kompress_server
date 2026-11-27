@@ -1004,6 +1004,22 @@ async fn put_table_data_attempt_with_transaction(
 
     let written_changes = data.clone();
 
+    let lock_changed_columns = data
+        .iter()
+        .filter(|(column, value)| current_row_data.get(*column) != Some(*value))
+        .map(|(column, _)| column.clone())
+        .chain(link_version_writes.iter().map(|(column, _)| column.clone()))
+        .collect::<Vec<_>>();
+    crate::tables_data::row_locks::guard_row_mutation(
+        &mut tx,
+        schema_id,
+        table_def.id,
+        record_id,
+        &lock_changed_columns,
+        crate::tables_data::row_locks::RowMutationKind::Update,
+    )
+    .await?;
+
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut set_clauses = Vec::new();
@@ -1198,6 +1214,9 @@ async fn put_table_data_attempt_with_transaction(
             ));
         }
         Err(e) => {
+            if let Some(status) = crate::tables_data::row_locks::immutability_status(&e) {
+                return Err(status);
+            }
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
                 return Err(status);
             }

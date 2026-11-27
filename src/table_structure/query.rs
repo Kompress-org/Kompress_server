@@ -11,7 +11,7 @@ use common::proto::komp_ac::common::{CellKind, CurrencyFill};
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
-use common::system_column::{is_internal_column, is_system_column};
+use crate::tables_data::row_locks::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;

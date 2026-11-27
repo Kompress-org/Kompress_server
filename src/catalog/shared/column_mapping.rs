@@ -2,7 +2,7 @@ use common::field_type::FieldType;
 use crate::catalog::shared::object_naming::{column_unique_index_name, foreign_key_physical_column};
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::system_column::{internal_column_names, is_internal_column, is_system_column};
+use crate::tables_data::row_locks::{internal_column_names, is_internal_column, is_system_column};
 use sqlx::PgExecutor;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;

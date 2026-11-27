@@ -170,6 +170,15 @@ async fn delete_table_data_attempt_with_transaction(
             ],
         )));
     }
+    crate::tables_data::row_locks::guard_row_mutation(
+        &mut tx,
+        resolved.schema_id,
+        resolved.table_definition_id,
+        request.record_id,
+        &[],
+        crate::tables_data::row_locks::RowMutationKind::Delete,
+    )
+    .await?;
     if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {
@@ -249,6 +258,9 @@ async fn delete_table_data_attempt_with_transaction(
     let rows_affected = match result {
         Ok(result) => result.rows_affected(),
         Err(e) => {
+            if let Some(status) = crate::tables_data::row_locks::immutability_status(&e) {
+                return Err(status);
+            }
             // Handle "relation does not exist" error specifically
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {

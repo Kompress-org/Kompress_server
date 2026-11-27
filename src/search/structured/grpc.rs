@@ -15,7 +15,7 @@ use common::proto::komp_ac::search2::{
     search2_server::Search2,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::system_column::{is_internal_column, is_system_column};
+use crate::tables_data::row_locks::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
 use std::collections::HashMap;

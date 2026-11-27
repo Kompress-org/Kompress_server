@@ -6,7 +6,7 @@ use common::proto::komp_ac::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
     ImportFieldDescriptor, ImportLinkDescriptor,
 };
-use common::system_column::is_system_column;
+use crate::tables_data::row_locks::is_system_column;
 use common::proto::komp_ac::common::CellKind;
 use sqlx::PgPool;
 use tonic::Status;

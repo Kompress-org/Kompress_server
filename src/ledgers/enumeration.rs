@@ -413,14 +413,24 @@ async fn project_target(
         quote_identifier(&target.physical_column),
         quote_identifier(&target.physical_column)
     );
+    let projection = crate::tables_data::row_locks::allow_ledger_projection(
+        tx,
+        target.table_definition_id,
+        target.row_id,
+        std::slice::from_ref(&target.physical_column),
+    )
+    .await?;
     let updated = sqlx::query(sqlx::AssertSqlSafe(update))
         .bind(value)
         .bind(target.row_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to project enum ledger value: {error}"))
+            crate::tables_data::row_locks::immutability_status(&error).unwrap_or_else(|| {
+                crate::error::internal(format!("Failed to project enum ledger value: {error}"))
+            })
         })?;
+    projection.finish(tx).await?;
     if updated.rows_affected() == 0 {
         return Ok(());
     }

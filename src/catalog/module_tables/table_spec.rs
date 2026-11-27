@@ -54,7 +54,7 @@ impl TableSpec {
         let mut physical = HashSet::new();
         for column in &self.storage.columns {
             identifier(&column.physical_name)?;
-            if common::system_column::system_column_names().any(|name| name == column.physical_name)
+            if crate::tables_data::row_locks::system_column_names().any(|name| name == column.physical_name)
                 || !physical.insert(&column.physical_name)
             {
                 return Err(crate::i18n::status(
@@ -161,7 +161,7 @@ impl TableSpec {
             if !link_columns.insert(&link.column)
                 || !version_columns.insert(&link.version_column)
                 || physical.contains(&link.version_column)
-                || common::system_column::is_system_column(&link.version_column)
+                || crate::tables_data::row_locks::is_system_column(&link.version_column)
                 || matches!(&self.storage.row_scope, RowScope::Profile { column } if column == &link.version_column)
                 || !self.storage.columns.iter().any(|column| {
                     column.physical_name == link.column && column.column_type == ColumnType::BigInt
@@ -239,7 +239,7 @@ impl TableSpec {
         }
         if let RowScope::Profile { column } = &self.storage.row_scope {
             if self.storage.catalog_managed()
-                && (common::system_column::is_system_column(column)
+                && (crate::tables_data::row_locks::is_system_column(column)
                     || self
                         .storage
                         .columns

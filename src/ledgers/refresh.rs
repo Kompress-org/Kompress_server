@@ -180,6 +180,7 @@ async fn recompute_table_rows(
             &column_mappings,
         )?;
         let mut updates = Vec::<(String, Cell)>::new();
+        let mut changed_targets = Vec::<String>::new();
         let overridden = if has_overridable {
             script_overrides::overridden_columns(&mut **tx, table_id, row_id).await?
         } else {
@@ -251,13 +252,35 @@ async fn recompute_table_rows(
                 }
                 continue;
             }
+            let unchanged = match row.get(target_column) {
+                Some(current) => values_match(
+                    current,
+                    &computed,
+                    target_mapping,
+                    ComparedValueSource::StoredRow,
+                )?,
+                None => false,
+            };
+            if !unchanged {
+                changed_targets.push(target_column.clone());
+            }
             row.insert(target_column.clone(), computed.clone());
             updates.push((target_column.clone(), computed));
         }
 
-        if updates.is_empty() {
+        // A recompute that changes nothing is not written, so a frozen row
+        // only refuses derived values that really move.
+        if updates.is_empty() || changed_targets.is_empty() {
             continue;
         }
+        let projection = crate::tables_data::row_locks::with_allowed_frozen_projection_columns(
+            tx,
+            source.schema_id,
+            table_id,
+            row_id,
+            &changed_targets,
+        )
+        .await?;
 
         let mut params = PgArguments::default();
         let mut set_clauses = Vec::with_capacity(updates.len());
@@ -288,10 +311,13 @@ async fn recompute_table_rows(
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to update derived columns on ledger target row: {error}"
-                ))
+                crate::tables_data::row_locks::immutability_status(&error).unwrap_or_else(|| {
+                    crate::error::internal(format!(
+                        "Failed to update derived columns on ledger target row: {error}"
+                    ))
+                })
             })?;
+        projection.finish(tx).await?;
     }
 
     Ok(())
