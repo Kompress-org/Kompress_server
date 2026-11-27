@@ -367,7 +367,7 @@ pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
         .and_then(crate::catalog::repo::required)?)
 }
 
-pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
+pub async fn get_validations(db: impl sqlx::PgExecutor<'_>, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
     sqlx::query_as!(
         ValidationRuleRow,
         r#"

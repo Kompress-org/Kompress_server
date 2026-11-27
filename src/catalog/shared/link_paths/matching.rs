@@ -21,7 +21,7 @@
 
 use crate::column_types::temporal::InstantText;
 use crate::table_definition::models::ColumnDeclaration;
-use sqlx::PgPool;
+use sqlx::PgConnection;
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
@@ -91,7 +91,7 @@ impl LinkDisplayCache {
 /// Values that are already ids are left exactly as they are, which is what lets
 /// an exported file --- links and all --- be imported back unchanged.
 pub(crate) async fn resolve_link_display_values(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     table_definition_id: i64,
     stored_columns: &[ColumnDeclaration],
     data: &mut PhysicalRow<Cell>,
@@ -118,13 +118,13 @@ pub(crate) async fn resolve_link_display_values(
             let links = match cache.links_by_table.entry(table_definition_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    entry.insert(load_link_targets(db_pool, table_definition_id).await?)
+                    entry.insert(load_link_targets(&mut *connection, table_definition_id).await?)
                 }
             };
             (links.as_slice(), Some(&mut cache.ids_by_label))
         }
         None => {
-            owned_links = load_link_targets(db_pool, table_definition_id).await?;
+            owned_links = load_link_targets(&mut *connection, table_definition_id).await?;
             (owned_links.as_slice(), None)
         }
     };
@@ -151,7 +151,7 @@ pub(crate) async fn resolve_link_display_values(
         }
 
         let target_row_id = resolve_label(
-            db_pool,
+            &mut *connection,
             link,
             &link.display_columns,
             None,
@@ -188,7 +188,7 @@ fn display_label(value: &Cell) -> Option<String> {
 ///
 /// Bulk callers retain the complete label index, including ambiguous labels.
 pub(crate) async fn resolve_label(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     link: &LinkTarget,
     columns: &[DisplayColumn],
     matched_column: Option<&str>,
@@ -200,10 +200,10 @@ pub(crate) async fn resolve_label(
     let labels: &HashMap<String, LabelMatch> = match ids_by_label {
         Some(cache) => match cache.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(label_index(db_pool, link, columns).await?),
+            Entry::Vacant(entry) => entry.insert(label_index(connection, link, columns).await?),
         },
         None => {
-            owned = label_index(db_pool, link, columns).await?;
+            owned = label_index(connection, link, columns).await?;
             &owned
         }
     };
@@ -266,11 +266,10 @@ pub(crate) async fn resolve_label(
 }
 
 async fn label_index(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     link: &LinkTarget,
     columns: &[DisplayColumn],
 ) -> Result<HashMap<String, LabelMatch>, Status> {
-    let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
     let sql = format!("SELECT id FROM {} candidate WHERE deleted = FALSE", link.read_source);
     let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
@@ -278,7 +277,7 @@ async fn label_index(
     let names = columns.iter().map(|column| link.columns.iter()
         .find(|(_, target)| target.name == column.name).map(|(name, _)| name.clone())
         .ok_or_else(|| crate::error::internal("Missing label column"))).collect::<Result<Vec<_>, _>>()?;
-    let labels = super::label_rows(&mut connection, link.target_id, &requested, Some(&names), super::MAX_DEPTH, InstantText::Canonical).await?;
+    let labels = super::label_rows(&mut *connection, link.target_id, &requested, Some(&names), super::MAX_DEPTH, InstantText::Canonical).await?;
     let mut index = HashMap::new();
     for ((id, _), parts) in labels {
         index.entry(joined_label(&parts)).and_modify(|value| *value = LabelMatch::Ambiguous)
@@ -288,7 +287,7 @@ async fn label_index(
 }
 
 pub(crate) async fn load_link_targets(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     table_definition_id: i64,
 ) -> Result<Vec<LinkTarget>, Status> {
     let rows = sqlx::query!(
@@ -302,20 +301,20 @@ pub(crate) async fn load_link_targets(
            WHERE link.source_table_id = $1 AND target.deleted = FALSE"#,
         table_definition_id,
     )
-    .fetch_all(db_pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load link definitions: {error}")))?;
 
     let mut links = Vec::with_capacity(rows.len());
     for row in rows {
         let target_id = row.target_id;
-        let columns = target_columns(db_pool, target_id).await?;
+        let columns = target_columns(&mut *connection, target_id).await?;
         links.push(LinkTarget {
             link_name: row.link_name,
             display_name: row.display_name,
             target_id,
             target_table: row.target_table,
-            read_source: crate::catalog::shared::table_source::load(db_pool, target_id)
+            read_source: crate::catalog::shared::table_source::load(&mut *connection, target_id)
                 .await?
                 .read_sql(),
             display_columns: display_columns(&columns, &row.row_display_columns)?,
@@ -353,13 +352,13 @@ use super::row_label;
 
 /// Every column of a link's target, under its public name.
 async fn target_columns(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     table_definition_id: i64,
 ) -> Result<Vec<(String, DisplayColumn)>, Status> {
     let rows = sqlx::query!(
         "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
         table_definition_id,
-    ).fetch_all(db_pool).await.map_err(crate::error::internal)?;
+    ).fetch_all(connection).await.map_err(crate::error::internal)?;
     let mut columns = Vec::with_capacity(rows.len());
     for row in rows {
         columns.push((

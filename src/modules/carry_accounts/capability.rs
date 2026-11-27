@@ -131,7 +131,7 @@ impl Capability for CarryAccountsCapability {
     }
     async fn row_input(
         &self,
-        _pool: &sqlx::PgPool,
+        _connection: &mut sqlx::PgConnection,
         input: &mut RowInput<'_, ()>,
     ) -> Result<(), Status> {
         if input.table.table_name == "carry_account_settings" && input.mutation == RowMutation::Insert {

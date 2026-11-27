@@ -14,7 +14,6 @@ use common::proto::komp_ac::table_validation::{
 use crate::catalog::shared::cell::Cell;
 use crate::column_types::storage::Storage;
 use regex::Regex;
-use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 use validation_core::{
@@ -31,7 +30,7 @@ struct CompiledMask {
 }
 
 pub async fn load_runtime_validations(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
 ) -> Result<HashMap<String, FieldValidation>, Status> {
     let rules = repo::get_validations(db_pool, table_def_id)

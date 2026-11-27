@@ -2562,7 +2562,7 @@ fn blank(value: Option<&Cell>) -> bool {
 /// Normalizes input before a carry-forward row is written: a new transfer
 /// reads the year's configured predecessor unless another one is given.
 pub(crate) async fn row_input(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     table_name: &str,
     schema_id: i64,
     mutation: RowMutation,
@@ -2576,7 +2576,7 @@ pub(crate) async fn row_input(
             "SELECT previous_period_id FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL",
             schema_id,
         )
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(read_error)?;
         if let Some(Some(previous)) = previous {

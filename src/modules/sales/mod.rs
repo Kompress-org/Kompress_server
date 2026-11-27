@@ -78,7 +78,7 @@ impl Capability for SalesCapability {
     }
     async fn row_input(
         &self,
-        pool: &sqlx::PgPool,
+        connection: &mut sqlx::PgConnection,
         input: &mut RowInput<'_, ()>,
     ) -> Result<(), Status> {
         if input.mutation != RowMutation::Insert {
@@ -87,7 +87,7 @@ impl Capability for SalesCapability {
         let state: Option<String> = sqlx::query_scalar!(
             "SELECT c.physical_name FROM sales_rules b JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.table_id = $1 AND NOT b.deleted",
             input.table.table_definition_id)
-            .fetch_optional(pool).await.map_err(crate::error::internal)?;
+            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
         if let Some(state) = state {
             let empty = input.data.get(&state).is_none_or(Cell::is_empty);
             if empty {

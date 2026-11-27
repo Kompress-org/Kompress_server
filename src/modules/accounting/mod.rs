@@ -41,6 +41,7 @@ pub use accounts::{
 pub(crate) use accounts::{
     account_column_physical_name, account_source_for_profile, register_account_catalog,
     remove_account_row, require_account_catalog, resolve_account_definition_input,
+    resolve_external_account_id_on,
 };
 pub(crate) use definition::{AccountingColumns, accounting_columns};
 pub use definition::{clone_accounting_definitions, register_accounting_definition};

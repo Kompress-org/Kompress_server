@@ -85,7 +85,7 @@ struct LinkMetadata {
 }
 
 pub(crate) async fn reject_user_writes(
-    pool: &sqlx::PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
     data: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
