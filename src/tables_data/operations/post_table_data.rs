@@ -58,6 +58,36 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
     }
 }
 
+/// Whether rows of any of `table_definition_ids` feed a script's related
+/// aggregate: as the scripted table, the aggregated table or a table on the
+/// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
+/// cannot each validate an aggregate that misses the other's row.
+///
+/// A path names its tables, not their ids, so a same-named table of another
+/// profile matches too; that only costs it the stricter isolation.
+pub(crate) async fn feeds_related_aggregate(
+    executor: impl sqlx::PgExecutor<'_>,
+    table_definition_ids: &[i64],
+) -> Result<bool, Status> {
+    sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM script_dependencies dependency
+               JOIN table_definitions written ON written.id = ANY($1)
+               WHERE dependency.dependency_type = 'related_aggregate'
+                 AND (dependency.source_table_id = written.id
+                      OR dependency.target_table_id = written.id
+                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(dependency.context_info -> 'path') hop
+                                 WHERE written.table_name IN (hop ->> 'from_table', hop ->> 'to_table', hop ->> 'fk_source_table')))
+           )"#,
+    )
+    .bind(table_definition_ids)
+    .fetch_one(executor)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect related aggregates: {error}"))
+    })
+}
+
 struct TableDefinitionDataRecord {
     id: i64,
     columns: serde_json::Value,
@@ -399,31 +429,93 @@ async fn post_table_data_attempt(
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
-    mut external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    external_transaction: Option<&mut Transaction<'_, Postgres>>,
     computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
-    // Fetch schema and table metadata
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    // Execute validation scripts and every resulting write in one transaction. Bulk/import
+    // callers lend us their transaction; ordinary single-row posts own and commit one here.
+    let owns_transaction = external_transaction.is_none();
+    // The isolation level has to be set before the transaction's first query,
+    // so whether the table feeds a related aggregate is read ahead of it and
+    // checked again once the table definition is locked.
+    let serializable = owns_transaction
+        && match crate::catalog::shared::table_resolution::resolve_visible_table(
+            db_pool,
+            &profile_name,
+            &table_name,
+        )
+        .await
+        {
+            Ok(resolved) => {
+                feeds_related_aggregate(db_pool, &[resolved.table_definition_id]).await?
+            }
+            // The transaction below reports why the table cannot be resolved.
+            Err(_) => false,
+        };
+    let mut transaction = match external_transaction {
+        Some(transaction) => TransactionScope::Borrowed(transaction),
+        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
+            crate::error::internal(format!("Failed to start data transaction: {}", error))
+        })?),
+    };
+    let transaction_started = Instant::now();
+    let pre_transaction_ms = request_started.elapsed().as_millis();
+    // Quantity projections use explicit target-row and per-ledger locks. READ COMMITTED lets a
+    // waiter see the balance committed by the lock holder instead of aborting its stale snapshot.
+    // A table feeding a related aggregate runs SERIALIZABLE instead: two inserts must not each
+    // validate an aggregate that misses the other's row.
+    if owns_transaction {
+        let isolation = if serializable {
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
+        } else {
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        };
+        sqlx::query(isolation)
+            .execute(&mut **transaction.as_mut())
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
+            })?;
+    }
+    let tx = transaction.as_mut();
+
+    // Fetch schema and table metadata inside the transaction, after the table
+    // definition is locked, so the row is checked against the definition it is
+    // written under.
+    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, &profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        db_pool,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
     .await?;
+    // Keep ledger postings stable for the entire row write.
+    crate::catalog::repo::tables::lock_for_share(&mut **tx, resolved.table_definition_id)
+        .await
+        .map_err(crate::error::internal)?;
+    if owns_transaction
+        && !serializable
+        && feeds_related_aggregate(&mut **tx, &[resolved.table_definition_id]).await?
+    {
+        // Retried by the caller, which then reads the table's needs afresh.
+        return Err(crate::error::internal(
+            "Insert isolation changed concurrently: SQLSTATE 40001",
+        ));
+    }
     let schema_id = resolved.schema_id;
     let storage_schema_name = resolved.schema_name.clone();
     let table_name = resolved.table_name.clone();
 
-    reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
+    reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
     let table_def = sqlx::query_as!(
         TableDefinitionDataRecord,
         r#"SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
         resolved.table_definition_id,
     )
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
     let table_def = table_def
@@ -432,11 +524,11 @@ async fn post_table_data_attempt(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
-    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+    let column_mappings = load_table_column_mappings(&mut **tx, table_def.id, &stored_columns)
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
     let value_bindings = crate::capabilities::registry()
-        .load_value_bindings(db_pool, table_def.id)
+        .value_bindings(&mut **tx, table_def.id)
         .await?;
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
@@ -461,11 +553,11 @@ async fn post_table_data_attempt(
         IncomingRow::Physical(data) => data,
     };
     let import_assertions = if import_links.is_some() {
-        let transaction = external_transaction
-            .as_deref_mut()
-            .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
+        if owns_transaction {
+            return Err(crate::error::internal("Import requires a transaction"));
+        }
         Some(
-            super::link_projections::take_import_assertions(transaction, table_def.id, &mut data)
+            super::link_projections::take_import_assertions(&mut *tx, table_def.id, &mut data)
                 .await?,
         )
     } else {
@@ -532,9 +624,9 @@ async fn post_table_data_attempt(
     // recorded when the columns were created -- so a renamed companion, or a
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
-    super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
+    super::link_projections::reject_user_writes(&mut **tx, table_def.id, &data).await?;
     let conversions =
-        crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
+        crate::column_types::conversion::load(&mut **tx, table_def.id, &column_mappings).await?;
     crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, true, &column_names)?;
     crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
@@ -543,7 +635,7 @@ async fn post_table_data_attempt(
     validate_email_address_values(&mut data, &logical_types)?;
     validate_gtin_values(&mut data, &logical_types)?;
     crate::catalog::shared::option_aliases::resolve_option_alias_inputs(
-        db_pool,
+        &mut **tx,
         table_def.id,
         &mut data,
     )
@@ -553,7 +645,7 @@ async fn post_table_data_attempt(
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    let source = crate::catalog::shared::table_source::load(db_pool, table_def.id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
     source.validate_input(&data, &column_names)?;
     let qualified_table = source.read_sql();
     let physical_table = source.physical_relation();
@@ -567,7 +659,7 @@ async fn post_table_data_attempt(
     };
     crate::capabilities::registry()
         .row_input(
-            db_pool,
+            &mut **tx,
             &mut crate::capabilities::RowInput {
                 reference_match,
                 table: capability_table,
@@ -581,7 +673,7 @@ async fn post_table_data_attempt(
         .await?;
 
     if let Some(links) = import_links {
-        links.resolve(db_pool, table_def.id, &mut data).await?;
+        links.resolve(&mut **tx, table_def.id, &mut data).await?;
     }
 
     // A link may arrive as the name its target displays rows under rather than
@@ -590,41 +682,15 @@ async fn post_table_data_attempt(
     // else -- so the validations, the scripts, the version pin and the insert
     // all work in ids alone, unaware a name was ever given.
     crate::catalog::shared::link_paths::resolve_link_display_values(
-        db_pool,
+        &mut **tx,
         table_def.id,
         &stored_columns,
         &mut data,
         link_display_cache,
     )
     .await?;
-    let validations = load_runtime_validations(db_pool, table_def.id).await?;
+    let validations = load_runtime_validations(&mut **tx, table_def.id).await?;
 
-    // Execute validation scripts and every resulting write in one transaction. Bulk/import
-    // callers lend us their transaction; ordinary single-row posts own and commit one here.
-    let owns_transaction = external_transaction.is_none();
-    let mut transaction = match external_transaction {
-        Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to start data transaction: {}", error))
-        })?),
-    };
-    let transaction_started = Instant::now();
-    let pre_transaction_ms = request_started.elapsed().as_millis();
-    // Quantity projections use explicit target-row and per-ledger locks. READ COMMITTED lets a
-    // waiter see the balance committed by the lock holder instead of aborting its stale snapshot.
-    if owns_transaction {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut **transaction.as_mut())
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
-            })?;
-    }
-    let tx = transaction.as_mut();
-    // Keep ledger postings stable for the entire row write.
-    crate::catalog::repo::tables::lock_for_share(&mut **tx, table_def.id)
-        .await
-        .map_err(crate::error::internal)?;
     let currency_sources = crate::column_types::row_currency::CurrencySources::load(
         &mut **tx, table_def.id, &column_mappings,
     ).await?;

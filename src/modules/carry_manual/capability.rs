@@ -5,7 +5,7 @@ use crate::capabilities::contracts::{
 };
 use crate::column_types::storage::Storage;
 use common::field_type::FieldType;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 #[derive(Clone, Copy)]
@@ -87,12 +87,12 @@ impl Capability for CarryManualCapability {
     }
     async fn row_input(
         &self,
-        pool: &PgPool,
+        connection: &mut sqlx::PgConnection,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         if rules::TABLES.contains(&input.table.table_name) {
             rules::row_input(
-                pool,
+                connection,
                 input.table.table_name,
                 input.table.schema_id,
                 input.mutation,

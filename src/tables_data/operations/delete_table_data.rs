@@ -9,12 +9,8 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use super::post_table_data::TransactionScope;
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
-use tracing::warn;
 
 use super::row_stale_status;
-use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
@@ -22,23 +18,9 @@ pub async fn delete_table_data(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result =
-            delete_table_data_attempt(db_pool, request.clone(), indexer_tx, actor_id).await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                warn!(attempt, "Retrying table-data delete transaction");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Serializable delete retry loop exhausted",
-    ))
+    // A conflicting concurrent write fails closed as `Aborted`; the caller
+    // reloads the row and retries.
+    delete_table_data_attempt(db_pool, request, indexer_tx, actor_id).await
 }
 
 /// Deletes inside a `RowBatch` transaction. The batch sets the isolation

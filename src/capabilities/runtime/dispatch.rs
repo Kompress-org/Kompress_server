@@ -2515,7 +2515,7 @@ impl Module {
 
     pub(crate) async fn row_input(
         &self,
-        pool: &PgPool,
+        connection: &mut PgConnection,
         input: &mut RowInput<'_>,
     ) -> Result<(), Status> {
         match self {
@@ -2524,97 +2524,97 @@ impl Module {
                     .options
                     .and_then(|options| options.accounting.as_deref());
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::ExchangeRates(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::DocumentsTypst(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::DocumentsText(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::FinancialReports(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::PostingTemplates(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::CarryManual(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::CarryAccounts(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::LegalArchive(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::Xml(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::Einvoicing(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::Eshop(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::BankReconciliation(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::SingleEntryAccounting(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::Sales(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::Companies(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::CompanyDirectory(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::InventoryValuation(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
             Self::Pricing(module) => {
                 let options = input.options.and_then(|options| options.pricing.as_deref());
                 let mut input = input.with_options(options);
-                Capability::row_input(module, pool, &mut input).await
+                Capability::row_input(module, connection, &mut input).await
             }
         }
     }

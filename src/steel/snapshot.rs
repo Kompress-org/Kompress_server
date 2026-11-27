@@ -368,6 +368,18 @@ async fn load_linked_input(
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    // The script's result rests on this row, so it stays locked until the
+    // write commits. The read source may be a subquery that cannot be locked;
+    // the physical relation it reads is a table for every kind of table.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
+        source.physical_relation(),
+        source.scope_predicate(),
+    )))
+    .bind(row_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;

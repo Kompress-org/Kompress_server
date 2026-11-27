@@ -9,4 +9,5 @@ pub use tracking::{
 pub(crate) use tracking::{
     account_column_physical_name, account_source_for_profile, register_account_catalog,
     remove_account_row, require_account_catalog, resolve_account_definition_input,
+    resolve_external_account_id_on,
 };

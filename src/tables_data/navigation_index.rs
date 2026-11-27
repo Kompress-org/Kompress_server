@@ -163,6 +163,11 @@ pub async fn id_at_position(
     }
     let position = i64::try_from(position)
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c340124bf4a1"))?;
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
     let block = sqlx::query!(
         r#"WITH block_counts AS (
                SELECT block_number, SUM(visible_count)::BIGINT AS visible_count
@@ -187,7 +192,7 @@ pub async fn id_at_position(
         table_definition_id,
         position,
     )
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation block lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a86e65ccba36"))?;
@@ -213,10 +218,11 @@ pub async fn id_at_position(
     .bind(block_start)
     .bind(block_end)
     .bind(local_offset)
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Bounded position lookup failed: {error}")))?
     .ok_or_else(|| crate::error::internal("Navigation block metadata does not match table rows"))?;
+    tx.commit().await.map_err(crate::error::internal)?;
     Ok((
         id,
         u64::try_from(total_count)
@@ -241,6 +247,11 @@ pub async fn position_of_id(
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
     let counts = sqlx::query!(
         r#"SELECT
                (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
@@ -253,7 +264,7 @@ pub async fn position_of_id(
         table_definition_id,
         block_number,
     )
-    .fetch_one(db_pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation rank metadata failed: {error}")))?;
     let (preceding, total) = (counts.preceding, counts.total);
@@ -264,7 +275,7 @@ pub async fn position_of_id(
     )))
     .bind(block_start)
     .bind(id)
-    .fetch_one(db_pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
     if !found || local_rank == 0 {
@@ -273,6 +284,7 @@ pub async fn position_of_id(
             "server-b83a481cc78c",
         ));
     }
+    tx.commit().await.map_err(crate::error::internal)?;
     Ok((
         u64::try_from(preceding + local_rank)
             .map_err(|_| crate::error::internal("Navigation position cannot be negative"))?,

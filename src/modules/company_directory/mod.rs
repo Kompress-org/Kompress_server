@@ -5,7 +5,6 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use common::company_registry::{DIRECTORY_MODULE, DIRECTORY_TABLE};
 use common::proto::komp_ac::companies::{CompanyDirectory, CompanySource, CompanyStatus};
 use common::field_type::FieldType;
-use sqlx::PgPool;
 use tonic::Status;
 
 #[derive(Clone, Copy)]
@@ -78,7 +77,11 @@ impl Capability for CompanyDirectoryCapability {
         &[DIRECTORY_TABLE]
     }
 
-    async fn row_input(&self, _pool: &PgPool, input: &mut RowInput<'_, ()>) -> Result<(), Status> {
+    async fn row_input(
+        &self,
+        _connection: &mut sqlx::PgConnection,
+        input: &mut RowInput<'_, ()>,
+    ) -> Result<(), Status> {
         if input.table.table_name != DIRECTORY_TABLE {
             return Ok(());
         }

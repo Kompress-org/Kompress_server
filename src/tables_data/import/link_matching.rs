@@ -6,7 +6,7 @@ use crate::catalog::shared::link_paths::{
     LabelMatches, LinkTarget, load_link_targets, resolve_label,
 };
 use common::proto::komp_ac::tables_data::TableDataImportRow;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use tonic::Status;
 
@@ -96,8 +96,12 @@ async fn stage_import_link_match(
     let by = match link_match.by {
         LinkMatchBy::DisplayValue => By::DisplayValue(common::proto::komp_ac::common::Empty {}),
         LinkMatchBy::Column(target_column) => {
-            let link = load_link_targets(db_pool, table_definition_id)
-                .await?
+            let links = load_link_targets(
+                &mut *db_pool.acquire().await.map_err(crate::error::internal)?,
+                table_definition_id,
+            )
+            .await?;
+            let link = links
                 .into_iter()
                 .find(|link| link.link_name == link_column)
                 .ok_or_else(|| {
@@ -215,7 +219,7 @@ impl ImportLinkResolver {
 
     async fn resolve_row(
         &mut self,
-        db_pool: &PgPool,
+        connection: &mut PgConnection,
         table_definition_id: i64,
         link_matches: &[ImportLinkMatch],
         data: &mut PhysicalRow<Cell>,
@@ -226,7 +230,7 @@ impl ImportLinkResolver {
         let links = match self.links_by_table.entry(table_definition_id) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                entry.insert(load_link_targets(db_pool, table_definition_id).await?)
+                entry.insert(load_link_targets(&mut *connection, table_definition_id).await?)
             }
         };
         for link_match in link_matches {
@@ -302,7 +306,7 @@ impl ImportLinkResolver {
             };
 
             let target_row_id = resolve_label(
-                db_pool,
+                &mut *connection,
                 link,
                 columns,
                 matched_column,
@@ -327,12 +331,12 @@ impl ImportRowLinks<'_> {
     /// Run after module bindings have consumed their own reference inputs.
     pub(crate) async fn resolve(
         mut self,
-        db_pool: &PgPool,
+        connection: &mut PgConnection,
         table_definition_id: i64,
         data: &mut PhysicalRow<Cell>,
     ) -> Result<(), Status> {
         let bindings = crate::capabilities::registry()
-            .load_value_bindings(db_pool, table_definition_id)
+            .value_bindings(&mut *connection, table_definition_id)
             .await?;
         let imports = bindings.import_bindings();
         self.matches.retain(|link_match| {
@@ -341,7 +345,7 @@ impl ImportRowLinks<'_> {
                 .any(|binding| link_match.link_column == binding.physical_name)
         });
         self.resolver
-            .resolve_row(db_pool, table_definition_id, &self.matches, data)
+            .resolve_row(connection, table_definition_id, &self.matches, data)
             .await
     }
 }

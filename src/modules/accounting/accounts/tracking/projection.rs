@@ -113,29 +113,24 @@ pub async fn resolve_external_account_id(
     profile_name: &str,
     account: &str,
 ) -> Result<i64, Status> {
+    let mut connection = db_pool.acquire().await.map_err(|error| {
+        crate::error::internal(format!("Failed to resolve account: {error}"))
+    })?;
+    resolve_external_account_id_on(&mut connection, profile_name, account).await
+}
+
+/// [`resolve_external_account_id`] on `connection`, e.g. inside the
+/// transaction that writes the row.
+pub(crate) async fn resolve_external_account_id_on(
+    connection: &mut sqlx::PgConnection,
+    profile_name: &str,
+    account: &str,
+) -> Result<i64, Status> {
     let path = AccountNumber::parse(account).map_err(Status::invalid_argument)?;
-    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
+    let accounts = resolve_account_tracking_relation(&mut *connection, profile_name).await?;
     let number = path.to_string();
-    let not_found = async |existing_prefix: &str| -> Result<i64, Status> {
-        // What the client offers when it proposes creating this account.
-        let currency = crate::catalog::repo::profiles::accounting_currency_by_name(
-            db_pool,
-            profile_name,
-        )
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to resolve accounting currency: {error}"))
-        })?
-        .flatten()
-        .unwrap_or_default();
-        Err(crate::tables_data::status::account_not_found(
-            &number,
-            existing_prefix,
-            &currency,
-        ))
-    };
     let (source_table, source_column) =
-        crate::modules::accounting::account_source_for_profile(db_pool, profile_name)
+        crate::modules::accounting::account_source_for_profile(&mut *connection, profile_name)
             .await?
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8")
@@ -155,24 +150,35 @@ pub async fn resolve_external_account_id(
         quote_identifier(&source_column),
     )))
     .bind(&number)
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?;
-    match account_id {
-        Some(account_id) => Ok(account_id),
-        None => not_found("").await,
+    if let Some(account_id) = account_id {
+        return Ok(account_id);
     }
+    // What the client offers when it proposes creating this account.
+    let currency = crate::catalog::repo::profiles::accounting_currency_by_name(
+        &mut *connection,
+        profile_name,
+    )
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to resolve accounting currency: {error}"))
+    })?
+    .flatten()
+    .unwrap_or_default();
+    Err(crate::tables_data::status::account_not_found(&number, "", &currency))
 }
 
 /// `account_id` names a live account of the chart.
 pub(crate) async fn validate_account_id(
-    db_pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     profile_name: &str,
     account_id: i64,
 ) -> Result<i64, Status> {
-    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
+    let accounts = resolve_account_tracking_relation(&mut *connection, profile_name).await?;
     let (source_table, source_column) =
-        crate::modules::accounting::account_source_for_profile(db_pool, profile_name)
+        crate::modules::accounting::account_source_for_profile(&mut *connection, profile_name)
             .await?
             .ok_or_else(|| {
                 crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8")
@@ -191,7 +197,7 @@ pub(crate) async fn validate_account_id(
         quote_identifier(&source_column),
     )))
     .bind(account_id)
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to validate account: {error}")))?
     .ok_or_else(|| {

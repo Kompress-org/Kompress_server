@@ -1,6 +1,6 @@
 use common::field_type::FieldType;
 use crate::table_definition::models::TableDefinitionRequest;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{Capability, RowContext, RowInput, RowMutation, RowPhase};
@@ -256,7 +256,7 @@ impl Capability for ExchangeRatesCapability {
 
     async fn row_input(
         &self,
-        _pool: &PgPool,
+        _connection: &mut sqlx::PgConnection,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         if input.table.table_name

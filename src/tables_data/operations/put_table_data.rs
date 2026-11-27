@@ -35,13 +35,10 @@ use crate::steel::execution;
 use crate::table_definition::models::is_ledger_backed;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use tokio::sync::mpsc;
-use tracing::{error, warn};
+use tracing::error;
 
 use super::cell_binding::{BoundColumn, bind_cell};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
-use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
 use super::{computed_value_mismatch_status, row_stale_status};
 
 struct ScriptValidationRecord {
@@ -165,14 +162,14 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_retrying(
+    put_table_data_attempt(
         db_pool,
         request,
         indexer_tx,
         user_timezone,
         phone_country,
         confirmed,
-        expected_affected_profiles,
+        &expected_affected_profiles,
         capability_options,
         selected_by_user_id,
         ComputedValues::Supplied,
@@ -190,62 +187,19 @@ pub(crate) async fn put_table_data_server_computed(
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_retrying(
+    put_table_data_attempt(
         db_pool,
         request,
         indexer_tx,
         "UTC",
         None,
         confirmed,
-        expected_affected_profiles,
+        &expected_affected_profiles,
         None,
         Some(actor_id),
         ComputedValues::Server,
     )
     .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn put_table_data_retrying(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: Vec<String>,
-    capability_options: Option<crate::capabilities::RowOptions>,
-    selected_by_user_id: Option<Uuid>,
-    computed: ComputedValues,
-) -> Result<PutTableDataResponse, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = put_table_data_attempt(
-            db_pool,
-            request.clone(),
-            indexer_tx,
-            user_timezone,
-            phone_country,
-            confirmed,
-            &expected_affected_profiles,
-            capability_options.clone(),
-            selected_by_user_id,
-            computed,
-        )
-        .await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                warn!(attempt, "Retrying table-data update transaction");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Serializable update retry loop exhausted",
-    ))
 }
 
 /// Updates inside a `RowBatch` transaction. The batch sets the isolation
@@ -270,6 +224,8 @@ pub(super) async fn update_row_in_transaction(
     .await
 }
 
+/// Runs once: a conflicting concurrent write fails closed as `Aborted`, and
+/// the caller reloads the row and retries.
 async fn put_table_data_attempt(
     db_pool: &PgPool,
     request: PutTableDataRequest,
@@ -360,19 +316,42 @@ async fn put_table_data_attempt_with_transaction(
         ));
     }
 
-    // Fetch schema and table metadata
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    let owns_transaction = external_transaction.is_none();
+    let mut transaction = match external_transaction {
+        Some(transaction) => TransactionScope::Borrowed(transaction),
+        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
+            crate::error::internal(format!("Failed to start data transaction: {}", error))
+        })?),
+    };
+    let mut tx = transaction.as_mut();
+    if owns_transaction {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
+            })?;
+    }
+
+    // Fetch schema and table metadata inside the transaction, after the table
+    // definition is locked, so the row is checked against the definition it is
+    // written under.
+    crate::catalog::shared::table_resolution::require_data_scope(&mut **tx, &profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        db_pool,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
     .await?;
+    // Keep ledger postings stable for the entire row write.
+    crate::catalog::repo::tables::lock_for_share(&mut **tx, resolved.table_definition_id)
+        .await
+        .map_err(crate::error::internal)?;
     let schema_id = resolved.schema_id;
     let storage_schema_name = resolved.schema_name.clone();
     let table_name = resolved.table_name.clone();
 
-    reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
+    reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
     struct TableDefinitionRow {
         id: i64,
@@ -383,7 +362,7 @@ async fn put_table_data_attempt_with_transaction(
         "SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         resolved.table_definition_id,
     )
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
@@ -391,11 +370,11 @@ async fn put_table_data_attempt_with_transaction(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
-    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+    let column_mappings = load_table_column_mappings(&mut **tx, table_def.id, &stored_columns)
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
     let value_bindings = crate::capabilities::registry()
-        .load_value_bindings(db_pool, table_def.id)
+        .value_bindings(&mut **tx, table_def.id)
         .await?;
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
@@ -456,9 +435,9 @@ async fn put_table_data_attempt_with_transaction(
     // recorded when the columns were created -- so a renamed companion, or a
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
-    super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
+    super::link_projections::reject_user_writes(&mut **tx, table_def.id, &data).await?;
     let conversions =
-        crate::column_types::conversion::load(db_pool, table_def.id, &column_mappings).await?;
+        crate::column_types::conversion::load(&mut **tx, table_def.id, &column_mappings).await?;
     crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, false, &column_names)?;
     crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, false)?;
@@ -467,14 +446,14 @@ async fn put_table_data_attempt_with_transaction(
     validate_email_address_values(&mut data, &logical_types)?;
     validate_gtin_values(&mut data, &logical_types)?;
     crate::catalog::shared::option_aliases::resolve_option_alias_inputs(
-        db_pool,
+        &mut **tx,
         table_def.id,
         &mut data,
     )
     .await?;
     validate_money_input(&data, &column_mappings)?;
 
-    let source = crate::catalog::shared::table_source::load(db_pool, table_def.id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
     source.validate_input(&data, &column_names)?;
     let qualified_table = source.read_sql();
     let physical_table = source.physical_relation();
@@ -488,7 +467,7 @@ async fn put_table_data_attempt_with_transaction(
     };
     crate::capabilities::registry()
         .row_input(
-            db_pool,
+            &mut **tx,
             &mut crate::capabilities::RowInput {
                 reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
                 table: capability_table,
@@ -513,28 +492,8 @@ async fn put_table_data_attempt_with_transaction(
             ));
         }
     }
-    let validations = load_runtime_validations(db_pool, table_def.id).await?;
+    let validations = load_runtime_validations(&mut **tx, table_def.id).await?;
 
-    let owns_transaction = external_transaction.is_none();
-    let mut transaction = match external_transaction {
-        Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to start data transaction: {}", error))
-        })?),
-    };
-    let mut tx = transaction.as_mut();
-    if owns_transaction {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
-            })?;
-    }
-    // Keep ledger postings stable for the entire row write.
-    crate::catalog::repo::tables::lock_for_share(&mut **tx, table_def.id)
-        .await
-        .map_err(crate::error::internal)?;
     let mut scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
@@ -1264,6 +1223,16 @@ async fn put_table_data_attempt_with_transaction(
             // A database error names columns physically, so it is logged for
             // the operator and summarised for the caller.
             tracing::error!(error = %e, table = %table_name, "Row update failed");
+            // A concurrent-write conflict names no column; its SQLSTATE makes
+            // the failure `Aborted` so the caller reloads and retries.
+            if let Some(db_err) = e.as_database_error()
+                && let Some(code) = db_err.code()
+                && matches!(&*code, "40001" | "40P01")
+            {
+                return Err(crate::error::internal(format!(
+                    "Failed to update the row: SQLSTATE {code}"
+                )));
+            }
             return Err(crate::error::internal("Failed to update the row"));
         }
     };

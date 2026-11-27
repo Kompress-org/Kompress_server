@@ -1,4 +1,4 @@
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use super::*;
@@ -56,15 +56,16 @@ impl CapabilityRegistry {
 
     pub(crate) async fn row_input(
         &self,
-        pool: &PgPool,
+        connection: &mut PgConnection,
         input: &mut RowInput<'_>,
     ) -> Result<(), Status> {
-        let selected = super::selection::for_profile(pool, input.table.profile_name).await?;
+        let selected =
+            super::selection::for_profile_on(&mut *connection, input.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(input.options)?;
         self.validate_table_module_write(input.table.table_name, &selected)?;
         for entry in &selected.entries {
-            entry.row_input(pool, input).await?;
+            entry.row_input(&mut *connection, input).await?;
         }
         Ok(())
     }

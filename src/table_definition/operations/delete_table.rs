@@ -76,6 +76,17 @@ pub async fn delete_table(
         }
     };
 
+    let locked = sqlx::query!("SELECT id FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE", table_def_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(crate::error::internal)?;
+    if locked.is_none() {
+        return Err(crate::i18n::status(
+            tonic::Code::NotFound,
+            "server-845b95976944",
+        ));
+    }
+
     let lock_table_sql = format!(
         r#"LOCK TABLE "{}"."{}" IN ACCESS EXCLUSIVE MODE"#,
         schema_name, table_name
@@ -85,10 +96,6 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
-    sqlx::query!("SELECT id FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE", table_def_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(crate::error::internal)?;
     let plan = super::table_deletion_plan::build(&mut transaction, &resolved).await?;
     if plan.table_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,

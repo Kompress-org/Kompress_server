@@ -337,13 +337,12 @@ fn builtin_async_dispatch_futures_are_send() {
         require_send(registry.public_projections(pool, &context));
     }
     fn row_futures(
-        pool: &sqlx::PgPool,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         input: &mut super::RowInput<'_>,
         context: &super::RowContext<'_>,
     ) {
         let registry = registry();
-        require_send(registry.row_input(pool, input));
+        require_send(registry.row_input(&mut **tx, input));
         require_send(registry.prepare_write(tx, input));
         require_send(registry.row(tx, super::RowPhase::BeforeWrite, context));
         require_send(registry.row(tx, super::RowPhase::AfterWrite, context));

@@ -160,7 +160,7 @@ impl AccountInput {
 }
 
 pub(crate) async fn resolve_account_input(
-    db_pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     profile_name: &str,
     table_definition_id: i64,
     binding: Option<&AccountBinding>,
@@ -195,8 +195,8 @@ pub(crate) async fn resolve_account_input(
     let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
     let account_id = match account {
         AccountInput::Number(account) => {
-            crate::modules::accounting::resolve_external_account_id(
-                db_pool,
+            crate::modules::accounting::resolve_external_account_id_on(
+                connection,
                 profile_name,
                 account.as_str(),
             )
@@ -204,7 +204,7 @@ pub(crate) async fn resolve_account_input(
         }
         AccountInput::Id(account_id) => {
             super::accounts::tracking::validate_account_id(
-                db_pool,
+                connection,
                 profile_name,
                 account_id,
             )

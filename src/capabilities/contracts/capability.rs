@@ -356,7 +356,7 @@ pub(crate) trait Capability {
 
     async fn row_input(
         &self,
-        _pool: &PgPool,
+        _connection: &mut PgConnection,
         _input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         Ok(())

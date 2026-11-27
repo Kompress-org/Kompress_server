@@ -1,7 +1,6 @@
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::OptionValueAlias;
 use common::proto::komp_ac::table_validation::FieldValidation;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -203,7 +202,7 @@ pub(crate) fn public_aliases(
 /// Resolves current public option aliases to stable stored values. A canonical
 /// value is valid public input only while its effective alias is unchanged.
 pub(crate) async fn resolve_option_alias_inputs(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
     data: &mut HashMap<String, Cell>,
 ) -> Result<(), Status> {

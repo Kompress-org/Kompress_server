@@ -452,7 +452,7 @@ impl Capability for AccountingCapability {
 
     async fn row_input(
         &self,
-        pool: &PgPool,
+        connection: &mut PgConnection,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         if input.table.table_name == super::transfer_policy::TABLE
@@ -462,7 +462,7 @@ impl Capability for AccountingCapability {
         }
         if input.mutation == RowMutation::Update {
             if let Some(column) =
-                super::account_column_physical_name(pool, input.table.table_definition_id).await?
+                super::account_column_physical_name(&mut *connection, input.table.table_definition_id).await?
                 && input.data.contains_key(&column)
             {
                 return Err(crate::i18n::status(
@@ -481,12 +481,12 @@ impl Capability for AccountingCapability {
         }
         super::account_values::validate_account_group_values(input.data, &logical_types)?;
         let binding = crate::modules::accounting::value_binding::load_account_binding(
-            pool,
+            &mut *connection,
             input.table.table_definition_id,
         )
         .await?;
         crate::modules::accounting::value_binding::resolve_account_input(
-            pool,
+            connection,
             input.table.profile_name,
             input.table.table_definition_id,
             binding.as_ref(),

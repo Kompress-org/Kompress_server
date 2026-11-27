@@ -1,4 +1,4 @@
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor};
 use tonic::Status;
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
@@ -23,15 +23,15 @@ pub fn validate_user_maintained_system_table_write<'a>(
 
 /// Guard for row writes, including system tables maintained by the profile.
 pub async fn reject_system_table_rows_by_name(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     schema_id: i64,
     table_name: &str,
 ) -> Result<(), Status> {
-    let table_id = crate::catalog::repo::tables::id_in_schema(db_pool, schema_id, table_name)
+    let table_id = crate::catalog::repo::tables::id_in_schema(&mut *connection, schema_id, table_name)
         .await.map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     super::features::require(
-        db_pool,
+        connection,
         table_id,
         common::proto::komp_ac::table_definition::CatalogFeature::WriteRows,
     )
