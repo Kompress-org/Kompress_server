@@ -439,12 +439,52 @@ pub(super) async fn close_period_in_transaction(
     .map_err(|error| {
         crate::error::internal(format!("Failed to close accounting period: {error}"))
     })?;
+    freeze_posted_sources(tx, schema_id, request.period_id, closed_by_user_id).await?;
     if financial_year_id.is_none() {
         super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id, closed_by_user_id)
             .await?;
     }
 
     Ok(())
+}
+
+/// The row lock a closed period holds on the records it posted.
+fn period_lock_ref(period_id: i64) -> String {
+    format!("period:{period_id}")
+}
+
+/// Freezes every record whose journal lines belong to the closed period. An
+/// internal period freezes its own journals' sources; the annual close
+/// closes each internal period through this same path.
+async fn freeze_posted_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    period_id: i64,
+    closed_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let sources: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT DISTINCT line.source_table_definition_id, line.source_record_id
+         FROM journal_lines line
+         JOIN journal_books journal ON journal.schema_id = line.schema_id AND journal.id = line.journal_book_id
+         WHERE line.schema_id = $1 AND journal.accounting_period_id = $2
+           AND line.source_table_definition_id IS NOT NULL AND NOT line.deleted
+         ORDER BY 1, 2",
+    )
+    .bind(schema_id)
+    .bind(period_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(period_row_error)?;
+    crate::tables_data::row_locks::freeze_rows_in_tx(
+        tx,
+        schema_id,
+        &sources,
+        "accounting",
+        &period_lock_ref(period_id),
+        Some(closed_by_user_id),
+        "accounting_period_closed",
+    )
+    .await
 }
 
 pub async fn reopen_accounting_period(
@@ -574,6 +614,26 @@ pub async fn reopen_accounting_period(
     )
     .await?;
     super::closing::reopen_children(&mut tx, request.period_id, reopened_by_user_id).await?;
+    // Reopening releases only this period's own locks, and those of the
+    // internal periods the annual reopen reopened with it; other owners'
+    // locks keep their rows frozen.
+    let reopened: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM periods WHERE schema_id = $1 AND (id = $2 OR financial_year_id = $2) ORDER BY id",
+    )
+    .bind(schema_id)
+    .bind(request.period_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(period_row_error)?;
+    for period_id in reopened {
+        crate::tables_data::row_locks::release_locks_by_owner_in_tx(
+            &mut tx,
+            schema_id,
+            "accounting",
+            &period_lock_ref(period_id),
+        )
+        .await?;
+    }
     super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id, reopened_by_user_id)
         .await?;
     tx.commit().await.map_err(|error| {
@@ -640,6 +700,8 @@ pub async fn approve_profile(
         ));
     }
 
+    seal_profile_tables(&mut tx, relations.schema_id(), approved_by_user_id).await?;
+
     sqlx::query!(
         r#"INSERT INTO book_approvals (schema_id, approved_by_user_id)
            VALUES ($1, $2)"#,
@@ -654,6 +716,82 @@ pub async fn approve_profile(
         crate::error::internal(format!("Failed to commit profile approval: {error}"))
     })?;
     profile_approval(db_pool, &request.profile_name).await
+}
+
+/// Whether approval seals the table: its policy says so, and a table posting
+/// into the books is always sealed, whatever its policy says.
+pub(crate) async fn sealed_on_approval(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+) -> Result<bool, Status> {
+    let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut **tx,
+        table_definition_id,
+    )
+    .await?;
+    if policy.on_profile_approval
+        == crate::table_definition::lifecycle_policy::ProfileApprovalPolicy::SealAllRows
+    {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE schema_id = $1 AND table_definition_id = $2)",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(period_row_error)
+}
+
+/// Approval makes the profile's records final: every table approval seals
+/// has each live row sealed, table by table in id order.
+async fn seal_profile_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    approved_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let tables: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+    )
+    .bind(schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(period_row_error)?;
+    for table_definition_id in tables {
+        if !sealed_on_approval(tx, schema_id, table_definition_id).await? {
+            continue;
+        }
+        crate::tables_data::row_locks::seal_all_live_rows_in_table(
+            tx,
+            schema_id,
+            table_definition_id,
+            "accounting",
+            "profile_approval",
+            Some(approved_by_user_id),
+            "accounting_profile_approved",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// After approval a sealed table takes no new rows either.
+pub(crate) async fn ensure_insert_allowed_after_approval(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    if load_profile_approval(tx, schema_id).await?.is_some()
+        && sealed_on_approval(tx, schema_id, table_definition_id).await?
+    {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-profile-approved-sealed-insert",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn get_profile_approval(

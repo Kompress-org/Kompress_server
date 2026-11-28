@@ -2770,6 +2770,7 @@ server-row-lock-invalid = Neplatný zámek řádku: { $detail }
 server-row-lock-table-missing = Tabulka v tomto profilu neexistuje
 server-row-lock-unsupported = Tato tabulka nepodporuje zámky řádků
 server-row-lock-trigger-conflict = Tabulka { $relation } má konfliktní spouštěč enforce_row_immutability
+server-profile-approved-sealed-insert = Účetnictví profilu je schváleno, proto do této tabulky nelze přidávat řádky
 server-profile-row-locks = Profil nelze smazat, protože jeho tabulky obsahují uzamčené řádky
 server-table-deletion-row-locks = tabulka obsahuje uzamčené řádky
 server-lifecycle-policy-invalid = Neplatná politika životního cyklu: { $detail }

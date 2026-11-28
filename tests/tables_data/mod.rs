@@ -10,4 +10,5 @@ mod row_integrity_test;
 mod lifecycle_policy_test;
 mod row_retire_test;
 mod row_locks_test;
+mod module_locks_test;
 mod row_versioning_test;

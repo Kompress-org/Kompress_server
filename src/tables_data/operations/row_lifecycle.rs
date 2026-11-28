@@ -59,7 +59,11 @@ pub async fn freeze_row(
         ));
     }
     let allow_projection_columns = if row.policy.allow_ledger_projections_when_frozen {
-        ledger_backed_columns(&mut tx, row.target.table_definition_id).await?
+        crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(
+            &mut tx,
+            row.target.table_definition_id,
+        )
+        .await?
     } else {
         Vec::new()
     };
@@ -421,36 +425,4 @@ async fn row_state(
         freeze_state: FreezeState::parse(&state)?,
         archived_at: archived_at.map(|value| value.to_jiff()),
     })
-}
-
-/// Physical names of the table's ledger-backed columns, the ones ledger
-/// projections write.
-async fn ledger_backed_columns(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-) -> Result<Vec<String>, Status> {
-    let columns: serde_json::Value =
-        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
-            .bind(table_definition_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
-    let declarations = crate::table_script::validation::read_columns(columns)?;
-    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        &mut **tx,
-        table_definition_id,
-        &[],
-    )
-    .await
-    .map_err(crate::error::internal)?;
-    Ok(declarations
-        .iter()
-        .filter(|column| crate::table_definition::models::is_ledger_backed(column))
-        .filter_map(|column| {
-            mappings
-                .iter()
-                .find(|mapping| mapping.display_name == column.name)
-                .map(|mapping| mapping.physical_name.clone())
-        })
-        .collect())
 }

@@ -2770,6 +2770,7 @@ server-row-lock-invalid = Invalid row lock: { $detail }
 server-row-lock-table-missing = The table does not exist in this profile
 server-row-lock-unsupported = This table does not support row locks
 server-row-lock-trigger-conflict = Table { $relation } has a conflicting enforce_row_immutability trigger
+server-profile-approved-sealed-insert = The profile's books are approved, so this table takes no new rows
 server-profile-row-locks = The profile cannot be deleted because its tables have locked rows
 server-table-deletion-row-locks = the table has locked rows
 server-lifecycle-policy-invalid = Invalid lifecycle policy: { $detail }

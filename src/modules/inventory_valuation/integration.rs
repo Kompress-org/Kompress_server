@@ -454,8 +454,27 @@ impl InventoryResultBinding {
         let actor = context
             .actor_id
             .ok_or_else(|| Status::unauthenticated("An inventory result posting needs an actor"))?;
-        sqlx::query!("INSERT INTO result_uses (schema_id, binding_id, result_id, table_id, record_id, source_revision, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7)", self.schema_id, self.id, result, context.table.table_definition_id, record, context.revision, actor)
-            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        let use_id: i64 = sqlx::query_scalar("INSERT INTO result_uses (schema_id, binding_id, result_id, table_id, record_id, source_revision, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
+            .bind(self.schema_id).bind(self.id).bind(result).bind(context.table.table_definition_id).bind(record).bind(context.revision).bind(actor)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        // The posted row keeps the result it consumed and its posting flag.
+        let spec = crate::tables_data::row_locks::RowLockSpec {
+            owner_module: "inventory_valuation".into(),
+            owner_ref: format!("result_use:{use_id}"),
+            lock_level: crate::tables_data::row_locks::RowLockLevel::Columns,
+            locked_columns: vec![result_column.physical().to_owned(), posting_column.physical().to_owned()],
+            allow_projection_columns: Vec::new(),
+            locked_by: Some(actor),
+            reason: "inventory_result_consumed".into(),
+        };
+        crate::tables_data::row_locks::acquire_row_locks_batch_in_tx(
+            &mut **tx,
+            self.schema_id,
+            context.table.table_definition_id,
+            &[record],
+            &spec,
+        )
+        .await?;
         Ok(())
     }
 }

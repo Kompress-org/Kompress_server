@@ -2770,6 +2770,7 @@ server-row-lock-invalid = Érvénytelen sorzárolás: { $detail }
 server-row-lock-table-missing = A tábla nem létezik ebben a profilban
 server-row-lock-unsupported = Ez a tábla nem támogatja a sorzárolásokat
 server-row-lock-trigger-conflict = A(z) { $relation } táblának ütköző enforce_row_immutability triggere van
+server-profile-approved-sealed-insert = A profil könyvelése jóvá van hagyva, ezért ebbe a táblába nem vehető fel új sor
 server-profile-row-locks = A profil nem törölhető, mert táblái zárolt sorokat tartalmaznak
 server-table-deletion-row-locks = a tábla zárolt sorokat tartalmaz
 server-lifecycle-policy-invalid = Érvénytelen életciklus-szabály: { $detail }

@@ -589,6 +589,14 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        if (phase, context.mutation) == (RowPhase::BeforeWrite, RowMutation::Insert) {
+            super::periods::lifecycle::ensure_insert_allowed_after_approval(
+                tx,
+                table.schema_id,
+                table.table_definition_id,
+            )
+            .await?;
+        }
         if matches!(
             table.table_name,
             super::cash_rounding::ACCOUNTS | super::cash_rounding::RULES

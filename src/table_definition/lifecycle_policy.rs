@@ -170,6 +170,54 @@ pub async fn load_table_lifecycle_policy(
     })
 }
 
+/// Physical names of the table's declared ledger-backed columns, the ones
+/// ledger projections write.
+pub(crate) async fn declared_ledger_projection_columns_in_tx(
+    tx: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<Vec<String>, Status> {
+    let columns: serde_json::Value =
+        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_definition_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+    let declarations = crate::table_script::validation::read_columns(columns)?;
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *tx,
+        table_definition_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(declarations
+        .iter()
+        .filter(|column| crate::table_definition::models::is_ledger_backed(column))
+        .filter_map(|column| {
+            mappings
+                .iter()
+                .find(|mapping| mapping.display_name == column.name)
+                .map(|mapping| mapping.physical_name.clone())
+        })
+        .collect())
+}
+
+/// The columns a module's frozen lock leaves open to ledger projections: the
+/// declared ledger columns when the table's policy allows it, else none.
+pub(crate) async fn frozen_projection_columns_in_tx(
+    tx: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<Vec<String>, Status> {
+    if load_table_lifecycle_policy(&mut *tx, table_definition_id)
+        .await?
+        .allow_ledger_projections_when_frozen
+    {
+        declared_ledger_projection_columns_in_tx(tx, table_definition_id).await
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 /// The link `physical` declares on the table, when it is a stored link.
 pub(crate) async fn parent_freeze_link(
     tx: &mut Transaction<'_, Postgres>,

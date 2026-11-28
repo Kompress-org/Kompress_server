@@ -106,6 +106,7 @@ impl Capability for SalesCapability {
             configuration::row(tx, phase, context).await?;
         } else {
             rules::guard(tx, phase, context).await?;
+            rules::hold_document_lock(tx, phase, context).await?;
         }
         Ok(None)
     }
