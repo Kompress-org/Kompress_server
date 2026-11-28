@@ -314,7 +314,7 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_for_impact(
+async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_for_impact(
     pool: PgPool,
 ) {
     let fixture = Fixture::new(&pool).await;
@@ -368,9 +368,9 @@ async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_f
         assert_eq!(
             fixture
                 .rows
-                .archive_table_data(request(
+                .save_row_version(request(
                     fixture.writer,
-                    data::ArchiveTableDataRequest {
+                    data::SaveRowVersionRequest {
                         profile_name: profile.into(),
                         table_name: "entries".into(),
                         id: foreign.inserted_id,
@@ -514,18 +514,18 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
 ) {
     let fixture = Fixture::new(&pool).await;
     let mut entries = Vec::new();
-    let mut archives = Vec::new();
+    let mut saved_versions = Vec::new();
     for profile in ["first", "second"] {
         let target = fixture.target(profile, profile).await;
         let entry = fixture
             .entry(profile, target.inserted_id, &format!("{profile} original"))
             .await;
-        archives.push(
+        saved_versions.push(
             fixture
                 .rows
-                .archive_table_data(request(
+                .save_row_version(request(
                     fixture.writer,
-                    data::ArchiveTableDataRequest {
+                    data::SaveRowVersionRequest {
                         profile_name: profile.into(),
                         table_name: "entries".into(),
                         id: entry.inserted_id,
@@ -558,18 +558,18 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: entries[0].inserted_id,
-                expected_revision: archives[0].row_revision,
+                expected_revision: saved_versions[0].row_revision,
                 data: HashMap::from([("Memo🙂".into(), text("first changed"))]),
             },
         ))
         .await
         .unwrap()
         .into_inner();
-    let archived = fixture
+    let saved_version = fixture
         .rows
-        .archive_table_data(request(
+        .save_row_version(request(
             fixture.writer,
-            data::ArchiveTableDataRequest {
+            data::SaveRowVersionRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: entries[0].inserted_id,
@@ -579,7 +579,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(archived.archived_version, 2);
+    assert_eq!(saved_version.saved_version, 2);
     fixture
         .rows
         .delete_table_data(request(
@@ -588,7 +588,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 record_id: entries[0].inserted_id,
-                expected_revision: archived.row_revision,
+                expected_revision: saved_version.row_revision,
             },
         ))
         .await
@@ -1086,9 +1086,9 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
     assert_eq!(
         fixture
             .rows
-            .archive_table_data(request(
+            .save_row_version(request(
                 writer,
-                data::ArchiveTableDataRequest {
+                data::SaveRowVersionRequest {
                     profile_name: "second".into(),
                     table_name: "entries".into(),
                     id: foreign.inserted_id,
@@ -1561,7 +1561,7 @@ async fn analytics_joins_aggregates_and_broad_predicates_keep_profile_rows_priva
 #[cfg(feature = "tantivy")]
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_delete(pool: PgPool) {
+async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_version_and_deletion(pool: PgPool) {
     use common::proto::komp_ac::search::{self as search_api, searcher_server::Searcher};
     struct IndexCleanup(Vec<std::path::PathBuf>);
     impl Drop for IndexCleanup {
@@ -1766,10 +1766,10 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
         db_pool: db.clone(),
         indexer_tx: indexer,
     };
-    let archive = rows
-        .archive_table_data(request(
+    let saved_version = rows
+        .save_row_version(request(
             writer,
-            data::ArchiveTableDataRequest {
+            data::SaveRowVersionRequest {
                 profile_name: profiles[0].clone(),
                 table_name: "records".into(),
                 id: entries[0].inserted_id,
@@ -1785,7 +1785,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
             profile_name: profiles[0].clone(),
             table_name: "records".into(),
             record_id: entries[0].inserted_id,
-            expected_revision: archive.row_revision,
+            expected_revision: saved_version.row_revision,
         },
     ))
     .await
@@ -1814,7 +1814,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
     );
     for index in 0..2 {
         let historical = search_api::SearchRequest {
-            version_scope: search_api::SearchVersionScope::Archived as i32,
+            version_scope: search_api::SearchVersionScope::SavedVersions as i32,
             ..query(index)
         };
         let hits = service
@@ -1826,7 +1826,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
         assert_eq!(hits.len(), if index == 0 { 1 } else { 0 });
         assert!(
             hits.iter()
-                .all(|hit| hit.id == entries[index].inserted_id && hit.archived)
+                .all(|hit| hit.id == entries[index].inserted_id && hit.is_saved_version)
         );
         assert_eq!(
             service

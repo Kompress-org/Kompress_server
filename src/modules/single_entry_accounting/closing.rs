@@ -544,8 +544,48 @@ pub(super) async fn close(
         "UPDATE se_periods SET state = 'closed', closed_at = $3, closed_by = $4, statements = $5, statement_fingerprint = $6 WHERE schema_id = $1 AND id = $2",
         schema, period.id, closed_at.to_sqlx() as _, actor, serde_json::to_value(&result).map_err(crate::error::internal)?,
         &request.expected_fingerprint,
-    ).execute(connection).await.map_err(crate::error::internal)?;
+    ).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    freeze_period_sources(connection, schema, &period, actor).await?;
     Ok(result)
+}
+
+fn period_lock_ref(period_id: i64) -> String {
+    format!("period:{period_id}")
+}
+
+/// A closed period's statements stand on the source rows it booked, so those
+/// rows freeze until the period reopens.
+async fn freeze_period_sources(
+    connection: &mut PgConnection,
+    schema: i64,
+    period: &storage::Period,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let sources: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT source_table_id, source_record_id FROM se_postings
+         WHERE schema_id = $1 AND period_id = $2 AND source_table_id IS NOT NULL AND source_record_id IS NOT NULL
+         UNION
+         SELECT source_table_id, source_record_id FROM se_obligations
+         WHERE schema_id = $1 AND issued_on BETWEEN $3 AND $4 AND source_table_id IS NOT NULL AND source_record_id IS NOT NULL
+         ORDER BY 1, 2",
+    )
+    .bind(schema)
+    .bind(period.id)
+    .bind(period.starts_on.to_sqlx())
+    .bind(period.ends_on.to_sqlx())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    crate::tables_data::row_locks::freeze_rows_in_tx(
+        connection,
+        schema,
+        &sources,
+        super::ID,
+        &period_lock_ref(period.id),
+        Some(actor),
+        "single_entry_period_closed",
+    )
+    .await
 }
 
 pub(super) async fn reopen(
@@ -589,6 +629,13 @@ pub(super) async fn reopen(
         schema, id, reason, actor,
     ).execute(&mut *connection).await.map_err(crate::error::internal)?;
     sqlx::query!("UPDATE se_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2", schema, id).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    crate::tables_data::row_locks::release_locks_by_owner_in_tx(
+        connection,
+        schema,
+        super::ID,
+        &period_lock_ref(id),
+    )
+    .await?;
     storage::periods(connection, schema)
         .await?
         .into_iter()

@@ -9,6 +9,9 @@ CREATE TABLE legal_archive (
     media_type TEXT NOT NULL,
     content BYTEA NOT NULL,
     content_sha256 TEXT NOT NULL,
+    prev_entry_sha256 TEXT,
+    chain_sha256 TEXT NOT NULL DEFAULT '',
+    retain_until DATE,
     byte_size BIGINT NOT NULL,
     search_text TEXT NOT NULL DEFAULT '',
     -- The business record, by table identity; no foreign key, so deleting
@@ -21,6 +24,11 @@ CREATE TABLE legal_archive (
 );
 
 CREATE INDEX legal_archive_profile ON legal_archive (schema_id, id DESC);
+-- A transaction with an older snapshot must fail instead of adding a second
+-- successor to the same entry.
+CREATE UNIQUE INDEX legal_archive_chain_successor
+    ON legal_archive (schema_id, COALESCE(prev_entry_sha256, 'GENESIS'));
+
 CREATE INDEX legal_archive_source ON legal_archive (schema_id, source_table_id, source_record_id);
 
 CREATE FUNCTION reject_legal_archive_mutation()

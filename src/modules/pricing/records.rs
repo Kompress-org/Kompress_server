@@ -30,7 +30,7 @@ pub(super) async fn read(
     let query = format!(
         "SELECT {}, current_row.version AS current_version
          FROM {} current_row
-         LEFT JOIN table_row_archives archive ON archive.table_definition_id = $1
+         LEFT JOIN table_row_versions archive ON archive.table_definition_id = $1
            AND archive.source_row_id = current_row.id AND archive.version_number = $3
          WHERE current_row.id = $2
            AND (($3::BIGINT IS NULL AND current_row.deleted = FALSE)
@@ -60,7 +60,7 @@ pub(super) async fn read(
         return Ok(row);
     } else {
         let query = format!(
-            "SELECT {} FROM table_row_archives archive
+            "SELECT {} FROM table_row_versions archive
              CROSS JOIN LATERAL {} restored
              WHERE archive.table_definition_id = $1 AND archive.source_row_id = $2 AND archive.version_number = $3",
             crate::tables_data::source_string_select(&columns, &extra, "restored", &sources)?,

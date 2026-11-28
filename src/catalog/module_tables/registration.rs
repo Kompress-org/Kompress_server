@@ -28,7 +28,23 @@ pub async fn register_exposed(
     .await
     .map_err(crate::error::internal)?;
     let spec = exposure.resolve(&mut **tx, profile_name, &control).await?;
-    register(tx, owner_module, schema_id, profile_name, &spec).await
+    let table_id = register(tx, owner_module, schema_id, profile_name, &spec).await?;
+    apply_declared_lifecycle_policy(tx, exposure, table_id).await?;
+    Ok(table_id)
+}
+
+async fn apply_declared_lifecycle_policy(
+    tx: &mut Transaction<'_, Postgres>,
+    exposure: &super::exposure::ExposedTable,
+    table_id: i64,
+) -> Result<(), Status> {
+    if let Some(policy) = exposure.declared_lifecycle_policy() {
+        crate::table_definition::lifecycle_policy::apply_declared_lifecycle_policy(
+            tx, table_id, policy,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Attaches module-owned storage after its migrations have run. This function
@@ -76,7 +92,9 @@ pub(crate) async fn register_global_exposed(
             "server-cb1797c9568f",
         ));
     }
-    register_storage(tx, owner, schema_id, profile, &spec).await
+    let table_id = register_storage(tx, owner, schema_id, profile, &spec).await?;
+    apply_declared_lifecycle_policy(tx, exposure, table_id).await?;
+    Ok(table_id)
 }
 
 async fn register_storage(
@@ -487,7 +505,7 @@ pub(crate) async fn validate_deactivation(
         let linked: bool = sqlx::query_scalar!(
             r#"SELECT (EXISTS (SELECT 1 FROM table_definition_links link JOIN table_definitions source ON source.id = link.source_table_id
              WHERE source.deleted = FALSE AND link.linked_table_id = $1 AND NOT (source.id = ANY($2)))
-             OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)) AS "linked!""#,
+             OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1)) AS "linked!""#,
             id, &ids,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {

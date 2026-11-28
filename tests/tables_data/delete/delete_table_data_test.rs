@@ -17,13 +17,13 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest,
+    SaveRowVersionRequest, DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest,
     PutTableDataRequest,
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_table_data, delete_table_data as delete_table_data_handler, post_table_data,
+    save_row_version, delete_table_data as delete_table_data_handler, post_table_data,
     put_table_data,
 };
 use uuid::Uuid;

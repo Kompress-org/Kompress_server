@@ -338,7 +338,7 @@ async fn post_table_data_with_script_engine(
     computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = post_table_data_attempt(
+        let result = Box::pin(post_table_data_attempt(
             db_pool,
             request.profile_name.clone(),
             request.table_name.clone(),
@@ -353,7 +353,7 @@ async fn post_table_data_with_script_engine(
             link_display_cache.as_deref_mut(),
             None,
             computed,
-        )
+        ))
         .await;
         match result {
             Err(status)
@@ -397,7 +397,7 @@ pub(super) async fn insert_row_in_transaction_with_options(
     link_display_cache: &mut LinkDisplayCache,
     options: Option<crate::capabilities::RowOptions>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_attempt(
+    Box::pin(post_table_data_attempt(
         db_pool,
         insert.profile_name,
         insert.table_name,
@@ -412,7 +412,7 @@ pub(super) async fn insert_row_in_transaction_with_options(
         Some(link_display_cache),
         Some(transaction),
         insert.computed,
-    )
+    ))
     .await
 }
 
@@ -520,6 +520,9 @@ async fn post_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
     let table_def = table_def
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    let lifecycle =
+        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table_def.id)
+            .await?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -548,7 +551,8 @@ async fn post_table_data_attempt(
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
             request_cells(data)?,
             &column_names,
-            &["deleted"],
+            // Rows are created live; deletion goes through `delete_table_data`.
+            &[],
         )?,
         IncomingRow::Physical(data) => data,
     };
@@ -642,9 +646,8 @@ async fn post_table_data_attempt(
     .await?;
     validate_money_input(&data, &column_mappings)?;
 
-    // A link is a user column, named by its alias like any other, so the only
-    // system columns a request may name are these.
-    let system_columns = ["deleted".to_string()];
+    // A link is a user column, named by its alias like any other. A new row
+    // is always live, so no system column may be written.
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
     source.validate_input(&data, &column_names)?;
     let qualified_table = source.read_sql();
@@ -705,12 +708,9 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let system_columns_set: std::collections::HashSet<_> =
-        system_columns.iter().map(|s| s.as_str()).collect();
-
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
     for key in data.keys() {
-        if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
+        if !user_columns.contains(&&key.to_string()) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-9d4241e07afd",
@@ -1038,38 +1038,36 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
+    // A line cannot be added to a frozen parent.
+    if let Some(link_column) = &lifecycle.parent_freeze_link_column {
+        let parents = data
+            .get(link_column)
+            .and_then(crate::tables_data::row_locks::linked_row_id)
+            .into_iter()
+            .collect::<Vec<_>>();
+        crate::tables_data::row_locks::guard_parent_freeze_in_tx(
+            &mut *tx,
+            table_def.id,
+            &lifecycle,
+            &parents,
+        )
+        .await?;
+    }
 
     for (col, cell) in data.into_inner() {
-        let column_label = if system_columns_set.contains(col.as_str()) {
-            col.as_str()
-        } else {
-            column_names.alias(&col)?
-        };
+        let column_label = column_names.alias(&col)?;
         let sql_column_name = col.as_str();
-        let storage = if system_columns_set.contains(col.as_str()) {
-            match col.as_str() {
-                "deleted" => Storage::Boolean,
-                _ if col.ends_with("_id") => Storage::BigInt,
-                _ => {
-                    return Err(crate::i18n::status(
-                        tonic::Code::InvalidArgument,
-                        "server-98ef13664fef",
-                    ));
-                }
-            }
-        } else {
-            columns
-                .iter()
-                .find(|(name, _)| name == &col)
-                .map(|(_, storage)| *storage)
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-b201b9e8514a",
-                        &[("v0", format!("{}", column_label))],
-                    )
-                })?
-        };
+        let storage = columns
+            .iter()
+            .find(|(name, _)| name == &col)
+            .map(|(_, storage)| *storage)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-b201b9e8514a",
+                    &[("v0", format!("{}", column_label))],
+                )
+            })?;
 
         let column = BoundColumn {
             label: column_label,
@@ -1301,11 +1299,54 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
+    // An append-only row is sealed once everything its insert writes is in place.
+    let sealed_on_insert = lifecycle.freeze_mode
+        == crate::table_definition::lifecycle_policy::FreezeMode::OnInsert
+        && crate::tables_data::row_locks::supports_row_locks(&mut *tx, &source).await?;
+    if sealed_on_insert {
+        crate::tables_data::row_locks::acquire_row_lock(
+            &mut *tx,
+            &source,
+            schema_id,
+            table_def.id,
+            inserted_id,
+            crate::tables_data::row_locks::RowLockSpec {
+                owner_module: "lifecycle".into(),
+                owner_ref: "append_only".into(),
+                lock_level: crate::tables_data::row_locks::RowLockLevel::Sealed,
+                locked_columns: Vec::new(),
+                allow_projection_columns: Vec::new(),
+                locked_by: None,
+                reason: "append_only_table".into(),
+            },
+        )
+        .await?;
+    }
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+    if sealed_on_insert {
+        crate::tables_data::audit_events::record_row_audit_event(
+            &mut **tx,
+            crate::tables_data::audit_events::RowAuditEventSpec {
+                schema_id,
+                table_definition_id: Some(table_def.id),
+                row_id: Some(inserted_id),
+                event_kind: crate::tables_data::audit_events::RowAuditEventKind::RowSealed,
+                actor_id: selected_by_user_id,
+                row_revision: Some(row_revision),
+                version_number: Some(1),
+                reason: "append_only_table".into(),
+                details: serde_json::json!({
+                    "sealed_on_insert": true,
+                    "resulting_freeze_state": "sealed",
+                }),
+            },
+        )
+        .await?;
+    }
     enqueue_search_index_job(
         &mut *tx,
         &profile_name,

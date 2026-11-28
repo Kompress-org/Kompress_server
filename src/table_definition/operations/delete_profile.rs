@@ -108,19 +108,46 @@ pub async fn delete_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
     if !profile_table_ids.is_empty() {
-        let has_archived_rows = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1)) AS "exists!""#,
+        let has_saved_versions = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = ANY($1)) AS "exists!""#,
             &profile_table_ids,
         )
         .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Archived-row lookup failed: {error}")))?;
-        if has_archived_rows {
+        .map_err(|error| crate::error::internal(format!("Saved-version lookup failed: {error}")))?;
+        if has_saved_versions {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-652d815d3433",
             ));
         }
+    }
+    // Row locks are shared across profiles, so the lookup binds this profile.
+    let has_row_locks: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1)",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Row-lock lookup failed: {error}")))?;
+    if has_row_locks {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-profile-row-locks",
+        ));
+    }
+    let has_audit_events: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM row_audit_events WHERE schema_id = $1)",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(crate::error::internal)?;
+    if has_audit_events {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-profile-audit-events",
+        ));
     }
     let has_staged_import = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1) AS "exists!""#,

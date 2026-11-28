@@ -77,14 +77,35 @@ pub(crate) async fn build(
         plan.blockers.push(blocker(BlockerKind::HasRows));
     }
     let history: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1) AS "exists!""#,
+        r#"SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1) AS "exists!""#,
         id,
     )
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if history {
+    let audit_events: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM row_audit_events WHERE schema_id = $1 AND table_definition_id = $2)",
+    )
+    .bind(table.schema_id)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if history || audit_events {
         plan.blockers.push(blocker(BlockerKind::RowHistory));
+    }
+    let row_locks: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1 AND table_definition_id = $2)",
+    )
+    .bind(table.schema_id)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if row_locks {
+        let mut item = blocker(BlockerKind::Module);
+        item.message = crate::i18n::text("server-table-deletion-row-locks");
+        plan.blockers.push(item);
     }
     let catalog_dependencies = sqlx::query!(
         r#"SELECT DISTINCT dependency.kind AS "kind!", profile.name, owner.table_name,

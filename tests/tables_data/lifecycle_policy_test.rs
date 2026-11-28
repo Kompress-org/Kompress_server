@@ -1,0 +1,943 @@
+use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, CopyProfileRequest, LedgerPostingDefinition, LedgerPostingDirection,
+    LinkMode, PostTableDefinitionRequest,
+};
+use common::proto::komp_ac::tables_data::{
+    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
+    PutTableDataRequest, ResolvedTableLinkStatus,
+};
+use server::db::DatabaseContext;
+use server::table_definition::lifecycle_policy::{
+    FreezeMode, ProfileApprovalPolicy, TableLifecyclePolicy, TableLifecyclePreset, UnfreezePolicy,
+    VersioningMode,
+};
+use server::table_definition::{
+    copy_profile, load_table_lifecycle_policy, post_table_definition, set_table_lifecycle_policy,
+};
+use server::tables_data::row_locks::FreezeState;
+use server::tables_data::{
+    delete_table_data, freeze_row, get_table_data, post_table_data, put_table_data,
+    save_row_version, unfreeze_row,
+};
+use tokio::sync::mpsc;
+use tonic::{Code, Status};
+use uuid::Uuid;
+
+use crate::common::{
+    SingleColumnAliasChange, link_cell, set_single_column_alias, setup_isolated_db,
+    test_profile_name,
+};
+
+type Indexer = mpsc::Sender<server::search::IndexCommand>;
+
+pub(super) fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.to_string(),
+        field_type: field_type.to_string(),
+        ..Default::default()
+    }
+}
+
+pub(super) fn copied(name: &str, target: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        link_mode: LinkMode::Copied as i32,
+        ..column(name, &format!("link({target})"))
+    }
+}
+
+pub(super) fn text(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::Text(value.to_string())),
+    }
+}
+
+fn integer(value: i64) -> Value {
+    Value {
+        kind: Some(Kind::Integer(value)),
+    }
+}
+
+pub(super) fn suffixed(name: &str) -> String {
+    format!("{name}_{}", &Uuid::new_v4().simple().to_string()[..8])
+}
+
+fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
+    let error = result.expect_err("the write must be refused");
+    assert_eq!(error.code(), code, "{error:?}");
+}
+
+pub(super) fn assert_refused<T: std::fmt::Debug>(result: Result<T, Status>) {
+    assert_code(result, Code::FailedPrecondition);
+}
+
+pub(super) struct Fixture {
+    pub(super) pool: DatabaseContext,
+    pub(super) profile: String,
+    pub(super) indexer: Indexer,
+    _indexer_rx: mpsc::Receiver<server::search::IndexCommand>,
+}
+
+impl Fixture {
+    pub(super) async fn new() -> Self {
+        let pool = setup_isolated_db().await;
+        let profile = test_profile_name(&pool).await;
+        let (indexer, _indexer_rx) = mpsc::channel(256);
+        Self {
+            pool,
+            profile,
+            indexer,
+            _indexer_rx,
+        }
+    }
+
+    pub(super) async fn define(&self, table: &str, columns: Vec<ColumnDefinition>) {
+        post_table_definition(
+            &self.pool,
+            PostTableDefinitionRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.to_string(),
+                columns,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn table_revision(&self, profile: &str, table: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT definition.row_revision FROM table_definitions definition \
+             JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
+             WHERE schema_meta.name = $1 AND definition.table_name = $2",
+        )
+        .bind(profile)
+        .bind(table)
+        .fetch_one(&*self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn table_id(&self, profile: &str, table: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT definition.id FROM table_definitions definition \
+             JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
+             WHERE schema_meta.name = $1 AND definition.table_name = $2",
+        )
+        .bind(profile)
+        .bind(table)
+        .fetch_one(&*self.pool)
+        .await
+        .unwrap()
+    }
+
+    pub(super) async fn set_policy(
+        &self,
+        table: &str,
+        policy: TableLifecyclePolicy,
+    ) -> Result<TableLifecyclePolicy, Status> {
+        let expected = self.table_revision(&self.profile, table).await;
+        set_table_lifecycle_policy(&self.pool, &self.profile, table, policy, expected)
+            .await
+            .map(|(policy, _)| policy)
+    }
+
+    async fn policy(&self, profile: &str, table: &str) -> TableLifecyclePolicy {
+        let id = self.table_id(profile, table).await;
+        load_table_lifecycle_policy(&*self.pool, id).await.unwrap()
+    }
+
+    pub(super) async fn post(&self, table: &str, data: Vec<(&str, Value)>) -> Result<i64, Status> {
+        post_table_data(
+            &self.pool,
+            PostTableDataRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.to_string(),
+                data: data
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), value))
+                    .collect(),
+            },
+            &self.indexer,
+        )
+        .await
+        .map(|response| response.inserted_id)
+    }
+
+    pub(super) async fn put(&self, table: &str, id: i64, data: Vec<(&str, Value)>) -> Result<(), Status> {
+        let expected_revision = self.revision(table, id).await;
+        put_table_data(
+            &self.pool,
+            PutTableDataRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.to_string(),
+                id,
+                data: data
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), value))
+                    .collect(),
+                expected_revision,
+            },
+            &self.indexer,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn delete(&self, table: &str, id: i64) -> Result<(), Status> {
+        let expected_revision = self.revision(table, id).await;
+        delete_table_data(
+            &self.pool,
+            DeleteTableDataRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.to_string(),
+                record_id: id,
+                expected_revision,
+            },
+            &self.indexer,
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn snapshot(&self, table: &str, id: i64) -> Result<(), Status> {
+        let expected_revision = self.revision(table, id).await;
+        save_row_version(
+            &self.pool,
+            SaveRowVersionRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.to_string(),
+                id,
+                expected_revision,
+            },
+            Uuid::nil(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(super) async fn freeze(&self, table: &str, id: i64) -> Result<FreezeState, Status> {
+        let expected_revision = self.revision(table, id).await;
+        freeze_row(
+            &self.pool,
+            &self.profile,
+            table,
+            id,
+            expected_revision,
+            None,
+            "issued",
+        )
+        .await
+        .map(|outcome| outcome.freeze_state)
+    }
+
+    pub(super) async fn unfreeze(&self, table: &str, id: i64, reason: &str) -> Result<FreezeState, Status> {
+        let expected_revision = self.revision(table, id).await;
+        unfreeze_row(
+            &self.pool,
+            &self.profile,
+            table,
+            id,
+            expected_revision,
+            None,
+            reason,
+            &self.indexer,
+        )
+        .await
+        .map(|outcome| outcome.freeze_state)
+    }
+
+    pub(super) async fn read(&self, table: &str, id: i64, column: &str) -> String {
+        get_table_data(
+            &self.pool,
+            GetTableDataRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.to_string(),
+                id,
+            },
+        )
+        .await
+        .unwrap()
+        .data[column]
+            .clone()
+    }
+
+    pub(super) fn relation(&self, table: &str) -> String {
+        format!("\"{}\".\"{}\"", self.profile, table)
+    }
+
+    async fn scalar(&self, table: &str, id: i64, expression: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {expression} FROM {} WHERE id = $1",
+            self.relation(table)
+        )))
+        .bind(id)
+        .fetch_one(&*self.pool)
+        .await
+        .unwrap()
+    }
+
+    pub(super) async fn revision(&self, table: &str, id: i64) -> i64 {
+        self.scalar(table, id, "row_revision").await
+    }
+
+    async fn version(&self, table: &str, id: i64) -> i64 {
+        self.scalar(table, id, "version").await
+    }
+
+    async fn freeze_state(&self, table: &str, id: i64) -> String {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT freeze_state FROM {} WHERE id = $1",
+            self.relation(table)
+        )))
+        .bind(id)
+        .fetch_one(&*self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The version numbers saved for the row, in order.
+    async fn saved_versions(&self, table: &str, id: i64) -> Vec<i64> {
+        let table_definition_id = self.table_id(&self.profile, table).await;
+        sqlx::query_scalar(
+            "SELECT version_number FROM table_row_versions \
+             WHERE table_definition_id = $1 AND source_row_id = $2 ORDER BY version_number",
+        )
+        .bind(table_definition_id)
+        .bind(id)
+        .fetch_all(&*self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn physical(&self, table: &str, alias: &str) -> String {
+        let table_definition_id = self.table_id(&self.profile, table).await;
+        sqlx::query_scalar(
+            "SELECT physical_name FROM table_definition_columns \
+             WHERE table_definition_id = $1 AND display_name = $2",
+        )
+        .bind(table_definition_id)
+        .bind(alias)
+        .fetch_one(&*self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn parent_link(alias: &str) -> TableLifecyclePolicy {
+    TableLifecyclePolicy {
+        parent_freeze_link_column: Some(alias.to_string()),
+        ..TableLifecyclePolicy::default()
+    }
+}
+
+/// An invoice table and its lines, each line linked to its invoice.
+async fn invoices_and_lines(fixture: &Fixture) -> (String, String) {
+    let invoices = suffixed("invoices");
+    let lines = suffixed("invoice_lines");
+    fixture
+        .define(&invoices, vec![column("title", "text")])
+        .await;
+    fixture
+        .define(
+            &lines,
+            vec![
+                column("invoice", &format!("link({invoices})")),
+                column("memo", "text"),
+            ],
+        )
+        .await;
+    (invoices, lines)
+}
+
+#[tokio::test]
+async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically() {
+    let fixture = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&fixture).await;
+    let policy = fixture.policy(&fixture.profile, &lines).await;
+    assert_eq!(
+        policy,
+        TableLifecyclePolicy::from_preset(TableLifecyclePreset::Record)
+    );
+    assert_eq!(policy.versioning_mode, VersioningMode::Manual);
+    assert_eq!(policy.freeze_mode, FreezeMode::Manual);
+    assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Allowed);
+    assert_eq!(
+        policy.on_profile_approval,
+        ProfileApprovalPolicy::SealAllRows
+    );
+
+    let physical = fixture.physical(&lines, "invoice").await;
+    // Only a link column, and only by its alias.
+    assert_code(
+        fixture.set_policy(&lines, parent_link("memo")).await,
+        Code::InvalidArgument,
+    );
+    assert!(
+        fixture
+            .set_policy(&lines, parent_link("unknown"))
+            .await
+            .is_err()
+    );
+    if physical != "invoice" {
+        assert!(
+            fixture
+                .set_policy(&lines, parent_link(&physical))
+                .await
+                .is_err()
+        );
+    }
+
+    set_single_column_alias(
+        &fixture.pool,
+        SingleColumnAliasChange {
+            profile_name: fixture.profile.clone(),
+            table_name: lines.clone(),
+            old_column_name: "invoice".into(),
+            new_column_name: "parent_invoice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture
+            .set_policy(&lines, parent_link("invoice"))
+            .await
+            .is_err()
+    );
+    let stored = fixture
+        .set_policy(&lines, parent_link("Parent_Invoice"))
+        .await
+        .unwrap();
+    assert_eq!(
+        stored.parent_freeze_link_column.as_deref(),
+        Some(physical.as_str())
+    );
+    assert_eq!(fixture.policy(&fixture.profile, &lines).await, stored);
+
+    let target = suffixed("lifecycle_copy");
+    copy_profile(
+        &fixture.pool,
+        CopyProfileRequest {
+            source_profile_name: fixture.profile.clone(),
+            target_profile_name: target.clone(),
+            table_names: vec![invoices.clone(), lines.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.policy(&target, &lines).await, stored);
+    assert_eq!(
+        fixture.policy(&target, &invoices).await,
+        TableLifecyclePolicy::default()
+    );
+}
+
+#[tokio::test]
+async fn master_data_saves_a_version_when_a_copied_record_would_change() {
+    let fixture = Fixture::new().await;
+    let customers = suffixed("customers");
+    let invoices = suffixed("invoices");
+    fixture
+        .define(&customers, vec![column("name", "text")])
+        .await;
+    fixture
+        .define(&invoices, vec![copied("customer", &customers)])
+        .await;
+    fixture
+        .set_policy(
+            &customers,
+            TableLifecyclePolicy::from_preset(TableLifecyclePreset::MasterData),
+        )
+        .await
+        .unwrap();
+    let customer = fixture
+        .post(&customers, vec![("name", text("Old name"))])
+        .await
+        .unwrap();
+
+    // Nothing reads it yet, so the edit goes in place.
+    fixture
+        .put(&customers, customer, vec![("name", text("First name"))])
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .saved_versions(&customers, customer)
+            .await
+            .is_empty()
+    );
+    assert_eq!(fixture.version(&customers, customer).await, 1);
+
+    let old_invoice = fixture
+        .post(&invoices, vec![("customer", link_cell(customer))])
+        .await
+        .unwrap();
+    fixture
+        .put(&customers, customer, vec![("name", text("New name"))])
+        .await
+        .unwrap();
+    assert_eq!(fixture.saved_versions(&customers, customer).await, [1]);
+    assert_eq!(fixture.version(&customers, customer).await, 2);
+
+    let new_invoice = fixture
+        .post(&invoices, vec![("customer", link_cell(customer))])
+        .await
+        .unwrap();
+    let version_column = format!(
+        "\"{}_version\"",
+        fixture.physical(&invoices, "customer").await
+    );
+    assert_eq!(
+        fixture
+            .scalar(&invoices, old_invoice, &version_column)
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .scalar(&invoices, new_invoice, &version_column)
+            .await,
+        2
+    );
+
+    let stored = get_table_data(
+        &fixture.pool,
+        GetTableDataRequest {
+            profile_name: fixture.profile.clone(),
+            table_name: invoices.clone(),
+            id: old_invoice,
+        },
+    )
+    .await
+    .unwrap();
+    let link = &stored.resolved_links["customer"];
+    assert_eq!(link.status, ResolvedTableLinkStatus::Superseded as i32);
+    let saved = link.saved.as_ref().unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.data["name"], "First name");
+    assert_eq!(link.newer.as_ref().unwrap().data["name"], "New name");
+}
+
+#[tokio::test]
+async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
+    let fixture = Fixture::new().await;
+    let goods = suffixed("goods");
+    let moves = suffixed("moves");
+    fixture
+        .define(
+            &goods,
+            vec![
+                column("name", "text"),
+                ColumnDefinition {
+                    quantity_ledger: true,
+                    ..column("stock", "int")
+                },
+            ],
+        )
+        .await;
+    fixture
+        .define(
+            &moves,
+            vec![
+                column("goods", &format!("link({goods})")),
+                ColumnDefinition {
+                    ledger_postings: vec![LedgerPostingDefinition {
+                        link_column: "goods".to_string(),
+                        target_column: "stock".to_string(),
+                        date_column: String::new(),
+                        direction: LedgerPostingDirection::Add.into(),
+                    }],
+                    ..column("quantity", "int")
+                },
+            ],
+        )
+        .await;
+    let document = TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document);
+    fixture.set_policy(&goods, document.clone()).await.unwrap();
+    let id = fixture
+        .post(&goods, vec![("name", text("Chair"))])
+        .await
+        .unwrap();
+
+    fixture
+        .put(&goods, id, vec![("name", text("Chair v2"))])
+        .await
+        .unwrap();
+    fixture
+        .put(&goods, id, vec![("name", text("Chair v3"))])
+        .await
+        .unwrap();
+    // An edit that changes nothing saves nothing.
+    fixture
+        .put(&goods, id, vec![("name", text("Chair v3"))])
+        .await
+        .unwrap();
+    assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2]);
+    assert_eq!(fixture.version(&goods, id).await, 3);
+
+    assert_eq!(
+        fixture.freeze(&goods, id).await.unwrap(),
+        FreezeState::Frozen
+    );
+    assert_refused(
+        fixture
+            .put(&goods, id, vec![("name", text("Edited"))])
+            .await,
+    );
+    fixture
+        .post(
+            &moves,
+            vec![("goods", link_cell(id)), ("quantity", integer(3))],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.read(&goods, id, "stock").await, "3");
+    assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
+    assert_refused(fixture.unfreeze(&goods, id, "typo").await);
+
+    fixture
+        .set_policy(
+            &goods,
+            TableLifecyclePolicy {
+                unfreeze_policy: UnfreezePolicy::AuditedWithReason,
+                ..document
+            },
+        )
+        .await
+        .unwrap();
+    assert_code(
+        fixture.unfreeze(&goods, id, "  ").await,
+        Code::InvalidArgument,
+    );
+    assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
+    sqlx::query(
+        "DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2 AND row_id = $3",
+    )
+    .bind(&fixture.profile)
+    .bind(&goods)
+    .bind(id)
+    .execute(&*fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture.unfreeze(&goods, id, "typo in name").await.unwrap(),
+        FreezeState::Open
+    );
+    // The frozen state is kept as version 3; the amendment edits version 4.
+    assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2, 3]);
+    assert_eq!(fixture.version(&goods, id).await, 4);
+    let queued_for_search: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM search_index_outbox
+             WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
+         )",
+    )
+    .bind(&fixture.profile)
+    .bind(&goods)
+    .bind(id)
+    .fetch_one(&*fixture.pool)
+    .await
+    .unwrap();
+    assert!(
+        queued_for_search,
+        "audited unfreeze that saves a version must enqueue search indexing"
+    );
+    fixture
+        .put(&goods, id, vec![("name", text("Chair, amended"))])
+        .await
+        .unwrap();
+    assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2, 3, 4]);
+    assert_eq!(fixture.read(&goods, id, "name").await, "Chair, amended");
+}
+
+#[tokio::test]
+async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_them() {
+    let fixture = Fixture::new().await;
+    let invoices = suffixed("ledger_invoices");
+    let payments = suffixed("ledger_payments");
+    fixture
+        .define(
+            &invoices,
+            vec![
+                column("total", "int"),
+                ColumnDefinition {
+                    quantity_ledger: true,
+                    ..column("paid_amount", "int")
+                },
+                column("remaining_due", "int"),
+                column("doubled_total", "int"),
+            ],
+        )
+        .await;
+    fixture
+        .define(
+            &payments,
+            vec![
+                column("invoice", &format!("link({invoices})")),
+                ColumnDefinition {
+                    ledger_postings: vec![LedgerPostingDefinition {
+                        link_column: "invoice".to_string(),
+                        target_column: "paid_amount".to_string(),
+                        date_column: String::new(),
+                        direction: LedgerPostingDirection::Add.into(),
+                    }],
+                    ..column("amount", "int")
+                },
+            ],
+        )
+        .await;
+    let invoice_table_id = fixture.table_id(&fixture.profile, &invoices).await;
+    for (target, script) in [
+        (
+            "remaining_due",
+            format!(
+                r#"(decimal-sub (steel_get_column "{invoices}" "total") (steel_get_column "{invoices}" "paid_amount"))"#
+            ),
+        ),
+        (
+            "doubled_total",
+            format!(r#"(decimal-mul (steel_get_column "{invoices}" "total") 2)"#),
+        ),
+    ] {
+        server::table_script::post_table_script(
+            &fixture.pool,
+            common::proto::komp_ac::table_script::PostTableScriptRequest {
+                table_definition_id: invoice_table_id,
+                target_column: target.to_string(),
+                script,
+                description: String::new(),
+                enforcement: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    fixture
+        .set_policy(
+            &invoices,
+            TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document),
+        )
+        .await
+        .unwrap();
+    let id = fixture
+        .post(
+            &invoices,
+            vec![
+                ("total", integer(100)),
+                ("remaining_due", Value { kind: Some(Kind::Empty(Default::default())) }),
+                ("doubled_total", integer(200)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.freeze(&invoices, id).await.unwrap(), FreezeState::Frozen);
+
+    // Only the ledger column and what reads it stay open to projections.
+    let mut allowed: Vec<String> = sqlx::query_scalar(
+        "SELECT allow_projection_columns FROM table_row_locks
+         WHERE schema_id = (SELECT schema_id FROM table_definitions WHERE id = $1)
+           AND table_definition_id = $1 AND row_id = $2 AND owner_module = 'manual' AND owner_ref = 'freeze'",
+    )
+    .bind(invoice_table_id)
+    .bind(id)
+    .fetch_one(&*fixture.pool)
+    .await
+    .unwrap();
+    allowed.sort();
+    let mut expected = vec![
+        fixture.physical(&invoices, "paid_amount").await,
+        fixture.physical(&invoices, "remaining_due").await,
+    ];
+    expected.sort();
+    assert_eq!(allowed, expected);
+
+    fixture
+        .post(
+            &payments,
+            vec![("invoice", link_cell(id)), ("amount", integer(30))],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
+    assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
+    assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
+    assert_eq!(fixture.freeze_state(&invoices, id).await, "frozen");
+
+    assert_refused(
+        fixture
+            .put(
+                &invoices,
+                id,
+                vec![
+                    ("total", integer(120)),
+                    ("remaining_due", integer(90)),
+                    ("doubled_total", integer(240)),
+                ],
+            )
+            .await,
+    );
+    // The projection allowlist does not reach a column outside it.
+    let doubled = fixture.physical(&invoices, "doubled_total").await;
+    let schema_id: i64 =
+        sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
+            .bind(invoice_table_id)
+            .fetch_one(&*fixture.pool)
+            .await
+            .unwrap();
+    let mut tx = fixture.pool.begin().await.unwrap();
+    assert_refused(
+        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
+            &mut tx,
+            schema_id,
+            invoice_table_id,
+            id,
+            std::slice::from_ref(&doubled),
+        )
+        .await,
+    );
+    tx.rollback().await.unwrap();
+    assert_eq!(fixture.read(&invoices, id, "total").await, "100");
+    assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
+}
+
+#[tokio::test]
+async fn a_frozen_parent_freezes_its_lines() {
+    let fixture = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&fixture).await;
+    fixture
+        .set_policy(&lines, parent_link("invoice"))
+        .await
+        .unwrap();
+    let issued = fixture
+        .post(&invoices, vec![("title", text("Issued"))])
+        .await
+        .unwrap();
+    let draft = fixture
+        .post(&invoices, vec![("title", text("Draft"))])
+        .await
+        .unwrap();
+    let line = fixture
+        .post(
+            &lines,
+            vec![("invoice", link_cell(issued)), ("memo", text("first"))],
+        )
+        .await
+        .unwrap();
+    let draft_line = fixture
+        .post(
+            &lines,
+            vec![("invoice", link_cell(draft)), ("memo", text("draft"))],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.freeze(&invoices, issued).await.unwrap(),
+        FreezeState::Frozen
+    );
+    assert_refused(
+        fixture
+            .post(
+                &lines,
+                vec![("invoice", link_cell(issued)), ("memo", text("late"))],
+            )
+            .await,
+    );
+    assert_refused(
+        fixture
+            .put(&lines, line, vec![("memo", text("changed"))])
+            .await,
+    );
+    assert_refused(
+        fixture
+            .put(&lines, line, vec![("invoice", link_cell(draft))])
+            .await,
+    );
+    assert_refused(
+        fixture
+            .put(&lines, draft_line, vec![("invoice", link_cell(issued))])
+            .await,
+    );
+    assert_refused(fixture.delete(&lines, line).await);
+    assert_refused(fixture.snapshot(&lines, line).await);
+    // Lines of an open invoice stay editable.
+    fixture
+        .put(&lines, draft_line, vec![("memo", text("still a draft"))])
+        .await
+        .unwrap();
+    assert_eq!(fixture.read(&lines, line, "memo").await, "first");
+
+    assert_eq!(
+        fixture.unfreeze(&invoices, issued, "").await.unwrap(),
+        FreezeState::Open
+    );
+    fixture
+        .put(&lines, line, vec![("memo", text("changed"))])
+        .await
+        .unwrap();
+    fixture.snapshot(&lines, line).await.unwrap();
+    fixture
+        .put(&lines, draft_line, vec![("invoice", link_cell(issued))])
+        .await
+        .unwrap();
+    fixture.delete(&lines, line).await.unwrap();
+}
+
+#[tokio::test]
+async fn append_only_rows_are_sealed_on_insert() {
+    let fixture = Fixture::new().await;
+    let events = suffixed("events");
+    fixture.define(&events, vec![column("title", "text")]).await;
+    assert_code(
+        fixture
+            .set_policy(
+                &events,
+                TableLifecyclePolicy {
+                    unfreeze_policy: UnfreezePolicy::Allowed,
+                    ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly)
+                },
+            )
+            .await,
+        Code::InvalidArgument,
+    );
+    fixture
+        .set_policy(
+            &events,
+            TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly),
+        )
+        .await
+        .unwrap();
+    let id = fixture
+        .post(&events, vec![("title", text("Logged"))])
+        .await
+        .unwrap();
+    assert_eq!(fixture.freeze_state(&events, id).await, "sealed");
+
+    assert_refused(
+        fixture
+            .put(&events, id, vec![("title", text("Edited"))])
+            .await,
+    );
+    assert_refused(fixture.delete(&events, id).await);
+    assert_refused(fixture.unfreeze(&events, id, "mistake").await);
+    let title = fixture.physical(&events, "title").await;
+    let error = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET \"{title}\" = 'raw' WHERE id = $1",
+        fixture.relation(&events)
+    )))
+    .bind(id)
+    .execute(&*fixture.pool)
+    .await
+    .expect_err("a sealed row must refuse raw SQL");
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("55000"),
+        "{error:?}"
+    );
+    assert_eq!(fixture.read(&events, id, "title").await, "Logged");
+}

@@ -2,6 +2,7 @@
 
 use common::field_type::FieldType;
 
+pub mod audit_events;
 pub mod changes;
 mod direct_navigation;
 pub mod grpc;
@@ -10,10 +11,13 @@ pub(crate) mod import;
 pub(crate) mod navigation_index;
 pub(crate) mod operations;
 pub(crate) mod retry;
+pub mod row_locks;
 pub(crate) mod status;
 
+pub use operations::row_versioning::verify_row_version_digest;
 pub use operations::{
-    archive_table_data, delete_table_data, get_adjacent_table_data, get_last_table_data,
+    RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row,
+    save_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,
     get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,

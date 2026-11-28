@@ -650,6 +650,25 @@ fn validate_declaration_references(
                 .map_err(Status::invalid_argument)?;
         }
     }
+    if let Err(detail) = table.lifecycle_policy.validate_invariants() {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-lifecycle-policy-invalid",
+            &[("detail", detail.to_string())],
+        ));
+    }
+    if let Some(parent_link) = &table.lifecycle_policy.parent_freeze_link_column {
+        let valid_link = created
+            .column(table, parent_link)
+            .is_some_and(|column| column.field_type.link_target().is_some());
+        if !valid_link {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-lifecycle-parent-link",
+                &[("column", parent_link.clone())],
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -1292,6 +1311,16 @@ fn declare_from_recipe(
         .iter()
         .map(|column| (column.physical_name.as_str(), column))
         .collect::<HashMap<_, _>>();
+    let mut lifecycle_policy = contract.lifecycle_policy.clone();
+    if let Some(physical) = lifecycle_policy.parent_freeze_link_column.take() {
+        let column = by_physical.get(physical.as_str()).ok_or_else(|| {
+            export_error(
+                &contract.name,
+                format!("unknown lifecycle parent link column {physical}"),
+            )
+        })?;
+        lifecycle_policy.parent_freeze_link_column = Some(column.display_name.clone());
+    }
     let mut table = TableDeclaration {
         name: contract.name.clone(),
         global: contract.global,
@@ -1318,6 +1347,7 @@ fn declare_from_recipe(
         validations: Vec::new(),
         scripts: Vec::new(),
         carry: Vec::new(),
+        lifecycle_policy,
     };
 
     let expanded = expand_creation(&table, &table.columns, modules, &|column| {
@@ -1559,6 +1589,9 @@ async fn load_table_contract(
             enforcement: common::blueprint::ScriptEnforcement::try_from(row.enforcement)
                 .map_err(crate::error::internal)?,
         })).collect::<Result<Vec<_>, Status>>()?;
+    let lifecycle_policy =
+        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, id)
+            .await?;
     let settings = crate::capabilities::registry()
         .export_table_blueprint(tx, id)
         .await?;
@@ -1578,6 +1611,7 @@ async fn load_table_contract(
         ledger_postings: crate::ledgers::posting::export(tx, id).await?,
         validations,
         scripts,
+        lifecycle_policy,
         settings,
     })
 }
@@ -2102,6 +2136,10 @@ fn table_differences(
         (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
         (expected.indexes != actual.indexes, BlueprintTablePart::Indexes),
         (
+            expected.lifecycle_policy != actual.lifecycle_policy,
+            BlueprintTablePart::Settings,
+        ),
+        (
             expected.root_table != actual.root_table
                 || expected.row_display_columns != actual.row_display_columns
                 || expected.default_currency != actual.default_currency
@@ -2134,6 +2172,8 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "Steel scripts differ"
     } else if expected.indexes != actual.indexes {
         "indexes differ"
+    } else if expected.lifecycle_policy != actual.lifecycle_policy {
+        "lifecycle policy differs"
     } else if expected.root_table != actual.root_table
         || expected.row_display_columns != actual.row_display_columns
         || expected.default_currency != actual.default_currency
@@ -3000,6 +3040,14 @@ async fn restore_declared_settings(
         )
         .await?;
     }
+    if !table.lifecycle_policy.is_default() {
+        crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
+            tx,
+            table_id,
+            &table.lifecycle_policy,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -3331,6 +3379,7 @@ mod tests {
             ledger_postings: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),
+            lifecycle_policy: Default::default(),
             settings: Default::default(),
         }
     }

@@ -56,6 +56,7 @@ pub struct ExposedTable {
     history: HistoryPolicy,
     navigation: NavigationPolicy,
     created_at: CreatedAt,
+    lifecycle_policy: Option<crate::table_definition::lifecycle_policy::TableLifecyclePolicy>,
 }
 
 impl ExposedTable {
@@ -83,6 +84,7 @@ impl ExposedTable {
             history: HistoryPolicy::CurrentOnly,
             navigation: NavigationPolicy::Direct,
             created_at: CreatedAt::Auto,
+            lifecycle_policy: None,
         }
     }
 
@@ -214,7 +216,7 @@ impl ExposedTable {
         self
     }
 
-    /// Enables managed versions and the shared archive API.
+    /// Enables managed versions and the shared row version API.
     pub fn versioned(mut self) -> Self {
         self.history = HistoryPolicy::ManagedVersions;
         self.created_at = CreatedAt::Column("created_at".into());
@@ -285,6 +287,22 @@ impl ExposedTable {
     pub fn without_created_at(mut self) -> Self {
         self.created_at = CreatedAt::None;
         self
+    }
+
+    /// The table's lifecycle policy, stored on registration while the table
+    /// still has the default one. Its parent freeze link is a physical name.
+    pub fn lifecycle_policy(
+        mut self,
+        policy: crate::table_definition::lifecycle_policy::TableLifecyclePolicy,
+    ) -> Self {
+        self.lifecycle_policy = Some(policy);
+        self
+    }
+
+    pub(crate) fn declared_lifecycle_policy(
+        &self,
+    ) -> Option<&crate::table_definition::lifecycle_policy::TableLifecyclePolicy> {
+        self.lifecycle_policy.as_ref()
     }
 
     pub async fn resolve(

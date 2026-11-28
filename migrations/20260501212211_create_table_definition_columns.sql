@@ -92,18 +92,38 @@ CREATE INDEX idx_table_definition_columns_scope_schema
     ON table_definition_columns (scope_schema_id)
     WHERE scope_schema_id IS NOT NULL;
 
-CREATE TABLE table_row_archives (
+CREATE TABLE table_row_versions (
     id BIGSERIAL PRIMARY KEY,
     table_definition_id BIGINT NOT NULL
         REFERENCES table_definitions(id) ON DELETE RESTRICT,
     source_row_id BIGINT NOT NULL,
-    version_number BIGINT NOT NULL,
-    source_row_revision BIGINT NOT NULL,
+    version_number BIGINT NOT NULL CHECK (version_number >= 1),
+    source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
     snapshot JSONB NOT NULL,
-    archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    archived_by UUID NOT NULL,
+    snapshot_sha256 TEXT NOT NULL DEFAULT '',
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    saved_by UUID NOT NULL,
     UNIQUE (table_definition_id, source_row_id, version_number)
 );
 
-CREATE INDEX table_row_archives_source
-    ON table_row_archives (table_definition_id, source_row_id, archived_at DESC);
+CREATE INDEX table_row_versions_source
+    ON table_row_versions (table_definition_id, source_row_id, saved_at DESC);
+
+-- Saved versions are append-only history; the trigger enforces that for
+-- every writer. Profile and table deletion refuse while versions exist.
+
+CREATE FUNCTION prevent_table_row_version_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Saved row versions cannot be changed or deleted'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER table_row_versions_immutable BEFORE UPDATE OR DELETE ON table_row_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
+
+CREATE TRIGGER table_row_versions_no_truncate BEFORE TRUNCATE ON table_row_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();

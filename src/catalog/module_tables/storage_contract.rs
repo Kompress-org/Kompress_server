@@ -1,6 +1,8 @@
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
+use common::system_column::{ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN};
+
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 
 #[derive(Clone)]
@@ -207,6 +209,17 @@ pub(crate) async fn validate(
         || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete
     {
         require("row_revision", "int8", true)?;
+        require(ROW_FREEZE_STATE_COLUMN, "text", true)?;
+        for (name, kind) in [(ROW_RETIRED_AT_COLUMN, "timestamptz"), (ROW_RETIRED_BY_COLUMN, "uuid")] {
+            require(name, kind, false)?;
+            if columns.iter().any(|column| column.name == name && column.required) {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-0c85bfd9f3fa",
+                    &[("v0", name.to_string())],
+                ));
+            }
+        }
     }
     if spec.storage.navigation == NavigationPolicy::Tracked {
         require("deleted", "bool", true)?;
@@ -243,10 +256,16 @@ pub(crate) async fn validate_navigation(
     let tracked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1)
          AND tgname = 'track_table_navigation_visibility' AND tgenabled <> 'D'
-         AND tgfoid = 'public.track_table_navigation_visibility'::regproc AND tgargs = $2)",
+         AND tgfoid = 'public.track_table_navigation_visibility'::regproc AND tgargs = $2
+         AND (NOT $3 OR tgattr = ''::int2vector OR EXISTS (
+             SELECT 1 FROM pg_attribute
+             WHERE attrelid = tgrelid AND attname = 'retired_at' AND attnum = ANY(tgattr)
+         )))",
     )
     .bind(relation)
     .bind(format!("{table_id}\0").into_bytes())
+    .bind(spec.storage.history == HistoryPolicy::ManagedVersions
+        || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete)
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)?;
@@ -287,6 +306,11 @@ pub(crate) async fn provision_lifecycle(
     let mut definitions = vec![
         ("deleted", "BOOLEAN NOT NULL DEFAULT FALSE", "FALSE"),
         ("row_revision", "BIGINT NOT NULL DEFAULT 1", "1"),
+        (
+            ROW_FREEZE_STATE_COLUMN,
+            "TEXT NOT NULL DEFAULT 'open' CHECK (freeze_state IN ('open', 'frozen', 'sealed'))",
+            "'open'::text",
+        ),
     ];
     if versioned {
         definitions.extend([
@@ -302,6 +326,16 @@ pub(crate) async fn provision_lifecycle(
         if !columns.iter().any(|column| column.name == *name) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {relation} ADD COLUMN {name} {definition}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
+        }
+    }
+    for (name, kind) in [(ROW_RETIRED_AT_COLUMN, "TIMESTAMPTZ"), (ROW_RETIRED_BY_COLUMN, "UUID")] {
+        if !columns.iter().any(|column| column.name == name) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {relation} ADD COLUMN {name} {kind}"
             )))
             .execute(&mut *connection)
             .await
@@ -364,6 +398,32 @@ pub(crate) async fn provision_lifecycle(
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"
+            ))).execute(&mut *connection).await.map_err(crate::error::internal)?;
+        }
+    }
+    // Row locks mirror their state into `freeze_state`; this trigger enforces
+    // permanent immutability for `sealed` rows at the database level.
+    let immutability: Option<bool> = sqlx::query_scalar(
+        "SELECT tgfoid = 'public.enforce_row_immutability'::regproc AND tgtype = 27 AND tgenabled = 'O'
+                AND tgnargs = 0 AND tgqual IS NULL AND tgattr = ''::int2vector
+         FROM pg_trigger WHERE tgrelid = to_regclass($1) AND tgname = 'enforce_row_immutability'",
+    )
+    .bind(&relation)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    match immutability {
+        Some(true) => {}
+        Some(false) => {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-row-lock-trigger-conflict",
+                &[("relation", relation)],
+            ));
+        }
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TRIGGER enforce_row_immutability BEFORE UPDATE OR DELETE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.enforce_row_immutability()"
             ))).execute(&mut *connection).await.map_err(crate::error::internal)?;
         }
     }

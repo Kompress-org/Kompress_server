@@ -664,6 +664,13 @@ async fn apply_delta(
         return Ok(None);
     }
     lock_target_row(tx, profile_name, target).await?;
+    crate::tables_data::row_locks::allow_ledger_projection(
+        tx,
+        target.table_definition_id,
+        target.row_id,
+        std::slice::from_ref(&target.physical_column),
+    )
+    .await?;
     touched.insert((target.table_definition_id, target.row_id));
     let name = format!(
         "column:{}:{}:{}",
@@ -713,9 +720,11 @@ async fn apply_delta(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to project quantity ledger balance: {error}"
-            ))
+            crate::tables_data::row_locks::immutability_status(&error).unwrap_or_else(|| {
+                crate::error::internal(format!(
+                    "Failed to project quantity ledger balance: {error}"
+                ))
+            })
         })?;
     enqueue_search_index_job(
         tx,

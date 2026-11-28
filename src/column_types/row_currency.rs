@@ -1045,7 +1045,7 @@ pub(crate) async fn guard_source_currency_change(
             .read_sql();
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)
-                 OR EXISTS (SELECT 1 FROM table_row_archives archive
+                 OR EXISTS (SELECT 1 FROM table_row_versions archive
                             WHERE archive.table_definition_id = $2
                               AND archive.snapshot ->> $3 = $1::TEXT
                               AND archive.snapshot ->> $4 IS NOT NULL)",

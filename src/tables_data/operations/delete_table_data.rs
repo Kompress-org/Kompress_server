@@ -1,4 +1,5 @@
 // src/tables_data/operations/delete_table_data.rs
+use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -33,9 +34,9 @@ pub(super) async fn delete_row_in_transaction(
     actor: uuid::Uuid,
     options: crate::capabilities::RowOptions,
 ) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_attempt_with_transaction(
+    Box::pin(delete_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options),
-    )
+    ))
     .await
 }
 
@@ -45,9 +46,9 @@ async fn delete_table_data_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_attempt_with_transaction(
+    Box::pin(delete_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, actor_id, None, None,
-    )
+    ))
     .await
 }
 
@@ -170,6 +171,28 @@ async fn delete_table_data_attempt_with_transaction(
             ],
         )));
     }
+    crate::tables_data::row_locks::guard_row_mutation(
+        &mut tx,
+        resolved.schema_id,
+        resolved.table_definition_id,
+        request.record_id,
+        &[],
+        crate::tables_data::row_locks::RowMutationKind::Delete,
+    )
+    .await?;
+    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut **tx,
+        resolved.table_definition_id,
+    )
+    .await?;
+    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+        &mut tx,
+        &source,
+        resolved.table_definition_id,
+        &lifecycle,
+        request.record_id,
+    )
+    .await?;
     if super::row_versioning::row_has_lookup_references(&mut tx, &resolved, request.record_id)
         .await?
     {
@@ -249,6 +272,9 @@ async fn delete_table_data_attempt_with_transaction(
     let rows_affected = match result {
         Ok(result) => result.rows_affected(),
         Err(e) => {
+            if let Some(status) = crate::tables_data::row_locks::immutability_status(&e) {
+                return Err(status);
+            }
             // Handle "relation does not exist" error specifically
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
@@ -274,6 +300,15 @@ async fn delete_table_data_attempt_with_transaction(
             request.record_id,
         )
         .await?;
+        // The raw temporal input belongs to the live row, like its overrides.
+        sqlx::query!(
+            "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2",
+            resolved.table_definition_id,
+            request.record_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
         let source_row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "SELECT row_revision FROM {} WHERE id = $1 AND {scope}",
             qualified_table
@@ -282,6 +317,21 @@ async fn delete_table_data_attempt_with_transaction(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        record_row_audit_event(
+            &mut tx,
+            RowAuditEventSpec {
+                schema_id: resolved.schema_id,
+                table_definition_id: Some(resolved.table_definition_id),
+                row_id: Some(request.record_id),
+                event_kind: RowAuditEventKind::RowSoftDeleted,
+                actor_id,
+                row_revision: Some(source_row_revision),
+                version_number: None,
+                reason: String::new(),
+                details: serde_json::json!({}),
+            },
+        )
+        .await?;
         crate::ledgers::numeric::reverse_row_effects(
             &mut tx,
             &request.profile_name,

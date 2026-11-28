@@ -88,6 +88,69 @@ async fn guard_matched_record(
     Ok(())
 }
 
+/// The row lock a confirmed match holds on every record it settled.
+fn match_lock_ref(match_id: i64) -> String {
+    format!("match:{match_id}")
+}
+
+/// Locks, on every record the confirmed match settled, the amount, credit and
+/// currency columns its source reads, plus the links their currency follows.
+async fn hold_matched_records(
+    connection: &mut sqlx::PgConnection,
+    schema: i64,
+    match_id: i64,
+    actor: uuid::Uuid,
+) -> Result<(), Status> {
+    use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
+    let allocations: Vec<(i64, i64, Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT allocation.table_id, allocation.row_id, source.amount_column_id, source.credit_column_id, source.currency_column_id
+         FROM bank_allocations allocation
+         JOIN bank_matches matching ON matching.id = allocation.match_id AND matching.schema_id = allocation.schema_id
+         JOIN bank_entries entry ON entry.id = matching.entry_id
+         LEFT JOIN bank_sources source ON source.binding_id = entry.binding_id AND source.table_id = allocation.table_id
+         WHERE allocation.schema_id = $1 AND allocation.match_id = $2
+         ORDER BY allocation.table_id, allocation.row_id",
+    )
+    .bind(schema)
+    .bind(match_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut tables = std::collections::BTreeMap::<i64, (HashSet<i64>, Vec<i64>)>::new();
+    for (table, row, amount, credit, currency) in allocations {
+        let (ids, rows) = tables.entry(table).or_default();
+        ids.extend([amount, credit, currency].into_iter().flatten());
+        rows.push(row);
+    }
+    for (table, (ids, rows)) in tables {
+        let columns = bindings::columns(connection, table).await?;
+        let currency_links = columns
+            .iter()
+            .filter(|column| ids.contains(&column.stored.id))
+            .filter_map(|column| column.row_currency.amount_source().map(|source| source.link_column.clone()))
+            .collect::<HashSet<_>>();
+        let locked = columns
+            .iter()
+            .filter(|column| ids.contains(&column.stored.id) || currency_links.contains(&column.stored.physical_name))
+            .map(|column| column.stored.physical_name.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        if locked.is_empty() {
+            continue;
+        }
+        let spec = RowLockSpec {
+            owner_module: ID.into(),
+            owner_ref: match_lock_ref(match_id),
+            lock_level: RowLockLevel::Columns,
+            locked_columns: locked.into_iter().collect(),
+            allow_projection_columns: Vec::new(),
+            locked_by: Some(actor),
+            reason: "bank_match_confirmed".into(),
+        };
+        row_locks::acquire_row_locks_batch_in_tx(connection, schema, table, &rows, &spec).await?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct BankReconciliationCapability;
 

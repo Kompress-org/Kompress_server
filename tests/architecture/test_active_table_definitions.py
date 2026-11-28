@@ -15,7 +15,7 @@ RAW_TABLE_READ = re.compile(
 )
 
 # Files that intentionally read raw `table_definitions` (including retired rows)
-# for lifecycle/reactivation, profile copy/export/deletion, historical archive
+# for lifecycle/reactivation, profile copy/export/deletion, saved-version
 # lookups, permission family-root joins, module re-registration guards, or the
 # centralized `catalog/repo/tables.rs` active-only gateway (which enforces
 # `deleted = FALSE` directly so compile-time SQLx retains `NOT NULL` metadata).

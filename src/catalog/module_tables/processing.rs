@@ -436,7 +436,7 @@ async fn require_empty_processing_state(
     let dependent: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)
          OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)
-         OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1) AS "dependent!""#,
+         OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1) AS "dependent!""#,
         table_id,
     )
     .fetch_one(&mut **tx)

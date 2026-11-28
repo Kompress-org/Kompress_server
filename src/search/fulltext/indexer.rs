@@ -2,7 +2,7 @@ mod writer_thread;
 
 use writer_thread::{WriterHandle, WriterThread};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -24,8 +24,7 @@ use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
 use crate::search::outbox::SearchIndexOperation;
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
-use common::search::archived_search_row_key;
-use common::search::normalize_column_name;
+use common::search::{SAVED_VERSION_ROW_KEY_PREFIX, normalize_column_name, parse_saved_version_search_row_key, saved_version_search_row_key};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
@@ -128,7 +127,7 @@ async fn initialize_search_indexes_with_writer(
             row_ids.extend(
                 sqlx::query_scalar!(
                     r#"SELECT DISTINCT source_row_id
-                       FROM table_row_archives
+                       FROM table_row_versions
                        WHERE table_definition_id = $1"#,
                     resolved.table_definition_id,
                 )
@@ -550,7 +549,7 @@ pub async fn indexer_task(
 }
 
 async fn lock_rebuild_catalog(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
-    sqlx::query("LOCK TABLE schemas, table_definitions, table_row_archives IN SHARE MODE")
+    sqlx::query("LOCK TABLE schemas, table_definitions, table_row_versions IN SHARE MODE")
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -616,7 +615,7 @@ async fn next_rebuild_row_ids(
                SELECT id AS row_id FROM {qualified_table} indexed_rows WHERE id > $1
                UNION
                SELECT source_row_id
-               FROM table_row_archives
+               FROM table_row_versions
                WHERE table_definition_id = $2 AND source_row_id > $1
            ) source
            ORDER BY source.row_id
@@ -1219,19 +1218,33 @@ async fn prepare_index_batch(
     for (row_id, indexed) in &mut prepared_rows {
         projections.apply(*row_id, &mut indexed.values)?;
     }
-    let archive_row_ids = if source.storage.is_some() {
+    let retired_ids: HashSet<i64> = if source.has_retirement_columns() {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE id = ANY($1) AND {} AND retired_at IS NOT NULL",
+            source.physical_relation(),
+            source.scope_predicate(),
+        )))
+        .bind(&data.row_ids)
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        HashSet::new()
+    };
+    let saved_row_ids = if source.storage.is_some() {
         prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
     } else {
         data.row_ids.clone()
     };
-    let archives = if source.history()
+    let saved_versions = if source.history()
         == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
     {
-        load_archived_rows(
+        load_saved_version_rows(
             &mut *connection,
             resolved.table_definition_id,
             &source,
-            &archive_row_ids,
+            &saved_row_ids,
             &columns,
             &projections,
         )
@@ -1245,7 +1258,8 @@ async fn prepare_index_batch(
         table_definition_id: resolved.table_definition_id,
         row_ids: data.row_ids,
         rows: prepared_rows,
-        archives,
+        retired_ids,
+        saved_versions,
         started,
     })
 }
@@ -1256,7 +1270,8 @@ struct PreparedIndexBatch {
     table_definition_id: i64,
     row_ids: Vec<i64>,
     rows: Vec<(i64, IndexedRow)>,
-    archives: Vec<(i64, i64, IndexedRow)>,
+    retired_ids: HashSet<i64>,
+    saved_versions: Vec<(i64, i64, IndexedRow)>,
     started: Instant,
 }
 
@@ -1287,17 +1302,20 @@ impl PreparedIndexBatch {
         for row_id in &self.row_ids {
             delete_row_from_writer(writer, fields, &self.table_name, *row_id);
             writer.delete_query(Box::new(RegexQuery::from_pattern(
-                &format!("__archive__:{}:{row_id}:.*", self.table_definition_id),
+                &format!("{SAVED_VERSION_ROW_KEY_PREFIX}{}:{row_id}:.*", self.table_definition_id),
                 fields.row_key,
             )?))?;
         }
         for (row_id, row) in self.rows {
+            if self.retired_ids.contains(&row_id) {
+                continue;
+            }
             if add_row_to_writer(writer, fields, &self.table_name, row_id, &row)? {
                 indexed_rows += 1;
             }
         }
-        for (row_id, version, archived) in self.archives {
-            let row_key = archived_search_row_key(self.table_definition_id, row_id, version);
+        for (row_id, version, saved_version) in self.saved_versions {
+            let row_key = saved_version_search_row_key(self.table_definition_id, row_id, version);
             writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
             add_document_to_writer(
                 writer,
@@ -1305,7 +1323,7 @@ impl PreparedIndexBatch {
                 &self.table_name,
                 row_id,
                 &row_key,
-                &archived,
+                &saved_version,
             )?;
         }
         info!(
@@ -1372,15 +1390,15 @@ fn add_document_to_writer(
     let mut document = TantivyDocument::default();
     document.add_u64(fields.pg_id, row_id as u64);
     document.add_u64(fields.row_revision, row.row_revision);
-    let archive = common::search::parse_archived_search_row_key(row_key);
-    document.add_u64(fields.is_archived, u64::from(archive.is_some()));
+    let saved_version = parse_saved_version_search_row_key(row_key);
+    document.add_u64(fields.is_saved_version, u64::from(saved_version.is_some()));
     document.add_u64(
         fields.table_definition_id,
-        archive.map(|item| item.0 as u64).unwrap_or_default(),
+        saved_version.map(|item| item.0 as u64).unwrap_or_default(),
     );
     document.add_u64(
         fields.version_number,
-        archive.map(|item| item.2 as u64).unwrap_or_default(),
+        saved_version.map(|item| item.2 as u64).unwrap_or_default(),
     );
     document.add_text(fields.table_name, table_name);
     document.add_text(fields.row_key, &row_key);
@@ -1395,7 +1413,7 @@ fn add_document_to_writer(
     Ok(true)
 }
 
-async fn load_archived_rows(
+async fn load_saved_version_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
     source: &crate::catalog::shared::table_source::TableSource,
@@ -1404,18 +1422,18 @@ async fn load_archived_rows(
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
     let query = format!(
-        "SELECT archive.source_row_id AS archive_row_id, archive.version_number AS archive_version, {}
-         FROM table_row_archives archive CROSS JOIN LATERAL {} t
-         WHERE archive.table_definition_id = $1 AND archive.source_row_id = ANY($2)
-         ORDER BY archive.source_row_id, archive.version_number",
-        indexed_row_select(columns), source.snapshot_sql("archive.snapshot"),
+        "SELECT snapshot.source_row_id AS saved_row_id, snapshot.version_number AS saved_version, {}
+         FROM table_row_versions snapshot CROSS JOIN LATERAL {} t
+         WHERE snapshot.table_definition_id = $1 AND snapshot.source_row_id = ANY($2)
+         ORDER BY snapshot.source_row_id, snapshot.version_number",
+        indexed_row_select(columns), source.snapshot_sql("snapshot.snapshot"),
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query)).bind(table_definition_id).bind(row_ids)
         .fetch_all(&mut *connection).await?;
     let decoded = decode_labelled_rows(connection, &rows, columns, true, projections).await?;
     rows.iter().zip(decoded).map(|(row, (id, mut indexed))| {
         projections.apply(id, &mut indexed.values)?;
-        Ok((id, row.try_get("archive_version")?, indexed))
+        Ok((id, row.try_get("saved_version")?, indexed))
     }).collect()
 }
 
@@ -1789,19 +1807,19 @@ mod tests {
     }
 
     #[test]
-    fn updating_current_document_preserves_an_archived_version() {
+    fn updating_current_document_preserves_a_saved_version() {
         let (index, fields) = build_test_index();
-        let archive_key = archived_search_row_key(40, 7, 1);
+        let saved_version_key = saved_version_search_row_key(40, 7, 1);
         let mut writer = index.writer(50_000_000).expect("test writer should open");
         add_document_to_writer(
             &mut writer,
             &fields,
             "customers",
             7,
-            &archive_key,
+            &saved_version_key,
             &indexed_row(&[("1", "Old name")]),
         )
-        .expect("archive should index");
+        .expect("saved version should index");
         add_row_to_writer(
             &mut writer,
             &fields,
@@ -1827,7 +1845,7 @@ mod tests {
             .expect("updated current document should commit");
 
         assert_eq!(
-            doc_freq(&index, &Term::from_field_text(fields.row_key, &archive_key)),
+            doc_freq(&index, &Term::from_field_text(fields.row_key, &saved_version_key)),
             1
         );
         assert_eq!(

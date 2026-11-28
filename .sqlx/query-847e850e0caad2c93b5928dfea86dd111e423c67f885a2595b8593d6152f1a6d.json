@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (SELECT 1 FROM table_definition_links link JOIN table_definitions source ON source.id = link.source_table_id\n             WHERE source.deleted = FALSE AND link.linked_table_id = $1 AND NOT (source.id = ANY($2)))\n             OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1)) AS \"linked!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "linked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "847e850e0caad2c93b5928dfea86dd111e423c67f885a2595b8593d6152f1a6d"
+}

@@ -1,9 +1,10 @@
+use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeSet;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, ArchiveTableDataResponse, TableUpdateImpactRequest,
+    SaveRowVersionRequest, TableUpdateImpactRequest,
     TableUpdateImpactResponse,
 };
 use serde_json::Value;
@@ -34,11 +35,11 @@ pub async fn table_update_impact(
     })
 }
 
-pub async fn archive_table_data(
+pub async fn save_row_version(
     db_pool: &PgPool,
-    request: ArchiveTableDataRequest,
+    request: SaveRowVersionRequest,
     actor_id: Uuid,
-) -> Result<ArchiveTableDataResponse, Status> {
+) -> Result<SavedRowVersion, Status> {
     if request.expected_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -48,11 +49,11 @@ pub async fn archive_table_data(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(internal("start archive transaction"))?;
+        .map_err(internal("start row version transaction"))?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
-        .map_err(internal("isolate archive transaction"))?;
+        .map_err(internal("isolate row version transaction"))?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target =
         resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
@@ -61,24 +62,116 @@ pub async fn archive_table_data(
     crate::catalog::shared::features::require(
         &mut *tx,
         target.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows,
+        common::proto::komp_ac::table_definition::CatalogFeature::SaveRowVersions,
     )
     .await?;
+    let loaded = load_row_snapshot(&mut tx, &target, &source, request.id).await?;
+    if loaded.revision != request.expected_revision {
+        return Err(super::row_stale_status(crate::i18n::text_args(
+            "server-detail-1cd51e15d842",
+            &[
+                ("v0", format!("{}", request.id)),
+                ("v1", format!("{}", request.expected_revision)),
+                ("v2", format!("{}", loaded.revision)),
+            ],
+        )));
+    }
+    crate::tables_data::row_locks::guard_row_mutation(
+        &mut tx,
+        target.schema_id,
+        target.table_definition_id,
+        request.id,
+        &[],
+        crate::tables_data::row_locks::RowMutationKind::SaveVersion,
+    )
+    .await?;
+    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut *tx,
+        target.table_definition_id,
+    )
+    .await?;
+    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+        &mut tx,
+        &source,
+        target.table_definition_id,
+        &lifecycle,
+        request.id,
+    )
+    .await?;
+    guard_locked_row(&mut tx, &request.profile_name, &target, &source, &loaded.columns, request.id, loaded.revision, actor_id)
+        .await?;
+    let saved = store_row_snapshot(&mut tx, &target, &source, request.id, loaded, actor_id).await?;
+    if source.storage.is_none() {
+        enqueue_search_index_job(
+            &mut tx,
+            &target.schema_name,
+            &target.table_name,
+            request.id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(internal("enqueue saved row version for search indexing"))?;
+    }
+    tx.commit().await.map_err(internal("commit saved row version"))?;
+    Ok(saved)
+}
+
+/// A row version saved by [`save_row_version_in_tx`].
+#[derive(Debug)]
+pub struct SavedRowVersion {
+    pub saved_version: i64,
+    pub saved_at: jiff::Timestamp,
+    /// Profiles whose saved records read the saved version.
+    pub affected_profiles: Vec<String>,
+    /// The live row's version after the snapshot.
+    pub current_version: i64,
+    pub row_revision: i64,
+}
+
+/// The live row's exposed values, as a version snapshot stores them.
+struct RowSnapshot {
+    snapshot: Value,
+    revision: i64,
+    version: i64,
+    columns: Vec<crate::catalog::shared::column_mapping::TableColumnMapping>,
+}
+
+/// Saves the live row as its current version and advances the row to the
+/// next version, inside the caller's transaction. The caller has already
+/// checked the row's revision, its locks and the module hooks; it holds the
+/// row `FOR UPDATE` from here on.
+pub(crate) async fn save_row_version_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    actor_id: Uuid,
+) -> Result<SavedRowVersion, Status> {
+    let loaded = load_row_snapshot(tx, target, source, row_id).await?;
+    store_row_snapshot(tx, target, source, row_id, loaded, actor_id).await
+}
+
+async fn load_row_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+) -> Result<RowSnapshot, Status> {
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
     let mut columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        &mut *tx,
+        &mut **tx,
         target.table_definition_id,
         &[],
     )
     .await
     .map_err(row_error)?;
     let mut extra =
-        crate::tables_data::source_extra_columns(&mut *tx, target.table_definition_id).await?;
-    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(&mut tx, target.table_definition_id).await?;
+        crate::tables_data::source_extra_columns(&mut **tx, target.table_definition_id).await?;
+    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, target.table_definition_id).await?;
     columns.retain(|column| !virtual_columns.contains(&column.physical_name));
     extra.retain(|column| !virtual_columns.contains(column));
-    let sources = crate::column_types::row_currency::CurrencySources::load(&mut *tx, target.table_definition_id, &columns).await?;
+    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, target.table_definition_id, &columns).await?;
     let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?;
     let mut json_fields = vec![
         "('id', to_jsonb(current_row.id))".to_owned(),
@@ -113,26 +206,16 @@ pub async fn archive_table_data(
          WHERE id = $1 AND deleted = FALSE AND {scope} FOR UPDATE"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(snapshot_sql))
-        .bind(request.id)
-        .fetch_optional(&mut *tx)
+        .bind(row_id)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(internal("load row for archiving"))?
+        .map_err(internal("load row for version saving"))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
     let revision = row
         .try_get::<String, _>("row_revision")
         .map_err(row_error)?
         .parse::<i64>()
         .map_err(crate::error::internal)?;
-    if revision != request.expected_revision {
-        return Err(super::row_stale_status(crate::i18n::text_args(
-            "server-detail-1cd51e15d842",
-            &[
-                ("v0", format!("{}", request.id)),
-                ("v1", format!("{}", request.expected_revision)),
-                ("v2", format!("{}", revision)),
-            ],
-        )));
-    }
     let version = row
         .try_get::<String, _>("version")
         .map_err(row_error)?
@@ -142,14 +225,14 @@ pub async fn archive_table_data(
     let typed = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
     let values = snapshot
         .as_object_mut()
-        .ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+        .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
     for column in &columns {
         if column.field_type.is_temporal()
             || column.field_type.is_decimal()
         {
             let text = typed
                 .get(&column.physical_name)
-                .ok_or_else(|| crate::error::internal("Missing archived typed column"))?;
+                .ok_or_else(|| crate::error::internal("Missing saved version typed column"))?;
             values.insert(
                 column.physical_name.clone(),
                 if text.is_empty() {
@@ -167,7 +250,7 @@ pub async fn archive_table_data(
     if let Some(storage) = &source.storage {
         let values = snapshot
             .as_object_mut()
-            .ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+            .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
         values.retain(|physical, _| {
             matches!(
                 physical.as_str(),
@@ -182,55 +265,191 @@ pub async fn archive_table_data(
                     .any(|link| link.version_column == *physical)
         });
     }
-    let archived_at = sqlx::query_scalar!(
-        r#"INSERT INTO table_row_archives
-               (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, archived_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (table_definition_id, source_row_id, version_number)
-           DO NOTHING
-           RETURNING archived_at AS "archived_at: jiff_sqlx::Timestamp""#,
-        target.table_definition_id,
-        request.id,
-        version,
-        revision,
+    Ok(RowSnapshot {
         snapshot,
-        actor_id,
+        revision,
+        version,
+        columns,
+    })
+}
+
+pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
+    let mut canonical = value.clone();
+    canonical.sort_all_objects();
+    serde_json::to_vec(&canonical).expect("JSON values serialize")
+}
+
+pub fn canonical_json_sha256(value: &serde_json::Value) -> String {
+    crate::digest::sha256_hex(&canonical_json_bytes(value))
+}
+
+pub async fn verify_row_version_digest(
+    conn: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    source_row_id: i64,
+    version_number: i64,
+) -> Result<String, Status> {
+    let (snapshot, stored): (serde_json::Value, String) = sqlx::query_as(
+        "SELECT snapshot, snapshot_sha256 FROM table_row_versions
+         WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
     )
-    .fetch_optional(&mut *tx)
+    .bind(table_definition_id)
+    .bind(source_row_id)
+    .bind(version_number)
+    .fetch_optional(conn)
     .await
-    .map_err(internal("store row archive"))?
+    .map_err(internal("load row version digest"))?
+    .ok_or_else(|| Status::not_found("Row version not found"))?;
+    let computed = canonical_json_sha256(&snapshot);
+    if !stored.is_empty() && stored != computed {
+        return Err(Status::data_loss("Row version snapshot digest mismatch"));
+    }
+    Ok(computed)
+}
+
+async fn store_row_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    loaded: RowSnapshot,
+    actor_id: Uuid,
+) -> Result<SavedRowVersion, Status> {
+    let RowSnapshot {
+        snapshot,
+        revision,
+        version,
+        ..
+    } = loaded;
+    let snapshot_sha256 = canonical_json_sha256(&snapshot);
+    let saved_at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
+        "INSERT INTO table_row_versions
+             (table_definition_id, source_row_id, version_number, source_row_revision,
+              snapshot, saved_by, snapshot_sha256)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (table_definition_id, source_row_id, version_number) DO NOTHING
+         RETURNING saved_at",
+    )
+    .bind(target.table_definition_id)
+    .bind(row_id)
+    .bind(version)
+    .bind(revision)
+    .bind(snapshot)
+    .bind(actor_id)
+    .bind(snapshot_sha256)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal("store row version"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::AlreadyExists, "server-6315c7c6fee2"))?;
-    let affected_profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
+    let affected_profiles = profiles_using_version(tx, target, row_id, version).await?;
     let advance_sql = format!(
-        "UPDATE {qualified_table} SET version = version + 1 WHERE id = $1 AND {scope} RETURNING version, row_revision"
+        "UPDATE {} SET version = version + 1 WHERE id = $1 AND {} RETURNING version, row_revision",
+        source.physical_relation(),
+        source.scope_predicate(),
     );
     let advanced = sqlx::query(sqlx::AssertSqlSafe(advance_sql))
-        .bind(request.id)
-        .fetch_one(&mut *tx)
+        .bind(row_id)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(internal("advance row version"))?;
-    let current_version: i64 = advanced.try_get("version").map_err(row_error)?;
-    let new_revision: i64 = advanced.try_get("row_revision").map_err(row_error)?;
-    if source.storage.is_none() {
-        enqueue_search_index_job(
-            &mut tx,
-            &target.schema_name,
-            &target.table_name,
-            request.id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(internal("enqueue archived row for search indexing"))?;
-    }
-    tx.commit().await.map_err(internal("commit row archive"))?;
-    Ok(ArchiveTableDataResponse {
-        success: true,
-        archived_version: version,
-        archived_at: archived_at.to_jiff().to_string(),
+        .map_err(|error| {
+            crate::tables_data::row_locks::immutability_status(&error)
+                .unwrap_or_else(|| internal("advance row version")(error))
+        })?;
+    record_row_audit_event(
+        &mut **tx,
+        RowAuditEventSpec {
+            schema_id: target.schema_id,
+            table_definition_id: Some(target.table_definition_id),
+            row_id: Some(row_id),
+            event_kind: RowAuditEventKind::VersionSaved,
+            actor_id: Some(actor_id),
+            row_revision: Some(revision),
+            version_number: Some(version),
+            reason: String::new(),
+            details: serde_json::json!({}),
+        },
+    )
+    .await?;
+    Ok(SavedRowVersion {
+        saved_version: version,
+        saved_at: saved_at.to_jiff(),
         affected_profiles: affected_profiles.into_iter().collect(),
-        current_version,
-        row_revision: new_revision,
+        current_version: advanced.try_get("version").map_err(row_error)?,
+        row_revision: advanced.try_get("row_revision").map_err(row_error)?,
     })
+}
+
+/// Saving a version advances `version` and `row_revision`, so a module that
+/// locks the row (an issued document, a confirmed match) must refuse it like
+/// any other write. The hooks see every user column rewritten with its
+/// current value. Only `BeforeWrite` runs: no business value changes, so
+/// there is nothing to repost or recalculate afterwards.
+#[allow(clippy::too_many_arguments)]
+async fn guard_locked_row(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    row_id: i64,
+    revision: i64,
+    actor_id: Uuid,
+) -> Result<(), Status> {
+    let logical_types: std::collections::HashMap<_, _> = columns
+        .iter()
+        .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+        .collect();
+    let mut required_columns: std::collections::HashSet<String> =
+        logical_types.keys().cloned().collect();
+    required_columns.extend(["id", "deleted", "row_revision"].map(str::to_string));
+    let (columns_clause, _) = crate::catalog::shared::row_data::stored_row_select(
+        &mut **tx,
+        target.table_definition_id,
+        &required_columns,
+        &logical_types,
+        columns,
+        "current_source.",
+    )
+    .await?;
+    let read_sql = source.read_sql();
+    let current = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {columns_clause} FROM {read_sql} current_source WHERE id = $1"
+    )))
+    .bind(row_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal("load row for version guards"))?;
+    let previous = crate::catalog::shared::row_data::read_stored_row(
+        &current,
+        &required_columns,
+        &logical_types,
+        columns,
+    )?;
+    let mut changes = previous.clone();
+    changes.retain(|column, _| logical_types.contains_key(column));
+    crate::capabilities::registry()
+        .row(
+            tx,
+            crate::capabilities::RowPhase::BeforeWrite,
+            &crate::capabilities::RowContext {
+                table: crate::capabilities::TableContext {
+                    schema_id: target.schema_id,
+                    profile_name,
+                    table_definition_id: target.table_definition_id,
+                    table_name: &target.table_name,
+                    qualified_table: &read_sql,
+                },
+                mutation: crate::capabilities::RowMutation::Update,
+                record_id: Some(row_id),
+                revision,
+                actor_id: Some(actor_id),
+                previous: Some(&previous),
+                changes: Some(&changes),
+                options: None,
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 pub async fn row_has_lookup_references(
@@ -263,6 +482,24 @@ pub async fn row_version_has_references(
         .is_empty())
 }
 
+/// Whether any live row currently pins `(table_definition_id, row_id, version)`
+/// through a `COPIED` link (regardless of display columns or projections).
+pub(crate) async fn version_has_copied_references(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    row_id: i64,
+    version: i64,
+) -> Result<bool, Status> {
+    let links = load_incoming_links(tx, table_definition_id)
+        .await?
+        .into_iter()
+        .filter(|link| link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied)
+        .collect();
+    Ok(!profiles_using_incoming_links(tx, links, row_id, version)
+        .await?
+        .is_empty())
+}
+
 async fn profiles_using_version(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
@@ -288,7 +525,7 @@ struct IncomingLink {
 /// through COPIED links (and everything inside a COPIED read is frozen too).
 #[derive(Default)]
 pub(crate) struct UpdateImpact {
-    /// A saved linked value would change: the row must be archived first.
+    /// A saved linked value would change: the row version must be saved first.
     pub(crate) refused: bool,
     /// Profiles whose saved labels would change: the edit needs their confirmation.
     pub(crate) profiles: BTreeSet<String>,
@@ -524,5 +761,5 @@ fn internal(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid archive row: {error}"))
+    crate::error::internal(format!("Invalid saved row version: {error}"))
 }

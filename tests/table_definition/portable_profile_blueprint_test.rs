@@ -865,3 +865,238 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
         .expect("imported account registration and ledger foreign key");
     assert_eq!(linked_table, ("ledger_accounts".into(), "system_locked".into()));
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_blueprints() {
+    use server::table_definition::lifecycle_policy::{
+        ProfileApprovalPolicy, TableLifecyclePolicy, TableLifecyclePreset,
+        load_table_lifecycle_policy, set_table_lifecycle_policy,
+    };
+
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    ensure_rbac(&source_pool).await;
+    ensure_rbac(&target_pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool)
+        .await
+        .unwrap();
+
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    let legacy_profile = unique_profile_name();
+
+    for (name, columns) in [
+        (
+            "orders",
+            vec![ColumnDefinition {
+                name: "Code".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+        ),
+        (
+            "order_lines",
+            vec![
+                ColumnDefinition {
+                    name: "Parent Order".into(),
+                    field_type: "link(orders)".into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "Note".into(),
+                    field_type: "text".into(),
+                    ..Default::default()
+                },
+            ],
+        ),
+        (
+            "audit_trail",
+            vec![ColumnDefinition {
+                name: "Message".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+        ),
+    ] {
+        post_table_definition(
+            &source_pool,
+            PostTableDefinitionRequest {
+                profile_name: source_profile.clone(),
+                table_name: name.into(),
+                columns,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create source table");
+    }
+
+    let doc_policy = TableLifecyclePolicy {
+        on_profile_approval: ProfileApprovalPolicy::KeepOpen,
+        ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document)
+    };
+    set_table_lifecycle_policy(&source_pool, &source_profile, "orders", doc_policy.clone(), 1)
+        .await
+        .expect("set orders policy");
+    let line_policy = TableLifecyclePolicy {
+        parent_freeze_link_column: Some("Parent Order".into()),
+        ..TableLifecyclePolicy::default()
+    };
+    set_table_lifecycle_policy(&source_pool, &source_profile, "order_lines", line_policy, 1)
+        .await
+        .expect("set order_lines policy");
+    let append_only = TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly);
+    set_table_lifecycle_policy(
+        &source_pool,
+        &source_profile,
+        "audit_trail",
+        append_only.clone(),
+        1,
+    )
+    .await
+    .expect("set audit_trail policy");
+
+    let blueprint_json = export_profile_blueprint(
+        &source_pool,
+        ExportProfileBlueprintRequest {
+            profile_name: source_profile.clone(),
+            table_names: Vec::new(),
+        },
+    )
+    .await
+    .expect("export blueprint")
+    .blueprint_json;
+
+    // Exported blueprint stores parent_freeze_link_column by public display alias.
+    let parsed = common::blueprint::parse(&blueprint_json).expect("parse exported blueprint");
+    let exported_lines = parsed
+        .tables
+        .iter()
+        .find(|table| table.name == "order_lines")
+        .unwrap();
+    assert_eq!(
+        exported_lines
+            .lifecycle_policy
+            .parent_freeze_link_column
+            .as_deref(),
+        Some("Parent Order")
+    );
+
+    let plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json: blueprint_json.clone(),
+            keep_existing_tables: Vec::new(),
+        },
+    )
+    .await
+    .expect("plan import");
+    assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+
+    import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(),
+            blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+            keep_existing_tables: Vec::new(),
+        },
+        actor,
+    )
+    .await
+    .expect("import blueprint");
+
+    let table_id = |pool: DatabaseContext, profile: String, table: &'static str| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT d.id FROM table_definitions d
+             JOIN schemas s ON s.id = d.schema_id
+             WHERE s.name = $1 AND d.table_name = $2 AND d.deleted = FALSE",
+        )
+        .bind(&profile)
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    let orders_id = table_id(target_pool.clone(), target_profile.clone(), "orders").await;
+    let lines_id = table_id(target_pool.clone(), target_profile.clone(), "order_lines").await;
+    let audit_id = table_id(target_pool.clone(), target_profile.clone(), "audit_trail").await;
+
+    assert_eq!(
+        load_table_lifecycle_policy(&target_pool, orders_id)
+            .await
+            .unwrap(),
+        doc_policy
+    );
+    assert_eq!(
+        load_table_lifecycle_policy(&target_pool, audit_id)
+            .await
+            .unwrap(),
+        append_only
+    );
+    let imported_line_policy = load_table_lifecycle_policy(&target_pool, lines_id)
+        .await
+        .unwrap();
+    let parent_physical: String = sqlx::query_scalar(
+        "SELECT physical_name FROM table_definition_columns
+         WHERE table_definition_id = $1 AND display_name = 'Parent Order'",
+    )
+    .bind(lines_id)
+    .fetch_one(&target_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        imported_line_policy.parent_freeze_link_column.as_deref(),
+        Some(parent_physical.as_str())
+    );
+
+    // Legacy v5 blueprints without lifecycle_policy import cleanly with the default Record policy.
+    let legacy_json = serde_json::json!({
+        "format": common::blueprint::FORMAT,
+        "version": common::blueprint::VERSION,
+        "source_profile": "legacy_src",
+        "profile": { "is_active": true },
+        "tables": [{
+            "name": "legacy_notes",
+            "columns": [{ "name": "Body", "field_type": "text" }]
+        }],
+        "reports": [],
+        "modules": [],
+        "module_tables": []
+    })
+    .to_string();
+    let legacy_plan = plan_profile_blueprint_import(
+        &target_pool,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: legacy_profile.clone(),
+            blueprint_json: legacy_json.clone(),
+            keep_existing_tables: Vec::new(),
+        },
+    )
+    .await
+    .expect("plan legacy import");
+    assert!(legacy_plan.can_import);
+    import_profile_blueprint(
+        &target_pool,
+        ImportProfileBlueprintRequest {
+            target_profile_name: legacy_profile.clone(),
+            blueprint_json: legacy_json,
+            expected_plan_sha256: legacy_plan.plan_sha256,
+            keep_existing_tables: Vec::new(),
+        },
+        actor,
+    )
+    .await
+    .expect("import legacy blueprint");
+    let legacy_id = table_id(target_pool.clone(), legacy_profile, "legacy_notes").await;
+    assert_eq!(
+        load_table_lifecycle_policy(&target_pool, legacy_id)
+            .await
+            .unwrap(),
+        TableLifecyclePolicy::default()
+    );
+}

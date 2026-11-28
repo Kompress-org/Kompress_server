@@ -439,7 +439,7 @@ impl MoneyFixture {
                  'outbox', (SELECT jsonb_agg(to_jsonb(pending) ORDER BY pending.id)
                             FROM search_index_outbox pending WHERE profile_name = $1 AND table_name = $2),
                  'archives', (SELECT jsonb_agg(to_jsonb(archive) ORDER BY archive.id)
-                              FROM table_row_archives archive WHERE table_definition_id = $3))",
+                              FROM table_row_versions archive WHERE table_definition_id = $3))",
             quote_identifier(&self.profile), quote_identifier(TABLE),
         ))).bind(&self.profile).bind(TABLE).bind(self.table_id).fetch_one(&self.db).await.unwrap()
     }

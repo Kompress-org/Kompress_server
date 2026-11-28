@@ -3,6 +3,7 @@
 mod carry_rules;
 pub(crate) mod child_references;
 pub mod grpc;
+pub mod lifecycle_policy;
 pub(crate) mod managed_table;
 pub mod models;
 pub(crate) mod operations;
@@ -21,3 +22,7 @@ pub use operations::{
     set_my_carry_rules, set_row_display_columns, set_table_indexes,
 };
 pub use repo::{TableDefRow, get_table_definition};
+pub use lifecycle_policy::{
+    TableLifecyclePolicy, TableLifecyclePreset, load_table_lifecycle_policy,
+    set_table_lifecycle_policy,
+};

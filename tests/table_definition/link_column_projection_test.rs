@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest, LinkMode, CopyProfileRequest,
 };
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
     ResolvedTableLinkStatus,
 };
 use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
@@ -15,7 +15,7 @@ use server::table_definition::{
     add_table_columns, get_profile_details, post_table_definition, set_column_required,
 };
 use server::tables_data::{
-    archive_table_data, get_table_data, post_table_data, put_table_data,
+    save_row_version, get_table_data, post_table_data, put_table_data,
     put_table_data_confirmed_for_timezone,
 };
 use std::collections::HashMap;
@@ -344,9 +344,9 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     assert_eq!(confirmed.code(), tonic::Code::FailedPrecondition);
     assert!(confirmed.message().contains("archive"));
 
-    let archived = archive_table_data(
+    let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
             id: source.inserted_id,
@@ -519,9 +519,9 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         "Old address"
     );
 
-    let archived_again = archive_table_data(
+    let archived_again = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
             id: source.inserted_id,
@@ -816,9 +816,9 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     assert!(!remaining.data.contains_key("address"));
 
     let current = get_table_data(&pool, load.clone()).await.unwrap();
-    archive_table_data(
+    save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
             expected_revision: current.data["row_revision"].parse().unwrap(),
         },
@@ -833,7 +833,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     ).await.unwrap();
     assert_eq!(archived_owner.data["lookup_address"], "Other address");
     let archived_lookup: bool = sqlx::query_scalar(
-        "SELECT snapshot ? $2 FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = $3 AND version_number = 1",
+        "SELECT snapshot ? $2 FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $3 AND version_number = 1",
     ).bind(orders.id).bind(&lookup_physical).bind(owner.inserted_id).fetch_one(&*pool).await.unwrap();
     assert!(!archived_lookup);
     server::table_definition::put_table_definition(
@@ -929,9 +929,9 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"{profile}\".projection_sources SET \"{stock_physical}\" = 12, \"{flag_physical}\" = TRUE WHERE id = $1",
     ))).bind(source.inserted_id).execute(&pool).await.unwrap();
-    let archived_partner = archive_table_data(
+    let archived_partner = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: "partners".into(),
             id: partner.inserted_id,
@@ -1190,9 +1190,9 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     )
     .await
     .unwrap();
-    let archived_source = archive_table_data(
+    let archived_source = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: "projection_sources".into(),
             id: source.inserted_id,
@@ -1436,7 +1436,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
     }
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
         expected_revision: directory.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -1448,7 +1448,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "Old street");
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: adresar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -1462,7 +1462,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     assert_eq!(saved.data["ulica"], "Old street");
     assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["ulica"], "Old street");
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: tovar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -1548,7 +1548,7 @@ async fn link_mode_controls_values_resolution_and_labels(
         profile_name: profile.clone(), table_name: "owners".into(),
         data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
     }, &indexer).await.unwrap();
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
         expected_revision: target.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -1615,7 +1615,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     let invoice = post_table_data(&pool, insert("faktura", HashMap::from([
         ("odberatel".into(), row_id(address.inserted_id)),
     ])), &indexer).await.unwrap();
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
         expected_revision: country.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -1637,7 +1637,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().row_display_values, vec!["Old country"]);
 
     // Exercise the archived-address branch as well as the current physical row.
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
         expected_revision: address.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -1743,7 +1743,7 @@ async fn deletion_checks_lookup_references_at_any_version(
     assert_eq!(server::tables_data::delete_table_data(
         &pool, delete(target.row_revision), &indexer, None,
     ).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
         expected_revision: target.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -2005,7 +2005,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     }, &indexer).await.unwrap();
     for changed in [false, true] {
         if changed {
-            let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+            let archived = save_row_version(&pool, SaveRowVersionRequest {
                 profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
                 expected_revision: product.row_revision,
             }, uuid::Uuid::nil()).await.unwrap();
@@ -2314,7 +2314,7 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
         expected_revision: renamed.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();

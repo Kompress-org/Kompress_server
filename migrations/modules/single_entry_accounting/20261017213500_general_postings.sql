@@ -100,3 +100,27 @@ CREATE INDEX single_entry_posting_lines_cash_account ON se_posting_lines (schema
 CREATE INDEX single_entry_posting_lines_obligation ON se_posting_lines (schema_id, obligation_id) WHERE obligation_id IS NOT NULL;
 CREATE INDEX single_entry_posting_lines_register_item ON se_posting_lines (schema_id, register_item_id) WHERE register_item_id IS NOT NULL;
 CREATE INDEX single_entry_posting_lines_category ON se_posting_lines (schema_id, category_id) WHERE category_id IS NOT NULL;
+
+-- Postings are corrected by reversal, never in place; profile deletion
+-- refuses while postings exist.
+CREATE FUNCTION prevent_single_entry_posting_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Single-entry postings cannot be changed or deleted'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER se_postings_immutable BEFORE UPDATE OR DELETE ON se_postings
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_single_entry_posting_mutation();
+
+CREATE TRIGGER se_postings_no_truncate BEFORE TRUNCATE ON se_postings
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_single_entry_posting_mutation();
+
+CREATE TRIGGER se_posting_lines_immutable BEFORE UPDATE OR DELETE ON se_posting_lines
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_single_entry_posting_mutation();
+
+CREATE TRIGGER se_posting_lines_no_truncate BEFORE TRUNCATE ON se_posting_lines
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_single_entry_posting_mutation();

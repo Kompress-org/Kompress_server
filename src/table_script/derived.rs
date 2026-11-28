@@ -374,7 +374,8 @@ impl DerivedModel {
             .ok_or_else(|| crate::error::internal("Derived column has no display name"))
     }
 
-    fn linked_table(&self, table_id: i64, link_column: &str) -> Result<i64, Status> {
+    /// The link column's id and the table it links to.
+    fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
         let column = self
             .metadata
             .iter()
@@ -383,7 +384,7 @@ impl DerivedModel {
         self.links
             .iter()
             .find(|link| link.column_id == column.id)
-            .map(|link| link.linked_table_id)
+            .map(|link| (column.id, link.linked_table_id))
             .ok_or_else(|| crate::error::internal("Derived link metadata is missing"))
     }
 
@@ -404,9 +405,11 @@ impl DerivedModel {
                 let Some(id) = row.get(link_column).and_then(Cell::link_id) else {
                     return Ok(false);
                 };
-                let target = self.linked_table(table_id, link_column)?;
+                let (link_column_id, target) = self.linked_table(table_id, link_column)?;
+                let saved_version =
+                    crate::steel::snapshot::saved_link_version(tx, link_column_id, row, None).await?;
                 Ok(
-                    !linked.get(tx, target, column, id)
+                    !linked.get(tx, target, column, id, saved_version)
                         .await?
                         .is_empty(),
                 )
@@ -481,7 +484,7 @@ impl DerivedModel {
                     link_column,
                     column,
                 } => {
-                    let target = self.linked_table(table_id, link_column)?;
+                    let (_, target) = self.linked_table(table_id, link_column)?;
                     let table: String = crate::catalog::repo::tables::name_by_id(&mut **tx, target)
                         .await
                         .and_then(crate::catalog::repo::required)

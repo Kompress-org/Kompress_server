@@ -13,3 +13,9 @@ CREATE TABLE stock_move_versions (
 );
 
 CREATE INDEX inventory_movement_revisions_history ON stock_move_versions (schema_id, pool_id, event_id, id);
+
+CREATE TRIGGER stock_move_versions_immutable BEFORE UPDATE OR DELETE ON stock_move_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_stock_history_mutation();
+
+CREATE TRIGGER stock_move_versions_no_truncate BEFORE TRUNCATE ON stock_move_versions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_stock_history_mutation();

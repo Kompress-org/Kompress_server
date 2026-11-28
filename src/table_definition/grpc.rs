@@ -1,6 +1,10 @@
 use crate::db::DatabaseContext;
 // src/table_definition/grpc.rs
 use crate::auth::rbac;
+use crate::table_definition::lifecycle_policy::{
+    get_table_lifecycle_policy_public, lifecycle_policy_from_proto, lifecycle_policy_to_proto,
+    resolve_lifecycle_policy_table, set_table_lifecycle_policy_public,
+};
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, create_profile,
@@ -26,6 +30,7 @@ use common::proto::komp_ac::{
         ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
         GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetModuleConfigurationRequest,
         GetProfileDetailsRequest, GetProfileDetailsResponse, GetTableCatalogRequest,
+        GetTableLifecyclePolicyRequest, GetTableLifecyclePolicyResponse,
         GetTableCatalogResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
         ListColumnTypesResponse, ModuleConfiguration, PlanProfileBlueprintImportRequest,
         PlanProfileBlueprintImportResponse, PostTableDefinitionRequest, ProfileTreeResponse,
@@ -38,6 +43,7 @@ use common::proto::komp_ac::{
         SetColumnUniqueRequest, SetColumnUniqueResponse,
         SetModuleConfigurationRequest, SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
         SetTableIndexesRequest, SetTableIndexesResponse, TableDefinitionResponse,
+        SetTableLifecyclePolicyRequest, SetTableLifecyclePolicyResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -302,6 +308,49 @@ impl TableDefinition for TableDefinitionService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = set_table_indexes(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
+    }
+
+    async fn get_table_lifecycle_policy(
+        &self,
+        request: Request<GetTableLifecyclePolicyRequest>,
+    ) -> Result<Response<GetTableLifecyclePolicyResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let args = request.into_inner();
+        let table = resolve_lifecycle_policy_table(&self.db_pool, &args.profile_name, &args.table_name)
+            .await?;
+        if !rbac::may_manage_area(&role, rbac::area::TABLE)?
+            && !rbac::may_see_table_definition(&self.db_pool, &role, table.table_definition_id)
+                .await?
+        {
+            return Err(Status::permission_denied("Table lifecycle policy access denied"));
+        }
+        let (policy, table_revision) = get_table_lifecycle_policy_public(&self.db_pool, &table).await?;
+        Ok(Response::new(GetTableLifecyclePolicyResponse {
+            policy: Some(lifecycle_policy_to_proto(policy)),
+            table_revision,
+        }))
+    }
+
+    async fn set_table_lifecycle_policy(
+        &self,
+        request: Request<SetTableLifecyclePolicyRequest>,
+    ) -> Result<Response<SetTableLifecyclePolicyResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let args = request.into_inner();
+        let policy = lifecycle_policy_from_proto(args.policy)?;
+        let (policy, table_revision) = set_table_lifecycle_policy_public(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            policy,
+            args.expected_row_version,
+        )
+        .await?;
+        Ok(Response::new(SetTableLifecyclePolicyResponse {
+            policy: Some(lifecycle_policy_to_proto(policy)),
+            table_revision,
+        }))
     }
 
     async fn set_column_option_aliases(

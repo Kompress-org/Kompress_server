@@ -759,6 +759,7 @@ pub(super) async fn confirm(
             amount.currency().iso_alpha_code)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
+    super::hold_matched_records(connection, schema, id, actor).await?;
     storage::audit(
         connection,
         schema,
@@ -815,12 +816,20 @@ pub(super) async fn undo(
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    let match_id = model::id(&matching.id)?;
+    crate::tables_data::row_locks::release_locks_by_owner_in_tx(
+        connection,
+        schema,
+        super::ID,
+        &super::match_lock_ref(match_id),
+    )
+    .await?;
     storage::audit(
         connection,
         schema,
         binding_id,
         Some(model::id(&matching.entry_id)?),
-        Some(model::id(&matching.id)?),
+        Some(match_id),
         actor,
         storage::AuditAction::Reversed,
         &input.reason,

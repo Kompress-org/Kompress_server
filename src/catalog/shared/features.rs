@@ -8,7 +8,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 pub(crate) const ALL: &[CatalogFeature] = &[
     CatalogFeature::WriteRows,
     CatalogFeature::DeleteRows,
-    CatalogFeature::ArchiveRows,
+    CatalogFeature::SaveRowVersions,
     CatalogFeature::ColumnPresentation,
     CatalogFeature::ColumnRequired,
     CatalogFeature::ColumnFormVisibility,
@@ -51,6 +51,8 @@ impl CatalogFeatures {
         }
     }
 
+    /// Future row retirement via `retired_at` and document retention in
+    /// `legal_archive` have separate lifecycles.
     pub(crate) fn supports(&self, feature: CatalogFeature) -> bool {
         match feature {
             CatalogFeature::Unspecified => false,
@@ -71,7 +73,7 @@ impl CatalogFeatures {
                         self.dynamic || self.editable_system
                     }
             }
-            CatalogFeature::ArchiveRows => {
+            CatalogFeature::SaveRowVersions => {
                 if self.bound_storage {
                     self.managed_history && self.write_error.is_none()
                 } else {
@@ -98,12 +100,12 @@ impl CatalogFeatures {
             return Ok(());
         }
         let message = match feature {
-            CatalogFeature::WriteRows | CatalogFeature::ArchiveRows => self.write_error,
+            CatalogFeature::WriteRows | CatalogFeature::SaveRowVersions => self.write_error,
             CatalogFeature::DeleteRows => self.delete_error,
             _ => None,
         };
         let fallback = match feature {
-            CatalogFeature::ArchiveRows if self.bound_storage && !self.managed_history => {
+            CatalogFeature::SaveRowVersions if self.bound_storage && !self.managed_history => {
                 "Managed versioning is not enabled for this table"
             }
             CatalogFeature::Validation => "This table does not support catalog validation changes",

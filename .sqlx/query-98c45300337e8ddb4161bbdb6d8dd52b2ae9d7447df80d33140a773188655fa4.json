@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1)\n         OR EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1)\n         OR EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = $1) AS \"dependent!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dependent!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "98c45300337e8ddb4161bbdb6d8dd52b2ae9d7447df80d33140a773188655fa4"
+}

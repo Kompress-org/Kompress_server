@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1) AS \"exists!\"",
+  "query": "SELECT EXISTS (SELECT 1 FROM financial_report_snapshots WHERE schema_id = $1) AS \"exists!\"",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "bc8c71b353a8506179c1865c6c118f16d95978a8d8bf7cbf3ac63941d90948c5"
+  "hash": "8db3ddd723af9104739874a9828bca8cfcce0294183f6a8c5ec5daffe09a2254"
 }

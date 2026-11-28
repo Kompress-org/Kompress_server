@@ -145,15 +145,13 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(!id.writable);
     assert!(id.accepted_kinds.is_empty());
 
+    // Imported rows are created live: `deleted` is not an import input.
     let deleted = field("deleted");
     assert!(deleted.system);
-    assert!(deleted.writable);
-    assert!(deleted.may_omit);
+    assert!(!deleted.writable);
+    assert!(!deleted.may_omit);
     assert!(!deleted.accepts_null);
-    assert_eq!(
-        deleted.accepted_kinds,
-        vec![CellKind::Boolean as i32]
-    );
+    assert!(deleted.accepted_kinds.is_empty());
 
     let number = field("number");
     assert!(number.column_id > 0);

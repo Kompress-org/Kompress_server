@@ -3081,3 +3081,67 @@ async fn leading_zero_account_numbers_are_distinct() {
     }
     pool.close().await;
 }
+
+#[tokio::test]
+#[serial]
+async fn source_backed_journal_lines_cannot_be_soft_deleted() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    create_accounting_table(&pool, &profile_name, "sourced_journal_rows").await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "sourced_journal_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("SOURCED-1")),
+                ("tax_point_date".to_string(), temporal_value("2026-08-12")),
+                ("account".to_string(), text_value("311")),
+                ("debit".to_string(), money_value("12.50")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("an accounting row must post");
+    let journal_id = inserted
+        .module_records
+        .first()
+        .expect("accounting insert response must expose its posting")
+        .record_id;
+    let line_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM journal_lines
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND journal_book_id = $2
+           AND source_record_id = $3 AND source_table_definition_id IS NOT NULL AND NOT deleted",
+    )
+    .bind(&profile_name)
+    .bind(journal_id)
+    .bind(inserted.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the posted row must own a journal line");
+
+    // The line follows its source row; removing it alone would free the row
+    // from the journal and period locks.
+    let error = soft_delete_journal_line(
+        &pool,
+        SoftDeleteJournalLineRequest {
+            profile_name: profile_name.clone(),
+            journal_id,
+            journal_line_id: line_id,
+        },
+    )
+    .await
+    .expect_err("a source-backed line must not be soft-deleted");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    let deleted: bool = sqlx::query_scalar(
+        "SELECT deleted FROM journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND id = $2",
+    )
+    .bind(&profile_name)
+    .bind(line_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!deleted);
+}

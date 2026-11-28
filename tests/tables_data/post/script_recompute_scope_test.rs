@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use common::proto::komp_ac::common::CellValue as Value;
 use common::proto::komp_ac::common::cell_value::Kind;
@@ -11,7 +11,7 @@ use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
-use server::tables_data::archive_table_data;
+use server::tables_data::save_row_version;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
@@ -202,9 +202,9 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
     .await
     .unwrap();
 
-    let archived = archive_table_data(
+    let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,

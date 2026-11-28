@@ -481,6 +481,24 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     )
     .await
     .unwrap();
+    // Saving a version rewrites the row, which the accepted quote's freeze forbids.
+    let snapshot = crate::tables_data::save_row_version(
+        &pool,
+        common::proto::komp_ac::tables_data::SaveRowVersionRequest {
+            profile_name: "sales_rules".into(),
+            table_name: "quotes".into(),
+            id: inserted.inserted_id,
+            expected_revision: accepted.row_revision,
+        },
+        uuid::Uuid::nil(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(snapshot.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        snapshot.message(),
+        "The row is frozen by sales:document_state and cannot be changed: sales_document_final"
+    );
     let edit_binding = |data: HashMap<String, Value>, revision| PutTableDataRequest {
         profile_name: "sales_rules".into(),
         table_name: "sales_rules".into(),
@@ -665,9 +683,22 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .await
     .unwrap();
     // Deleting the setup rows releases the documents; their data is unchanged.
+    let mut tx = pool.begin().await.unwrap();
+    let released: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {} WHERE id = $1",
+        source.physical_relation()
+    )))
+    .bind(inserted.inserted_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
     crate::tables_data::put_table_data_confirmed_for_timezone(
         &pool,
-        edit_header,
+        PutTableDataRequest {
+            expected_revision: released,
+            ..edit_header
+        },
         &sender,
         "UTC",
         None,

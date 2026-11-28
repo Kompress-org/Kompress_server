@@ -87,7 +87,7 @@ impl LinkLabels<'_> {
         self.links(plan, rows, &versions, labelled, MAX_DEPTH, false).await
     }
 
-    /// Names for rows read at a version. An archived version (nonzero) is
+    /// Names for rows read at a version. A saved version (nonzero) is
     /// named as it was saved: its links at their saved versions, all frozen.
     pub(crate) async fn of_versions(
         &self,
@@ -296,7 +296,7 @@ pub(crate) fn label_rows<'a>(
                      SELECT {} FROM requested JOIN {current} current_source ON current_source.id = requested.id
                      {at_version}
                      WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
-                       AND (current_source.deleted = FALSE OR candidate_archive.id IS NOT NULL)",
+                       AND (current_source.deleted = FALSE OR candidate_saved_version.id IS NOT NULL)",
                 selections.join(", "), selections.join(", "))
         } else {
             format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))

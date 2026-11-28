@@ -1,0 +1,1327 @@
+//! Row lifecycle locks.
+//!
+//! A module freezes, seals or column-locks one managed row by holding a lock
+//! in `table_row_locks`. Several owners may hold locks on the same row; the
+//! row's effective state is the strongest lock (`Sealed` > `Frozen` > open)
+//! and is mirrored into the row's physical `freeze_state` column. The
+//! `enforce_row_immutability` trigger makes `Sealed` rows permanently
+//! immutable at the database level; `Frozen` locks, column locks, retirement,
+//! and projection allowlists are enforced here in Rust.
+//!
+//! Every query here binds `schema_id`: `table_row_locks` is shared by all
+//! profiles.
+
+use std::collections::BTreeSet;
+
+use sqlx::{PgConnection, Postgres, Row, Transaction};
+use tonic::{Code, Status};
+use uuid::Uuid;
+
+use common::system_column::{
+    ROW_FREEZE_STATE_COLUMN, is_system_column,
+};
+
+use crate::catalog::shared::table_source::TableSource;
+use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
+
+/// Postgres's `object_not_in_prerequisite_state`, raised by the lock triggers.
+const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FreezeState {
+    Open,
+    Frozen,
+    Sealed,
+}
+
+impl FreezeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Frozen => "frozen",
+            Self::Sealed => "sealed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Status> {
+        match value {
+            "open" => Ok(Self::Open),
+            "frozen" => Ok(Self::Frozen),
+            "sealed" => Ok(Self::Sealed),
+            _ => Err(crate::error::internal(format!(
+                "Unknown row freeze state '{value}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowLockLevel {
+    Columns,
+    Frozen,
+    Sealed,
+}
+
+impl RowLockLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Frozen => "frozen",
+            Self::Sealed => "sealed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Status> {
+        match value {
+            "columns" => Ok(Self::Columns),
+            "frozen" => Ok(Self::Frozen),
+            "sealed" => Ok(Self::Sealed),
+            _ => Err(crate::error::internal(format!(
+                "Unknown row lock level '{value}'"
+            ))),
+        }
+    }
+
+    /// The row state this lock alone imposes.
+    pub fn freeze_state(self) -> FreezeState {
+        match self {
+            Self::Columns => FreezeState::Open,
+            Self::Frozen => FreezeState::Frozen,
+            Self::Sealed => FreezeState::Sealed,
+        }
+    }
+}
+
+/// What an owner asks for. Column names are physical.
+#[derive(Clone, Debug)]
+pub struct RowLockSpec {
+    pub owner_module: String,
+    pub owner_ref: String,
+    pub lock_level: RowLockLevel,
+    pub locked_columns: Vec<String>,
+    pub allow_projection_columns: Vec<String>,
+    pub locked_by: Option<Uuid>,
+    pub reason: String,
+}
+
+impl RowLockSpec {
+    fn validate(&self, physical_columns: &BTreeSet<String>) -> Result<(), Status> {
+        if self.owner_module.trim().is_empty() || self.owner_ref.trim().is_empty() {
+            return Err(invalid_lock("the lock owner is empty"));
+        }
+        match self.lock_level {
+            RowLockLevel::Columns if self.locked_columns.is_empty() => {
+                return Err(invalid_lock("a column lock names no column"));
+            }
+            RowLockLevel::Frozen | RowLockLevel::Sealed if !self.locked_columns.is_empty() => {
+                return Err(invalid_lock("only a column lock names locked columns"));
+            }
+            RowLockLevel::Sealed if !self.allow_projection_columns.is_empty() => {
+                return Err(invalid_lock("a sealed row accepts no projection"));
+            }
+            _ => {}
+        }
+        for column in self
+            .locked_columns
+            .iter()
+            .chain(&self.allow_projection_columns)
+        {
+            if !physical_columns.contains(column) || is_system_column(column) {
+                return Err(invalid_lock(&format!("unknown column '{column}'")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RowLockRecord {
+    pub id: i64,
+    pub schema_id: i64,
+    pub table_definition_id: i64,
+    pub row_id: i64,
+    pub owner_module: String,
+    pub owner_ref: String,
+    pub lock_level: RowLockLevel,
+    pub locked_columns: Vec<String>,
+    pub allow_projection_columns: Vec<String>,
+    pub locked_by: Option<Uuid>,
+    pub locked_at: jiff::Timestamp,
+    pub reason: String,
+}
+
+impl RowLockRecord {
+    fn owner(&self) -> String {
+        format!("{}:{}", self.owner_module, self.owner_ref)
+    }
+
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, Status> {
+        let level: String = row.try_get("lock_level").map_err(crate::error::internal)?;
+        let locked_at: jiff_sqlx::Timestamp =
+            row.try_get("locked_at").map_err(crate::error::internal)?;
+        Ok(Self {
+            id: row.try_get("id").map_err(crate::error::internal)?,
+            schema_id: row.try_get("schema_id").map_err(crate::error::internal)?,
+            table_definition_id: row
+                .try_get("table_definition_id")
+                .map_err(crate::error::internal)?,
+            row_id: row.try_get("row_id").map_err(crate::error::internal)?,
+            owner_module: row
+                .try_get("owner_module")
+                .map_err(crate::error::internal)?,
+            owner_ref: row.try_get("owner_ref").map_err(crate::error::internal)?,
+            lock_level: RowLockLevel::parse(&level)?,
+            locked_columns: row
+                .try_get("locked_columns")
+                .map_err(crate::error::internal)?,
+            allow_projection_columns: row
+                .try_get("allow_projection_columns")
+                .map_err(crate::error::internal)?,
+            locked_by: row.try_get("locked_by").map_err(crate::error::internal)?,
+            locked_at: locked_at.to_jiff(),
+            reason: row.try_get("reason").map_err(crate::error::internal)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowMutationKind {
+    Update,
+    Delete,
+    SaveVersion,
+}
+
+/// A retirement change written in the same `UPDATE` as the row's freeze
+/// state, so a retire or restore advances `row_revision` exactly once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetirementChange {
+    Retire { retired_by: Option<Uuid> },
+    Restore,
+}
+
+const LOCK_COLUMNS: &str = "id, schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, \
+     locked_columns, allow_projection_columns, locked_by, locked_at, reason";
+
+/// Takes or replaces `spec.owner_module`/`spec.owner_ref`'s lock on the row
+/// and moves the row's `freeze_state` to the strongest remaining lock.
+pub async fn acquire_row_lock(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    spec: RowLockSpec,
+) -> Result<RowLockRecord, Status> {
+    acquire_row_lock_changing(tx, source, schema_id, table_definition_id, row_id, spec, None).await
+}
+
+/// [`acquire_row_lock`] that also retires or restores the row in the same
+/// `UPDATE` that moves its freeze state.
+pub async fn acquire_row_lock_with_retirement(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    spec: RowLockSpec,
+    retirement: RetirementChange,
+) -> Result<RowLockRecord, Status> {
+    acquire_row_lock_changing(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        spec,
+        Some(retirement),
+    )
+    .await
+}
+
+async fn acquire_row_lock_changing(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    spec: RowLockSpec,
+    retirement: Option<RetirementChange>,
+) -> Result<RowLockRecord, Status> {
+    require_table_schema(tx, schema_id, table_definition_id).await?;
+    let physical_columns = physical_columns(tx, table_definition_id).await?;
+    spec.validate(&physical_columns)?;
+    let current = lock_physical_row(tx, source, row_id).await?;
+    let Some((deleted, current_state)) = current else {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-row-lock-row-missing",
+        ));
+    };
+    if deleted {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-row-lock-row-missing",
+        ));
+    }
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT lock_level FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = $4 AND owner_ref = $5
+         FOR UPDATE",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_id)
+    .bind(&spec.owner_module)
+    .bind(&spec.owner_ref)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if let Some(level) = existing
+        && RowLockLevel::parse(&level)? == RowLockLevel::Sealed
+    {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-row-lock-sealed-permanent",
+        ));
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO table_row_locks
+             (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
+              locked_columns, allow_projection_columns, locked_by, reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
+             lock_level = EXCLUDED.lock_level,
+             locked_columns = EXCLUDED.locked_columns,
+             allow_projection_columns = EXCLUDED.allow_projection_columns,
+             locked_by = EXCLUDED.locked_by,
+             locked_at = CURRENT_TIMESTAMP,
+             reason = EXCLUDED.reason
+         RETURNING {LOCK_COLUMNS}"
+    )))
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_id)
+    .bind(&spec.owner_module)
+    .bind(&spec.owner_ref)
+    .bind(spec.lock_level.as_str())
+    .bind(&spec.locked_columns)
+    .bind(&spec.allow_projection_columns)
+    .bind(spec.locked_by)
+    .bind(&spec.reason)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
+    })?;
+    let record = RowLockRecord::from_row(&row)?;
+    sync_freeze_state(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        current_state,
+        retirement,
+    )
+    .await?;
+    Ok(record)
+}
+
+/// Drops one owner's lock. The row reopens only when no frozen or sealed
+/// lock remains; a sealed lock can never be released.
+pub async fn release_row_lock(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+) -> Result<(), Status> {
+    release_row_lock_changing(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        owner_module,
+        owner_ref,
+        None,
+    )
+    .await
+}
+
+/// [`release_row_lock`] that also retires or restores the row in the same
+/// `UPDATE` that moves its freeze state.
+pub async fn release_row_lock_with_retirement(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+    retirement: RetirementChange,
+) -> Result<(), Status> {
+    release_row_lock_changing(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        owner_module,
+        owner_ref,
+        Some(retirement),
+    )
+    .await
+}
+
+async fn release_row_lock_changing(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+    retirement: Option<RetirementChange>,
+) -> Result<(), Status> {
+    require_table_schema(tx, schema_id, table_definition_id).await?;
+    let current_state = lock_physical_row(tx, source, row_id)
+        .await?
+        .map(|(_, state)| state);
+    let level: String = sqlx::query_scalar(
+        "SELECT lock_level FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = $4 AND owner_ref = $5
+         FOR UPDATE",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_id)
+    .bind(owner_module)
+    .bind(owner_ref)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-row-lock-not-found"))?;
+    if RowLockLevel::parse(&level)? == RowLockLevel::Sealed {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-row-lock-sealed-permanent",
+        ));
+    }
+    sqlx::query(
+        "DELETE FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = $4 AND owner_ref = $5",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_id)
+    .bind(owner_module)
+    .bind(owner_ref)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
+    })?;
+    if let Some(current_state) = current_state {
+        sync_freeze_state(
+            tx,
+            source,
+            schema_id,
+            table_definition_id,
+            row_id,
+            current_state,
+            retirement,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn list_row_locks(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+) -> Result<Vec<RowLockRecord>, Status> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {LOCK_COLUMNS} FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3
+         ORDER BY id"
+    )))
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.iter().map(RowLockRecord::from_row).collect()
+}
+
+/// Takes or replaces `spec`'s owner lock on every live row of `row_ids` and
+/// returns the rows it locked, in id order. Missing and deleted rows are
+/// skipped, and so is a whole table without `freeze_state`. A row this owner
+/// already sealed stays sealed; asking that owner for a weaker lock on it is
+/// refused. Callers locking several tables go in `table_definition_id`
+/// order, so concurrent lockers never wait on each other in a cycle.
+pub async fn acquire_row_locks_batch_in_tx(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_ids: &[i64],
+    spec: &RowLockSpec,
+) -> Result<Vec<i64>, Status> {
+    require_table_schema(tx, schema_id, table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table_definition_id).await?;
+    if !supports_row_locks(tx, &source).await? {
+        return Ok(Vec::new());
+    }
+    spec.validate(&physical_columns(tx, table_definition_id).await?)?;
+    let row_ids = row_ids
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if row_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT lock_level FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3) AND owner_module = $4 AND owner_ref = $5",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(&row_ids)
+    .bind(&spec.owner_module)
+    .bind(&spec.owner_ref)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?
+    .iter()
+    .map(|level| RowLockLevel::parse(level))
+    .collect::<Result<Vec<_>, _>>()?;
+    if spec.lock_level != RowLockLevel::Sealed && held.contains(&RowLockLevel::Sealed) {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-row-lock-sealed-permanent",
+        ));
+    }
+    // A column lock leaves `freeze_state` alone, so it only needs the row to
+    // exist, unless it replaces a stronger lock of the same owner.
+    let changes_state = spec.lock_level != RowLockLevel::Columns
+        || held.iter().any(|level| *level != RowLockLevel::Columns);
+    let live: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE id = ANY($1) AND deleted = FALSE AND {} ORDER BY id{}",
+        source.physical_relation(),
+        source.scope_predicate(),
+        if changes_state { " FOR UPDATE" } else { "" }
+    )))
+    .bind(&row_ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if live.is_empty() {
+        return Ok(live);
+    }
+    sqlx::query(
+        "INSERT INTO table_row_locks
+             (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
+              locked_columns, allow_projection_columns, locked_by, reason)
+         SELECT $1, $2, target.row_id, $4, $5, $6, $7, $8, $9, $10
+         FROM unnest($3::BIGINT[]) AS target(row_id)
+         ORDER BY target.row_id
+         ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
+             lock_level = EXCLUDED.lock_level,
+             locked_columns = EXCLUDED.locked_columns,
+             allow_projection_columns = EXCLUDED.allow_projection_columns,
+             locked_by = EXCLUDED.locked_by,
+             locked_at = CURRENT_TIMESTAMP,
+             reason = EXCLUDED.reason
+         WHERE table_row_locks.lock_level <> 'sealed'",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(&live)
+    .bind(&spec.owner_module)
+    .bind(&spec.owner_ref)
+    .bind(spec.lock_level.as_str())
+    .bind(&spec.locked_columns)
+    .bind(&spec.allow_projection_columns)
+    .bind(spec.locked_by)
+    .bind(&spec.reason)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
+    })?;
+    if changes_state {
+        sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
+    }
+    Ok(live)
+}
+
+/// Freezes rows a module recorded, table by table in id order: a closed
+/// period freezes the rows it posted. Tables outside the profile, deleted
+/// tables and tables without row locks are skipped. A table whose policy lets
+/// frozen rows take ledger projections keeps its declared ledger columns open
+/// to them.
+pub async fn freeze_rows_in_tx(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    rows: &[(i64, i64)],
+    owner_module: &str,
+    owner_ref: &str,
+    locked_by: Option<Uuid>,
+    reason: &str,
+) -> Result<(), Status> {
+    let mut by_table = std::collections::BTreeMap::<i64, Vec<i64>>::new();
+    for (table_definition_id, row_id) in rows {
+        by_table
+            .entry(*table_definition_id)
+            .or_default()
+            .push(*row_id);
+    }
+    for (table_definition_id, row_ids) in by_table {
+        if !table_in_schema(tx, schema_id, table_definition_id).await? {
+            continue;
+        }
+        let allow_projection_columns =
+            crate::table_definition::lifecycle_policy::frozen_projection_columns_in_tx(
+                tx,
+                table_definition_id,
+            )
+            .await?;
+        acquire_row_locks_batch_in_tx(
+            tx,
+            schema_id,
+            table_definition_id,
+            &row_ids,
+            &RowLockSpec {
+                owner_module: owner_module.into(),
+                owner_ref: owner_ref.into(),
+                lock_level: RowLockLevel::Frozen,
+                locked_columns: Vec::new(),
+                allow_projection_columns,
+                locked_by,
+                reason: reason.into(),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Seals every live row of the table for one owner and returns how many rows
+/// it sealed. A table without row locks seals nothing.
+pub async fn seal_all_live_rows_in_table(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+    locked_by: Option<Uuid>,
+    reason: &str,
+) -> Result<usize, Status> {
+    require_table_schema(tx, schema_id, table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table_definition_id).await?;
+    // A library shared by every profile is not this profile's to seal.
+    let profile_rows = source.storage.as_ref().is_none_or(|storage| {
+        matches!(storage.row_scope, common::catalog_storage::RowScope::Profile { .. })
+            || storage.schema == source.schema
+    });
+    if !profile_rows || !supports_row_locks(tx, &source).await? {
+        return Ok(0);
+    }
+    let row_ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE deleted = FALSE AND {} ORDER BY id",
+        source.physical_relation(),
+        source.scope_predicate()
+    )))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let sealed = acquire_row_locks_batch_in_tx(
+        tx,
+        schema_id,
+        table_definition_id,
+        &row_ids,
+        &RowLockSpec {
+            owner_module: owner_module.into(),
+            owner_ref: owner_ref.into(),
+            lock_level: RowLockLevel::Sealed,
+            locked_columns: Vec::new(),
+            allow_projection_columns: Vec::new(),
+            locked_by,
+            reason: reason.into(),
+        },
+    )
+    .await?;
+    Ok(sealed.len())
+}
+
+/// Drops every lock `(owner_module, owner_ref)` holds in the profile. A row
+/// reopens only when no other frozen or sealed lock remains on it. Refused,
+/// and nothing released, when the owner sealed any row.
+pub async fn release_locks_by_owner_in_tx(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+) -> Result<(), Status> {
+    release_owner_locks(tx, schema_id, None, owner_module, Some(owner_ref), false).await
+}
+
+/// Drops the module's locks on one table, whatever their reference, as when
+/// the module's setup for the table is removed. Sealed locks are permanent
+/// and stay.
+pub async fn release_locks_for_table_owner_in_tx(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    owner_module: &str,
+) -> Result<(), Status> {
+    release_owner_locks(
+        tx,
+        schema_id,
+        Some(table_definition_id),
+        owner_module,
+        None,
+        true,
+    )
+    .await
+}
+
+async fn release_owner_locks(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: Option<i64>,
+    owner_module: &str,
+    owner_ref: Option<&str>,
+    keep_sealed: bool,
+) -> Result<(), Status> {
+    let locks: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT table_definition_id, row_id, lock_level FROM table_row_locks
+         WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
+           AND owner_module = $3 AND ($4::TEXT IS NULL OR owner_ref = $4)
+         ORDER BY table_definition_id, row_id",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(owner_module)
+    .bind(owner_ref)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut by_table = std::collections::BTreeMap::<i64, BTreeSet<i64>>::new();
+    for (table_definition_id, row_id, level) in locks {
+        match RowLockLevel::parse(&level)? {
+            RowLockLevel::Sealed if keep_sealed => continue,
+            RowLockLevel::Sealed => {
+                return Err(crate::i18n::status(
+                    Code::FailedPrecondition,
+                    "server-row-lock-sealed-permanent",
+                ));
+            }
+            // Only a frozen lock can leave the row's state behind.
+            RowLockLevel::Frozen => {
+                by_table.entry(table_definition_id).or_default().insert(row_id);
+            }
+            RowLockLevel::Columns => {
+                by_table.entry(table_definition_id).or_default();
+            }
+        }
+    }
+    for (table_definition_id, frozen_rows) in by_table {
+        let frozen_rows = frozen_rows.into_iter().collect::<Vec<_>>();
+        let source = if frozen_rows.is_empty() || !table_in_schema(tx, schema_id, table_definition_id).await? {
+            None
+        } else {
+            let source =
+                crate::catalog::shared::table_source::load(&mut *tx, table_definition_id).await?;
+            supports_row_locks(tx, &source).await?.then_some(source)
+        };
+        // The rows are locked before their locks, as acquiring does.
+        if let Some(source) = &source {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {} WHERE id = ANY($1) AND {} ORDER BY id FOR UPDATE",
+                source.physical_relation(),
+                source.scope_predicate()
+            )))
+            .bind(&frozen_rows)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+        }
+        sqlx::query(
+            "DELETE FROM table_row_locks
+             WHERE schema_id = $1 AND table_definition_id = $2 AND owner_module = $3
+               AND ($4::TEXT IS NULL OR owner_ref = $4) AND lock_level <> 'sealed'",
+        )
+        .bind(schema_id)
+        .bind(table_definition_id)
+        .bind(owner_module)
+        .bind(owner_ref)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
+        })?;
+        if let Some(source) = &source {
+            sync_freeze_states(tx, source, schema_id, table_definition_id, &frozen_rows).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn table_in_schema(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND schema_id = $2 AND deleted = FALSE)",
+    )
+    .bind(table_definition_id)
+    .bind(schema_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)
+}
+
+/// [`sync_freeze_state`] for many rows of one table at once.
+async fn sync_freeze_states(
+    tx: &mut PgConnection,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_ids: &[i64],
+) -> Result<(), Status> {
+    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} target SET freeze_state = effective.state
+         FROM (
+             SELECT target_row.id,
+                    CASE WHEN bool_or(held.lock_level = 'sealed') THEN 'sealed'
+                         WHEN bool_or(held.lock_level = 'frozen') THEN 'frozen'
+                         ELSE 'open' END AS state
+             FROM unnest($1::BIGINT[]) AS target_row(id)
+             LEFT JOIN table_row_locks held
+               ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id
+             GROUP BY target_row.id
+         ) effective
+         WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state",
+        source.physical_relation(),
+        source.scope_predicate()
+    )))
+    .bind(row_ids)
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .execute(&mut *tx)
+    .await;
+    if let Err(error) = updated {
+        return Err(immutability_status(&error).unwrap_or_else(|| crate::error::internal(error)));
+    }
+    Ok(())
+}
+
+/// Refuses a generic write the row's locks forbid. `changed_physical_columns`
+/// matters only for `Update` against column locks.
+pub async fn guard_row_mutation(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    changed_physical_columns: &[String],
+    mutation_kind: RowMutationKind,
+) -> Result<(), Status> {
+    let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
+    reject_frozen(&locks)?;
+    for lock in &locks {
+        if lock.lock_level != RowLockLevel::Columns {
+            continue;
+        }
+        match mutation_kind {
+            RowMutationKind::Delete => {
+                return Err(crate::i18n::status_args(
+                    Code::FailedPrecondition,
+                    "server-row-lock-columns-delete",
+                    &[("owner", lock.owner())],
+                ));
+            }
+            RowMutationKind::Update => {
+                if let Some(column) = changed_physical_columns
+                    .iter()
+                    .find(|column| lock.locked_columns.contains(column))
+                {
+                    return Err(column_locked(tx, table_definition_id, lock, column).await);
+                }
+            }
+            RowMutationKind::SaveVersion => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a ledger projection may write `target_physical_columns` on the
+/// row. Refuses sealed rows, locked columns, and frozen rows whose lock
+/// allowlist does not cover every target column.
+pub async fn with_allowed_frozen_projection_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    target_physical_columns: &[String],
+) -> Result<(), Status> {
+    let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
+    if let Some(lock) = locks
+        .iter()
+        .find(|lock| lock.lock_level == RowLockLevel::Sealed)
+    {
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-row-lock-sealed",
+            &[("owner", lock.owner())],
+        ));
+    }
+    for lock in &locks {
+        if lock.lock_level != RowLockLevel::Columns {
+            continue;
+        }
+        if let Some(column) = target_physical_columns
+            .iter()
+            .find(|column| lock.locked_columns.contains(column))
+        {
+            return Err(column_locked(tx, table_definition_id, lock, column).await);
+        }
+    }
+    let frozen = locks
+        .iter()
+        .filter(|lock| lock.lock_level == RowLockLevel::Frozen)
+        .collect::<Vec<_>>();
+    if frozen.is_empty() || target_physical_columns.is_empty() {
+        return Ok(());
+    }
+    for lock in &frozen {
+        if let Some(column) = target_physical_columns
+            .iter()
+            .find(|column| !lock.allow_projection_columns.contains(column))
+        {
+            let column = column_label(tx, table_definition_id, column).await;
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition,
+                "server-row-lock-projection",
+                &[("owner", lock.owner()), ("column", column)],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`with_allowed_frozen_projection_columns`] for a ledger target known only
+/// by its table definition.
+pub(crate) async fn allow_ledger_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    row_id: i64,
+    target_physical_columns: &[String],
+) -> Result<(), Status> {
+    let schema_id: i64 =
+        sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
+            .bind(table_definition_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+    with_allowed_frozen_projection_columns(
+        tx,
+        schema_id,
+        table_definition_id,
+        row_id,
+        target_physical_columns,
+    )
+    .await
+}
+
+/// Explains a write the row lock triggers refused.
+pub fn immutability_status(error: &sqlx::Error) -> Option<Status> {
+    let database_error = error.as_database_error()?;
+    if database_error.code().as_deref() != Some(OBJECT_NOT_IN_PREREQUISITE_STATE) {
+        return None;
+    }
+    Some(crate::i18n::status(
+        Code::FailedPrecondition,
+        "server-row-lock-immutable",
+    ))
+}
+
+fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
+    if let Some(lock) = locks
+        .iter()
+        .find(|lock| lock.lock_level == RowLockLevel::Sealed)
+    {
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-row-lock-sealed",
+            &[("owner", lock.owner())],
+        ));
+    }
+    if let Some(lock) = locks
+        .iter()
+        .find(|lock| lock.lock_level == RowLockLevel::Frozen)
+    {
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-row-lock-frozen",
+            &[
+                ("owner", lock.owner()),
+                (
+                    "reason",
+                    if lock.reason.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", lock.reason)
+                    },
+                ),
+            ],
+        ));
+    }
+    Ok(())
+}
+
+async fn column_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    lock: &RowLockRecord,
+    column: &str,
+) -> Status {
+    let column = column_label(tx, table_definition_id, column).await;
+    crate::i18n::status_args(
+        Code::FailedPrecondition,
+        "server-row-lock-column",
+        &[("owner", lock.owner()), ("column", column)],
+    )
+}
+
+/// The public alias of a physical column, for messages only.
+async fn column_label(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    physical: &str,
+) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+    )
+    .bind(table_definition_id)
+    .bind(physical)
+    .fetch_optional(&mut **tx)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+fn invalid_lock(detail: &str) -> Status {
+    crate::i18n::status_args(
+        Code::InvalidArgument,
+        "server-row-lock-invalid",
+        &[("detail", detail.to_string())],
+    )
+}
+
+async fn require_table_schema(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND schema_id = $2 AND deleted = FALSE)",
+    )
+    .bind(table_definition_id)
+    .bind(schema_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if !owned {
+        return Err(crate::i18n::status(
+            Code::NotFound,
+            "server-row-lock-table-missing",
+        ));
+    }
+    Ok(())
+}
+
+async fn physical_columns(
+    tx: &mut PgConnection,
+    table_definition_id: i64,
+) -> Result<BTreeSet<String>, Status> {
+    Ok(
+        crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut *tx,
+            table_definition_id,
+            &[],
+        )
+        .await
+        .map_err(crate::error::internal)?
+        .into_iter()
+        .map(|column| column.physical_name)
+        .collect(),
+    )
+}
+
+/// Locks the physical row and reads `(deleted, freeze_state)`.
+async fn lock_physical_row(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    row_id: i64,
+) -> Result<Option<(bool, FreezeState)>, Status> {
+    let relation = source.physical_relation();
+    if !supports_row_locks(tx, source).await? {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-row-lock-unsupported",
+        ));
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT deleted, freeze_state FROM {relation} WHERE id = $1 AND {} FOR UPDATE",
+        source.scope_predicate()
+    )))
+    .bind(row_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    row.map(|row| {
+        let deleted: bool = row.try_get("deleted").map_err(crate::error::internal)?;
+        let state: String = row
+            .try_get("freeze_state")
+            .map_err(crate::error::internal)?;
+        Ok((deleted, FreezeState::parse(&state)?))
+    })
+    .transpose()
+}
+
+/// Whether the table's rows carry `freeze_state`, which every row lock needs.
+pub async fn supports_row_locks(
+    tx: &mut PgConnection,
+    source: &TableSource,
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1)
+         AND attname = $2 AND attnum > 0 AND NOT attisdropped)",
+    )
+    .bind(source.physical_relation())
+    .bind(ROW_FREEZE_STATE_COLUMN)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)
+}
+
+/// The row a link cell points at.
+pub(crate) fn linked_row_id(cell: &crate::catalog::shared::cell::Cell) -> Option<i64> {
+    use crate::catalog::shared::cell::Cell;
+    match cell {
+        Cell::Link { id, .. } | Cell::Integer(id) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Refuses a write on a row whose parent, the row its policy's parent freeze
+/// link points at, is frozen or sealed. `parent_row_ids` are every parent the
+/// write touches: the row's current parent and any parent it moves to. The
+/// parents are held `FOR SHARE`, in id order, so none can freeze before the
+/// write commits.
+pub async fn guard_parent_freeze_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    policy: &TableLifecyclePolicy,
+    parent_row_ids: &[i64],
+) -> Result<(), Status> {
+    let Some(link_column) = &policy.parent_freeze_link_column else {
+        return Ok(());
+    };
+    let parents = parent_row_ids
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if parents.is_empty() {
+        return Ok(());
+    }
+    let link = crate::table_definition::lifecycle_policy::parent_freeze_link(
+        tx,
+        table_definition_id,
+        link_column,
+    )
+    .await?
+    .ok_or_else(|| {
+        crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-lifecycle-parent-link-missing",
+        )
+    })?;
+    let parent_source =
+        crate::catalog::shared::table_source::load(&mut **tx, link.parent_table_definition_id)
+            .await?;
+    if supports_row_locks(tx, &parent_source).await? {
+        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, freeze_state FROM {} WHERE id = ANY($1) AND {} ORDER BY id FOR SHARE",
+            parent_source.physical_relation(),
+            parent_source.scope_predicate()
+        )))
+        .bind(&parents)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        for (id, state) in rows {
+            let state = FreezeState::parse(&state)?;
+            if state != FreezeState::Open {
+                return Err(parent_frozen(id, state));
+            }
+        }
+    }
+    let locked: Option<(i64, String)> = sqlx::query_as(
+        "SELECT row_id, lock_level FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)
+           AND lock_level IN ('frozen', 'sealed')
+         ORDER BY row_id LIMIT 1",
+    )
+    .bind(link.parent_schema_id)
+    .bind(link.parent_table_definition_id)
+    .bind(&parents)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if let Some((id, level)) = locked {
+        return Err(parent_frozen(id, RowLockLevel::parse(&level)?.freeze_state()));
+    }
+    Ok(())
+}
+
+/// [`guard_parent_freeze_in_tx`] for the parent the stored row points at.
+pub async fn guard_parent_freeze_of_row(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_definition_id: i64,
+    policy: &TableLifecyclePolicy,
+    row_id: i64,
+) -> Result<(), Status> {
+    let Some(link_column) = &policy.parent_freeze_link_column else {
+        return Ok(());
+    };
+    let parent: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM {} WHERE id = $1 AND {}",
+        crate::catalog::shared::table_source::quote(link_column),
+        source.physical_relation(),
+        source.scope_predicate()
+    )))
+    .bind(row_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .flatten();
+    guard_parent_freeze_in_tx(tx, table_definition_id, policy, parent.as_slice()).await
+}
+
+fn parent_frozen(row_id: i64, state: FreezeState) -> Status {
+    let key = if state == FreezeState::Sealed {
+        "server-lifecycle-parent-sealed"
+    } else {
+        "server-lifecycle-parent-frozen"
+    };
+    crate::i18n::status_args(Code::FailedPrecondition, key, &[("row", row_id.to_string())])
+}
+
+/// Moves the row's `freeze_state` to the strongest lock still held.
+async fn sync_freeze_state(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    current: FreezeState,
+    retirement: Option<RetirementChange>,
+) -> Result<(), Status> {
+    let effective = list_row_locks(tx, schema_id, table_definition_id, row_id)
+        .await?
+        .iter()
+        .map(|lock| lock.lock_level.freeze_state())
+        .max()
+        .unwrap_or(FreezeState::Open);
+    if effective == current && retirement.is_none() {
+        return Ok(());
+    }
+    let (retirement_set, retired_by) = match retirement {
+        None => ("", None),
+        Some(RetirementChange::Retire { retired_by }) => (
+            ", retired_at = CURRENT_TIMESTAMP, retired_by = $3",
+            retired_by,
+        ),
+        Some(RetirementChange::Restore) => (", retired_at = NULL, retired_by = $3", None),
+    };
+    let sql = format!(
+        "UPDATE {} SET freeze_state = $1{retirement_set} WHERE id = $2 AND {}",
+        source.physical_relation(),
+        source.scope_predicate()
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(effective.as_str())
+        .bind(row_id);
+    if retirement.is_some() {
+        query = query.bind(retired_by);
+    }
+    let updated = query.execute(&mut **tx).await;
+    let updated = match updated {
+        Ok(updated) => updated,
+        Err(error) => {
+            return Err(
+                immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
+            );
+        }
+    };
+    if updated.rows_affected() != 1 {
+        return Err(crate::error::internal(
+            "Locked row disappeared while changing its freeze state",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freeze_state_orders_by_strength() {
+        assert!(FreezeState::Open < FreezeState::Frozen);
+        assert!(FreezeState::Frozen < FreezeState::Sealed);
+        for state in [FreezeState::Open, FreezeState::Frozen, FreezeState::Sealed] {
+            assert_eq!(FreezeState::parse(state.as_str()).unwrap(), state);
+        }
+    }
+
+    #[test]
+    fn lock_levels_round_trip() {
+        for level in [
+            RowLockLevel::Columns,
+            RowLockLevel::Frozen,
+            RowLockLevel::Sealed,
+        ] {
+            assert_eq!(RowLockLevel::parse(level.as_str()).unwrap(), level);
+        }
+        assert!(RowLockLevel::parse("open").is_err());
+    }
+
+    #[test]
+    fn lifecycle_columns_are_reserved_internal_columns() {
+        for name in [
+            common::system_column::ROW_FREEZE_STATE_COLUMN,
+            common::system_column::ROW_RETIRED_AT_COLUMN,
+            common::system_column::ROW_RETIRED_BY_COLUMN,
+        ] {
+            assert!(common::system_column::is_internal_column(name));
+            assert!(common::system_column::is_system_column(name));
+            assert!(common::system_column::system_column_names().any(|col| col == name));
+            assert!(common::system_column::internal_column_names().any(|col| col == name));
+        }
+    }
+}

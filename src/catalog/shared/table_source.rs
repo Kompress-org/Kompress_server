@@ -154,6 +154,13 @@ impl TableSource {
             .map_or(HistoryPolicy::ManagedVersions, |storage| storage.history)
     }
 
+    pub(crate) fn has_retirement_columns(&self) -> bool {
+        self.storage.as_ref().is_none_or(|storage| {
+            storage.history == HistoryPolicy::ManagedVersions
+                || storage.deletion == crate::catalog::module_tables::table_spec::DeletionPolicy::ManagedSoftDelete
+        })
+    }
+
     pub fn navigation(&self) -> NavigationPolicy {
         self.storage
             .as_ref()

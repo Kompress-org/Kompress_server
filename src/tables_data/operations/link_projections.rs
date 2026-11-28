@@ -203,6 +203,25 @@ pub(crate) async fn resolve_writes_with_versions(
                 let source =
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
                         .await?;
+                if !unchanged && source.has_retirement_columns() {
+                    // FOR SHARE conflicts with retiring the target even when its key is unchanged.
+                    let retired: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT retired_at IS NOT NULL FROM {} WHERE id = $1 AND {} FOR SHARE",
+                        source.physical_relation(),
+                        source.scope_predicate(),
+                    )))
+                    .bind(row_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(crate::error::internal)?;
+                    if retired == Some(true) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-lifecycle-retired-link",
+                            &[("v0", link.display_name.clone())],
+                        ));
+                    }
+                }
                 let history = source.history()
                     == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
                 let inherited = inherited_versions
@@ -234,7 +253,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     };
                     let column = quote(column);
                     if inherited.is_some() && history {
-                        format!("archived_row.{column}{cast}")
+                        format!("saved_row.{column}{cast}")
                     } else {
                         format!("source_row.{column}")
                     }
@@ -245,7 +264,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 let currency_sources = crate::column_types::row_currency::CurrencySources::load(
                     &mut **tx, link.target_table_id, &mappings,
                 ).await?;
-                let source_alias = if inherited.is_some() && history { "archived_row." } else { "source_row." };
+                let source_alias = if inherited.is_some() && history { "saved_row." } else { "source_row." };
                 let selections = link
                     .projections
                     .iter()
@@ -292,11 +311,11 @@ pub(crate) async fn resolve_writes_with_versions(
                 let qualified = source.read_sql();
                 let sql = if inherited.is_some() && history {
                     let at_version = crate::catalog::shared::link_paths::join_at_version(
-                        &source, link.target_table_id, "source_row", "$2::BIGINT", "archived_row",
+                        &source, link.target_table_id, "source_row", "$2::BIGINT", "saved_row",
                     );
                     format!(
                         "SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row {at_version} \
-                        WHERE source_row.id = $1 AND archived_row.id IS NOT NULL {lock} OF source_row"
+                        WHERE source_row.id = $1 AND saved_row.id IS NOT NULL {lock} OF source_row"
                     )
                 } else {
                     format!(

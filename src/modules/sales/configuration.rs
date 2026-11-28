@@ -23,7 +23,23 @@ pub(super) async fn row(
 ) -> Result<(), Status> {
     let schema = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
-        return lock(tx, schema).await;
+        lock(tx, schema).await?;
+        if context.mutation == RowMutation::Delete && context.table.table_name == tables::BINDINGS {
+            let id = context
+                .record_id
+                .ok_or_else(|| crate::error::internal("Missing Sales configuration identity"))?;
+            let table: Option<i64> =
+                sqlx::query_scalar("SELECT table_id FROM sales_rules WHERE schema_id = $1 AND id = $2")
+                    .bind(schema)
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(crate::error::internal)?;
+            if let Some(table) = table {
+                release_document_locks(tx, schema, table).await?;
+            }
+        }
+        return Ok(());
     }
     if context.mutation == RowMutation::Delete {
         return Ok(());
@@ -80,5 +96,25 @@ pub(super) async fn row(
             || changed("table_id", &binding.table_id.to_string())
             || changed("kind", model::stored_kind(binding.kind)?)
             || changed("state_column_id", &binding.state_column_id.to_string()));
+    let previous_table = context
+        .previous
+        .filter(|_| context.table.table_name == tables::BINDINGS)
+        .and_then(|row| row.get("table_id"))
+        .and_then(|value| value.to_string().parse::<i64>().ok())
+        .filter(|table| *table != binding.table_id);
+    if let Some(table) = previous_table {
+        release_document_locks(tx, schema, table).await?;
+    }
     storage::validate_binding(&mut **tx, schema, &binding, workflow_changed).await
+}
+
+/// A table that stops being a Sales document no longer carries the locks its
+/// states took; a seal from another owner stays.
+async fn release_document_locks(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    table: i64,
+) -> Result<(), Status> {
+    crate::tables_data::row_locks::release_locks_for_table_owner_in_tx(&mut **tx, schema, table, super::ID)
+        .await
 }

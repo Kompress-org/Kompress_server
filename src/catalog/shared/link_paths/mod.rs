@@ -248,23 +248,28 @@ fn compile_table(
         let target_scope = target.owner_column().map(|column| {
             format!(" AND current_row.{} = {}", quote(column), target.schema_id)
         }).unwrap_or_default();
+        // A deleted target reads as NULL unless the link pins a saved
+        // version, which outlives the live row; this matches link labels.
         let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
             if !frozen_link(mode, frozen) {
                 return Ok(format!(
-                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link})",
+                    "(SELECT {value}::{sql_type} FROM {target} current_row \
+                     WHERE current_row.id = {owner_alias}.{link} AND current_row.deleted = FALSE)",
                     value = value("current_row", column, false)?, target = target.read_sql(), link = quote(&link),
                 ));
             }
             if target.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
                 return Ok(format!(
-                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} AND {owner_alias}.{version} = 1)",
+                    "(SELECT {value}::{sql_type} FROM {target} current_row WHERE current_row.id = {owner_alias}.{link} \
+                     AND {owner_alias}.{version} = 1 AND current_row.deleted = FALSE)",
                     value = value("current_row", column, true)?, target = target.read_sql(),
                     link = quote(&link), version = quote(&version),
                 ));
             }
             Ok(format!(
                 "(SELECT {value}::{sql_type} FROM {target} current_row {at_version} \
-             WHERE current_row.id = {owner_alias}.{link}{target_scope})",
+             WHERE current_row.id = {owner_alias}.{link}{target_scope} \
+               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL))",
                 value = value("frozen_row", column, true)?,
                 target = target.physical_relation(),
                 at_version = join_at_version(&target, target_id, "current_row",
@@ -352,16 +357,16 @@ pub(crate) async fn virtual_columns(
 }
 
 /// Joins `{alias}`, the row `{current}` at `version`: the current row when the
-/// versions match, else its archived snapshot. `{alias}.id` is NULL when
-/// neither exists; `{alias}_archive` is the archive row that was used.
+/// versions match, else its saved snapshot. `{alias}.id` is NULL when
+/// neither exists; `{alias}_saved_version` is the saved version that was used.
 pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str, version: &str, alias: &str) -> String {
     let snapshot = source.snapshot_sql(&format!(
-        "CASE WHEN {version} = {current}.version THEN to_jsonb({current}) ELSE {alias}_archive.snapshot END"
+        "CASE WHEN {version} = {current}.version THEN to_jsonb({current}) ELSE {alias}_saved_version.snapshot END"
     ));
     format!(
-        "LEFT JOIN table_row_archives {alias}_archive ON {alias}_archive.table_definition_id = {table_id} \
-           AND {alias}_archive.source_row_id = {current}.id AND {alias}_archive.version_number = {version} \
-         LEFT JOIN LATERAL {snapshot} {alias} ON {version} = {current}.version OR {alias}_archive.id IS NOT NULL"
+        "LEFT JOIN table_row_versions {alias}_saved_version ON {alias}_saved_version.table_definition_id = {table_id} \
+           AND {alias}_saved_version.source_row_id = {current}.id AND {alias}_saved_version.version_number = {version} \
+         LEFT JOIN LATERAL {snapshot} {alias} ON {version} = {current}.version OR {alias}_saved_version.id IS NOT NULL"
     )
 }
 

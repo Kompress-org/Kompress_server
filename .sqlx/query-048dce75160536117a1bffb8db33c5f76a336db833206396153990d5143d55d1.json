@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "048dce75160536117a1bffb8db33c5f76a336db833206396153990d5143d55d1"
+}

@@ -1,0 +1,689 @@
+use common::proto::komp_ac::table_definition::{
+    GetTableLifecyclePolicyRequest, PostTableDefinitionRequest, SetTableLifecyclePolicyRequest,
+    TableFreezeMode, TableLifecyclePolicy, TableProfileApprovalPolicy, TableRetirementPolicy,
+    TableUnfreezePolicy, TableVersioningMode, table_definition_server::TableDefinition,
+};
+use common::proto::komp_ac::tables_data::{
+    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, PostTableDataRequest,
+    RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest, RowLifecycleActionResponse,
+    tables_data_server::TablesData,
+};
+use server::auth::{jwt::Claims, rbac};
+use server::table_definition::{grpc::TableDefinitionService, post_table_definition};
+use server::tables_data::{grpc::TablesDataService, post_table_data};
+use tonic::{Code, Request, Status};
+use uuid::Uuid;
+
+use super::lifecycle_policy_test::{Fixture, column, text};
+use crate::common::{
+    SingleColumnAliasChange, create_test_profile, resolve_db_column_name, set_single_column_alias,
+};
+
+fn authenticated<T>(user: Uuid, message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.extensions_mut().insert(Claims {
+        sub: user,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+}
+
+async fn actor(fixture: &Fixture, username: &str, role: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ($1, $2, 'SK')
+         RETURNING id",
+    )
+    .bind(username)
+    .bind(role)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap()
+}
+
+async fn grant(fixture: &Fixture, role: &str, object: &str, action: &str) {
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, $3)")
+        .bind(role)
+        .bind(object)
+        .bind(action)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+}
+
+async fn reload_permissions(fixture: &Fixture) {
+    let _ = rbac::init_rbac(&fixture.pool).await;
+    rbac::reload(&fixture.pool).await.unwrap();
+}
+
+fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
+    let error = result.unwrap_err();
+    assert_eq!(error.code(), code, "{error:?}");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
+    let fixture = Fixture::new().await;
+    fixture
+        .define("orders", vec![column("title", "text")])
+        .await;
+    fixture
+        .define(
+            "order_lines",
+            vec![column("Order link", "link(orders)"), column("memo", "text")],
+        )
+        .await;
+    let admin = actor(&fixture, "policy_admin", rbac::ADMIN).await;
+    let reader = actor(&fixture, "policy_reader", rbac::GUEST).await;
+    grant(
+        &fixture,
+        rbac::GUEST,
+        &rbac::table_object(&fixture.profile, "order_lines"),
+        rbac::action::READ,
+    )
+    .await;
+    reload_permissions(&fixture).await;
+
+    let service = TableDefinitionService::new(fixture.pool.clone());
+    let get = GetTableLifecyclePolicyRequest {
+        profile_name: fixture.profile.clone(),
+        table_name: "order_lines".into(),
+    };
+    let initial = service
+        .get_table_lifecycle_policy(authenticated(admin, get.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    let default = initial.policy.unwrap();
+    assert_eq!(default.freeze_mode(), TableFreezeMode::Manual);
+    assert!(default.parent_freeze_link_column.is_none());
+
+    let policy = TableLifecyclePolicy {
+        versioning_mode: TableVersioningMode::AutoOnCopiedImpact.into(),
+        freeze_mode: TableFreezeMode::WorkflowOrModule.into(),
+        unfreeze_policy: TableUnfreezePolicy::AuditedWithReason.into(),
+        allow_ledger_projections_when_frozen: false,
+        parent_freeze_link_column: Some("Order link".into()),
+        retirement: TableRetirementPolicy::Disabled.into(),
+        on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
+    };
+    let set = SetTableLifecyclePolicyRequest {
+        profile_name: get.profile_name.clone(),
+        table_name: get.table_name.clone(),
+        policy: Some(TableLifecyclePolicy {
+            parent_freeze_link_column: Some("ORDER LINK".into()),
+            ..policy.clone()
+        }),
+        expected_row_version: initial.table_revision,
+    };
+    assert_code(
+        service
+            .set_table_lifecycle_policy(authenticated(reader, set.clone()))
+            .await,
+        Code::PermissionDenied,
+    );
+
+    for invalid in [
+        None,
+        Some(TableLifecyclePolicy {
+            versioning_mode: 0,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            freeze_mode: 0,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            unfreeze_policy: 0,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            retirement: 0,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            on_profile_approval: 0,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            freeze_mode: i32::MAX,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            parent_freeze_link_column: Some(" 	".into()),
+            ..policy.clone()
+        }),
+    ] {
+        assert_code(
+            service
+                .set_table_lifecycle_policy(authenticated(
+                    admin,
+                    SetTableLifecyclePolicyRequest {
+                        policy: invalid,
+                        ..set.clone()
+                    },
+                ))
+                .await,
+            Code::InvalidArgument,
+        );
+    }
+
+    let saved = service
+        .set_table_lifecycle_policy(authenticated(admin, set.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(saved.policy.as_ref(), Some(&policy));
+    assert!(saved.table_revision > initial.table_revision);
+    assert_code(
+        service
+            .set_table_lifecycle_policy(authenticated(admin, set.clone()))
+            .await,
+        Code::FailedPrecondition,
+    );
+    let got = service
+        .get_table_lifecycle_policy(authenticated(reader, get.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(got.policy, saved.policy);
+    assert_eq!(got.table_revision, saved.table_revision);
+    assert_code(
+        service
+            .get_table_lifecycle_policy(authenticated(
+                reader,
+                GetTableLifecyclePolicyRequest {
+                    table_name: "orders".into(),
+                    ..get.clone()
+                },
+            ))
+            .await,
+        Code::PermissionDenied,
+    );
+
+    let physical_link =
+        resolve_db_column_name(&fixture.pool, &fixture.profile, "order_lines", "Order link").await;
+    assert_ne!(physical_link, "Order link");
+    let rename = |alias: &str| SingleColumnAliasChange {
+        profile_name: fixture.profile.clone(),
+        table_name: "order_lines".into(),
+        old_column_name: "Order link".into(),
+        new_column_name: alias.into(),
+    };
+    assert_code(
+        set_single_column_alias(&fixture.pool, rename("MEMO")).await,
+        Code::AlreadyExists,
+    );
+    let display_alias = "col_4242";
+    let renamed = set_single_column_alias(&fixture.pool, rename(display_alias))
+        .await
+        .unwrap();
+    let got = service
+        .get_table_lifecycle_policy(authenticated(reader, get))
+        .await
+        .unwrap()
+        .into_inner();
+    let renamed_policy = TableLifecyclePolicy {
+        parent_freeze_link_column: Some(display_alias.into()),
+        ..policy
+    };
+    assert_eq!(got.policy.as_ref(), Some(&renamed_policy));
+    assert_eq!(got.table_revision, renamed.row_version);
+
+    let set = SetTableLifecyclePolicyRequest {
+        policy: Some(renamed_policy.clone()),
+        expected_row_version: renamed.row_version,
+        ..set
+    };
+    for invalid_alias in ["Order link", "unknown", &physical_link] {
+        let invalid = TableLifecyclePolicy {
+            parent_freeze_link_column: Some(invalid_alias.into()),
+            ..renamed_policy.clone()
+        };
+        assert_code(
+            service
+                .set_table_lifecycle_policy(authenticated(
+                    admin,
+                    SetTableLifecyclePolicyRequest {
+                        policy: Some(invalid),
+                        ..set.clone()
+                    },
+                ))
+                .await,
+            Code::InvalidArgument,
+        );
+    }
+    let saved_again = service
+        .set_table_lifecycle_policy(authenticated(admin, set))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(saved_again.policy, got.policy);
+    assert_eq!(saved_again.table_revision, got.table_revision);
+}
+
+fn assert_transition(
+    response: &RowLifecycleActionResponse,
+    prev_revision: i64,
+    state: RowFreezeState,
+    retired: bool,
+) {
+    assert!(response.row_revision > prev_revision, "{response:?}");
+    assert_eq!(response.freeze_state(), state);
+    if retired {
+        response
+            .retired_at
+            .as_deref()
+            .expect("retirement timestamp")
+            .parse::<jiff::Timestamp>()
+            .expect("valid RFC 3339 timestamp");
+    } else {
+        assert!(response.retired_at.is_none());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
+    let fixture = Fixture::new().await;
+    let table = "lifecycle_records";
+    fixture.define(table, vec![column("name", "text")]).await;
+    let id = fixture
+        .post(table, vec![("name", text("main"))])
+        .await
+        .unwrap();
+    let other_profile = create_test_profile(&fixture.pool).await;
+    post_table_definition(
+        &fixture.pool,
+        PostTableDefinitionRequest {
+            profile_name: other_profile.clone(),
+            table_name: table.into(),
+            columns: vec![column("name", "text")],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let other_row = post_table_data(
+        &fixture.pool,
+        PostTableDataRequest {
+            profile_name: other_profile.clone(),
+            table_name: table.into(),
+            data: [("name".into(), text("other"))].into(),
+        },
+        &fixture.indexer,
+    )
+    .await
+    .unwrap();
+    assert_eq!(id, other_row.inserted_id);
+
+    let admin = actor(&fixture, "lifecycle_admin", rbac::ADMIN).await;
+    let writer = actor(&fixture, "lifecycle_writer", "accountant").await;
+    let reader = actor(&fixture, "lifecycle_reader", rbac::GUEST).await;
+    let table_object = rbac::table_object(&fixture.profile, table);
+    grant(&fixture, rbac::GUEST, &table_object, rbac::action::READ).await;
+    grant(&fixture, "accountant", &table_object, rbac::action::UPDATE).await;
+    grant(
+        &fixture,
+        "accountant",
+        &rbac::profile_object(&fixture.profile),
+        rbac::action::READ,
+    )
+    .await;
+    grant(
+        &fixture,
+        "accountant",
+        &rbac::table_object(&other_profile, table),
+        rbac::action::UPDATE,
+    )
+    .await;
+    reload_permissions(&fixture).await;
+
+    let service = TablesDataService {
+        db_pool: fixture.pool.clone(),
+        indexer_tx: fixture.indexer.clone(),
+    };
+    let revision = fixture.revision(table, id).await;
+    let action = |expected_revision, reason: &str| RowLifecycleActionRequest {
+        profile_name: fixture.profile.clone(),
+        table_name: table.into(),
+        id,
+        expected_revision,
+        reason: reason.into(),
+    };
+    assert_code(
+        service
+            .freeze_row(authenticated(
+                writer,
+                RowLifecycleActionRequest {
+                    id: 0,
+                    ..action(revision, "invalid")
+                },
+            ))
+            .await,
+        Code::InvalidArgument,
+    );
+    assert_code(
+        service
+            .freeze_row(authenticated(reader, action(revision, "freeze")))
+            .await,
+        Code::PermissionDenied,
+    );
+    assert_code(
+        service
+            .retire_row(authenticated(reader, action(revision, "retire")))
+            .await,
+        Code::PermissionDenied,
+    );
+    assert_code(
+        service
+            .freeze_row(authenticated(admin, action(revision, "freeze")))
+            .await,
+        Code::PermissionDenied,
+    );
+
+    let frozen = service
+        .freeze_row(authenticated(writer, action(revision, "freeze")))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_transition(&frozen, revision, RowFreezeState::Frozen, false);
+    assert_code(
+        service
+            .unfreeze_row(authenticated(writer, action(revision, "stale revision")))
+            .await,
+        Code::FailedPrecondition,
+    );
+    let unfrozen = service
+        .unfreeze_row(authenticated(
+            writer,
+            action(frozen.row_revision, "  amend  "),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_transition(&unfrozen, frozen.row_revision, RowFreezeState::Open, false);
+    let retired = service
+        .retire_row(authenticated(
+            writer,
+            action(unfrozen.row_revision, "retire"),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_transition(
+        &retired,
+        unfrozen.row_revision,
+        RowFreezeState::Frozen,
+        true,
+    );
+    let restored = service
+        .unretire_row(authenticated(
+            writer,
+            action(retired.row_revision, "restore"),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_transition(&restored, retired.row_revision, RowFreezeState::Open, false);
+    let sealed = service
+        .seal_row(authenticated(writer, action(restored.row_revision, "seal")))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_transition(
+        &sealed,
+        restored.row_revision,
+        RowFreezeState::Sealed,
+        false,
+    );
+    service
+        .freeze_row(authenticated(
+            writer,
+            RowLifecycleActionRequest {
+                profile_name: other_profile.clone(),
+                ..action(other_row.row_revision, "other profile")
+            },
+        ))
+        .await
+        .unwrap();
+
+    let row_query = ListRowAuditEventsRequest {
+        profile_name: fixture.profile.clone(),
+        table_name: table.into(),
+        id,
+        limit: 0,
+    };
+    assert_code(
+        service
+            .list_row_audit_events(authenticated(
+                reader,
+                ListRowAuditEventsRequest {
+                    profile_name: other_profile.clone(),
+                    ..row_query.clone()
+                },
+            ))
+            .await,
+        Code::PermissionDenied,
+    );
+    assert_code(
+        service
+            .list_row_audit_events(authenticated(
+                reader,
+                ListRowAuditEventsRequest {
+                    id: -1,
+                    ..row_query.clone()
+                },
+            ))
+            .await,
+        Code::InvalidArgument,
+    );
+    let all = service
+        .list_row_audit_events(authenticated(reader, row_query.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    let expected = [
+        (RowAuditEventKind::RowSealed, sealed, "seal"),
+        (RowAuditEventKind::RowUnretired, restored, "restore"),
+        (RowAuditEventKind::RowRetired, retired, "retire"),
+        (RowAuditEventKind::RowUnfrozen, unfrozen, "amend"),
+        (RowAuditEventKind::RowFrozen, frozen, "freeze"),
+    ];
+    assert_eq!(all.len(), expected.len());
+    let writer_id = writer.to_string();
+    for (event, (kind, outcome, reason)) in all.iter().zip(expected) {
+        assert_eq!(event.event_kind(), kind);
+        assert_eq!(event.row_id, Some(id));
+        assert!(event.table_definition_id.is_some());
+        assert_eq!(event.actor_id.as_deref(), Some(writer_id.as_str()));
+        assert_eq!(event.row_revision, Some(outcome.row_revision));
+        assert_eq!(event.reason, reason);
+        assert!(event.occurred_at.parse::<jiff::Timestamp>().is_ok());
+        let details: serde_json::Value = serde_json::from_str(&event.details_json).unwrap();
+        assert!(details["resulting_freeze_state"].is_string());
+    }
+    let latest = service
+        .list_row_audit_events(authenticated(
+            reader,
+            ListRowAuditEventsRequest {
+                limit: 2,
+                ..row_query
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert_eq!(latest, all[..2]);
+
+    let schema_query = ListSchemaAuditEventsRequest {
+        profile_name: fixture.profile.clone(),
+        event_kind: RowAuditEventKind::Unspecified.into(),
+        limit: 2,
+    };
+    assert_code(
+        service
+            .list_schema_audit_events(authenticated(reader, schema_query.clone()))
+            .await,
+        Code::PermissionDenied,
+    );
+    assert_code(
+        service
+            .list_schema_audit_events(authenticated(
+                writer,
+                ListSchemaAuditEventsRequest {
+                    profile_name: other_profile.clone(),
+                    ..schema_query.clone()
+                },
+            ))
+            .await,
+        Code::PermissionDenied,
+    );
+    assert_code(
+        service
+            .list_schema_audit_events(authenticated(
+                admin,
+                ListSchemaAuditEventsRequest {
+                    event_kind: i32::MAX,
+                    ..schema_query.clone()
+                },
+            ))
+            .await,
+        Code::InvalidArgument,
+    );
+    for profile_name in ["public", "global", "missing_profile"] {
+        let code = if profile_name == "missing_profile" {
+            Code::NotFound
+        } else {
+            Code::InvalidArgument
+        };
+        assert_code(
+            service
+                .list_schema_audit_events(authenticated(
+                    admin,
+                    ListSchemaAuditEventsRequest {
+                        profile_name: profile_name.into(),
+                        ..schema_query.clone()
+                    },
+                ))
+                .await,
+            code,
+        );
+    }
+    let schema_latest = service
+        .list_schema_audit_events(authenticated(writer, schema_query.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert_eq!(schema_latest, latest);
+    let frozen_only = ListSchemaAuditEventsRequest {
+        event_kind: RowAuditEventKind::RowFrozen.into(),
+        ..schema_query
+    };
+    let filtered = service
+        .list_schema_audit_events(authenticated(writer, frozen_only.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert_eq!(filtered, all[4..]);
+
+    // Accounting audit events require journal read (or profile admin) access:
+    // a role with only profile table-read cannot see them or filter for them.
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(&fixture.profile)
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+    {
+        let mut conn = fixture.pool.acquire().await.unwrap();
+        server::tables_data::audit_events::record_row_audit_event(
+            &mut conn,
+            server::tables_data::audit_events::RowAuditEventSpec {
+                schema_id,
+                table_definition_id: None,
+                row_id: None,
+                event_kind: server::tables_data::audit_events::RowAuditEventKind::PeriodClosed,
+                actor_id: Some(admin),
+                row_revision: None,
+                version_number: None,
+                reason: String::new(),
+                details: serde_json::json!({ "period_id": 1 }),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let writer_visible = service
+        .list_schema_audit_events(authenticated(
+            writer,
+            ListSchemaAuditEventsRequest {
+                profile_name: fixture.profile.clone(),
+                event_kind: RowAuditEventKind::Unspecified.into(),
+                limit: 50,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert!(
+        writer_visible
+            .iter()
+            .all(|event| event.event_kind() != RowAuditEventKind::PeriodClosed)
+    );
+    assert_code(
+        service
+            .list_schema_audit_events(authenticated(
+                writer,
+                ListSchemaAuditEventsRequest {
+                    profile_name: fixture.profile.clone(),
+                    event_kind: RowAuditEventKind::PeriodClosed.into(),
+                    limit: 50,
+                },
+            ))
+            .await,
+        Code::PermissionDenied,
+    );
+    let admin_accounting = service
+        .list_schema_audit_events(authenticated(
+            admin,
+            ListSchemaAuditEventsRequest {
+                profile_name: fixture.profile.clone(),
+                event_kind: RowAuditEventKind::PeriodClosed.into(),
+                limit: 50,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert_eq!(admin_accounting.len(), 1);
+    assert_eq!(
+        admin_accounting[0].event_kind(),
+        RowAuditEventKind::PeriodClosed
+    );
+
+    let other = service
+        .list_schema_audit_events(authenticated(
+            admin,
+            ListSchemaAuditEventsRequest {
+                profile_name: other_profile,
+                ..frozen_only
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].event_kind(), RowAuditEventKind::RowFrozen);
+    assert_eq!(other[0].row_id, Some(id));
+    assert_ne!(other[0].table_definition_id, all[4].table_definition_id);
+    assert_eq!(other[0].reason, "other profile");
+}
