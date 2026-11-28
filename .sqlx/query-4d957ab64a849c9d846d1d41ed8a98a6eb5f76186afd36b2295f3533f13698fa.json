@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_table_definition_id\n           FROM journal_lines\n           WHERE schema_id = $1 AND id = $2 AND journal_book_id = $3 AND deleted = FALSE\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_table_definition_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "journal_lines",
+            "name": "source_table_definition_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "4d957ab64a849c9d846d1d41ed8a98a6eb5f76186afd36b2295f3533f13698fa"
+}
