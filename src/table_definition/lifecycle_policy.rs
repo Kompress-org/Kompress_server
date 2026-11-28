@@ -8,144 +8,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::{Deserialize, Serialize};
+pub use common::lifecycle_policy::{
+    FreezeMode, ProfileApprovalPolicy, RetirementPolicy, TableLifecyclePolicy,
+    TableLifecyclePreset, UnfreezePolicy, VersioningMode,
+};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::{Code, Status};
 
 use crate::db::DatabaseContext;
-
-/// A named starting point for a table's policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TableLifecyclePreset {
-    /// Ordinary records: versions are saved on request.
-    Record,
-    /// Rows other records copy: an edit that saved records would see saves a
-    /// version first.
-    MasterData,
-    /// Issued documents: every edit saves a version and a frozen row stays
-    /// frozen.
-    Document,
-    /// Rows are sealed as they are written and never change.
-    AppendOnly,
-}
-
-/// When a row version is saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VersioningMode {
-    /// Only on request; an edit that would change a saved record is refused.
-    #[default]
-    Manual,
-    /// Before an edit that saved records reading the row through a COPIED
-    /// link would see.
-    AutoOnCopiedImpact,
-    /// Before every edit that changes the row.
-    AutoOnEveryEdit,
-}
-
-/// How rows get frozen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FreezeMode {
-    /// Rows are never frozen by hand.
-    None,
-    /// A user freezes a row.
-    #[default]
-    Manual,
-    /// A workflow or module freezes a row, e.g. when it issues a document.
-    WorkflowOrModule,
-    /// Every row is sealed as soon as it is inserted.
-    OnInsert,
-}
-
-/// Whether a manually frozen row may be reopened.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UnfreezePolicy {
-    #[default]
-    Allowed,
-    /// Only with a reason; the frozen state is saved as a version first.
-    AuditedWithReason,
-    Forbidden,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetirementPolicy {
-    #[default]
-    Enabled,
-    Disabled,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProfileApprovalPolicy {
-    #[default]
-    SealAllRows,
-    KeepOpen,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TableLifecyclePolicy {
-    pub versioning_mode: VersioningMode,
-    pub freeze_mode: FreezeMode,
-    pub unfreeze_policy: UnfreezePolicy,
-    /// Whether a frozen row still accepts ledger projections into its
-    /// ledger-backed columns.
-    pub allow_ledger_projections_when_frozen: bool,
-    /// Physical name of the link column whose target row freezes this row:
-    /// while the parent is frozen or sealed, its lines cannot change.
-    pub parent_freeze_link_column: Option<String>,
-    pub retirement: RetirementPolicy,
-    pub on_profile_approval: ProfileApprovalPolicy,
-}
-
-impl Default for TableLifecyclePolicy {
-    fn default() -> Self {
-        Self::from_preset(TableLifecyclePreset::Record)
-    }
-}
-
-impl TableLifecyclePolicy {
-    pub fn from_preset(preset: TableLifecyclePreset) -> Self {
-        let record = Self {
-            versioning_mode: VersioningMode::Manual,
-            freeze_mode: FreezeMode::Manual,
-            unfreeze_policy: UnfreezePolicy::Allowed,
-            allow_ledger_projections_when_frozen: true,
-            parent_freeze_link_column: None,
-            retirement: RetirementPolicy::Enabled,
-            on_profile_approval: ProfileApprovalPolicy::SealAllRows,
-        };
-        match preset {
-            TableLifecyclePreset::Record => record,
-            TableLifecyclePreset::MasterData => Self {
-                versioning_mode: VersioningMode::AutoOnCopiedImpact,
-                ..record
-            },
-            TableLifecyclePreset::Document => Self {
-                versioning_mode: VersioningMode::AutoOnEveryEdit,
-                freeze_mode: FreezeMode::WorkflowOrModule,
-                unfreeze_policy: UnfreezePolicy::Forbidden,
-                ..record
-            },
-            TableLifecyclePreset::AppendOnly => Self {
-                freeze_mode: FreezeMode::OnInsert,
-                unfreeze_policy: UnfreezePolicy::Forbidden,
-                allow_ledger_projections_when_frozen: false,
-                retirement: RetirementPolicy::Disabled,
-                ..record
-            },
-        }
-    }
-
-    /// Whether an edit saves a version before it changes the row.
-    pub fn auto_versioning(&self) -> bool {
-        self.versioning_mode != VersioningMode::Manual
-    }
-}
 
 /// The table a parent freeze link points at.
 #[derive(Clone, Debug)]
@@ -320,17 +190,8 @@ pub(crate) async fn validate_lifecycle_policy_in_tx(
     table_definition_id: i64,
     policy: &TableLifecyclePolicy,
 ) -> Result<(), Status> {
+    policy.validate_invariants().map_err(invalid_policy)?;
     if policy.freeze_mode == FreezeMode::OnInsert {
-        if policy.unfreeze_policy != UnfreezePolicy::Forbidden {
-            return Err(invalid_policy(
-                "an append-only table must forbid unfreezing",
-            ));
-        }
-        if policy.allow_ledger_projections_when_frozen {
-            return Err(invalid_policy(
-                "a sealed append-only row accepts no ledger projection",
-            ));
-        }
         let source =
             crate::catalog::shared::table_source::load(&mut **tx, table_definition_id).await?;
         if !crate::tables_data::row_locks::supports_row_locks(tx, &source).await? {
@@ -469,6 +330,31 @@ async fn store_lifecycle_policy(
     .await
     .map_err(crate::error::internal)?;
     Ok(Some(row_revision))
+}
+
+/// Restores a lifecycle policy from a blueprint declaration (where
+/// `parent_freeze_link_column` is a public display alias) onto a newly imported
+/// table inside the import transaction.
+pub(crate) async fn restore_lifecycle_policy_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    declared: &TableLifecyclePolicy,
+) -> Result<(), Status> {
+    let mut policy = declared.clone();
+    if let Some(alias) = policy.parent_freeze_link_column.take() {
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut **tx,
+            table_definition_id,
+            &[],
+        )
+        .await
+        .map_err(crate::error::internal)?;
+        let names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
+        policy.parent_freeze_link_column = Some(names.physical(&alias)?.to_owned());
+    }
+    validate_lifecycle_policy_in_tx(tx, table_definition_id, &policy).await?;
+    store_lifecycle_policy(tx, table_definition_id, &policy).await?;
+    Ok(())
 }
 
 /// A module's declared policy, stored while the table still has the default

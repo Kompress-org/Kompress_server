@@ -1,5 +1,6 @@
 use common::blueprint::{BlueprintSettings, OptionAliasContract, ScriptEnforcement};
 use common::field_type::FieldType;
+use common::lifecycle_policy::TableLifecyclePolicy;
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::LinkMode;
 use common::row_currency::RowCurrency;
@@ -26,6 +27,7 @@ pub(crate) struct TableContract {
     pub ledger_postings: Vec<LedgerPostingContract>,
     pub validations: Vec<ValidationContract>,
     pub scripts: Vec<ScriptContract>,
+    pub lifecycle_policy: TableLifecyclePolicy,
     /// What the selected modules keep about the table, by setting name.
     pub settings: BlueprintSettings,
 }
