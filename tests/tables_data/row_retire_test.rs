@@ -326,3 +326,52 @@ async fn retirement_policy_and_sealing_are_enforced() {
     assert_refused(retire(&fixture, &table, active).await);
     assert_refused(restore(&fixture, &table, retired).await);
 }
+
+#[tokio::test]
+async fn retiring_and_restoring_advance_the_row_revision_once() {
+    let fixture = Fixture::new().await;
+    let table = suffixed("retirement_revision");
+    fixture.define(&table, vec![column("name", "text")]).await;
+    let open = fixture
+        .post(&table, vec![("name", text("Open"))])
+        .await
+        .unwrap();
+    let frozen = fixture
+        .post(&table, vec![("name", text("Frozen"))])
+        .await
+        .unwrap();
+    fixture.freeze(&table, frozen).await.unwrap();
+
+    // Whether or not retiring changes the row's freeze state.
+    for id in [open, frozen] {
+        let before = fixture.revision(&table, id).await;
+        let retired = retire(&fixture, &table, id).await.unwrap();
+        assert_eq!(retired.row_revision, before + 1);
+        assert_eq!(fixture.revision(&table, id).await, before + 1);
+        assert!(retired.retired_at.is_some());
+        assert_eq!(retired.freeze_state, FreezeState::Frozen);
+
+        let restored = restore(&fixture, &table, id).await.unwrap();
+        assert_eq!(restored.row_revision, before + 2);
+        assert_eq!(fixture.revision(&table, id).await, before + 2);
+        assert!(restored.retired_at.is_none());
+    }
+    let retired_by: Option<uuid::Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT retired_by FROM {} WHERE id = $1",
+        fixture.relation(&table)
+    )))
+    .bind(open)
+    .fetch_one(&*fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(retired_by, None);
+    assert_eq!(
+        restore(&fixture, &table, open)
+            .await
+            .map(|outcome| outcome.freeze_state)
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    assert_eq!(fixture.read(&table, frozen, "name").await, "Frozen");
+}

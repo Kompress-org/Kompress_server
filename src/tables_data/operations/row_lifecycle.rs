@@ -19,7 +19,9 @@ use crate::table_definition::lifecycle_policy::{
     FreezeMode, RetirementPolicy, TableLifecyclePolicy, UnfreezePolicy,
     load_table_lifecycle_policy,
 };
-use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
+use crate::tables_data::row_locks::{
+    self, FreezeState, RetirementChange, RowLockLevel, RowLockSpec,
+};
 
 const MANUAL_OWNER: &str = "manual";
 const FREEZE_REF: &str = "freeze";
@@ -86,7 +88,7 @@ pub async fn freeze_row(
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowFrozen, actor_id, reason);
-    finish(tx, &row, row_id, event).await
+    finish(tx, &row, row_id, event, false).await
 }
 
 /// Releases the manual freeze. The row reopens only when no other frozen or
@@ -131,6 +133,7 @@ pub async fn unfreeze_row(
     .await?;
     // A row another lock keeps frozen cannot advance its version, and still
     // shows the frozen state anyway.
+    let mut saved_version = None;
     if row.policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason
         && row_state(&mut tx, &row.source, row_id).await?.freeze_state == FreezeState::Open
     {
@@ -151,9 +154,13 @@ pub async fn unfreeze_row(
             reason = %reason.trim(),
             "Row unfrozen for amendment"
         );
+        saved_version = Some(saved.saved_version);
     }
-    let event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
-    finish(tx, &row, row_id, event).await
+    let mut event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
+    if let Some(saved_version) = saved_version {
+        event.details = serde_json::json!({ "saved_version": saved_version });
+    }
+    finish(tx, &row, row_id, event, false).await
 }
 
 /// Seals the row permanently.
@@ -186,7 +193,7 @@ pub async fn seal_row(
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowSealed, actor_id, reason);
-    finish(tx, &row, row_id, event).await
+    finish(tx, &row, row_id, event, false).await
 }
 
 /// Retires an active row and holds a manual lock until it is restored.
@@ -209,7 +216,7 @@ pub async fn retire_row(
     if row.policy.retirement == RetirementPolicy::Disabled {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-retire-disabled"));
     }
-    row_locks::acquire_row_lock(
+    row_locks::acquire_row_lock_with_retirement(
         &mut tx,
         &row.source,
         row.target.schema_id,
@@ -224,9 +231,11 @@ pub async fn retire_row(
             locked_by: actor_id,
             reason: reason.trim().to_string(),
         },
+        RetirementChange::Retire {
+            retired_by: actor_id,
+        },
     )
     .await?;
-    set_retirement(&mut tx, &row.source, row_id, true, actor_id).await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowRetired, actor_id, reason);
     finish_retirement(tx, &row, row_id, indexer_tx, event).await
 }
@@ -248,8 +257,7 @@ pub async fn unretire_row(
     if state.retired_at.is_none() {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-not-retired"));
     }
-    set_retirement(&mut tx, &row.source, row_id, false, None).await?;
-    row_locks::release_row_lock(
+    row_locks::release_row_lock_with_retirement(
         &mut tx,
         &row.source,
         row.target.schema_id,
@@ -257,6 +265,7 @@ pub async fn unretire_row(
         row_id,
         MANUAL_OWNER,
         RETIRED_REF,
+        RetirementChange::Restore,
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowUnretired, actor_id, reason);
@@ -284,30 +293,6 @@ async fn retirement_state(
     Ok(state)
 }
 
-async fn set_retirement(
-    tx: &mut Transaction<'_, Postgres>,
-    source: &TableSource,
-    row_id: i64,
-    retiring: bool,
-    actor_id: Option<Uuid>,
-) -> Result<(), Status> {
-    row_locks::set_local(tx, row_locks::ALLOW_FREEZE_TRANSITION, "on").await?;
-    let timestamp = if retiring { "CURRENT_TIMESTAMP" } else { "NULL" };
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET retired_at = {timestamp}, retired_by = $2 WHERE id = $1 AND {}",
-        source.physical_relation(),
-        source.scope_predicate(),
-    )))
-    .bind(row_id)
-    .bind(actor_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| {
-        row_locks::immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
-    })?;
-    row_locks::set_local(tx, row_locks::ALLOW_FREEZE_TRANSITION, "").await
-}
-
 async fn finish_retirement(
     tx: Transaction<'static, Postgres>,
     row: &OpenedRow,
@@ -315,7 +300,7 @@ async fn finish_retirement(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     event: RowAuditEventSpec,
 ) -> Result<RowLifecycleOutcome, Status> {
-    let outcome = finish(tx, row, row_id, event).await?;
+    let outcome = finish(tx, row, row_id, event, true).await?;
     if row.source.storage.is_none() {
         notify_indexer(indexer_tx, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: row.target.schema_name.clone(),
@@ -348,6 +333,9 @@ async fn open_row(
         .map_err(crate::error::internal)?;
     require_data_scope(&mut *tx, profile_name).await?;
     let target = resolve_visible_table(&mut *tx, profile_name, table_name).await?;
+    crate::catalog::repo::tables::lock_for_share(&mut *tx, target.table_definition_id)
+        .await
+        .map_err(crate::error::internal)?;
     let source =
         crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
     if !source.has_retirement_columns() {
@@ -417,11 +405,19 @@ async fn finish(
     row: &OpenedRow,
     row_id: i64,
     mut event: RowAuditEventSpec,
+    changes_visibility: bool,
 ) -> Result<RowLifecycleOutcome, Status> {
     let outcome = row_state(&mut tx, &row.source, row_id).await?;
     event.row_revision = Some(outcome.row_revision);
+    if let Some(details) = event.details.as_object_mut() {
+        details.insert(
+            "resulting_freeze_state".to_owned(),
+            outcome.freeze_state.as_str().into(),
+        );
+    }
     record_row_audit_event(&mut tx, event).await?;
-    if row.source.storage.is_none() {
+    // Only retiring and restoring change what search shows.
+    if changes_visibility && row.source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
             &row.target.schema_name,

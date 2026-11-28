@@ -12,7 +12,7 @@ CREATE TABLE table_row_locks (
     lock_level TEXT NOT NULL CHECK (lock_level IN ('columns', 'frozen', 'sealed')),
     locked_columns TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
     allow_projection_columns TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
-    locked_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    locked_by UUID REFERENCES users(id) ON DELETE RESTRICT,
     locked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     reason TEXT NOT NULL DEFAULT '',
     CHECK (

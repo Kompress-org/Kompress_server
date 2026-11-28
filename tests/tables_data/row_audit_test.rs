@@ -6,7 +6,9 @@ use server::modules::accounting::{
     approve_profile, configure_accounting_period, reopen_accounting_period,
 };
 use server::modules::legal_archive::storage::verify_chain_on;
-use server::table_definition::lifecycle_policy::{TableLifecyclePolicy, UnfreezePolicy};
+use server::table_definition::lifecycle_policy::{
+    TableLifecyclePolicy, TableLifecyclePreset, UnfreezePolicy,
+};
 use server::tables_data::audit_events::{
     RowAuditEventKind, list_row_audit_events, list_schema_audit_events,
 };
@@ -101,12 +103,25 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
         .find(|record| record.event.event_kind == RowAuditEventKind::RowUnfrozen)
         .unwrap();
     assert_eq!(unfrozen.event.reason, "correct the name");
+    assert_eq!(unfrozen.event.details["resulting_freeze_state"], "open");
     let snapshot = events
         .iter()
         .find(|record| record.event.event_kind == RowAuditEventKind::VersionSaved)
         .unwrap();
     assert!(snapshot.event.row_revision.is_some());
     let version = snapshot.event.version_number.unwrap();
+    assert_eq!(unfrozen.event.details["saved_version"], version);
+    for (kind, state) in [
+        (RowAuditEventKind::RowFrozen, "frozen"),
+        (RowAuditEventKind::RowRetired, "frozen"),
+        (RowAuditEventKind::RowUnretired, "open"),
+    ] {
+        let event = events
+            .iter()
+            .find(|record| record.event.event_kind == kind)
+            .unwrap();
+        assert_eq!(event.event.details["resulting_freeze_state"], state, "{kind:?}");
+    }
     let stored: String = sqlx::query_scalar(
         "SELECT snapshot_sha256 FROM table_row_versions
          WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
@@ -237,6 +252,7 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
     assert_eq!(prior["period_id"], period.id);
     assert_eq!(prior["previous_closed_at"], first_close.closed_at);
     assert_eq!(prior["previous_closed_by"], actor.to_string());
+    assert_eq!(prior["reopened_child_period_ids"], serde_json::json!([]));
     assert_eq!(verify_chain_on(&mut conn, schema_id).await.unwrap(), 1);
     let (title, retained): (String, bool) = sqlx::query_as(
         "SELECT title, retain_until IS NOT DISTINCT FROM (CURRENT_DATE + INTERVAL '10 years')::DATE
@@ -251,4 +267,47 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
         format!("accounting-approval-schema-{schema_id}.json")
     );
     assert!(retained);
+}
+
+#[tokio::test]
+async fn append_only_inserts_are_audited_as_sealed_on_insert() {
+    let fixture = Fixture::new().await;
+    let table = suffixed("append_only_audit");
+    fixture.define(&table, vec![column("title", "text")]).await;
+    fixture
+        .set_policy(
+            &table,
+            TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly),
+        )
+        .await
+        .unwrap();
+    let row_id = fixture
+        .post(&table, vec![("title", text("Logged"))])
+        .await
+        .unwrap();
+
+    let mut conn = fixture.pool.acquire().await.unwrap();
+    let (schema_id, table_id): (i64, i64) = sqlx::query_as(
+        "SELECT definition.schema_id, definition.id FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = $2",
+    )
+    .bind(&fixture.profile)
+    .bind(&table)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let events = list_row_audit_events(&mut conn, schema_id, table_id, row_id)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let created = &events[0].event;
+    assert_eq!(created.event_kind, RowAuditEventKind::RowCreated);
+    assert_eq!(created.reason, "append_only_table");
+    assert_eq!(created.details["sealed_on_insert"], true);
+    assert_eq!(created.version_number, Some(1));
+    assert_eq!(
+        created.row_revision,
+        Some(fixture.revision(&table, row_id).await)
+    );
 }

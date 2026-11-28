@@ -225,6 +225,14 @@ pub enum RowMutationKind {
     SaveVersion,
 }
 
+/// A retirement change written in the same `UPDATE` as the row's freeze
+/// state, so a retire or restore advances `row_revision` exactly once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetirementChange {
+    Retire { retired_by: Option<Uuid> },
+    Restore,
+}
+
 const LOCK_COLUMNS: &str = "id, schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, \
      locked_columns, allow_projection_columns, locked_by, locked_at, reason";
 
@@ -237,6 +245,41 @@ pub async fn acquire_row_lock(
     table_definition_id: i64,
     row_id: i64,
     spec: RowLockSpec,
+) -> Result<RowLockRecord, Status> {
+    acquire_row_lock_changing(tx, source, schema_id, table_definition_id, row_id, spec, None).await
+}
+
+/// [`acquire_row_lock`] that also retires or restores the row in the same
+/// `UPDATE` that moves its freeze state.
+pub async fn acquire_row_lock_with_retirement(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    spec: RowLockSpec,
+    retirement: RetirementChange,
+) -> Result<RowLockRecord, Status> {
+    acquire_row_lock_changing(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        spec,
+        Some(retirement),
+    )
+    .await
+}
+
+async fn acquire_row_lock_changing(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    spec: RowLockSpec,
+    retirement: Option<RetirementChange>,
 ) -> Result<RowLockRecord, Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
     let physical_columns = physical_columns(tx, table_definition_id).await?;
@@ -312,6 +355,7 @@ pub async fn acquire_row_lock(
         table_definition_id,
         row_id,
         current_state,
+        retirement,
     )
     .await?;
     Ok(record)
@@ -327,6 +371,54 @@ pub async fn release_row_lock(
     row_id: i64,
     owner_module: &str,
     owner_ref: &str,
+) -> Result<(), Status> {
+    release_row_lock_changing(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        owner_module,
+        owner_ref,
+        None,
+    )
+    .await
+}
+
+/// [`release_row_lock`] that also retires or restores the row in the same
+/// `UPDATE` that moves its freeze state.
+pub async fn release_row_lock_with_retirement(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+    retirement: RetirementChange,
+) -> Result<(), Status> {
+    release_row_lock_changing(
+        tx,
+        source,
+        schema_id,
+        table_definition_id,
+        row_id,
+        owner_module,
+        owner_ref,
+        Some(retirement),
+    )
+    .await
+}
+
+async fn release_row_lock_changing(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+    retirement: Option<RetirementChange>,
 ) -> Result<(), Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
     let current_state = lock_physical_row(tx, source, row_id)
@@ -374,6 +466,7 @@ pub async fn release_row_lock(
             table_definition_id,
             row_id,
             current_state,
+            retirement,
         )
         .await?;
     }
@@ -1210,6 +1303,7 @@ async fn sync_freeze_state(
     table_definition_id: i64,
     row_id: i64,
     current: FreezeState,
+    retirement: Option<RetirementChange>,
 ) -> Result<(), Status> {
     let effective = list_row_locks(tx, schema_id, table_definition_id, row_id)
         .await?
@@ -1217,19 +1311,30 @@ async fn sync_freeze_state(
         .map(|lock| lock.lock_level.freeze_state())
         .max()
         .unwrap_or(FreezeState::Open);
-    if effective == current {
+    if effective == current && retirement.is_none() {
         return Ok(());
     }
+    let (retirement_set, retired_by) = match retirement {
+        None => ("", None),
+        Some(RetirementChange::Retire { retired_by }) => (
+            ", retired_at = CURRENT_TIMESTAMP, retired_by = $3",
+            retired_by,
+        ),
+        Some(RetirementChange::Restore) => (", retired_at = NULL, retired_by = $3", None),
+    };
     set_local(tx, ALLOW_FREEZE_TRANSITION, "on").await?;
-    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET freeze_state = $1 WHERE id = $2 AND {}",
+    let sql = format!(
+        "UPDATE {} SET freeze_state = $1{retirement_set} WHERE id = $2 AND {}",
         source.physical_relation(),
         source.scope_predicate()
-    )))
-    .bind(effective.as_str())
-    .bind(row_id)
-    .execute(&mut **tx)
-    .await;
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(effective.as_str())
+        .bind(row_id);
+    if retirement.is_some() {
+        query = query.bind(retired_by);
+    }
+    let updated = query.execute(&mut **tx).await;
     let updated = match updated {
         Ok(updated) => updated,
         Err(error) => {

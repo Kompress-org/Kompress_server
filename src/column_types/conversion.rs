@@ -323,6 +323,47 @@ pub(crate) struct ConversionColumn {
     target: &'static Currency,
 }
 
+impl ConversionColumn {
+    /// The row's columns a settlement reads.
+    fn inputs(&self) -> impl Iterator<Item = &str> {
+        let currency = match &self.row_currency {
+            RowCurrency::Amount { currency_column } => Some(currency_column.as_str()),
+            RowCurrency::SourceAmount { source, .. } => Some(source.link_column.as_str()),
+            RowCurrency::None | RowCurrency::Currency { .. } => None,
+        };
+        [&self.amount, &self.date, &self.rate_mode, &self.rate_date, &self.rate]
+            .into_iter()
+            .map(String::as_str)
+            .chain(currency)
+    }
+
+    /// The row's columns a settlement writes.
+    fn outputs(&self) -> [&str; 3] {
+        [self.converted.as_str(), self.link.as_str(), self.rate_date.as_str()]
+    }
+}
+
+/// The generated columns a save may settle, known before the row is
+/// written: those of every conversion reading a column in `changed`, and,
+/// with `include_waiting`, of every conversion still waiting for its rate.
+/// `saved` is [`read_saved`] of the same conversions.
+pub(crate) fn outputs_reached(
+    conversions: &[ConversionColumn],
+    saved: &[SavedConversion],
+    changed: &std::collections::BTreeSet<String>,
+    include_waiting: bool,
+) -> std::collections::BTreeSet<String> {
+    conversions
+        .iter()
+        .enumerate()
+        .filter(|(index, conversion)| {
+            conversion.inputs().any(|input| changed.contains(input))
+                || (include_waiting && saved.get(*index).is_some_and(SavedConversion::is_waiting))
+        })
+        .flat_map(|(_, conversion)| conversion.outputs().map(str::to_owned))
+        .collect()
+}
+
 /// The conversions of a table. Most tables have none.
 pub(crate) async fn load(
     executor: impl sqlx::PgExecutor<'_>,

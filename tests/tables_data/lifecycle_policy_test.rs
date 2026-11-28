@@ -627,6 +627,161 @@ async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
 }
 
 #[tokio::test]
+async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_them() {
+    let fixture = Fixture::new().await;
+    let invoices = suffixed("ledger_invoices");
+    let payments = suffixed("ledger_payments");
+    fixture
+        .define(
+            &invoices,
+            vec![
+                column("total", "int"),
+                ColumnDefinition {
+                    quantity_ledger: true,
+                    ..column("paid_amount", "int")
+                },
+                column("remaining_due", "int"),
+                column("doubled_total", "int"),
+            ],
+        )
+        .await;
+    fixture
+        .define(
+            &payments,
+            vec![
+                column("invoice", &format!("link({invoices})")),
+                ColumnDefinition {
+                    ledger_postings: vec![LedgerPostingDefinition {
+                        link_column: "invoice".to_string(),
+                        target_column: "paid_amount".to_string(),
+                        date_column: String::new(),
+                        direction: LedgerPostingDirection::Add.into(),
+                    }],
+                    ..column("amount", "int")
+                },
+            ],
+        )
+        .await;
+    let invoice_table_id = fixture.table_id(&fixture.profile, &invoices).await;
+    for (target, script) in [
+        (
+            "remaining_due",
+            format!(
+                r#"(decimal-sub (steel_get_column "{invoices}" "total") (steel_get_column "{invoices}" "paid_amount"))"#
+            ),
+        ),
+        (
+            "doubled_total",
+            format!(r#"(decimal-mul (steel_get_column "{invoices}" "total") 2)"#),
+        ),
+    ] {
+        server::table_script::post_table_script(
+            &fixture.pool,
+            common::proto::komp_ac::table_script::PostTableScriptRequest {
+                table_definition_id: invoice_table_id,
+                target_column: target.to_string(),
+                script,
+                description: String::new(),
+                enforcement: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    fixture
+        .set_policy(
+            &invoices,
+            TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document),
+        )
+        .await
+        .unwrap();
+    let id = fixture
+        .post(
+            &invoices,
+            vec![
+                ("total", integer(100)),
+                ("remaining_due", Value { kind: Some(Kind::Empty(Default::default())) }),
+                ("doubled_total", integer(200)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.freeze(&invoices, id).await.unwrap(), FreezeState::Frozen);
+
+    // Only the ledger column and what reads it stay open to projections.
+    let mut allowed: Vec<String> = sqlx::query_scalar(
+        "SELECT allow_projection_columns FROM table_row_locks
+         WHERE schema_id = (SELECT schema_id FROM table_definitions WHERE id = $1)
+           AND table_definition_id = $1 AND row_id = $2 AND owner_module = 'manual' AND owner_ref = 'freeze'",
+    )
+    .bind(invoice_table_id)
+    .bind(id)
+    .fetch_one(&*fixture.pool)
+    .await
+    .unwrap();
+    allowed.sort();
+    let mut expected = vec![
+        fixture.physical(&invoices, "paid_amount").await,
+        fixture.physical(&invoices, "remaining_due").await,
+    ];
+    expected.sort();
+    assert_eq!(allowed, expected);
+
+    fixture
+        .post(
+            &payments,
+            vec![("invoice", link_cell(id)), ("amount", integer(30))],
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
+    assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
+    assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
+    assert_eq!(fixture.freeze_state(&invoices, id).await, "frozen");
+
+    assert_refused(
+        fixture
+            .put(
+                &invoices,
+                id,
+                vec![
+                    ("total", integer(120)),
+                    ("remaining_due", integer(90)),
+                    ("doubled_total", integer(240)),
+                ],
+            )
+            .await,
+    );
+    // The projection allowlist does not reach a column outside it.
+    let doubled = fixture.physical(&invoices, "doubled_total").await;
+    let mut tx = fixture.pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('komp_ac.allowed_frozen_columns', $1, true)")
+        .bind(allowed.join(","))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let error = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET \"{doubled}\" = 1 WHERE id = $1",
+        fixture.relation(&invoices)
+    )))
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .expect_err("a frozen row must refuse a column outside its allowlist");
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("55000"),
+        "{error:?}"
+    );
+    assert_eq!(fixture.read(&invoices, id, "total").await, "100");
+    assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
+}
+
+#[tokio::test]
 async fn a_frozen_parent_freezes_its_lines() {
     let fixture = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&fixture).await;

@@ -1300,9 +1300,10 @@ async fn post_table_data_attempt(
         )
         .await?;
     // An append-only row is sealed once everything its insert writes is in place.
-    if lifecycle.freeze_mode == crate::table_definition::lifecycle_policy::FreezeMode::OnInsert
-        && crate::tables_data::row_locks::supports_row_locks(&mut *tx, &source).await?
-    {
+    let sealed_on_insert = lifecycle.freeze_mode
+        == crate::table_definition::lifecycle_policy::FreezeMode::OnInsert
+        && crate::tables_data::row_locks::supports_row_locks(&mut *tx, &source).await?;
+    if sealed_on_insert {
         crate::tables_data::row_locks::acquire_row_lock(
             &mut *tx,
             &source,
@@ -1326,6 +1327,23 @@ async fn post_table_data_attempt(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+    if sealed_on_insert {
+        crate::tables_data::audit_events::record_row_audit_event(
+            &mut **tx,
+            crate::tables_data::audit_events::RowAuditEventSpec {
+                schema_id,
+                table_definition_id: Some(table_def.id),
+                row_id: Some(inserted_id),
+                event_kind: crate::tables_data::audit_events::RowAuditEventKind::RowCreated,
+                actor_id: selected_by_user_id,
+                row_revision: Some(row_revision),
+                version_number: Some(1),
+                reason: "append_only_table".into(),
+                details: serde_json::json!({ "sealed_on_insert": true }),
+            },
+        )
+        .await?;
+    }
     enqueue_search_index_job(
         &mut *tx,
         &profile_name,

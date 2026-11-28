@@ -576,6 +576,15 @@ pub async fn reopen_accounting_period(
     }
 
     let previous = load_period(&mut *tx, request.period_id).await?;
+    // The internal periods an annual reopen reopens with it.
+    let child_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM periods WHERE schema_id = $1 AND financial_year_id = $2 ORDER BY id",
+    )
+    .bind(schema_id)
+    .bind(request.period_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(period_row_error)?;
     record_accounting_event(
         &mut tx,
         schema_id,
@@ -587,6 +596,7 @@ pub async fn reopen_accounting_period(
             "previous_closed_by": previous.closed_by_user_id,
             "period_start": previous.period_start,
             "period_end": previous.period_end,
+            "reopened_child_period_ids": child_ids,
         }),
     )
     .await?;

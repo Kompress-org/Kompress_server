@@ -9,7 +9,7 @@ CREATE TABLE row_audit_events (
         'row_retired', 'row_unretired', 'row_soft_deleted',
         'period_closed', 'period_reopened', 'profile_approved'
     )),
-    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    actor_id UUID REFERENCES users(id) ON DELETE RESTRICT,
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     row_revision BIGINT CHECK (row_revision IS NULL OR row_revision >= 1),
     version_number BIGINT CHECK (version_number IS NULL OR version_number >= 1),

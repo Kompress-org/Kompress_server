@@ -6,7 +6,7 @@
 //! stored by its physical column name. The public API speaks column aliases
 //! and resolves them once, in [`set_table_lifecycle_policy`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, Postgres, Transaction};
@@ -170,8 +170,11 @@ pub async fn load_table_lifecycle_policy(
     })
 }
 
-/// Physical names of the table's declared ledger-backed columns, the ones
-/// ledger projections write.
+/// Physical names of the columns ledger projections write on the table: its
+/// declared ledger-backed columns, every target of a declarative ledger
+/// posting, and every same-row derived column that reads any of them, directly
+/// or through another derived column, since a projection recomputes those
+/// too.
 pub(crate) async fn declared_ledger_projection_columns_in_tx(
     tx: &mut sqlx::PgConnection,
     table_definition_id: i64,
@@ -190,15 +193,75 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
     )
     .await
     .map_err(crate::error::internal)?;
-    Ok(declarations
+    let names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
+    let mut projected = BTreeSet::new();
+    for column in declarations
         .iter()
         .filter(|column| crate::table_definition::models::is_ledger_backed(column))
-        .filter_map(|column| {
-            mappings
-                .iter()
-                .find(|mapping| mapping.display_name == column.name)
-                .map(|mapping| mapping.physical_name.clone())
-        })
+    {
+        projected.insert(names.physical(&column.name)?.to_owned());
+    }
+    let posting_targets: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT target.physical_name
+         FROM table_definition_ledger_postings posting
+         JOIN table_definition_columns target ON target.id = posting.target_column_id
+         WHERE target.table_definition_id = $1",
+    )
+    .bind(table_definition_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    projected.extend(posting_targets);
+
+    // Same-row reads only: a derived column reading a linked row does not
+    // change when this row's ledger columns do.
+    let reads: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT script.target_column, dependency.context_info
+         FROM table_scripts script
+         JOIN script_dependencies dependency ON dependency.script_id = script.id
+         WHERE script.table_definitions_id = $1
+           AND dependency.source_table_id = $1 AND dependency.target_table_id = $1
+           AND dependency.link_column_id IS NULL AND dependency.dependency_type = 'column_access'",
+    )
+    .bind(table_definition_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut inputs_by_output = BTreeMap::<String, BTreeSet<String>>::new();
+    for (output, context) in reads {
+        let context = crate::table_script::derived::decode_dependency(
+            crate::table_script::dependencies::DependencyKind::ColumnAccess,
+            context,
+        )?;
+        if let crate::table_script::dependencies::ScriptDependencyContext::ColumnAccess {
+            column,
+            ..
+        } = context
+            && column != output
+        {
+            inputs_by_output.entry(output).or_default().insert(column);
+        }
+    }
+    loop {
+        let reached = inputs_by_output
+            .iter()
+            .filter(|(output, inputs)| {
+                !projected.contains(*output) && inputs.iter().any(|input| projected.contains(input))
+            })
+            .map(|(output, _)| output.clone())
+            .collect::<Vec<_>>();
+        if reached.is_empty() {
+            break;
+        }
+        projected.extend(reached);
+    }
+    let physical = mappings
+        .iter()
+        .map(|mapping| mapping.physical_name.as_str())
+        .collect::<BTreeSet<_>>();
+    Ok(projected
+        .into_iter()
+        .filter(|column| physical.contains(column.as_str()))
         .collect())
 }
 

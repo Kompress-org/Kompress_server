@@ -704,6 +704,8 @@ async fn put_table_data_attempt_with_transaction(
     let mut row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
         crate::error::internal(format!("Failed to read current row version: {}", e))
     })?;
+    let saved_conversions =
+        crate::column_types::conversion::read_saved(&mut tx, &conversions, &sources, &source, record_id).await?;
     // Whether the row is saved as a version before it changes, and whether
     // that has happened.
     let mut snapshot_before_write = false;
@@ -723,6 +725,15 @@ async fn put_table_data_attempt_with_transaction(
                 .iter()
                 .map(|projection| projection.output_physical_name.clone()),
         );
+        // Conversions settle after the UPDATE; the version must be saved
+        // before it, so the columns they may write count here.
+        let conversion_outputs = crate::column_types::conversion::outputs_reached(
+            &conversions,
+            &saved_conversions,
+            &base_changed,
+            lifecycle.auto_versioning(),
+        );
+        base_changed.extend(conversion_outputs);
         snapshot_before_write = version_before_write(
             &mut tx,
             &lifecycle,
@@ -1065,9 +1076,6 @@ async fn put_table_data_attempt_with_transaction(
         &data,
     )
     .await?;
-
-    let saved_conversions =
-        crate::column_types::conversion::read_saved(&mut tx, &conversions, &sources, &source, record_id).await?;
 
     let written_changes = data.clone();
 
@@ -1479,6 +1487,8 @@ async fn put_table_data_attempt_with_transaction(
     )
     .await?;
     // Once the row is saved as a version, saved records keep reading it.
+    // The row is already written here, so it can be saved as its version
+    // only while the UPDATE left its values as they were.
     if !versioned && !settlement_plan.changed_columns().is_empty() {
         base_changed.extend(settlement_plan.changed_columns().iter().cloned());
         if version_before_write(
@@ -1493,6 +1503,11 @@ async fn put_table_data_attempt_with_transaction(
         )
         .await?
         {
+            if !lock_changed_columns.is_empty() {
+                return Err(crate::error::internal(
+                    "A currency conversion changed a row after its edit was written unversioned",
+                ));
+            }
             super::row_versioning::save_row_version_in_tx(
                 &mut tx,
                 &resolved,
