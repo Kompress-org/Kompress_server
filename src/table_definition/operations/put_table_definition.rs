@@ -562,6 +562,12 @@ async fn remove_columns(
         .iter()
         .map(|column| column.physical_name.clone())
         .collect::<Vec<_>>();
+    crate::table_definition::lifecycle_policy::guard_column_removal(
+        tx,
+        table.id,
+        &physical_names,
+    )
+    .await?;
     let incoming = sqlx::query_as::<_, (String, String)>(
         r#"SELECT constraint_meta.conname::text, attribute.attname::text
            FROM pg_constraint constraint_meta

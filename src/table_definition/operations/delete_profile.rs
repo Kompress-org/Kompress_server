@@ -144,7 +144,10 @@ pub async fn delete_profile(
     .await
     .map_err(crate::error::internal)?;
     if has_audit_events {
-        return Err(tonic::Status::failed_precondition("Profile has row audit events"));
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-profile-audit-events",
+        ));
     }
     let has_staged_import = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1) AS "exists!""#,

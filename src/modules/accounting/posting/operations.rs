@@ -179,7 +179,10 @@ async fn set_conversion_link(
         .bind(evidence_id.map(|_| 1_i64))
         .execute(&mut **tx)
         .await
-        .map_err(crate::error::internal)?;
+        .map_err(|error| {
+            crate::tables_data::row_locks::immutability_status(&error)
+                .unwrap_or_else(|| crate::error::internal(error))
+        })?;
     if let Some(evidence_id) = evidence_id {
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_definition_id, &[])
             .await.map_err(crate::error::internal)?;
@@ -195,7 +198,10 @@ async fn set_conversion_link(
             ))).bind(evidence_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET {} = $2 WHERE id = $1 AND ({}) AND {} IS DISTINCT FROM $2",
                 source.physical_relation(), quote_identifier(&date.physical_name), source.scope_predicate(), quote_identifier(&date.physical_name))))
-                .bind(source_record_id).bind(used_date).execute(&mut **tx).await.map_err(crate::error::internal)?;
+                .bind(source_record_id).bind(used_date).execute(&mut **tx).await.map_err(|error| {
+                    crate::tables_data::row_locks::immutability_status(&error)
+                        .unwrap_or_else(|| crate::error::internal(error))
+                })?;
         }
     }
     Ok(())

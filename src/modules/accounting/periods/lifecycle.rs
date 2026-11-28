@@ -862,8 +862,10 @@ async fn seal_profile_tables(
     schema_id: i64,
     approved_by_user_id: Uuid,
 ) -> Result<usize, Status> {
+    // Locking table_definitions FOR UPDATE serializes approval against
+    // concurrent POSTs (which hold table_definitions FOR SHARE).
     let tables: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id FOR UPDATE",
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)

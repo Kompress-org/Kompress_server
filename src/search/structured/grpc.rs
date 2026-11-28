@@ -186,6 +186,16 @@ async fn build_search_query(
             .map_err(|error| error.to_string())?;
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
+    let source = crate::catalog::shared::table_source::load(db_pool, table_definition_id)
+        .await
+        .map_err(|error| error.message().to_string())?;
+    if source.has_retirement_columns() {
+        conditions.push(format!(
+            "NOT EXISTS (SELECT 1 FROM (SELECT id FROM {} WHERE {} AND retired_at IS NOT NULL) __retired WHERE __retired.id = t.id)",
+            source.physical_relation(),
+            source.scope_predicate(),
+        ));
+    }
     let mut bind_values = Vec::new();
 
     for filter in &request.column_filters {

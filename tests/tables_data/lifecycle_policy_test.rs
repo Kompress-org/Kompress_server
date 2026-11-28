@@ -242,6 +242,7 @@ impl Fixture {
             expected_revision,
             None,
             reason,
+            &self.indexer,
         )
         .await
         .map(|outcome| outcome.freeze_state)
@@ -611,6 +612,15 @@ async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
         Code::InvalidArgument,
     );
     assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
+    sqlx::query(
+        "DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2 AND row_id = $3",
+    )
+    .bind(&fixture.profile)
+    .bind(&goods)
+    .bind(id)
+    .execute(&*fixture.pool)
+    .await
+    .unwrap();
     assert_eq!(
         fixture.unfreeze(&goods, id, "typo in name").await.unwrap(),
         FreezeState::Open
@@ -618,6 +628,22 @@ async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
     // The frozen state is kept as version 3; the amendment edits version 4.
     assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2, 3]);
     assert_eq!(fixture.version(&goods, id).await, 4);
+    let queued_for_search: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM search_index_outbox
+             WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
+         )",
+    )
+    .bind(&fixture.profile)
+    .bind(&goods)
+    .bind(id)
+    .fetch_one(&*fixture.pool)
+    .await
+    .unwrap();
+    assert!(
+        queued_for_search,
+        "audited unfreeze that saves a version must enqueue search indexing"
+    );
     fixture
         .put(&goods, id, vec![("name", text("Chair, amended"))])
         .await

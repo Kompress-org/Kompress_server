@@ -33,6 +33,13 @@ impl RowAuditEventKind {
         }
     }
 
+    pub const fn is_accounting_event(self) -> bool {
+        matches!(
+            self,
+            Self::PeriodClosed | Self::PeriodReopened | Self::ProfileApproved
+        )
+    }
+
     pub fn parse(value: &str) -> Result<Self, Status> {
         match value {
             "version_saved" => Ok(Self::VersionSaved),
@@ -108,6 +115,8 @@ pub async fn list_row_audit_events(
         Some(row_id),
         None,
         None,
+        true,
+        true,
     )
     .await
 }
@@ -117,7 +126,7 @@ pub async fn list_schema_audit_events(
     schema_id: i64,
     event_kind_filter: Option<RowAuditEventKind>,
 ) -> Result<Vec<RowAuditEventRecord>, Status> {
-    list_events(conn, schema_id, None, None, event_kind_filter, None).await
+    list_events(conn, schema_id, None, None, event_kind_filter, None, true, true).await
 }
 
 pub async fn list_row_audit_events_limited(
@@ -134,6 +143,8 @@ pub async fn list_row_audit_events_limited(
         Some(row_id),
         None,
         Some(audit_event_limit(limit)),
+        true,
+        true,
     )
     .await
 }
@@ -143,6 +154,8 @@ pub async fn list_schema_audit_events_limited(
     schema_id: i64,
     event_kind_filter: Option<RowAuditEventKind>,
     limit: u32,
+    include_table_events: bool,
+    include_accounting_events: bool,
 ) -> Result<Vec<RowAuditEventRecord>, Status> {
     list_events(
         conn,
@@ -151,6 +164,8 @@ pub async fn list_schema_audit_events_limited(
         None,
         event_kind_filter,
         Some(audit_event_limit(limit)),
+        include_table_events,
+        include_accounting_events,
     )
     .await
 }
@@ -163,6 +178,7 @@ fn audit_event_limit(limit: u32) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn list_events(
     conn: &mut PgConnection,
     schema_id: i64,
@@ -170,6 +186,8 @@ async fn list_events(
     row_id: Option<i64>,
     event_kind: Option<RowAuditEventKind>,
     limit: Option<i64>,
+    include_table_events: bool,
+    include_accounting_events: bool,
 ) -> Result<Vec<RowAuditEventRecord>, Status> {
     let rows: Vec<StoredEvent> = sqlx::query_as(
         "SELECT id, table_definition_id, row_id, event_kind, actor_id, occurred_at,
@@ -178,6 +196,8 @@ async fn list_events(
          WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
            AND ($3::BIGINT IS NULL OR row_id = $3)
            AND ($4::TEXT IS NULL OR event_kind = $4)
+           AND ($6::BOOL OR event_kind IN ('period_closed', 'period_reopened', 'profile_approved'))
+           AND ($7::BOOL OR event_kind NOT IN ('period_closed', 'period_reopened', 'profile_approved'))
          ORDER BY occurred_at DESC, id DESC
          LIMIT $5",
     )
@@ -186,6 +206,8 @@ async fn list_events(
     .bind(row_id)
     .bind(event_kind.map(RowAuditEventKind::as_str))
     .bind(limit)
+    .bind(include_table_events)
+    .bind(include_accounting_events)
     .fetch_all(conn)
     .await
     .map_err(crate::error::internal)?;

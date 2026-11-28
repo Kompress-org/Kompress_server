@@ -2786,3 +2786,6 @@ server-lifecycle-retire-sealed = Zapečetěný řádek nelze vyřadit ani obnovi
 server-lifecycle-retired-link = Odkaz { $v0 } nemůže směřovat na vyřazený řádek
 server-lifecycle-unfreeze-forbidden = Řádky této tabulky nelze rozmrazit
 server-lifecycle-unfreeze-reason = Rozmrazení řádku této tabulky vyžaduje důvod
+server-profile-audit-events = Profil nelze smazat, protože obsahuje auditní události řádků
+server-lifecycle-parent-link-remove = Sloupec „{ $column }“ se používá jako nadřazený odkaz zmrazení této tabulky; před jeho odstraněním upravte politiku životního cyklu
+server-lifecycle-policy-approved-profile = Účetnictví tohoto profilu je již schváleno, proto nelze oslabit politiku zapečetění při schválení

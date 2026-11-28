@@ -281,6 +281,9 @@ pub(crate) struct LinkColumnPlan {
 pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
+    physical_relation: String,
+    scope_predicate: String,
+    has_retirement_columns: bool,
     snapshot_source: String,
     at_version: String,
     current_snapshot_source: String,
@@ -391,6 +394,9 @@ pub(crate) async fn load_table_read_plan(
     Ok(TableReadPlan {
         resolved,
         qualified_table,
+        physical_relation: source.physical_relation(),
+        scope_predicate: source.scope_predicate(),
+        has_retirement_columns: source.has_retirement_columns(),
         snapshot_source: source.snapshot_sql("saved_snapshot.snapshot"),
         current_snapshot_source: source.snapshot_sql("to_jsonb(current_source)"),
         at_version,
@@ -426,7 +432,8 @@ pub(crate) struct BatchedLinkRow {
     pub(crate) saved: GetTableDataResponse,
     pub(crate) current: Option<GetTableDataResponse>,
     current_version: i64,
-    current_deleted: bool,
+    pub(crate) current_deleted: bool,
+    pub(crate) current_retired: bool,
     pub(crate) saved_link_versions: HashMap<String, i64>,
     pub(crate) current_link_versions: HashMap<String, i64>,
 }
@@ -460,6 +467,11 @@ pub(crate) async fn load_link_rows_batch(
         "requested.saved_version AS __saved_version".to_string(),
         "current_row.version AS __current_version".to_string(),
         "current_row.deleted AS __current_deleted".to_string(),
+        if plan.has_retirement_columns {
+            "__retirement.retired_at IS NOT NULL AS __current_retired".to_string()
+        } else {
+            "FALSE AS __current_retired".to_string()
+        },
     ];
     for link in &plan.link_columns {
         let column = quote_identifier(&link.version_column);
@@ -536,10 +548,18 @@ pub(crate) async fn load_link_rows_batch(
             }
         }
     }
+    let retirement_join = if plan.has_retirement_columns {
+        format!(
+            " LEFT JOIN (SELECT id, retired_at FROM {} WHERE {}) __retirement ON __retirement.id = requested.id",
+            plan.physical_relation, plan.scope_predicate,
+        )
+    } else {
+        String::new()
+    };
     let sql = if plan.history == HistoryPolicy::CurrentOnly {
         format!(
             "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-             SELECT {} FROM requested JOIN {} current_row ON current_row.id = requested.id
+             SELECT {} FROM requested JOIN {} current_row ON current_row.id = requested.id{retirement_join}
              WHERE requested.saved_version = 0 OR requested.saved_version = current_row.version",
             selected_columns.join(", "), plan.qualified_table,
         )
@@ -550,7 +570,7 @@ pub(crate) async fn load_link_rows_batch(
          ) \
          SELECT {} \
          FROM requested \
-         JOIN {} current_row ON current_row.id = requested.id {} \
+         JOIN {} current_row ON current_row.id = requested.id {}{retirement_join} \
          WHERE requested.saved_version = 0 OR saved_row.id IS NOT NULL",
             selected_columns.join(", "),
             plan.qualified_table,
@@ -571,6 +591,7 @@ pub(crate) async fn load_link_rows_batch(
         let saved_version: i64 = row.try_get("__saved_version").map_err(plan_row_error)?;
         let current_version: i64 = row.try_get("__current_version").map_err(plan_row_error)?;
         let current_deleted: bool = row.try_get("__current_deleted").map_err(plan_row_error)?;
+        let current_retired: bool = row.try_get("__current_retired").map_err(plan_row_error)?;
         if current_deleted && saved_version == current_version {
             continue;
         }
@@ -637,6 +658,7 @@ pub(crate) async fn load_link_rows_batch(
                 current,
                 current_version,
                 current_deleted,
+                current_retired,
                 saved_link_versions: read_link_versions(&row, plan, "")?,
                 current_link_versions: read_link_versions(&row, plan, "__current")?,
             },

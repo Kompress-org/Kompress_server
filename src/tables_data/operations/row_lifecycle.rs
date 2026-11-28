@@ -88,13 +88,14 @@ pub async fn freeze_row(
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowFrozen, actor_id, reason);
-    finish(tx, &row, row_id, event, false).await
+    finish(tx, &row, row_id, event, None).await
 }
 
 /// Releases the manual freeze. The row reopens only when no other frozen or
 /// sealed lock remains. An audited table needs a reason and saves the frozen
 /// state as a version as the row reopens, so the amendment goes into the
 /// next version.
+#[allow(clippy::too_many_arguments)]
 pub async fn unfreeze_row(
     db_pool: &PgPool,
     profile_name: &str,
@@ -103,6 +104,7 @@ pub async fn unfreeze_row(
     expected_revision: i64,
     actor_id: Option<Uuid>,
     reason: &str,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<RowLifecycleOutcome, Status> {
     let (mut tx, row) =
         open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
@@ -160,7 +162,14 @@ pub async fn unfreeze_row(
     if let Some(saved_version) = saved_version {
         event.details = serde_json::json!({ "saved_version": saved_version });
     }
-    finish(tx, &row, row_id, event, false).await
+    finish(
+        tx,
+        &row,
+        row_id,
+        event,
+        saved_version.is_some().then_some(indexer_tx),
+    )
+    .await
 }
 
 /// Seals the row permanently.
@@ -193,7 +202,7 @@ pub async fn seal_row(
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowSealed, actor_id, reason);
-    finish(tx, &row, row_id, event, false).await
+    finish(tx, &row, row_id, event, None).await
 }
 
 /// Retires an active row and holds a manual lock until it is restored.
@@ -300,15 +309,7 @@ async fn finish_retirement(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     event: RowAuditEventSpec,
 ) -> Result<RowLifecycleOutcome, Status> {
-    let outcome = finish(tx, row, row_id, event, true).await?;
-    if row.source.storage.is_none() {
-        notify_indexer(indexer_tx, IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: row.target.schema_name.clone(),
-            table_name: row.target.table_name.clone(),
-            row_id,
-        }));
-    }
-    Ok(outcome)
+    finish(tx, row, row_id, event, Some(indexer_tx)).await
 }
 
 /// Starts a serializable transaction holding the live row at the revision
@@ -405,7 +406,7 @@ async fn finish(
     row: &OpenedRow,
     row_id: i64,
     mut event: RowAuditEventSpec,
-    changes_visibility: bool,
+    reindex: Option<&mpsc::Sender<IndexCommand>>,
 ) -> Result<RowLifecycleOutcome, Status> {
     let outcome = row_state(&mut tx, &row.source, row_id).await?;
     event.row_revision = Some(outcome.row_revision);
@@ -416,8 +417,9 @@ async fn finish(
         );
     }
     record_row_audit_event(&mut tx, event).await?;
-    // Only retiring and restoring change what search shows.
-    if changes_visibility && row.source.storage.is_none() {
+    // Retiring/restoring and audited unfreeze (which saves a version) change
+    // what search indexes.
+    if reindex.is_some() && row.source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
             &row.target.schema_name,
@@ -429,6 +431,18 @@ async fn finish(
         .map_err(crate::error::internal)?;
     }
     tx.commit().await.map_err(crate::error::internal)?;
+    if let Some(indexer_tx) = reindex
+        && row.source.storage.is_none()
+    {
+        notify_indexer(
+            indexer_tx,
+            IndexCommand::AddOrUpdate(IndexCommandData {
+                profile_name: row.target.schema_name.clone(),
+                table_name: row.target.table_name.clone(),
+                row_id,
+            }),
+        );
+    }
     Ok(outcome)
 }
 

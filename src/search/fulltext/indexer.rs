@@ -2,7 +2,7 @@ mod writer_thread;
 
 use writer_thread::{WriterHandle, WriterThread};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -1218,6 +1218,20 @@ async fn prepare_index_batch(
     for (row_id, indexed) in &mut prepared_rows {
         projections.apply(*row_id, &mut indexed.values)?;
     }
+    let retired_ids: HashSet<i64> = if source.has_retirement_columns() {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE id = ANY($1) AND {} AND retired_at IS NOT NULL",
+            source.physical_relation(),
+            source.scope_predicate(),
+        )))
+        .bind(&data.row_ids)
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        HashSet::new()
+    };
     let saved_row_ids = if source.storage.is_some() {
         prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
     } else {
@@ -1244,6 +1258,7 @@ async fn prepare_index_batch(
         table_definition_id: resolved.table_definition_id,
         row_ids: data.row_ids,
         rows: prepared_rows,
+        retired_ids,
         saved_versions,
         started,
     })
@@ -1255,6 +1270,7 @@ struct PreparedIndexBatch {
     table_definition_id: i64,
     row_ids: Vec<i64>,
     rows: Vec<(i64, IndexedRow)>,
+    retired_ids: HashSet<i64>,
     saved_versions: Vec<(i64, i64, IndexedRow)>,
     started: Instant,
 }
@@ -1291,6 +1307,9 @@ impl PreparedIndexBatch {
             )?))?;
         }
         for (row_id, row) in self.rows {
+            if self.retired_ids.contains(&row_id) {
+                continue;
+            }
             if add_row_to_writer(writer, fields, &self.table_name, row_id, &row)? {
                 indexed_rows += 1;
             }

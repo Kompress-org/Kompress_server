@@ -347,6 +347,9 @@ async fn set_conversion_link(
         quoted_version,
     );
     sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record_id).bind(evidence_id).bind(evidence_id.map(|_| 1_i64))
-        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        .execute(&mut **tx).await.map_err(|error| {
+            crate::tables_data::row_locks::immutability_status(&error)
+                .unwrap_or_else(|| crate::error::internal(error))
+        })?;
     Ok(())
 }

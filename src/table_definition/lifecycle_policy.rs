@@ -374,6 +374,16 @@ async fn save_lifecycle_policy(
         None
     };
     validate_lifecycle_policy_in_tx(&mut tx, resolved.table_definition_id, &policy).await?;
+    let existing = load_table_lifecycle_policy(&mut *tx, resolved.table_definition_id).await?;
+    if existing.on_profile_approval == ProfileApprovalPolicy::SealAllRows
+        && policy.on_profile_approval != ProfileApprovalPolicy::SealAllRows
+        && profile_is_approved(&mut tx, resolved.schema_id).await?
+    {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-lifecycle-policy-approved-profile",
+        ));
+    }
     let row_version = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
         .await?
         .unwrap_or(row_revision);
@@ -381,6 +391,61 @@ async fn save_lifecycle_policy(
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
     Ok((policy, row_version, parent_alias))
+}
+
+/// Refuses removing a column referenced by the table's `parent_freeze_link_column`.
+pub(crate) async fn guard_column_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    removed_physical_columns: &[String],
+) -> Result<(), Status> {
+    if removed_physical_columns.is_empty() {
+        return Ok(());
+    }
+    let policy = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    let Some(parent_physical) = policy.parent_freeze_link_column else {
+        return Ok(());
+    };
+    if !removed_physical_columns
+        .iter()
+        .any(|column| column == &parent_physical)
+    {
+        return Ok(());
+    }
+    let label = sqlx::query_scalar::<_, String>(
+        "SELECT display_name FROM table_definition_columns
+         WHERE table_definition_id = $1 AND physical_name = $2 AND child_link_column_id IS NULL",
+    )
+    .bind(table_definition_id)
+    .bind(&parent_physical)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .unwrap_or(parent_physical);
+    Err(crate::i18n::status_args(
+        Code::FailedPrecondition,
+        "server-lifecycle-parent-link-remove",
+        &[("column", label)],
+    ))
+}
+
+async fn profile_is_approved(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<bool, Status> {
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('book_approvals') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+    if !table_exists {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1)")
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)
 }
 
 /// Stores a validated policy. Returns the definition's new revision, or

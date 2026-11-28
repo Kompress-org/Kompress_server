@@ -2786,3 +2786,6 @@ server-lifecycle-retire-sealed = A sealed row cannot be retired or restored
 server-lifecycle-retired-link = Link { $v0 } cannot point to a retired row
 server-lifecycle-unfreeze-forbidden = Rows of this table cannot be unfrozen
 server-lifecycle-unfreeze-reason = Unfreezing a row of this table needs a reason
+server-profile-audit-events = The profile cannot be deleted because it has row audit events
+server-lifecycle-parent-link-remove = Column “{ $column }” is used as this table's parent freeze link; update the lifecycle policy before removing it
+server-lifecycle-policy-approved-profile = This profile's books are already approved, so the table's approval sealing policy cannot be weakened

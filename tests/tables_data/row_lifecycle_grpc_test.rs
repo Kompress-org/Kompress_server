@@ -592,6 +592,83 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     assert_eq!(filtered, all[4..]);
+
+    // Accounting audit events require journal read (or profile admin) access:
+    // a role with only profile table-read cannot see them or filter for them.
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(&fixture.profile)
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+    {
+        let mut conn = fixture.pool.acquire().await.unwrap();
+        server::tables_data::audit_events::record_row_audit_event(
+            &mut conn,
+            server::tables_data::audit_events::RowAuditEventSpec {
+                schema_id,
+                table_definition_id: None,
+                row_id: None,
+                event_kind: server::tables_data::audit_events::RowAuditEventKind::PeriodClosed,
+                actor_id: Some(admin),
+                row_revision: None,
+                version_number: None,
+                reason: String::new(),
+                details: serde_json::json!({ "period_id": 1 }),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let writer_visible = service
+        .list_schema_audit_events(authenticated(
+            writer,
+            ListSchemaAuditEventsRequest {
+                profile_name: fixture.profile.clone(),
+                event_kind: RowAuditEventKind::Unspecified.into(),
+                limit: 50,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert!(
+        writer_visible
+            .iter()
+            .all(|event| event.event_kind() != RowAuditEventKind::PeriodClosed)
+    );
+    assert_code(
+        service
+            .list_schema_audit_events(authenticated(
+                writer,
+                ListSchemaAuditEventsRequest {
+                    profile_name: fixture.profile.clone(),
+                    event_kind: RowAuditEventKind::PeriodClosed.into(),
+                    limit: 50,
+                },
+            ))
+            .await,
+        Code::PermissionDenied,
+    );
+    let admin_accounting = service
+        .list_schema_audit_events(authenticated(
+            admin,
+            ListSchemaAuditEventsRequest {
+                profile_name: fixture.profile.clone(),
+                event_kind: RowAuditEventKind::PeriodClosed.into(),
+                limit: 50,
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .events;
+    assert_eq!(admin_accounting.len(), 1);
+    assert_eq!(
+        admin_accounting[0].event_kind(),
+        RowAuditEventKind::PeriodClosed
+    );
+
     let other = service
         .list_schema_audit_events(authenticated(
             admin,

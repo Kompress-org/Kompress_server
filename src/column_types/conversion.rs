@@ -818,7 +818,10 @@ pub(crate) async fn apply_settlement(
         // Recorded conversions never change, so every link is to their first version.
         query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64)).bind(date.map(|date| date.to_sqlx()));
     }
-    query.execute(&mut **tx).await.map_err(crate::error::internal)?;
+    query.execute(&mut **tx).await.map_err(|error| {
+        crate::tables_data::row_locks::immutability_status(&error)
+            .unwrap_or_else(|| crate::error::internal(error))
+    })?;
     Ok(())
 }
 

@@ -207,6 +207,7 @@ mod tests {
             table_definition_id: 40,
             row_ids: vec![7],
             rows: vec![(7, row(value))],
+            retired_ids: std::collections::HashSet::new(),
             saved_versions: vec![(7, 1, row("original"))],
             started: std::time::Instant::now(),
         }
@@ -270,6 +271,61 @@ mod tests {
         worker.finish().await.unwrap();
         let _reopened =
             ProfileIndexWriter::from_index(index).expect("shutdown must release the writer lock");
+    }
+
+    #[tokio::test]
+    async fn retiring_a_row_removes_live_document_while_keeping_saved_versions() {
+        let worker = WriterThread::start().unwrap();
+        let index = install_index(&worker).await;
+        let handle = worker.get_or_open("profile").await.unwrap();
+        worker
+            .apply_and_commit("profile", |writer| batch("current").apply(writer))
+            .await
+            .unwrap();
+        worker
+            .apply_and_commit("profile", |writer| {
+                let mut retired = batch("current");
+                retired.retired_ids.insert(7);
+                retired.apply(writer)
+            })
+            .await
+            .unwrap();
+        let row_key = index
+            .schema()
+            .get_field(common::search::F_ROW_KEY)
+            .unwrap();
+        let reader = index.reader().unwrap();
+        let searcher = reader.searcher();
+        assert_eq!(searcher.num_docs(), 1);
+        assert_eq!(
+            searcher
+                .search(
+                    &tantivy::query::TermQuery::new(
+                        Term::from_field_text(row_key, "customers:7"),
+                        tantivy::schema::IndexRecordOption::Basic,
+                    ),
+                    &tantivy::collector::Count,
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            searcher
+                .search(
+                    &tantivy::query::TermQuery::new(
+                        Term::from_field_text(
+                            row_key,
+                            &common::search::saved_version_search_row_key(40, 7, 1),
+                        ),
+                        tantivy::schema::IndexRecordOption::Basic,
+                    ),
+                    &tantivy::collector::Count,
+                )
+                .unwrap(),
+            1
+        );
+        handle.finish().await.unwrap();
+        worker.finish().await.unwrap();
     }
 
     #[tokio::test]

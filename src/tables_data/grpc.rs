@@ -804,6 +804,7 @@ impl TablesData for TablesDataService {
             args.expected_revision,
             Some(actor_id),
             &args.reason,
+            &self.indexer_tx,
         )
         .await?;
         Ok(Response::new(outcome.into()))
@@ -912,15 +913,36 @@ impl TablesData for TablesDataService {
             ));
         }
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        if !rbac::may_manage_area(&role, rbac::area::PROFILE)?
-            && !rbac::may_read_any_in_profile(&role, &profile)?
-        {
+        let may_manage_profile = rbac::may_manage_area(&role, rbac::area::PROFILE)?;
+        let may_read_table_events =
+            may_manage_profile || rbac::may_read_any_in_profile(&role, &profile)?;
+        let may_read_accounting_events = may_manage_profile
+            || rbac::authorize_journal_for_role(&role, &profile, action::READ).is_ok();
+        if !may_read_table_events && !may_read_accounting_events {
             return Err(Status::permission_denied("Profile audit access denied"));
         }
         let kind = audit_kind_filter(args.event_kind)?;
+        if let Some(requested_kind) = kind {
+            let allowed = if requested_kind.is_accounting_event() {
+                may_read_accounting_events
+            } else {
+                may_read_table_events
+            };
+            if !allowed {
+                return Err(Status::permission_denied("Profile audit access denied"));
+            }
+        }
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         let schema_id = require_data_scope(&mut *conn, &profile).await?;
-        let events = list_schema_audit_events_limited(&mut conn, schema_id, kind, args.limit).await?;
+        let events = list_schema_audit_events_limited(
+            &mut conn,
+            schema_id,
+            kind,
+            args.limit,
+            may_read_table_events,
+            may_read_accounting_events,
+        )
+        .await?;
         Ok(Response::new(ListAuditEventsResponse {
             events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))

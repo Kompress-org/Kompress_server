@@ -118,10 +118,14 @@ async fn read_hits(
                 crate::tables_data::operations::get_table_data::load_table_read_plan(db_pool, resolved)
             })
             .await?;
-        let loaded = crate::tables_data::operations::get_table_data::load_link_rows_batch(
+        let mut loaded = crate::tables_data::operations::get_table_data::load_link_rows_batch(
             db_pool, profile_name, &plan, &rows, InstantText::Canonical, true,
         )
         .await?;
+        // Live search hits exclude deleted and retired rows; saved versions stay searchable.
+        loaded.retain(|&(_, version), row| {
+            version != 0 || (!row.current_deleted && !row.current_retired)
+        });
         let labels = LinkLabels {
             db_pool,
             read_plans: &read_plans,

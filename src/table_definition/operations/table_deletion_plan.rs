@@ -83,7 +83,15 @@ pub(crate) async fn build(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if history {
+    let audit_events: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM row_audit_events WHERE schema_id = $1 AND table_definition_id = $2)",
+    )
+    .bind(table.schema_id)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if history || audit_events {
         plan.blockers.push(blocker(BlockerKind::RowHistory));
     }
     let row_locks: bool = sqlx::query_scalar(

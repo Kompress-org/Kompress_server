@@ -2786,3 +2786,6 @@ server-lifecycle-retire-sealed = Lezárt sort nem lehet archiválni vagy vissza�
 server-lifecycle-retired-link = A(z) { $v0 } hivatkozás nem mutathat archivált sorra
 server-lifecycle-unfreeze-forbidden = A tábla sorainak fagyasztása nem oldható fel
 server-lifecycle-unfreeze-reason = A tábla sorának feloldásához indoklás szükséges
+server-profile-audit-events = A profil nem törölhető, mert sor-audit eseményeket tartalmaz
+server-lifecycle-parent-link-remove = A(z) „{ $column }” oszlop a tábla szülői fagyasztási hivatkozása; eltávolítása előtt módosítsa az életciklus-szabályt
+server-lifecycle-policy-approved-profile = A profil könyvelése már jóvá van hagyva, ezért a tábla jóváhagyáskori lepecsételési szabálya nem gyengíthető

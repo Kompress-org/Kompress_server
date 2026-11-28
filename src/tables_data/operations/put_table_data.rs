@@ -1195,6 +1195,16 @@ async fn put_table_data_attempt_with_transaction(
             )
             .await?;
             if !plan.is_empty() {
+                let settled_columns = plan.changed_columns().iter().cloned().collect::<Vec<_>>();
+                crate::tables_data::row_locks::guard_row_mutation(
+                    &mut tx,
+                    schema_id,
+                    table_def.id,
+                    record_id,
+                    &settled_columns,
+                    crate::tables_data::row_locks::RowMutationKind::Update,
+                )
+                .await?;
                 if version_before_write(
                     &mut tx,
                     &lifecycle,
@@ -1486,6 +1496,22 @@ async fn put_table_data_attempt_with_transaction(
         Some(&saved_conversions),
     )
     .await?;
+    if !settlement_plan.changed_columns().is_empty() {
+        let settled_columns = settlement_plan
+            .changed_columns()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        crate::tables_data::row_locks::guard_row_mutation(
+            &mut tx,
+            schema_id,
+            table_def.id,
+            updated_id,
+            &settled_columns,
+            crate::tables_data::row_locks::RowMutationKind::Update,
+        )
+        .await?;
+    }
     // Once the row is saved as a version, saved records keep reading it.
     // The row is already written here, so it can be saved as its version
     // only while the UPDATE left its values as they were.
