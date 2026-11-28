@@ -402,7 +402,7 @@ pub(crate) async fn provision_lifecycle(
         }
     }
     // Row locks mirror their state into `freeze_state`; this trigger enforces
-    // it for every writer. It fires after `bump_row_revision` (alphabetical).
+    // permanent immutability for `sealed` rows at the database level.
     let immutability: Option<bool> = sqlx::query_scalar(
         "SELECT tgfoid = 'public.enforce_row_immutability'::regproc AND tgtype = 27 AND tgenabled = 'O'
                 AND tgnargs = 0 AND tgqual IS NULL AND tgattr = ''::int2vector

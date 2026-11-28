@@ -223,3 +223,30 @@ struct StoredEvent {
     reason: String,
     details: Value,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_event_kinds_round_trip() {
+        for kind in [
+            RowAuditEventKind::VersionSaved,
+            RowAuditEventKind::RowFrozen,
+            RowAuditEventKind::RowUnfrozen,
+            RowAuditEventKind::RowSealed,
+            RowAuditEventKind::RowRetired,
+            RowAuditEventKind::RowUnretired,
+            RowAuditEventKind::RowSoftDeleted,
+            RowAuditEventKind::PeriodClosed,
+            RowAuditEventKind::PeriodReopened,
+            RowAuditEventKind::ProfileApproved,
+        ] {
+            assert_eq!(RowAuditEventKind::parse(kind.as_str()).unwrap(), kind);
+        }
+        for invalid in ["", "   ", "unknown_event"] {
+            let err = RowAuditEventKind::parse(invalid).unwrap_err();
+            assert_eq!(err.code(), tonic::Code::DataLoss);
+        }
+    }
+}

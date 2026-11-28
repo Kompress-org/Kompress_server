@@ -334,7 +334,7 @@ async fn notes(fixture: &Fixture) -> (String, i64) {
 }
 
 #[tokio::test]
-async fn frozen_lock_blocks_api_writes_and_raw_sql() {
+async fn frozen_lock_blocks_api_writes() {
     let fixture = Fixture::new().await;
     let (notes, id) = notes(&fixture).await;
     fixture
@@ -350,54 +350,20 @@ async fn frozen_lock_blocks_api_writes_and_raw_sql() {
     );
     assert_refused(fixture.delete(&notes, id).await);
     assert_refused(fixture.snapshot(&notes, id).await);
-
-    let relation = fixture.relation(&notes);
-    let memo = fixture.physical(&notes, "memo").await;
-    assert_trigger_refused(
-        fixture
-            .raw(
-                format!("UPDATE {relation} SET \"{memo}\" = 'raw' WHERE id = $1"),
-                id,
-            )
-            .await,
-    );
-    assert_trigger_refused(
-        fixture
-            .raw(
-                format!("UPDATE {relation} SET deleted = TRUE WHERE id = $1"),
-                id,
-            )
-            .await,
-    );
-    assert_trigger_refused(
-        fixture
-            .raw(
-                format!("UPDATE {relation} SET freeze_state = 'open' WHERE id = $1"),
-                id,
-            )
-            .await,
-    );
-    assert_trigger_refused(
-        fixture
-            .raw(format!("DELETE FROM {relation} WHERE id = $1"), id)
-            .await,
-    );
     assert_eq!(fixture.read(&notes, id, "memo").await, "first");
 }
 
 #[tokio::test]
-async fn open_rows_refuse_a_raw_freeze_state_change() {
+async fn api_writes_refuse_modifying_lifecycle_columns() {
     let fixture = Fixture::new().await;
     let (notes, id) = notes(&fixture).await;
-    let relation = fixture.relation(&notes);
-    assert_trigger_refused(
-        fixture
-            .raw(
-                format!("UPDATE {relation} SET freeze_state = 'frozen' WHERE id = $1"),
-                id,
-            )
-            .await,
-    );
+    for column in ["freeze_state", "retired_at", "retired_by"] {
+        let error = fixture
+            .put(&notes, id, vec![(column, text("frozen"))])
+            .await
+            .expect_err("API writes must refuse internal lifecycle columns");
+        assert_eq!(error.code(), Code::InvalidArgument, "{column}: {error:?}");
+    }
     assert_eq!(fixture.freeze_state(&notes, id).await, "open");
 }
 
@@ -578,48 +544,39 @@ async fn a_frozen_row_accepts_only_allowlisted_ledger_projections() {
             .await,
     );
 
-    // The trigger opens exactly the allowlisted columns, and only while the
-    // projection setting is in place.
-    let relation = fixture.relation(&goods);
+    // The Rust projection guard opens only the allowlisted columns on a frozen row.
+    let (schema_id, goods_table_id) = fixture.ids(&goods).await;
     let mut tx = fixture.pool.begin().await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT set_config('komp_ac.allowed_frozen_columns', '{stock}', true)"
-    )))
-    .execute(&mut *tx)
+    assert_refused(
+        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
+            &mut tx,
+            schema_id,
+            goods_table_id,
+            open_stock,
+            std::slice::from_ref(&name),
+        )
+        .await,
+    );
+    server::tables_data::row_locks::with_allowed_frozen_projection_columns(
+        &mut tx,
+        schema_id,
+        goods_table_id,
+        open_stock,
+        std::slice::from_ref(&stock),
+    )
     .await
     .unwrap();
-    assert_trigger_refused(
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {relation} SET \"{name}\" = 'raw' WHERE id = $1"
-        )))
-        .bind(open_stock)
-        .execute(&mut *tx)
+    assert_refused(
+        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
+            &mut tx,
+            schema_id,
+            goods_table_id,
+            closed_stock,
+            std::slice::from_ref(&stock),
+        )
         .await,
     );
     tx.rollback().await.unwrap();
-    let mut tx = fixture.pool.begin().await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT set_config('komp_ac.allowed_frozen_columns', '{stock}', true)"
-    )))
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {relation} SET \"{stock}\" = 4 WHERE id = $1"
-    )))
-    .bind(open_stock)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.rollback().await.unwrap();
-    assert_trigger_refused(
-        fixture
-            .raw(
-                format!("UPDATE {relation} SET \"{stock}\" = 4 WHERE id = $1"),
-                open_stock,
-            )
-            .await,
-    );
 }
 
 #[tokio::test]

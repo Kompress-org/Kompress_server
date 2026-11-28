@@ -413,7 +413,7 @@ async fn project_target(
         quote_identifier(&target.physical_column),
         quote_identifier(&target.physical_column)
     );
-    let projection = crate::tables_data::row_locks::allow_ledger_projection(
+    crate::tables_data::row_locks::allow_ledger_projection(
         tx,
         target.table_definition_id,
         target.row_id,
@@ -430,7 +430,6 @@ async fn project_target(
                 crate::error::internal(format!("Failed to project enum ledger value: {error}"))
             })
         })?;
-    projection.finish(tx).await?;
     if updated.rows_affected() == 0 {
         return Ok(());
     }

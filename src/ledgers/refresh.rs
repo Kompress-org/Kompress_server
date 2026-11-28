@@ -273,7 +273,7 @@ async fn recompute_table_rows(
         if updates.is_empty() || changed_targets.is_empty() {
             continue;
         }
-        let projection = crate::tables_data::row_locks::with_allowed_frozen_projection_columns(
+        crate::tables_data::row_locks::with_allowed_frozen_projection_columns(
             tx,
             source.schema_id,
             table_id,
@@ -317,7 +317,6 @@ async fn recompute_table_rows(
                     ))
                 })
             })?;
-        projection.finish(tx).await?;
     }
 
     Ok(())

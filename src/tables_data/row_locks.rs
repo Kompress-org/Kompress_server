@@ -3,8 +3,10 @@
 //! A module freezes, seals or column-locks one managed row by holding a lock
 //! in `table_row_locks`. Several owners may hold locks on the same row; the
 //! row's effective state is the strongest lock (`Sealed` > `Frozen` > open)
-//! and is mirrored into the row's physical `freeze_state` column, where the
-//! `enforce_row_immutability` trigger refuses writes that bypass the server.
+//! and is mirrored into the row's physical `freeze_state` column. The
+//! `enforce_row_immutability` trigger makes `Sealed` rows permanently
+//! immutable at the database level; `Frozen` locks, column locks, retirement,
+//! and projection allowlists are enforced here in Rust.
 //!
 //! Every query here binds `schema_id`: `table_row_locks` is shared by all
 //! profiles.
@@ -21,11 +23,6 @@ use common::system_column::{
 
 use crate::catalog::shared::table_source::TableSource;
 use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
-
-/// Lets lifecycle operations update the lifecycle columns on a frozen row.
-pub(super) const ALLOW_FREEZE_TRANSITION: &str = "komp_ac.allow_freeze_transition";
-/// Physical columns a ledger projection may write on a frozen row.
-const ALLOWED_FROZEN_COLUMNS: &str = "komp_ac.allowed_frozen_columns";
 
 /// Postgres's `object_not_in_prerequisite_state`, raised by the lock triggers.
 const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
@@ -801,7 +798,6 @@ async fn sync_freeze_states(
     table_definition_id: i64,
     row_ids: &[i64],
 ) -> Result<(), Status> {
-    set_local(tx, ALLOW_FREEZE_TRANSITION, "on").await?;
     let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} target SET freeze_state = effective.state
          FROM (
@@ -826,7 +822,7 @@ async fn sync_freeze_states(
     if let Err(error) = updated {
         return Err(immutability_status(&error).unwrap_or_else(|| crate::error::internal(error)));
     }
-    set_local(tx, ALLOW_FREEZE_TRANSITION, "").await
+    Ok(())
 }
 
 /// Refuses a generic write the row's locks forbid. `changed_physical_columns`
@@ -867,31 +863,16 @@ pub async fn guard_row_mutation(
     Ok(())
 }
 
-/// Permission to project ledger values onto a row. Call
-/// [`FrozenProjection::finish`] right after the projecting `UPDATE`.
-#[must_use]
-pub struct FrozenProjection {
-    allowed: bool,
-}
-
-impl FrozenProjection {
-    pub async fn finish(self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
-        if self.allowed {
-            set_local(tx, ALLOWED_FROZEN_COLUMNS, "").await?;
-        }
-        Ok(())
-    }
-}
-
 /// Checks that a ledger projection may write `target_physical_columns` on the
-/// row and, on a frozen row, opens exactly those columns to the trigger.
+/// row. Refuses sealed rows, locked columns, and frozen rows whose lock
+/// allowlist does not cover every target column.
 pub async fn with_allowed_frozen_projection_columns(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
     row_id: i64,
     target_physical_columns: &[String],
-) -> Result<FrozenProjection, Status> {
+) -> Result<(), Status> {
     let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
     if let Some(lock) = locks
         .iter()
@@ -919,7 +900,7 @@ pub async fn with_allowed_frozen_projection_columns(
         .filter(|lock| lock.lock_level == RowLockLevel::Frozen)
         .collect::<Vec<_>>();
     if frozen.is_empty() || target_physical_columns.is_empty() {
-        return Ok(FrozenProjection { allowed: false });
+        return Ok(());
     }
     for lock in &frozen {
         if let Some(column) = target_physical_columns
@@ -934,21 +915,7 @@ pub async fn with_allowed_frozen_projection_columns(
             ));
         }
     }
-    if target_physical_columns
-        .iter()
-        .any(|column| column.contains(',') || column.is_empty())
-    {
-        return Err(crate::error::internal(
-            "A projected column name cannot be listed for the row lock trigger",
-        ));
-    }
-    set_local(
-        tx,
-        ALLOWED_FROZEN_COLUMNS,
-        &target_physical_columns.join(","),
-    )
-    .await?;
-    Ok(FrozenProjection { allowed: true })
+    Ok(())
 }
 
 /// [`with_allowed_frozen_projection_columns`] for a ledger target known only
@@ -958,7 +925,7 @@ pub(crate) async fn allow_ledger_projection(
     table_definition_id: i64,
     row_id: i64,
     target_physical_columns: &[String],
-) -> Result<FrozenProjection, Status> {
+) -> Result<(), Status> {
     let schema_id: i64 =
         sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
             .bind(table_definition_id)
@@ -1291,7 +1258,6 @@ async fn sync_freeze_state(
         ),
         Some(RetirementChange::Restore) => (", retired_at = NULL, retired_by = $3", None),
     };
-    set_local(tx, ALLOW_FREEZE_TRANSITION, "on").await?;
     let sql = format!(
         "UPDATE {} SET freeze_state = $1{retirement_set} WHERE id = $2 AND {}",
         source.physical_relation(),
@@ -1312,26 +1278,11 @@ async fn sync_freeze_state(
             );
         }
     };
-    set_local(tx, ALLOW_FREEZE_TRANSITION, "").await?;
     if updated.rows_affected() != 1 {
         return Err(crate::error::internal(
             "Locked row disappeared while changing its freeze state",
         ));
     }
-    Ok(())
-}
-
-pub(super) async fn set_local(
-    tx: &mut PgConnection,
-    name: &str,
-    value: &str,
-) -> Result<(), Status> {
-    sqlx::query("SELECT set_config($1, $2, true)")
-        .bind(name)
-        .bind(value)
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
     Ok(())
 }
 

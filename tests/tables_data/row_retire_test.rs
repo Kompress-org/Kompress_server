@@ -105,26 +105,6 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
             .await,
     );
     assert_refused(fixture.delete(&table, middle).await);
-    for (id, write) in [
-        (middle, "retired_at = NULL"),
-        (first, "retired_at = CURRENT_TIMESTAMP"),
-    ] {
-        let error = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET {write} WHERE id = $1",
-            fixture.relation(&table),
-        )))
-        .bind(id)
-        .execute(&*fixture.pool)
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error
-                .as_database_error()
-                .and_then(|error| error.code())
-                .as_deref(),
-            Some("55000")
-        );
-    }
     assert_eq!(fixture.read(&table, middle, "name").await, "Middle");
     assert_eq!(count(&fixture, &table).await, 2);
     assert_eq!(

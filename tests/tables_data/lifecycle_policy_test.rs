@@ -754,29 +754,24 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
     );
     // The projection allowlist does not reach a column outside it.
     let doubled = fixture.physical(&invoices, "doubled_total").await;
+    let schema_id: i64 =
+        sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
+            .bind(invoice_table_id)
+            .fetch_one(&*fixture.pool)
+            .await
+            .unwrap();
     let mut tx = fixture.pool.begin().await.unwrap();
-    sqlx::query("SELECT set_config('komp_ac.allowed_frozen_columns', $1, true)")
-        .bind(allowed.join(","))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let error = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET \"{doubled}\" = 1 WHERE id = $1",
-        fixture.relation(&invoices)
-    )))
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .expect_err("a frozen row must refuse a column outside its allowlist");
-    tx.rollback().await.unwrap();
-    assert_eq!(
-        error
-            .as_database_error()
-            .and_then(|error| error.code())
-            .as_deref(),
-        Some("55000"),
-        "{error:?}"
+    assert_refused(
+        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
+            &mut tx,
+            schema_id,
+            invoice_table_id,
+            id,
+            std::slice::from_ref(&doubled),
+        )
+        .await,
     );
+    tx.rollback().await.unwrap();
     assert_eq!(fixture.read(&invoices, id, "total").await, "100");
     assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
 }

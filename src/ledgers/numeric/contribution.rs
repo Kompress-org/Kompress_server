@@ -664,7 +664,7 @@ async fn apply_delta(
         return Ok(None);
     }
     lock_target_row(tx, profile_name, target).await?;
-    let projection = crate::tables_data::row_locks::allow_ledger_projection(
+    crate::tables_data::row_locks::allow_ledger_projection(
         tx,
         target.table_definition_id,
         target.row_id,
@@ -726,7 +726,6 @@ async fn apply_delta(
                 ))
             })
         })?;
-    projection.finish(tx).await?;
     enqueue_search_index_job(
         tx,
         profile_name,

@@ -1,6 +1,7 @@
 -- Row lifecycle locks: modules freeze, seal or column-lock individual managed
 -- rows. A row's effective state is mirrored into its physical `freeze_state`
--- column so the database itself refuses writes that bypass the server.
+-- column; the database trigger enforces permanent immutability for `sealed`
+-- rows, while `frozen` and column locks are enforced in application code.
 
 CREATE TABLE table_row_locks (
     id BIGSERIAL PRIMARY KEY,
@@ -52,88 +53,27 @@ FOR EACH ROW EXECUTE FUNCTION public.protect_table_row_locks();
 CREATE TRIGGER table_row_locks_no_truncate BEFORE TRUNCATE ON table_row_locks
 FOR EACH STATEMENT EXECUTE FUNCTION public.protect_table_row_locks();
 
--- Attached to every managed table carrying `freeze_state`. It runs after
--- `bump_row_revision` (triggers fire alphabetically), so `row_revision` is
--- always ignored when comparing the old and new row.
---
--- `komp_ac.allow_freeze_transition = 'on'` lets the lock engine change only
--- the lifecycle fields. `komp_ac.allowed_frozen_columns` is a comma separated list
--- of physical columns a ledger projection may write on a frozen row.
+-- Attached to every managed table carrying `freeze_state`. Enforces the hard
+-- database invariant that `sealed` rows are permanently immutable. `frozen`
+-- locks, column locks, retirement, and projection allowlists are enforced in
+-- Rust so lifecycle transitions do not depend on session GUC flags or trigger
+-- firing order.
 CREATE FUNCTION public.enforce_row_immutability()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
-DECLARE
-    old_doc JSONB;
-    new_doc JSONB;
-    allowed_cols TEXT[];
-    transition_allowed BOOLEAN;
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        IF OLD.freeze_state IN ('frozen', 'sealed') THEN
-            RAISE EXCEPTION 'Cannot delete % row', OLD.freeze_state
+    IF OLD.freeze_state = 'sealed' THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'Cannot delete sealed row'
                 USING ERRCODE = '55000';
         END IF;
-        RETURN OLD;
-    END IF;
-
-    transition_allowed := COALESCE(current_setting('komp_ac.allow_freeze_transition', true), '') = 'on';
-
-    IF OLD.freeze_state = 'sealed' THEN
         RAISE EXCEPTION 'Sealed row is permanently immutable'
             USING ERRCODE = '55000';
     END IF;
-
-    IF OLD.freeze_state = 'frozen' THEN
-        old_doc := to_jsonb(OLD) - 'row_revision';
-        new_doc := to_jsonb(NEW) - 'row_revision';
-
-
-        IF (new_doc -> 'deleted') IS DISTINCT FROM (old_doc -> 'deleted') THEN
-            RAISE EXCEPTION 'Cannot change deleted flag on frozen row'
-                USING ERRCODE = '55000';
-        END IF;
-        IF (old_doc ? 'version') AND (new_doc -> 'version') IS DISTINCT FROM (old_doc -> 'version') THEN
-            RAISE EXCEPTION 'Cannot advance version on frozen row'
-                USING ERRCODE = '55000';
-        END IF;
-
-        -- Case A: the lifecycle operation changes only lifecycle fields.
-        IF transition_allowed AND (new_doc - 'freeze_state' - 'retired_at' - 'retired_by')
-            = (old_doc - 'freeze_state' - 'retired_at' - 'retired_by') THEN
-            RETURN NEW;
-        END IF;
-
-        -- Case B: an allowlisted ledger projection on a row that stays frozen.
-        IF NEW.freeze_state = 'frozen'
-           AND (old_doc ->> 'retired_at') IS NULL
-           AND (new_doc -> 'retired_at') IS NOT DISTINCT FROM (old_doc -> 'retired_at')
-           AND (new_doc -> 'retired_by') IS NOT DISTINCT FROM (old_doc -> 'retired_by')
-           AND COALESCE(current_setting('komp_ac.allowed_frozen_columns', true), '') <> '' THEN
-            allowed_cols := string_to_array(current_setting('komp_ac.allowed_frozen_columns', true), ',');
-            IF NOT EXISTS (
-                SELECT 1
-                FROM (SELECT jsonb_object_keys(old_doc) AS k UNION SELECT jsonb_object_keys(new_doc)) changed
-                WHERE (new_doc -> changed.k) IS DISTINCT FROM (old_doc -> changed.k)
-                  AND NOT (changed.k = ANY(allowed_cols))
-            ) THEN
-                RETURN NEW;
-            END IF;
-        END IF;
-
-        RAISE EXCEPTION 'Frozen row cannot be modified'
-            USING ERRCODE = '55000';
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
     END IF;
-
-    IF NOT transition_allowed AND (
-        NEW.freeze_state IS DISTINCT FROM OLD.freeze_state
-        OR NEW.retired_at IS DISTINCT FROM OLD.retired_at
-        OR NEW.retired_by IS DISTINCT FROM OLD.retired_by
-    ) THEN
-        RAISE EXCEPTION 'Row lifecycle fields are changed only by lifecycle operations'
-            USING ERRCODE = '55000';
-    END IF;
-
     RETURN NEW;
 END;
 $$;

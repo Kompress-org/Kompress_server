@@ -3,12 +3,9 @@ CREATE TABLE row_audit_events (
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE RESTRICT,
     row_id BIGINT,
-    event_kind TEXT NOT NULL CHECK (event_kind IN (
-        'version_saved',
-        'row_frozen', 'row_unfrozen', 'row_sealed',
-        'row_retired', 'row_unretired', 'row_soft_deleted',
-        'period_closed', 'period_reopened', 'profile_approved'
-    )),
+    -- Event kinds are validated by `RowAuditEventKind` in Rust so adding new
+    -- audit events does not require altering this table.
+    event_kind TEXT NOT NULL CHECK (btrim(event_kind) <> ''),
     actor_id UUID REFERENCES users(id) ON DELETE RESTRICT,
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     row_revision BIGINT CHECK (row_revision IS NULL OR row_revision >= 1),
