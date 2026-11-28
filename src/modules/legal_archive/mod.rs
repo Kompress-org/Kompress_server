@@ -2,13 +2,13 @@
 //!
 //! One table for every kind of record (issued documents, exchanged XML,
 //! files), owned by a profile through `schema_id` and searchable as the
-//! `legal_archive` catalog table. Nothing is archived automatically: other
-//! modules call [`service::store_on`] when a user asks to keep something.
+//! `legal_archive` catalog table. Other modules call [`service::store_on`] to keep
+//! finalized artifacts in the same transaction.
 
 mod capability;
 pub mod grpc;
 pub mod service;
-mod storage;
+pub mod storage;
 mod text;
 
 use common::proto::komp_ac::legal_archive as api;

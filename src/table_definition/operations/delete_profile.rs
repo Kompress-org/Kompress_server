@@ -136,6 +136,16 @@ pub async fn delete_profile(
             "server-profile-row-locks",
         ));
     }
+    let has_audit_events: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM row_audit_events WHERE schema_id = $1)",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(crate::error::internal)?;
+    if has_audit_events {
+        return Err(tonic::Status::failed_precondition("Profile has row audit events"));
+    }
     let has_staged_import = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1) AS "exists!""#,
         profile_name,

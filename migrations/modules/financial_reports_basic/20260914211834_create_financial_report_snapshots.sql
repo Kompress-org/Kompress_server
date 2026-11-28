@@ -10,6 +10,7 @@ CREATE TABLE financial_report_snapshots (
     period_end TEXT NOT NULL,
     calculation_version INTEGER NOT NULL,
     report_bytes BYTEA NOT NULL,
+    report_sha256 TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by UUID NOT NULL
 );

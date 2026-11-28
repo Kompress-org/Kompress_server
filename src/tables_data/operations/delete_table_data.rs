@@ -1,4 +1,5 @@
 // src/tables_data/operations/delete_table_data.rs
+use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -316,6 +317,21 @@ async fn delete_table_data_attempt_with_transaction(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        record_row_audit_event(
+            &mut tx,
+            RowAuditEventSpec {
+                schema_id: resolved.schema_id,
+                table_definition_id: Some(resolved.table_definition_id),
+                row_id: Some(request.record_id),
+                event_kind: RowAuditEventKind::RowSoftDeleted,
+                actor_id,
+                row_revision: Some(source_row_revision),
+                version_number: None,
+                reason: String::new(),
+                details: serde_json::json!({}),
+            },
+        )
+        .await?;
         crate::ledgers::numeric::reverse_row_effects(
             &mut tx,
             &request.profile_name,

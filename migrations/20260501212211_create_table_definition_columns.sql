@@ -100,6 +100,7 @@ CREATE TABLE table_row_versions (
     version_number BIGINT NOT NULL CHECK (version_number >= 1),
     source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
     snapshot JSONB NOT NULL,
+    snapshot_sha256 TEXT NOT NULL DEFAULT '',
     snapshotted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     snapshotted_by UUID NOT NULL,
     UNIQUE (table_definition_id, source_row_id, version_number)

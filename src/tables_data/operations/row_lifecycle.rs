@@ -2,6 +2,7 @@
 //! lifecycle policy allows. The row's lock is held by the `manual` owner, so
 //! module locks on the same row are left alone.
 
+use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -84,7 +85,8 @@ pub async fn freeze_row(
         },
     )
     .await?;
-    finish(tx, &row, row_id).await
+    let event = audit_event(&row, row_id, RowAuditEventKind::RowFrozen, actor_id, reason);
+    finish(tx, &row, row_id, event).await
 }
 
 /// Releases the manual freeze. The row reopens only when no other frozen or
@@ -150,7 +152,8 @@ pub async fn unfreeze_row(
             "Row unfrozen for amendment"
         );
     }
-    finish(tx, &row, row_id).await
+    let event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
+    finish(tx, &row, row_id, event).await
 }
 
 /// Seals the row permanently.
@@ -182,7 +185,8 @@ pub async fn seal_row(
         },
     )
     .await?;
-    finish(tx, &row, row_id).await
+    let event = audit_event(&row, row_id, RowAuditEventKind::RowSealed, actor_id, reason);
+    finish(tx, &row, row_id, event).await
 }
 
 /// Retires an active row and holds a manual lock until it is restored.
@@ -223,7 +227,8 @@ pub async fn retire_row(
     )
     .await?;
     set_retirement(&mut tx, &row.source, row_id, true, actor_id).await?;
-    finish_retirement(tx, &row, row_id, indexer_tx).await
+    let event = audit_event(&row, row_id, RowAuditEventKind::RowRetired, actor_id, reason);
+    finish_retirement(tx, &row, row_id, indexer_tx, event).await
 }
 
 /// Restores a retired row and releases its retirement lock.
@@ -254,7 +259,8 @@ pub async fn unretire_row(
         ARCHIVED_REF,
     )
     .await?;
-    let outcome = finish_retirement(tx, &row, row_id, indexer_tx).await?;
+    let event = audit_event(&row, row_id, RowAuditEventKind::RowUnretired, actor_id, reason);
+    let outcome = finish_retirement(tx, &row, row_id, indexer_tx, event).await?;
     tracing::info!(
         profile = %row.target.schema_name,
         table = %row.target.table_name,
@@ -307,8 +313,9 @@ async fn finish_retirement(
     row: &OpenedRow,
     row_id: i64,
     indexer_tx: &mpsc::Sender<IndexCommand>,
+    event: RowAuditEventSpec,
 ) -> Result<RowLifecycleOutcome, Status> {
-    let outcome = finish(tx, row, row_id).await?;
+    let outcome = finish(tx, row, row_id, event).await?;
     if row.source.storage.is_none() {
         notify_indexer(indexer_tx, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: row.target.schema_name.clone(),
@@ -385,12 +392,35 @@ async fn open_row(
     ))
 }
 
+fn audit_event(
+    row: &OpenedRow,
+    row_id: i64,
+    event_kind: RowAuditEventKind,
+    actor_id: Option<Uuid>,
+    reason: &str,
+) -> RowAuditEventSpec {
+    RowAuditEventSpec {
+        schema_id: row.target.schema_id,
+        table_definition_id: Some(row.target.table_definition_id),
+        row_id: Some(row_id),
+        event_kind,
+        actor_id,
+        row_revision: None,
+        version_number: None,
+        reason: reason.trim().to_owned(),
+        details: serde_json::json!({}),
+    }
+}
+
 async fn finish(
     mut tx: Transaction<'static, Postgres>,
     row: &OpenedRow,
     row_id: i64,
+    mut event: RowAuditEventSpec,
 ) -> Result<RowLifecycleOutcome, Status> {
     let outcome = row_state(&mut tx, &row.source, row_id).await?;
+    event.row_revision = Some(outcome.row_revision);
+    record_row_audit_event(&mut tx, event).await?;
     if row.source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,

@@ -1,0 +1,184 @@
+use serde_json::Value;
+use sqlx::PgConnection;
+use tonic::Status;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowAuditEventKind {
+    RowCreated,
+    RowUpdated,
+    VersionSnapshotted,
+    RowFrozen,
+    RowUnfrozen,
+    RowSealed,
+    RowRetired,
+    RowUnretired,
+    RowSoftDeleted,
+    PeriodClosed,
+    PeriodReopened,
+    ProfileApproved,
+}
+
+impl RowAuditEventKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RowCreated => "row_created",
+            Self::RowUpdated => "row_updated",
+            Self::VersionSnapshotted => "version_snapshotted",
+            Self::RowFrozen => "row_frozen",
+            Self::RowUnfrozen => "row_unfrozen",
+            Self::RowSealed => "row_sealed",
+            Self::RowRetired => "row_retired",
+            Self::RowUnretired => "row_unretired",
+            Self::RowSoftDeleted => "row_soft_deleted",
+            Self::PeriodClosed => "period_closed",
+            Self::PeriodReopened => "period_reopened",
+            Self::ProfileApproved => "profile_approved",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Status> {
+        match value {
+            "row_created" => Ok(Self::RowCreated),
+            "row_updated" => Ok(Self::RowUpdated),
+            "version_snapshotted" => Ok(Self::VersionSnapshotted),
+            "row_frozen" => Ok(Self::RowFrozen),
+            "row_unfrozen" => Ok(Self::RowUnfrozen),
+            "row_sealed" => Ok(Self::RowSealed),
+            "row_retired" => Ok(Self::RowRetired),
+            "row_unretired" => Ok(Self::RowUnretired),
+            "row_soft_deleted" => Ok(Self::RowSoftDeleted),
+            "period_closed" => Ok(Self::PeriodClosed),
+            "period_reopened" => Ok(Self::PeriodReopened),
+            "profile_approved" => Ok(Self::ProfileApproved),
+            _ => Err(Status::data_loss("Unknown row audit event kind")),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RowAuditEventSpec {
+    pub schema_id: i64,
+    pub table_definition_id: Option<i64>,
+    pub row_id: Option<i64>,
+    pub event_kind: RowAuditEventKind,
+    pub actor_id: Option<Uuid>,
+    pub row_revision: Option<i64>,
+    pub version_number: Option<i64>,
+    pub reason: String,
+    pub details: Value,
+}
+
+#[derive(Debug)]
+pub struct RowAuditEventRecord {
+    pub id: i64,
+    pub occurred_at: jiff::Timestamp,
+    pub event: RowAuditEventSpec,
+}
+
+pub async fn record_row_audit_event(
+    conn: &mut PgConnection,
+    spec: RowAuditEventSpec,
+) -> Result<i64, Status> {
+    sqlx::query_scalar(
+        "INSERT INTO row_audit_events
+             (schema_id, table_definition_id, row_id, event_kind, actor_id,
+              row_revision, version_number, reason, details)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id",
+    )
+    .bind(spec.schema_id)
+    .bind(spec.table_definition_id)
+    .bind(spec.row_id)
+    .bind(spec.event_kind.as_str())
+    .bind(spec.actor_id.filter(|actor| !actor.is_nil()))
+    .bind(spec.row_revision)
+    .bind(spec.version_number)
+    .bind(spec.reason)
+    .bind(spec.details)
+    .fetch_one(conn)
+    .await
+    .map_err(crate::error::internal)
+}
+
+pub async fn list_row_audit_events(
+    conn: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+) -> Result<Vec<RowAuditEventRecord>, Status> {
+    list_events(
+        conn,
+        schema_id,
+        Some(table_definition_id),
+        Some(row_id),
+        None,
+    )
+    .await
+}
+
+pub async fn list_schema_audit_events(
+    conn: &mut PgConnection,
+    schema_id: i64,
+    event_kind_filter: Option<RowAuditEventKind>,
+) -> Result<Vec<RowAuditEventRecord>, Status> {
+    list_events(conn, schema_id, None, None, event_kind_filter).await
+}
+
+async fn list_events(
+    conn: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: Option<i64>,
+    row_id: Option<i64>,
+    event_kind: Option<RowAuditEventKind>,
+) -> Result<Vec<RowAuditEventRecord>, Status> {
+    let rows: Vec<StoredEvent> = sqlx::query_as(
+        "SELECT id, table_definition_id, row_id, event_kind, actor_id, occurred_at,
+                row_revision, version_number, reason, details
+         FROM row_audit_events
+         WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
+           AND ($3::BIGINT IS NULL OR row_id = $3)
+           AND ($4::TEXT IS NULL OR event_kind = $4)
+         ORDER BY occurred_at DESC, id DESC",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_id)
+    .bind(event_kind.map(RowAuditEventKind::as_str))
+    .fetch_all(conn)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(RowAuditEventRecord {
+                id: row.id,
+                occurred_at: row.occurred_at.to_jiff(),
+                event: RowAuditEventSpec {
+                    schema_id,
+                    table_definition_id: row.table_definition_id,
+                    row_id: row.row_id,
+                    event_kind: RowAuditEventKind::parse(&row.event_kind)?,
+                    actor_id: row.actor_id,
+                    row_revision: row.row_revision,
+                    version_number: row.version_number,
+                    reason: row.reason,
+                    details: row.details,
+                },
+            })
+        })
+        .collect()
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredEvent {
+    id: i64,
+    table_definition_id: Option<i64>,
+    row_id: Option<i64>,
+    event_kind: String,
+    actor_id: Option<Uuid>,
+    occurred_at: jiff_sqlx::Timestamp,
+    row_revision: Option<i64>,
+    version_number: Option<i64>,
+    reason: String,
+    details: Value,
+}

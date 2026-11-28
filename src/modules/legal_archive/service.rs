@@ -55,7 +55,7 @@ pub(crate) async fn store_on(
     } else {
         store.search_text
     };
-    storage::insert(
+    storage::store_on(
         connection,
         NewEntry {
             schema_id,

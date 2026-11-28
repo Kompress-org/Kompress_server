@@ -2,6 +2,7 @@
 
 use common::field_type::FieldType;
 
+pub mod audit_events;
 pub mod changes;
 mod direct_navigation;
 pub mod grpc;
@@ -13,6 +14,7 @@ pub(crate) mod retry;
 pub mod row_locks;
 pub(crate) mod status;
 
+pub use operations::row_versioning::verify_row_version_digest;
 pub use operations::{
     RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row,
     snapshot_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,

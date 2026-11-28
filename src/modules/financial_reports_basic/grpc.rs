@@ -1,6 +1,8 @@
 //! Authenticated reporting endpoints. Saving a report stores derived read results;
 //! it neither posts journals nor approves or closes an accounting period.
 
+use crate::modules::legal_archive::{self, EntryKind};
+use serde_json::json;
 use common::proto::komp_ac::accounting::financial_reports_server::FinancialReports;
 use common::proto::komp_ac::accounting::*;
 use prost::Message;
@@ -167,21 +169,54 @@ impl FinancialReports for FinancialReportsService {
             .period
             .as_ref()
             .ok_or_else(|| crate::error::internal("Report period is missing"))?;
-        let row = sqlx::query!(
-            r#"INSERT INTO financial_report_snapshots
-               (schema_id, period_id, account_catalogue_id, period_start, period_end, calculation_version, report_bytes, created_by)
-               SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM schemas WHERE name = $1
-               RETURNING id, created_at AS "created_at: jiff_sqlx::Timestamp""#,
-            &body.profile_name, body.period_id, source.account_catalogue_id,
-            &period.period_start, &period.period_end, report.calculation_version as i32,
-            report.encode_to_vec(), actor,
+        let report_bytes = report.encode_to_vec();
+        let report_sha256 = crate::digest::sha256_hex(&report_bytes);
+        let (id, schema_id, created_at): (i64, i64, jiff_sqlx::Timestamp) = sqlx::query_as(
+            "INSERT INTO financial_report_snapshots
+                 (schema_id, period_id, account_catalogue_id, period_start, period_end,
+                  calculation_version, report_bytes, created_by, report_sha256)
+             SELECT id, $2, $3, $4, $5, $6, $7, $8, $9 FROM schemas WHERE name = $1
+             RETURNING id, schema_id, created_at",
         )
+        .bind(&body.profile_name)
+        .bind(body.period_id)
+        .bind(source.account_catalogue_id)
+        .bind(&period.period_start)
+        .bind(&period.period_end)
+        .bind(report.calculation_version as i32)
+        .bind(&report_bytes)
+        .bind(actor)
+        .bind(&report_sha256)
         .fetch_one(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
+        if crate::capabilities::for_profile_on(&mut tx, &body.profile_name)
+            .await?
+            .contains(legal_archive::ID)
+        {
+            legal_archive::service::store_on(
+                &mut tx,
+                schema_id,
+                legal_archive::service::Store {
+                    kind: EntryKind::File,
+                    title: format!("financial-report-snapshot-{id}.protobuf"),
+                    media_type: "application/x-protobuf".into(),
+                    content: report_bytes,
+                    search_text: String::new(),
+                    source: None,
+                    metadata: json!({
+                        "kind": "financial_report_snapshot",
+                        "period_id": body.period_id,
+                        "report_sha256": report_sha256,
+                    }),
+                    archived_by: Some(actor),
+                },
+            )
+            .await?;
+        }
         let saved = SavedFinancialReport {
-            id: row.id,
-            created_at: row.created_at.to_jiff().to_string(),
+            id,
+            created_at: created_at.to_jiff().to_string(),
             created_by_user_id: actor.to_string(),
             report: Some(report),
             period_state: FinancialReportPeriodState::SameClosedPeriod.into(),
@@ -204,13 +239,15 @@ impl FinancialReports for FinancialReportsService {
         let role = self.authorize(&request, &body.profile_name).await?;
         let mut tx = self.begin(true).await?;
         require_source_access(&mut tx, &body.profile_name).await?;
-        let row = sqlx::query!(
-            r#"SELECT report.id, report.account_catalogue_id, report.report_bytes,
-                      report.created_at AS "created_at: jiff_sqlx::Timestamp", report.created_by
-               FROM financial_report_snapshots report JOIN schemas profile ON profile.id = report.schema_id
-               WHERE profile.name = $1 AND report.id = $2"#,
-            &body.profile_name, body.report_id,
+        let (catalogue_id, bytes, digest, created_at, created_by):
+            (i64, Vec<u8>, String, jiff_sqlx::Timestamp, uuid::Uuid) = sqlx::query_as(
+            "SELECT report.account_catalogue_id, report.report_bytes, report.report_sha256,
+                    report.created_at, report.created_by
+             FROM financial_report_snapshots report JOIN schemas profile ON profile.id = report.schema_id
+             WHERE profile.name = $1 AND report.id = $2",
         )
+        .bind(&body.profile_name)
+        .bind(body.report_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(crate::error::internal)?
@@ -219,10 +256,13 @@ impl FinancialReports for FinancialReportsService {
             &mut tx,
             &role,
             &body.profile_name,
-            row.account_catalogue_id,
+            catalogue_id,
         )
         .await?;
-        let report = FinancialReportBundle::decode(row.report_bytes.as_slice())
+        if !digest.is_empty() && digest != crate::digest::sha256_hex(&bytes) {
+            return Err(Status::data_loss("Financial report snapshot digest mismatch"));
+        }
+        let report = FinancialReportBundle::decode(bytes.as_slice())
             .map_err(crate::error::internal)?;
         let source = report
             .source
@@ -260,8 +300,8 @@ impl FinancialReports for FinancialReportsService {
         }
         let saved = SavedFinancialReport {
             id: body.report_id,
-            created_at: row.created_at.to_jiff().to_string(),
-            created_by_user_id: row.created_by.to_string(),
+            created_at: created_at.to_jiff().to_string(),
+            created_by_user_id: created_by.to_string(),
             report: Some(report),
             period_state: state.into(),
         };

@@ -1,3 +1,4 @@
+use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeSet;
 
@@ -278,6 +279,40 @@ async fn load_row_snapshot(
     })
 }
 
+pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
+    let mut canonical = value.clone();
+    canonical.sort_all_objects();
+    serde_json::to_vec(&canonical).expect("JSON values serialize")
+}
+
+pub fn canonical_json_sha256(value: &serde_json::Value) -> String {
+    crate::digest::sha256_hex(&canonical_json_bytes(value))
+}
+
+pub async fn verify_row_version_digest(
+    conn: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    source_row_id: i64,
+    version_number: i64,
+) -> Result<String, Status> {
+    let (snapshot, stored): (serde_json::Value, String) = sqlx::query_as(
+        "SELECT snapshot, snapshot_sha256 FROM table_row_versions
+         WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
+    )
+    .bind(table_definition_id)
+    .bind(source_row_id)
+    .bind(version_number)
+    .fetch_optional(conn)
+    .await
+    .map_err(internal("load row version digest"))?
+    .ok_or_else(|| Status::not_found("Row version not found"))?;
+    let computed = canonical_json_sha256(&snapshot);
+    if !stored.is_empty() && stored != computed {
+        return Err(Status::data_loss("Row version snapshot digest mismatch"));
+    }
+    Ok(computed)
+}
+
 async fn store_row_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
@@ -292,20 +327,22 @@ async fn store_row_snapshot(
         version,
         ..
     } = loaded;
-    let snapshotted_at = sqlx::query_scalar!(
-        r#"INSERT INTO table_row_versions
-               (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, snapshotted_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (table_definition_id, source_row_id, version_number)
-           DO NOTHING
-           RETURNING snapshotted_at AS "snapshotted_at: jiff_sqlx::Timestamp""#,
-        target.table_definition_id,
-        row_id,
-        version,
-        revision,
-        snapshot,
-        actor_id,
+    let snapshot_sha256 = canonical_json_sha256(&snapshot);
+    let snapshotted_at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
+        "INSERT INTO table_row_versions
+             (table_definition_id, source_row_id, version_number, source_row_revision,
+              snapshot, snapshotted_by, snapshot_sha256)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (table_definition_id, source_row_id, version_number) DO NOTHING
+         RETURNING snapshotted_at",
     )
+    .bind(target.table_definition_id)
+    .bind(row_id)
+    .bind(version)
+    .bind(revision)
+    .bind(snapshot)
+    .bind(actor_id)
+    .bind(snapshot_sha256)
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("store row archive"))?
@@ -324,6 +361,21 @@ async fn store_row_snapshot(
             crate::tables_data::row_locks::immutability_status(&error)
                 .unwrap_or_else(|| internal("advance row version")(error))
         })?;
+    record_row_audit_event(
+        &mut **tx,
+        RowAuditEventSpec {
+            schema_id: target.schema_id,
+            table_definition_id: Some(target.table_definition_id),
+            row_id: Some(row_id),
+            event_kind: RowAuditEventKind::VersionSnapshotted,
+            actor_id: Some(actor_id),
+            row_revision: Some(revision),
+            version_number: Some(version),
+            reason: String::new(),
+            details: serde_json::json!({}),
+        },
+    )
+    .await?;
     Ok(SavedRowVersion {
         archived_version: version,
         snapshotted_at: snapshotted_at.to_jiff(),
