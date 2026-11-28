@@ -275,7 +275,7 @@ pub(super) async fn hold_document_lock(
         .map(|column| column.physical_name)
         .filter(|name| {
             name != state_column.physical()
-                && !row_locks::is_system_column(name)
+                && !common::system_column::is_system_column(name)
                 && !ledger.contains(name)
         })
         .collect::<std::collections::BTreeSet<_>>()

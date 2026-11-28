@@ -340,7 +340,7 @@ impl ExposedTable {
         let names = match &self.columns {
             Some(names) => names.iter().map(String::as_str).collect::<Vec<_>>(),
             None => stored.iter().filter(|column| {
-                !crate::tables_data::row_locks::system_column_names().any(|name| name == column.name)
+                !common::system_column::system_column_names().any(|name| name == column.name)
                     && !self.links.iter().any(|link| link.version_column == column.name)
                     && !matches!(&self.row_scope, RowScope::Profile { column: owner } if owner == &column.name)
             }).map(|column| column.name.as_str()).collect(),

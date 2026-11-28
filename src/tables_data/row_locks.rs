@@ -15,15 +15,12 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
+use common::system_column::{
+    ROW_FREEZE_STATE_COLUMN, is_system_column,
+};
+
 use crate::catalog::shared::table_source::TableSource;
 use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
-
-/// Physical column mirroring a row's effective lock state.
-pub const ROW_FREEZE_STATE_COLUMN: &str = "freeze_state";
-pub const ROW_RETIRED_AT_COLUMN: &str = "retired_at";
-pub const ROW_RETIRED_BY_COLUMN: &str = "retired_by";
-
-const LIFECYCLE_COLUMNS: [&str; 3] = [ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN];
 
 /// Lets lifecycle operations update the lifecycle columns on a frozen row.
 pub(super) const ALLOW_FREEZE_TRANSITION: &str = "komp_ac.allow_freeze_transition";
@@ -32,34 +29,6 @@ const ALLOWED_FROZEN_COLUMNS: &str = "komp_ac.allowed_frozen_columns";
 
 /// Postgres's `object_not_in_prerequisite_state`, raised by the lock triggers.
 const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
-
-/// Server-owned internal columns, including row lifecycle columns.
-pub fn internal_column_names() -> impl Iterator<Item = &'static str> {
-    common::system_column::internal_column_names().chain(LIFECYCLE_COLUMNS)
-}
-
-/// Whether a column is server-owned and must never reach a client.
-pub fn is_internal_column(name: &str) -> bool {
-    LIFECYCLE_COLUMNS.contains(&name) || common::system_column::is_internal_column(name)
-}
-
-/// Every reserved system column name, including row lifecycle columns.
-pub fn system_column_names() -> impl Iterator<Item = &'static str> {
-    common::system_column::system_column_names().chain(LIFECYCLE_COLUMNS)
-}
-
-/// Whether `name` belongs to the reserved system column vocabulary.
-pub fn is_system_column(name: &str) -> bool {
-    LIFECYCLE_COLUMNS.contains(&name) || common::system_column::is_system_column(name)
-}
-
-/// The reserved system column names in a message, as `'id', 'deleted', ...`.
-pub fn system_column_name_list() -> String {
-    format!(
-        "{}, '{ROW_FREEZE_STATE_COLUMN}', '{ROW_RETIRED_AT_COLUMN}', '{ROW_RETIRED_BY_COLUMN}'",
-        common::system_column::system_column_name_list()
-    )
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FreezeState {
@@ -1392,11 +1361,16 @@ mod tests {
     }
 
     #[test]
-    fn freeze_state_is_a_reserved_internal_column() {
-        assert!(is_internal_column(ROW_FREEZE_STATE_COLUMN));
-        assert!(is_system_column(ROW_FREEZE_STATE_COLUMN));
-        assert!(system_column_names().any(|name| name == ROW_FREEZE_STATE_COLUMN));
-        assert!(internal_column_names().any(|name| name == ROW_FREEZE_STATE_COLUMN));
-        assert!(system_column_name_list().ends_with("'freeze_state', 'retired_at', 'retired_by'"));
+    fn lifecycle_columns_are_reserved_internal_columns() {
+        for name in [
+            common::system_column::ROW_FREEZE_STATE_COLUMN,
+            common::system_column::ROW_RETIRED_AT_COLUMN,
+            common::system_column::ROW_RETIRED_BY_COLUMN,
+        ] {
+            assert!(common::system_column::is_internal_column(name));
+            assert!(common::system_column::is_system_column(name));
+            assert!(common::system_column::system_column_names().any(|col| col == name));
+            assert!(common::system_column::internal_column_names().any(|col| col == name));
+        }
     }
 }

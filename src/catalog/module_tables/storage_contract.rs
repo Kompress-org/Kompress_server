@@ -1,7 +1,7 @@
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
-use crate::tables_data::row_locks::{ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN, ROW_FREEZE_STATE_COLUMN};
+use common::system_column::{ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN};
 
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 

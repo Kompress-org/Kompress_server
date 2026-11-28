@@ -180,7 +180,7 @@ async fn load_row_snapshot(
         "('version', to_jsonb(current_row.version))".to_owned(),
     ];
     for column in &columns {
-        if crate::tables_data::row_locks::is_internal_column(&column.physical_name)
+        if common::system_column::is_internal_column(&column.physical_name)
             || column.field_type.is_temporal()
         {
             continue;

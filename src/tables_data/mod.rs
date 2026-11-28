@@ -159,7 +159,7 @@ pub(crate) fn source_string_select(
         format!("{alias}.created_at AS created_at"),
     ];
     for column in columns {
-        if row_locks::is_internal_column(&column.physical_name) {
+        if common::system_column::is_internal_column(&column.physical_name) {
             continue;
         }
         let name = crate::catalog::shared::table_source::quote(&column.physical_name);
@@ -210,7 +210,7 @@ pub(crate) fn source_row_strings(
         )?,
     );
     for column in columns {
-        if row_locks::is_internal_column(&column.physical_name) {
+        if common::system_column::is_internal_column(&column.physical_name) {
             continue;
         }
         let currency = crate::column_types::row_currency::currency_on_row(
@@ -251,7 +251,7 @@ pub(crate) async fn source_extra_columns(
             .await
             .map_err(crate::error::internal)?
             .into_iter()
-            .filter(|name| !row_locks::is_internal_column(name))
+            .filter(|name| !common::system_column::is_internal_column(name))
             .collect::<Vec<_>>();
     names.sort();
     Ok(names)

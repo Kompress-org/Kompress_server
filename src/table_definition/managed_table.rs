@@ -1,8 +1,10 @@
 use common::field_type::FieldType;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use common::proto::komp_ac::table_definition::{MoneyRounding};
-use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
-use crate::tables_data::row_locks::{ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN, ROW_FREEZE_STATE_COLUMN};
+use common::system_column::{
+    LEADING_SYSTEM_COLUMNS, ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN,
+    ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS,
+};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
