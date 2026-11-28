@@ -2,7 +2,7 @@ use common::field_type::FieldType;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use common::proto::komp_ac::table_definition::{MoneyRounding};
 use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
-use crate::tables_data::row_locks::ROW_FREEZE_STATE_COLUMN;
+use crate::tables_data::row_locks::{ROW_ARCHIVED_AT_COLUMN, ROW_ARCHIVED_BY_COLUMN, ROW_FREEZE_STATE_COLUMN};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -147,6 +147,9 @@ pub(crate) fn managed_system_ddl(profile_name: &str, table_name: &str) -> Manage
         quote_identifier(ROW_FREEZE_STATE_COLUMN),
     ));
 
+    leading_columns.push(format!("{} TIMESTAMPTZ", quote_identifier(ROW_ARCHIVED_AT_COLUMN)));
+    leading_columns.push(format!("{} UUID", quote_identifier(ROW_ARCHIVED_BY_COLUMN)));
+
     ManagedSystemDdl {
         leading_columns,
         trailing_columns: TRAILING_SYSTEM_COLUMNS
@@ -179,13 +182,13 @@ pub(crate) fn navigation_index_sql(
     );
     [
         format!(
-            "CREATE INDEX {} ON {} (id) WHERE deleted = FALSE",
+            "CREATE INDEX {} ON {} (id) WHERE deleted = FALSE AND archived_at IS NULL",
             quote_identifier(&format!("idx_nav_visible_{table_definition_id}")),
             qualified_table
         ),
         format!(
             "CREATE TRIGGER track_table_navigation_visibility \
-             AFTER INSERT OR DELETE OR UPDATE OF deleted ON {} \
+             AFTER INSERT OR DELETE OR UPDATE OF deleted, archived_at ON {} \
              FOR EACH ROW EXECUTE FUNCTION public.track_table_navigation_visibility('{}')",
             qualified_table, table_definition_id
         ),
@@ -512,6 +515,8 @@ mod tests {
                 .iter()
                 .any(|column| column.contains("account_id"))
         );
+        assert!(ddl.leading_columns.iter().any(|column| column == r#""archived_at" TIMESTAMPTZ"#));
+        assert!(ddl.leading_columns.iter().any(|column| column == r#""archived_by" UUID"#));
         assert!(ddl.index_statements.is_empty());
         assert_eq!(ddl.post_create_statements.len(), 2);
     }

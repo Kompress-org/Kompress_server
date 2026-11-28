@@ -57,7 +57,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION public.protect_table_row_locks();
 -- always ignored when comparing the old and new row.
 --
 -- `komp_ac.allow_freeze_transition = 'on'` lets the lock engine change only
--- `freeze_state`. `komp_ac.allowed_frozen_columns` is a comma separated list
+-- the lifecycle fields. `komp_ac.allowed_frozen_columns` is a comma separated list
 -- of physical columns a ledger projection may write on a frozen row.
 CREATE FUNCTION public.enforce_row_immutability()
 RETURNS TRIGGER
@@ -88,6 +88,7 @@ BEGIN
         old_doc := to_jsonb(OLD) - 'row_revision';
         new_doc := to_jsonb(NEW) - 'row_revision';
 
+
         IF (new_doc -> 'deleted') IS DISTINCT FROM (old_doc -> 'deleted') THEN
             RAISE EXCEPTION 'Cannot change deleted flag on frozen row'
                 USING ERRCODE = '55000';
@@ -97,13 +98,17 @@ BEGIN
                 USING ERRCODE = '55000';
         END IF;
 
-        -- Case A: the lock engine moves only freeze_state.
-        IF transition_allowed AND (new_doc - 'freeze_state') = (old_doc - 'freeze_state') THEN
+        -- Case A: the lifecycle operation changes only lifecycle fields.
+        IF transition_allowed AND (new_doc - 'freeze_state' - 'archived_at' - 'archived_by')
+            = (old_doc - 'freeze_state' - 'archived_at' - 'archived_by') THEN
             RETURN NEW;
         END IF;
 
         -- Case B: an allowlisted ledger projection on a row that stays frozen.
         IF NEW.freeze_state = 'frozen'
+           AND (old_doc ->> 'archived_at') IS NULL
+           AND (new_doc -> 'archived_at') IS NOT DISTINCT FROM (old_doc -> 'archived_at')
+           AND (new_doc -> 'archived_by') IS NOT DISTINCT FROM (old_doc -> 'archived_by')
            AND COALESCE(current_setting('komp_ac.allowed_frozen_columns', true), '') <> '' THEN
             allowed_cols := string_to_array(current_setting('komp_ac.allowed_frozen_columns', true), ',');
             IF NOT EXISTS (
@@ -120,8 +125,12 @@ BEGIN
             USING ERRCODE = '55000';
     END IF;
 
-    IF NEW.freeze_state IS DISTINCT FROM OLD.freeze_state AND NOT transition_allowed THEN
-        RAISE EXCEPTION 'Row freeze state is changed only by row locks'
+    IF NOT transition_allowed AND (
+        NEW.freeze_state IS DISTINCT FROM OLD.freeze_state
+        OR NEW.archived_at IS DISTINCT FROM OLD.archived_at
+        OR NEW.archived_by IS DISTINCT FROM OLD.archived_by
+    ) THEN
+        RAISE EXCEPTION 'Row lifecycle fields are changed only by lifecycle operations'
             USING ERRCODE = '55000';
     END IF;
 

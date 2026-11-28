@@ -26,21 +26,18 @@ DECLARE
     delta BIGINT := 0;
     affected_block BIGINT;
     affected_stripe SMALLINT;
+    old_visible BOOLEAN := FALSE;
+    new_visible BOOLEAN := FALSE;
 BEGIN
-    IF TG_OP = 'INSERT' THEN
-        IF NEW.deleted = FALSE THEN
-            affected_id := NEW.id;
-            delta := 1;
-        END IF;
-    ELSIF TG_OP = 'DELETE' THEN
-        IF OLD.deleted = FALSE THEN
-            affected_id := OLD.id;
-            delta := -1;
-        END IF;
-    ELSIF OLD.deleted IS DISTINCT FROM NEW.deleted THEN
-        affected_id := NEW.id;
-        delta := CASE WHEN NEW.deleted = FALSE THEN 1 ELSE -1 END;
+    IF TG_OP <> 'INSERT' THEN
+        old_visible := NOT COALESCE(OLD.deleted, TRUE) AND (to_jsonb(OLD) ->> 'archived_at') IS NULL;
+        affected_id := OLD.id;
     END IF;
+    IF TG_OP <> 'DELETE' THEN
+        new_visible := NOT COALESCE(NEW.deleted, TRUE) AND (to_jsonb(NEW) ->> 'archived_at') IS NULL;
+        affected_id := NEW.id;
+    END IF;
+    delta := new_visible::INTEGER - old_visible::INTEGER;
 
     IF delta <> 0 THEN
         affected_stripe := MOD(affected_id, 16)::SMALLINT;

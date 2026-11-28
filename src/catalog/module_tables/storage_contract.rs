@@ -1,7 +1,7 @@
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
-use crate::tables_data::row_locks::ROW_FREEZE_STATE_COLUMN;
+use crate::tables_data::row_locks::{ROW_ARCHIVED_AT_COLUMN, ROW_ARCHIVED_BY_COLUMN, ROW_FREEZE_STATE_COLUMN};
 
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 
@@ -210,6 +210,16 @@ pub(crate) async fn validate(
     {
         require("row_revision", "int8", true)?;
         require(ROW_FREEZE_STATE_COLUMN, "text", true)?;
+        for (name, kind) in [(ROW_ARCHIVED_AT_COLUMN, "timestamptz"), (ROW_ARCHIVED_BY_COLUMN, "uuid")] {
+            require(name, kind, false)?;
+            if columns.iter().any(|column| column.name == name && column.required) {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-0c85bfd9f3fa",
+                    &[("v0", name.to_string())],
+                ));
+            }
+        }
     }
     if spec.storage.navigation == NavigationPolicy::Tracked {
         require("deleted", "bool", true)?;
@@ -246,10 +256,16 @@ pub(crate) async fn validate_navigation(
     let tracked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1)
          AND tgname = 'track_table_navigation_visibility' AND tgenabled <> 'D'
-         AND tgfoid = 'public.track_table_navigation_visibility'::regproc AND tgargs = $2)",
+         AND tgfoid = 'public.track_table_navigation_visibility'::regproc AND tgargs = $2
+         AND (NOT $3 OR tgattr = ''::int2vector OR EXISTS (
+             SELECT 1 FROM pg_attribute
+             WHERE attrelid = tgrelid AND attname = 'archived_at' AND attnum = ANY(tgattr)
+         )))",
     )
     .bind(relation)
     .bind(format!("{table_id}\0").into_bytes())
+    .bind(spec.storage.history == HistoryPolicy::ManagedVersions
+        || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete)
     .fetch_one(connection)
     .await
     .map_err(crate::error::internal)?;
@@ -310,6 +326,16 @@ pub(crate) async fn provision_lifecycle(
         if !columns.iter().any(|column| column.name == *name) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {relation} ADD COLUMN {name} {definition}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
+        }
+    }
+    for (name, kind) in [(ROW_ARCHIVED_AT_COLUMN, "TIMESTAMPTZ"), (ROW_ARCHIVED_BY_COLUMN, "UUID")] {
+        if !columns.iter().any(|column| column.name == name) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {relation} ADD COLUMN {name} {kind}"
             )))
             .execute(&mut *connection)
             .await

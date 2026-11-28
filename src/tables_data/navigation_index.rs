@@ -3,11 +3,12 @@ use tonic::Status;
 
 pub const NAVIGATION_BLOCK_SIZE: i64 = 65_536;
 
-/// The rows navigation counts and orders. Navigation reads only `id` and
-/// `deleted`, so the declared storage is enough and link paths stay uncompiled.
+/// The rows navigation counts and orders. Navigation reads physical row IDs
+/// and visibility flags without compiling link paths.
 pub(crate) struct NavigationSource {
     table_definition_id: i64,
     direct: bool,
+    visibility: &'static str,
     read_sql: String,
     physical_relation: String,
 }
@@ -27,12 +28,26 @@ impl NavigationSource {
                 .remove(&id),
             link_paths: None,
         };
+        let physical_relation = source.physical_relation();
+        let (read_sql, visibility) = if source.has_retirement_columns() {
+            let read_sql = match &source.storage {
+                Some(_) => format!(
+                    "(SELECT id, deleted, archived_at FROM {physical_relation} WHERE {})",
+                    source.scope_predicate(),
+                ),
+                None => physical_relation.clone(),
+            };
+            (read_sql, "deleted = FALSE AND archived_at IS NULL")
+        } else {
+            (source.read_sql(), "deleted = FALSE")
+        };
         Ok(Self {
             table_definition_id: id,
             direct: source.navigation()
                 == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct,
-            read_sql: source.read_sql(),
-            physical_relation: source.physical_relation(),
+            read_sql,
+            visibility,
+            physical_relation,
         })
     }
 
@@ -43,7 +58,7 @@ impl NavigationSource {
 
 pub async fn visible_total(db_pool: &PgPool, source: &NavigationSource) -> Result<u64, Status> {
     if source.direct {
-        return Ok(super::direct_navigation::last(db_pool, &source.read_sql).await?.1);
+        return Ok(super::direct_navigation::last(db_pool, &source.read_sql, source.visibility).await?.1);
     }
     let table_definition_id = source.table_definition_id;
     let total = sqlx::query_scalar!(
@@ -63,8 +78,9 @@ pub async fn last_id_and_total(
     source: &NavigationSource,
 ) -> Result<(Option<i64>, u64), Status> {
     if source.direct {
-        return super::direct_navigation::last(db_pool, &source.read_sql).await;
+        return super::direct_navigation::last(db_pool, &source.read_sql, source.visibility).await;
     }
+    let visibility = source.visibility;
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT candidate.id, totals.visible_count
@@ -75,7 +91,7 @@ pub async fn last_id_and_total(
            ) totals
            LEFT JOIN LATERAL (
                SELECT id FROM {qualified_table} visible_rows
-               WHERE deleted = FALSE
+               WHERE {visibility}
                ORDER BY id DESC LIMIT 1
            ) candidate ON TRUE"#,
     )))
@@ -103,8 +119,9 @@ pub async fn adjacent_id_and_total(
     next: bool,
 ) -> Result<(Option<i64>, Option<i64>, u64), Status> {
     if source.direct {
-        return super::direct_navigation::adjacent(db_pool, &source.read_sql, anchor_id, next).await;
+        return super::direct_navigation::adjacent(db_pool, &source.read_sql, source.visibility, anchor_id, next).await;
     }
+    let visibility = source.visibility;
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let comparison = if next { ">" } else { "<" };
     let order = if next { "ASC" } else { "DESC" };
@@ -117,12 +134,12 @@ pub async fn adjacent_id_and_total(
            ) totals
            LEFT JOIN LATERAL (
                SELECT id AS last_id FROM {qualified_table} visible_rows
-               WHERE deleted = FALSE
+               WHERE {visibility}
                ORDER BY id DESC LIMIT 1
            ) last_row ON TRUE
            LEFT JOIN LATERAL (
                SELECT id FROM {qualified_table} visible_rows
-               WHERE deleted = FALSE AND id {comparison} $2
+               WHERE {visibility} AND id {comparison} $2
                ORDER BY id {order} LIMIT 1
            ) candidate ON TRUE"#,
     )))
@@ -152,8 +169,9 @@ pub async fn id_at_position(
     position: u64,
 ) -> Result<(i64, u64), Status> {
     if source.direct {
-        return super::direct_navigation::at_position(db_pool, &source.read_sql, position).await;
+        return super::direct_navigation::at_position(db_pool, &source.read_sql, source.visibility, position).await;
     }
+    let visibility = source.visibility;
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     if position == 0 {
         return Err(crate::i18n::status(
@@ -212,7 +230,7 @@ pub async fn id_at_position(
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-0bb16a57592d"))?;
     let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT id FROM {qualified_table} visible_rows
-           WHERE deleted = FALSE AND id >= $1 AND id < $2
+           WHERE {visibility} AND id >= $1 AND id < $2
            ORDER BY id ASC OFFSET $3 LIMIT 1"#,
     )))
     .bind(block_start)
@@ -242,8 +260,9 @@ pub async fn position_of_id(
         ));
     }
     if source.direct {
-        return super::direct_navigation::position(db_pool, &source.read_sql, id).await;
+        return super::direct_navigation::position(db_pool, &source.read_sql, source.visibility, id).await;
     }
+    let visibility = source.visibility;
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
@@ -271,7 +290,7 @@ pub async fn position_of_id(
     let (local_rank, found) = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT, COALESCE(BOOL_OR(id = $2), FALSE)
            FROM {qualified_table} visible_rows
-           WHERE deleted = FALSE AND id >= $1 AND id <= $2"#,
+           WHERE {visibility} AND id >= $1 AND id <= $2"#,
     )))
     .bind(block_start)
     .bind(id)

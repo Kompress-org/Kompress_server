@@ -1,8 +1,9 @@
-//! Freezing, unfreezing and sealing one row by hand, as its table's
+//! Freezing, sealing and retiring rows by hand, as their table's
 //! lifecycle policy allows. The row's lock is held by the `manual` owner, so
 //! module locks on the same row are left alone.
 
 use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
@@ -10,21 +11,26 @@ use crate::catalog::shared::table_resolution::{
     ResolvedTable, require_data_scope, resolve_visible_table,
 };
 use crate::catalog::shared::table_source::TableSource;
-use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use crate::search::{
+    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
+};
 use crate::table_definition::lifecycle_policy::{
-    FreezeMode, TableLifecyclePolicy, UnfreezePolicy, load_table_lifecycle_policy,
+    FreezeMode, RetireArchivingPolicy, TableLifecyclePolicy, UnfreezePolicy,
+    load_table_lifecycle_policy,
 };
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
 
 const MANUAL_OWNER: &str = "manual";
 const FREEZE_REF: &str = "freeze";
 const SEAL_REF: &str = "seal";
+const ARCHIVED_REF: &str = "archived";
 
 /// The row after a lifecycle change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowLifecycleOutcome {
     pub row_revision: i64,
     pub freeze_state: FreezeState,
+    pub archived_at: Option<jiff::Timestamp>,
 }
 
 struct OpenedRow {
@@ -175,6 +181,140 @@ pub async fn seal_row(
     finish(tx, &row, row_id).await
 }
 
+/// Retires an active row and holds a manual lock until it is restored.
+pub async fn retire_row(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    expected_revision: i64,
+    actor_id: Option<Uuid>,
+    reason: &str,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<RowLifecycleOutcome, Status> {
+    let (mut tx, row) =
+        open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
+    let state = retirement_state(&mut tx, &row, row_id).await?;
+    if state.archived_at.is_some() {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-already-retired"));
+    }
+    if row.policy.retire_archiving == RetireArchivingPolicy::Disabled {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-retire-disabled"));
+    }
+    row_locks::acquire_row_lock(
+        &mut tx,
+        &row.source,
+        row.target.schema_id,
+        row.target.table_definition_id,
+        row_id,
+        RowLockSpec {
+            owner_module: MANUAL_OWNER.into(),
+            owner_ref: ARCHIVED_REF.into(),
+            lock_level: RowLockLevel::Frozen,
+            locked_columns: Vec::new(),
+            allow_projection_columns: Vec::new(),
+            locked_by: actor_id,
+            reason: reason.trim().to_string(),
+        },
+    )
+    .await?;
+    set_retirement(&mut tx, &row.source, row_id, true, actor_id).await?;
+    finish_retirement(tx, &row, row_id, indexer_tx).await
+}
+
+/// Restores a retired row and releases its retirement lock.
+pub async fn unretire_row(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    expected_revision: i64,
+    actor_id: Option<Uuid>,
+    reason: &str,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<RowLifecycleOutcome, Status> {
+    let (mut tx, row) =
+        open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
+    let state = retirement_state(&mut tx, &row, row_id).await?;
+    if state.archived_at.is_none() {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-not-retired"));
+    }
+    set_retirement(&mut tx, &row.source, row_id, false, None).await?;
+    row_locks::release_row_lock(
+        &mut tx,
+        &row.source,
+        row.target.schema_id,
+        row.target.table_definition_id,
+        row_id,
+        MANUAL_OWNER,
+        ARCHIVED_REF,
+    )
+    .await?;
+    let outcome = finish_retirement(tx, &row, row_id, indexer_tx).await?;
+    tracing::info!(
+        profile = %row.target.schema_name,
+        table = %row.target.table_name,
+        row_id,
+        actor = ?actor_id,
+        reason = %reason.trim(),
+        "Row restored from retirement"
+    );
+    Ok(outcome)
+}
+
+async fn retirement_state(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &OpenedRow,
+    row_id: i64,
+) -> Result<RowLifecycleOutcome, Status> {
+    let state = row_state(tx, &row.source, row_id).await?;
+    if state.freeze_state == FreezeState::Sealed {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-retire-sealed"));
+    }
+    Ok(state)
+}
+
+async fn set_retirement(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    row_id: i64,
+    retiring: bool,
+    actor_id: Option<Uuid>,
+) -> Result<(), Status> {
+    row_locks::set_local(tx, row_locks::ALLOW_FREEZE_TRANSITION, "on").await?;
+    let timestamp = if retiring { "CURRENT_TIMESTAMP" } else { "NULL" };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET archived_at = {timestamp}, archived_by = $2 WHERE id = $1 AND {}",
+        source.physical_relation(),
+        source.scope_predicate(),
+    )))
+    .bind(row_id)
+    .bind(actor_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        row_locks::immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
+    })?;
+    row_locks::set_local(tx, row_locks::ALLOW_FREEZE_TRANSITION, "").await
+}
+
+async fn finish_retirement(
+    tx: Transaction<'static, Postgres>,
+    row: &OpenedRow,
+    row_id: i64,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<RowLifecycleOutcome, Status> {
+    let outcome = finish(tx, row, row_id).await?;
+    if row.source.storage.is_none() {
+        notify_indexer(indexer_tx, IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: row.target.schema_name.clone(),
+            table_name: row.target.table_name.clone(),
+            row_id,
+        }));
+    }
+    Ok(outcome)
+}
+
 /// Starts a serializable transaction holding the live row at the revision
 /// the caller loaded.
 async fn open_row(
@@ -199,6 +339,9 @@ async fn open_row(
     let target = resolve_visible_table(&mut *tx, profile_name, table_name).await?;
     let source =
         crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
+    if !source.has_retirement_columns() {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-lock-unsupported"));
+    }
     let current: Option<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision, deleted FROM {} WHERE id = $1 AND {} FOR UPDATE",
         source.physical_relation(),
@@ -264,8 +407,8 @@ async fn row_state(
     source: &TableSource,
     row_id: i64,
 ) -> Result<RowLifecycleOutcome, Status> {
-    let (row_revision, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT row_revision, freeze_state FROM {} WHERE id = $1 AND {}",
+    let (row_revision, state, archived_at): (i64, String, Option<jiff_sqlx::Timestamp>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision, freeze_state, archived_at FROM {} WHERE id = $1 AND {}",
         source.physical_relation(),
         source.scope_predicate()
     )))
@@ -276,6 +419,7 @@ async fn row_state(
     Ok(RowLifecycleOutcome {
         row_revision,
         freeze_state: FreezeState::parse(&state)?,
+        archived_at: archived_at.map(|value| value.to_jiff()),
     })
 }
 

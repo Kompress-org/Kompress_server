@@ -48,5 +48,5 @@ pub use put_table_data::{
     put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
     put_table_data_for_timezone,
 };
-pub use row_lifecycle::{RowLifecycleOutcome, freeze_row, seal_row, unfreeze_row};
+pub use row_lifecycle::{RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row};
 pub use row_versioning::{snapshot_row_version, table_update_impact};

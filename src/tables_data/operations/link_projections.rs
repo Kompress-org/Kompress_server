@@ -203,6 +203,25 @@ pub(crate) async fn resolve_writes_with_versions(
                 let source =
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
                         .await?;
+                if !unchanged && source.has_retirement_columns() {
+                    // FOR SHARE conflicts with retiring the target even when its key is unchanged.
+                    let retired: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT archived_at IS NOT NULL FROM {} WHERE id = $1 AND {} FOR SHARE",
+                        source.physical_relation(),
+                        source.scope_predicate(),
+                    )))
+                    .bind(row_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(crate::error::internal)?;
+                    if retired == Some(true) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-lifecycle-retired-link",
+                            &[("v0", link.display_name.clone())],
+                        ));
+                    }
+                }
                 let history = source.history()
                     == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
                 let inherited = inherited_versions

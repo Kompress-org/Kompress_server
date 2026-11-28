@@ -31,7 +31,7 @@ use crate::common::{
 
 type Indexer = mpsc::Sender<server::search::IndexCommand>;
 
-fn column(name: &str, field_type: &str) -> ColumnDefinition {
+pub(super) fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
         name: name.to_string(),
         field_type: field_type.to_string(),
@@ -39,14 +39,14 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
     }
 }
 
-fn copied(name: &str, target: &str) -> ColumnDefinition {
+pub(super) fn copied(name: &str, target: &str) -> ColumnDefinition {
     ColumnDefinition {
         link_mode: LinkMode::Copied as i32,
         ..column(name, &format!("link({target})"))
     }
 }
 
-fn text(value: &str) -> Value {
+pub(super) fn text(value: &str) -> Value {
     Value {
         kind: Some(Kind::Text(value.to_string())),
     }
@@ -58,7 +58,7 @@ fn integer(value: i64) -> Value {
     }
 }
 
-fn suffixed(name: &str) -> String {
+pub(super) fn suffixed(name: &str) -> String {
     format!("{name}_{}", &Uuid::new_v4().simple().to_string()[..8])
 }
 
@@ -67,19 +67,19 @@ fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
     assert_eq!(error.code(), code, "{error:?}");
 }
 
-fn assert_refused<T: std::fmt::Debug>(result: Result<T, Status>) {
+pub(super) fn assert_refused<T: std::fmt::Debug>(result: Result<T, Status>) {
     assert_code(result, Code::FailedPrecondition);
 }
 
-struct Fixture {
-    pool: DatabaseContext,
-    profile: String,
-    indexer: Indexer,
+pub(super) struct Fixture {
+    pub(super) pool: DatabaseContext,
+    pub(super) profile: String,
+    pub(super) indexer: Indexer,
     _indexer_rx: mpsc::Receiver<server::search::IndexCommand>,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let pool = setup_isolated_db().await;
         let profile = test_profile_name(&pool).await;
         let (indexer, _indexer_rx) = mpsc::channel(256);
@@ -91,7 +91,7 @@ impl Fixture {
         }
     }
 
-    async fn define(&self, table: &str, columns: Vec<ColumnDefinition>) {
+    pub(super) async fn define(&self, table: &str, columns: Vec<ColumnDefinition>) {
         post_table_definition(
             &self.pool,
             PostTableDefinitionRequest {
@@ -131,7 +131,7 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn set_policy(
+    pub(super) async fn set_policy(
         &self,
         table: &str,
         policy: TableLifecyclePolicy,
@@ -147,7 +147,7 @@ impl Fixture {
         load_table_lifecycle_policy(&*self.pool, id).await.unwrap()
     }
 
-    async fn post(&self, table: &str, data: Vec<(&str, Value)>) -> Result<i64, Status> {
+    pub(super) async fn post(&self, table: &str, data: Vec<(&str, Value)>) -> Result<i64, Status> {
         post_table_data(
             &self.pool,
             PostTableDataRequest {
@@ -164,7 +164,7 @@ impl Fixture {
         .map(|response| response.inserted_id)
     }
 
-    async fn put(&self, table: &str, id: i64, data: Vec<(&str, Value)>) -> Result<(), Status> {
+    pub(super) async fn put(&self, table: &str, id: i64, data: Vec<(&str, Value)>) -> Result<(), Status> {
         let expected_revision = self.revision(table, id).await;
         put_table_data(
             &self.pool,
@@ -184,7 +184,7 @@ impl Fixture {
         .map(|_| ())
     }
 
-    async fn delete(&self, table: &str, id: i64) -> Result<(), Status> {
+    pub(super) async fn delete(&self, table: &str, id: i64) -> Result<(), Status> {
         let expected_revision = self.revision(table, id).await;
         delete_table_data(
             &self.pool,
@@ -217,7 +217,7 @@ impl Fixture {
         .map(|_| ())
     }
 
-    async fn freeze(&self, table: &str, id: i64) -> Result<FreezeState, Status> {
+    pub(super) async fn freeze(&self, table: &str, id: i64) -> Result<FreezeState, Status> {
         let expected_revision = self.revision(table, id).await;
         freeze_row(
             &self.pool,
@@ -232,7 +232,7 @@ impl Fixture {
         .map(|outcome| outcome.freeze_state)
     }
 
-    async fn unfreeze(&self, table: &str, id: i64, reason: &str) -> Result<FreezeState, Status> {
+    pub(super) async fn unfreeze(&self, table: &str, id: i64, reason: &str) -> Result<FreezeState, Status> {
         let expected_revision = self.revision(table, id).await;
         unfreeze_row(
             &self.pool,
@@ -247,7 +247,7 @@ impl Fixture {
         .map(|outcome| outcome.freeze_state)
     }
 
-    async fn read(&self, table: &str, id: i64, column: &str) -> String {
+    pub(super) async fn read(&self, table: &str, id: i64, column: &str) -> String {
         get_table_data(
             &self.pool,
             GetTableDataRequest {
@@ -262,7 +262,7 @@ impl Fixture {
             .clone()
     }
 
-    fn relation(&self, table: &str) -> String {
+    pub(super) fn relation(&self, table: &str) -> String {
         format!("\"{}\".\"{}\"", self.profile, table)
     }
 
@@ -277,7 +277,7 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn revision(&self, table: &str, id: i64) -> i64 {
+    pub(super) async fn revision(&self, table: &str, id: i64) -> i64 {
         self.scalar(table, id, "row_revision").await
     }
 
