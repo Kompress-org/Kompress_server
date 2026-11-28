@@ -20,10 +20,10 @@ use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
 
 /// Physical column mirroring a row's effective lock state.
 pub const ROW_FREEZE_STATE_COLUMN: &str = "freeze_state";
-pub const ROW_ARCHIVED_AT_COLUMN: &str = "archived_at";
-pub const ROW_ARCHIVED_BY_COLUMN: &str = "archived_by";
+pub const ROW_RETIRED_AT_COLUMN: &str = "retired_at";
+pub const ROW_RETIRED_BY_COLUMN: &str = "retired_by";
 
-const LIFECYCLE_COLUMNS: [&str; 3] = [ROW_FREEZE_STATE_COLUMN, ROW_ARCHIVED_AT_COLUMN, ROW_ARCHIVED_BY_COLUMN];
+const LIFECYCLE_COLUMNS: [&str; 3] = [ROW_FREEZE_STATE_COLUMN, ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN];
 
 /// Lets lifecycle operations update the lifecycle columns on a frozen row.
 pub(super) const ALLOW_FREEZE_TRANSITION: &str = "komp_ac.allow_freeze_transition";
@@ -56,7 +56,7 @@ pub fn is_system_column(name: &str) -> bool {
 /// The reserved system column names in a message, as `'id', 'deleted', ...`.
 pub fn system_column_name_list() -> String {
     format!(
-        "{}, '{ROW_FREEZE_STATE_COLUMN}', '{ROW_ARCHIVED_AT_COLUMN}', '{ROW_ARCHIVED_BY_COLUMN}'",
+        "{}, '{ROW_FREEZE_STATE_COLUMN}', '{ROW_RETIRED_AT_COLUMN}', '{ROW_RETIRED_BY_COLUMN}'",
         common::system_column::system_column_name_list()
     )
 }
@@ -222,7 +222,7 @@ impl RowLockRecord {
 pub enum RowMutationKind {
     Update,
     Delete,
-    SnapshotVersion,
+    SaveVersion,
 }
 
 const LOCK_COLUMNS: &str = "id, schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, \
@@ -799,7 +799,7 @@ pub async fn guard_row_mutation(
                     return Err(column_locked(tx, table_definition_id, lock, column).await);
                 }
             }
-            RowMutationKind::SnapshotVersion => {}
+            RowMutationKind::SaveVersion => {}
         }
     }
     Ok(())
@@ -1292,6 +1292,6 @@ mod tests {
         assert!(is_system_column(ROW_FREEZE_STATE_COLUMN));
         assert!(system_column_names().any(|name| name == ROW_FREEZE_STATE_COLUMN));
         assert!(internal_column_names().any(|name| name == ROW_FREEZE_STATE_COLUMN));
-        assert!(system_column_name_list().ends_with("'freeze_state', 'archived_at', 'archived_by'"));
+        assert!(system_column_name_list().ends_with("'freeze_state', 'retired_at', 'retired_by'"));
     }
 }

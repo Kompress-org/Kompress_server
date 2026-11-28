@@ -32,12 +32,12 @@ impl NavigationSource {
         let (read_sql, visibility) = if source.has_retirement_columns() {
             let read_sql = match &source.storage {
                 Some(_) => format!(
-                    "(SELECT id, deleted, archived_at FROM {physical_relation} WHERE {})",
+                    "(SELECT id, deleted, retired_at FROM {physical_relation} WHERE {})",
                     source.scope_predicate(),
                 ),
                 None => physical_relation.clone(),
             };
-            (read_sql, "deleted = FALSE AND archived_at IS NULL")
+            (read_sql, "deleted = FALSE AND retired_at IS NULL")
         } else {
             (source.read_sql(), "deleted = FALSE")
         };

@@ -1199,7 +1199,7 @@ async fn put_table_data_attempt_with_transaction(
                 )
                 .await?
                 {
-                    super::row_versioning::snapshot_row_version_in_tx(
+                    super::row_versioning::save_row_version_in_tx(
                         &mut tx,
                         &resolved,
                         &source,
@@ -1282,7 +1282,7 @@ async fn put_table_data_attempt_with_transaction(
 
     // A row that really changes is saved as its current version first.
     if snapshot_before_write && !lock_changed_columns.is_empty() {
-        row_version = super::row_versioning::snapshot_row_version_in_tx(
+        row_version = super::row_versioning::save_row_version_in_tx(
             &mut tx,
             &resolved,
             &source,
@@ -1493,7 +1493,7 @@ async fn put_table_data_attempt_with_transaction(
         )
         .await?
         {
-            super::row_versioning::snapshot_row_version_in_tx(
+            super::row_versioning::save_row_version_in_tx(
                 &mut tx,
                 &resolved,
                 &source,

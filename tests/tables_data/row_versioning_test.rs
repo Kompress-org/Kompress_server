@@ -17,7 +17,7 @@ use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    snapshot_row_version, delete_table_data, get_table_data, get_table_data_by_position,
+    save_row_version, delete_table_data, get_table_data, get_table_data_by_position,
     get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,
     post_table_data, put_table_data, put_table_data_confirmed_for_timezone, table_update_impact,
 };
@@ -91,7 +91,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         1
     );
 
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -460,7 +460,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         );
     }
 
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -504,7 +504,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         assert_eq!(found.len(), 1, "archived {column_name} = {query}");
         assert_eq!(found[0].id, row_id);
         assert!(found[0].archived);
-        assert_eq!(found[0].version, archived.archived_version);
+        assert_eq!(found[0].version, archived.saved_version);
     }
     for (column_name, query) in typed_numbers {
         let found = fuzzy_versioned_search(
@@ -1137,7 +1137,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: first_profile.clone(),
@@ -1149,7 +1149,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     )
     .await
     .unwrap();
-    assert_eq!(archived.archived_version, 1);
+    assert_eq!(archived.saved_version, 1);
     assert_eq!(archived.current_version, 2);
     let mut expected_profiles = vec![
         first_profile.clone(),
@@ -1385,7 +1385,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -1575,7 +1575,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         .unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
 
-    let archived_current = snapshot_row_version(
+    let archived_current = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -1587,7 +1587,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     )
     .await
     .unwrap();
-    assert_eq!(archived_current.archived_version, 2);
+    assert_eq!(archived_current.saved_version, 2);
     assert_eq!(archived_current.current_version, 3);
 
     delete_table_data(
@@ -1803,7 +1803,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     .await
     .unwrap();
 
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),

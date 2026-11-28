@@ -482,7 +482,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .await
     .unwrap();
     // Saving a version rewrites the row, which the accepted quote's freeze forbids.
-    let snapshot = crate::tables_data::snapshot_row_version(
+    let snapshot = crate::tables_data::save_row_version(
         &pool,
         common::proto::komp_ac::tables_data::ArchiveTableDataRequest {
             profile_name: "sales_rules".into(),

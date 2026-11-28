@@ -101,13 +101,13 @@ CREATE TABLE table_row_versions (
     source_row_revision BIGINT NOT NULL CHECK (source_row_revision >= 1),
     snapshot JSONB NOT NULL,
     snapshot_sha256 TEXT NOT NULL DEFAULT '',
-    snapshotted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    snapshotted_by UUID NOT NULL,
+    saved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    saved_by UUID NOT NULL,
     UNIQUE (table_definition_id, source_row_id, version_number)
 );
 
 CREATE INDEX table_row_versions_source
-    ON table_row_versions (table_definition_id, source_row_id, snapshotted_at DESC);
+    ON table_row_versions (table_definition_id, source_row_id, saved_at DESC);
 
 -- Saved versions are append-only history; the trigger enforces that for
 -- every writer. Profile and table deletion refuse while versions exist.
@@ -137,7 +137,7 @@ SELECT
     version_number,
     source_row_revision,
     snapshot,
-    snapshotted_by AS archived_by,
-    snapshotted_at AS archived_at
+    saved_by AS archived_by,
+    saved_at AS archived_at
 FROM table_row_versions
 OFFSET 0;

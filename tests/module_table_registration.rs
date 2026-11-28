@@ -1501,7 +1501,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
             .code(),
         Code::FailedPrecondition
     );
-    let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, snapshotted_by FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = 1")
+    let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, saved_by FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = 1")
         .bind(table_id).fetch_one(&pool).await.unwrap();
     assert_eq!(actor, writer);
     assert_eq!(snapshot["title"], "Original");
@@ -1765,7 +1765,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         .await
         .unwrap();
     let stored_actor: Uuid =
-        sqlx::query_scalar("SELECT snapshotted_by FROM table_row_versions LIMIT 1")
+        sqlx::query_scalar("SELECT saved_by FROM table_row_versions LIMIT 1")
             .fetch_one(&pool)
             .await
             .unwrap();

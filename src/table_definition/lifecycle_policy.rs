@@ -72,7 +72,7 @@ pub enum UnfreezePolicy {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RetireArchivingPolicy {
+pub enum RetirementPolicy {
     #[default]
     Enabled,
     Disabled,
@@ -98,7 +98,7 @@ pub struct TableLifecyclePolicy {
     /// Physical name of the link column whose target row freezes this row:
     /// while the parent is frozen or sealed, its lines cannot change.
     pub parent_freeze_link_column: Option<String>,
-    pub retire_archiving: RetireArchivingPolicy,
+    pub retirement: RetirementPolicy,
     pub on_profile_approval: ProfileApprovalPolicy,
 }
 
@@ -116,7 +116,7 @@ impl TableLifecyclePolicy {
             unfreeze_policy: UnfreezePolicy::Allowed,
             allow_ledger_projections_when_frozen: true,
             parent_freeze_link_column: None,
-            retire_archiving: RetireArchivingPolicy::Enabled,
+            retirement: RetirementPolicy::Enabled,
             on_profile_approval: ProfileApprovalPolicy::SealAllRows,
         };
         match preset {
@@ -135,7 +135,7 @@ impl TableLifecyclePolicy {
                 freeze_mode: FreezeMode::OnInsert,
                 unfreeze_policy: UnfreezePolicy::Forbidden,
                 allow_ledger_projections_when_frozen: false,
-                retire_archiving: RetireArchivingPolicy::Disabled,
+                retirement: RetirementPolicy::Disabled,
                 ..record
             },
         }
@@ -504,7 +504,7 @@ mod tests {
         assert_eq!(policy.freeze_mode, FreezeMode::OnInsert);
         assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Forbidden);
         assert!(!policy.allow_ledger_projections_when_frozen);
-        assert_eq!(policy.retire_archiving, RetireArchivingPolicy::Disabled);
+        assert_eq!(policy.retirement, RetirementPolicy::Disabled);
         assert!(!policy.auto_versioning());
     }
 }

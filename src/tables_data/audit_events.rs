@@ -7,7 +7,7 @@ use uuid::Uuid;
 pub enum RowAuditEventKind {
     RowCreated,
     RowUpdated,
-    VersionSnapshotted,
+    VersionSaved,
     RowFrozen,
     RowUnfrozen,
     RowSealed,
@@ -24,7 +24,7 @@ impl RowAuditEventKind {
         match self {
             Self::RowCreated => "row_created",
             Self::RowUpdated => "row_updated",
-            Self::VersionSnapshotted => "version_snapshotted",
+            Self::VersionSaved => "version_saved",
             Self::RowFrozen => "row_frozen",
             Self::RowUnfrozen => "row_unfrozen",
             Self::RowSealed => "row_sealed",
@@ -41,7 +41,7 @@ impl RowAuditEventKind {
         match value {
             "row_created" => Ok(Self::RowCreated),
             "row_updated" => Ok(Self::RowUpdated),
-            "version_snapshotted" => Ok(Self::VersionSnapshotted),
+            "version_saved" => Ok(Self::VersionSaved),
             "row_frozen" => Ok(Self::RowFrozen),
             "row_unfrozen" => Ok(Self::RowUnfrozen),
             "row_sealed" => Ok(Self::RowSealed),

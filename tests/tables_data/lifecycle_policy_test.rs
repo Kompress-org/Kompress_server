@@ -18,7 +18,7 @@ use server::table_definition::{
 use server::tables_data::row_locks::FreezeState;
 use server::tables_data::{
     delete_table_data, freeze_row, get_table_data, post_table_data, put_table_data,
-    snapshot_row_version, unfreeze_row,
+    save_row_version, unfreeze_row,
 };
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -203,7 +203,7 @@ impl Fixture {
 
     async fn snapshot(&self, table: &str, id: i64) -> Result<(), Status> {
         let expected_revision = self.revision(table, id).await;
-        snapshot_row_version(
+        save_row_version(
             &self.pool,
             ArchiveTableDataRequest {
                 profile_name: self.profile.clone(),

@@ -451,7 +451,7 @@ async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_clea
             ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::snapshot_row_version(&pool, ArchiveTableDataRequest {
+    let archived = server::tables_data::save_row_version(&pool, ArchiveTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
         expected_revision: invoice.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
@@ -471,7 +471,7 @@ async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_clea
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     let saved = server::tables_data::get_table_data_version_for_timezone(&pool, GetTableDataVersionRequest {
         profile_name: profile, table_name: "invoices".into(), id: invoice.inserted_id,
-        version: archived.archived_version,
+        version: archived.saved_version,
     }, "UTC").await.unwrap();
     assert_eq!(saved.data["mena"], "EUR");
     assert_eq!(saved.data["price"], "12.50");

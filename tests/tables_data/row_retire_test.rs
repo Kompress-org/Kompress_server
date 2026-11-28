@@ -5,7 +5,7 @@ use common::proto::komp_ac::tables_data::{
     GetAdjacentTableDataRequest, GetTableDataByPositionRequest, GetTableDataCountRequest,
     GetTableDataRequest, ResolvedTableLinkStatus, RowIdDirection, RowNavigationMode,
 };
-use server::table_definition::lifecycle_policy::{RetireArchivingPolicy, TableLifecyclePolicy};
+use server::table_definition::lifecycle_policy::{RetirementPolicy, TableLifecyclePolicy};
 use server::table_definition::post_table_definition;
 use server::tables_data::row_locks::FreezeState;
 use server::tables_data::{
@@ -96,7 +96,7 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
     assert_eq!(count(&fixture, &table).await, 3);
 
     let retired = retire(&fixture, &table, middle).await.unwrap();
-    assert!(retired.archived_at.is_some());
+    assert!(retired.retired_at.is_some());
     assert_eq!(retired.freeze_state, FreezeState::Frozen);
     assert_refused(retire(&fixture, &table, middle).await);
     assert_refused(
@@ -106,8 +106,8 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
     );
     assert_refused(fixture.delete(&table, middle).await);
     for (id, write) in [
-        (middle, "archived_at = NULL"),
-        (first, "archived_at = CURRENT_TIMESTAMP"),
+        (middle, "retired_at = NULL"),
+        (first, "retired_at = CURRENT_TIMESTAMP"),
     ] {
         let error = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {} SET {write} WHERE id = $1",
@@ -150,7 +150,7 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
     assert_eq!(next.row.unwrap().data["id"], last.to_string());
 
     let restored = restore(&fixture, &table, middle).await.unwrap();
-    assert!(restored.archived_at.is_none());
+    assert!(restored.retired_at.is_none());
     assert!(restored.row_revision > retired.row_revision);
     assert_eq!(restored.freeze_state, FreezeState::Frozen);
     assert_eq!(count(&fixture, &table).await, 3);
@@ -299,7 +299,7 @@ async fn retirement_policy_and_sealing_are_enforced() {
         .set_policy(
             &table,
             TableLifecyclePolicy {
-                retire_archiving: RetireArchivingPolicy::Disabled,
+                retirement: RetirementPolicy::Disabled,
                 ..TableLifecyclePolicy::default()
             },
         )

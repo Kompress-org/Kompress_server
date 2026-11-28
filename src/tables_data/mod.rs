@@ -17,7 +17,7 @@ pub(crate) mod status;
 pub use operations::row_versioning::verify_row_version_digest;
 pub use operations::{
     RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row,
-    snapshot_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
+    save_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,
     get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,

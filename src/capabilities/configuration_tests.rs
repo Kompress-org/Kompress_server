@@ -1009,7 +1009,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         .fetch_one(&pool)
         .await
         .unwrap();
-    let archived = crate::tables_data::snapshot_row_version(
+    let archived = crate::tables_data::save_row_version(
         &db,
         ArchiveTableDataRequest {
             profile_name: "books".into(),
@@ -1161,7 +1161,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
                     profile_name: "books".into(),
                     table_name: "accounts".into(),
                     id: inserted.inserted_id,
-                    version: archived.archived_version,
+                    version: archived.saved_version,
                 },
                 "UTC",
             )

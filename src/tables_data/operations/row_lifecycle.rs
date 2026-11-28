@@ -16,7 +16,7 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use crate::table_definition::lifecycle_policy::{
-    FreezeMode, RetireArchivingPolicy, TableLifecyclePolicy, UnfreezePolicy,
+    FreezeMode, RetirementPolicy, TableLifecyclePolicy, UnfreezePolicy,
     load_table_lifecycle_policy,
 };
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
@@ -24,14 +24,14 @@ use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec
 const MANUAL_OWNER: &str = "manual";
 const FREEZE_REF: &str = "freeze";
 const SEAL_REF: &str = "seal";
-const ARCHIVED_REF: &str = "archived";
+const RETIRED_REF: &str = "retired";
 
 /// The row after a lifecycle change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowLifecycleOutcome {
     pub row_revision: i64,
     pub freeze_state: FreezeState,
-    pub archived_at: Option<jiff::Timestamp>,
+    pub retired_at: Option<jiff::Timestamp>,
 }
 
 struct OpenedRow {
@@ -134,7 +134,7 @@ pub async fn unfreeze_row(
     if row.policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason
         && row_state(&mut tx, &row.source, row_id).await?.freeze_state == FreezeState::Open
     {
-        let saved = super::row_versioning::snapshot_row_version_in_tx(
+        let saved = super::row_versioning::save_row_version_in_tx(
             &mut tx,
             &row.target,
             &row.source,
@@ -147,7 +147,7 @@ pub async fn unfreeze_row(
             table = %row.target.table_name,
             row_id,
             actor = ?actor_id,
-            archived_version = saved.archived_version,
+            saved_version = saved.saved_version,
             reason = %reason.trim(),
             "Row unfrozen for amendment"
         );
@@ -203,10 +203,10 @@ pub async fn retire_row(
     let (mut tx, row) =
         open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
     let state = retirement_state(&mut tx, &row, row_id).await?;
-    if state.archived_at.is_some() {
+    if state.retired_at.is_some() {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-already-retired"));
     }
-    if row.policy.retire_archiving == RetireArchivingPolicy::Disabled {
+    if row.policy.retirement == RetirementPolicy::Disabled {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-retire-disabled"));
     }
     row_locks::acquire_row_lock(
@@ -217,7 +217,7 @@ pub async fn retire_row(
         row_id,
         RowLockSpec {
             owner_module: MANUAL_OWNER.into(),
-            owner_ref: ARCHIVED_REF.into(),
+            owner_ref: RETIRED_REF.into(),
             lock_level: RowLockLevel::Frozen,
             locked_columns: Vec::new(),
             allow_projection_columns: Vec::new(),
@@ -245,7 +245,7 @@ pub async fn unretire_row(
     let (mut tx, row) =
         open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
     let state = retirement_state(&mut tx, &row, row_id).await?;
-    if state.archived_at.is_none() {
+    if state.retired_at.is_none() {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-not-retired"));
     }
     set_retirement(&mut tx, &row.source, row_id, false, None).await?;
@@ -256,7 +256,7 @@ pub async fn unretire_row(
         row.target.table_definition_id,
         row_id,
         MANUAL_OWNER,
-        ARCHIVED_REF,
+        RETIRED_REF,
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowUnretired, actor_id, reason);
@@ -294,7 +294,7 @@ async fn set_retirement(
     row_locks::set_local(tx, row_locks::ALLOW_FREEZE_TRANSITION, "on").await?;
     let timestamp = if retiring { "CURRENT_TIMESTAMP" } else { "NULL" };
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET archived_at = {timestamp}, archived_by = $2 WHERE id = $1 AND {}",
+        "UPDATE {} SET retired_at = {timestamp}, retired_by = $2 WHERE id = $1 AND {}",
         source.physical_relation(),
         source.scope_predicate(),
     )))
@@ -441,8 +441,8 @@ async fn row_state(
     source: &TableSource,
     row_id: i64,
 ) -> Result<RowLifecycleOutcome, Status> {
-    let (row_revision, state, archived_at): (i64, String, Option<jiff_sqlx::Timestamp>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT row_revision, freeze_state, archived_at FROM {} WHERE id = $1 AND {}",
+    let (row_revision, state, retired_at): (i64, String, Option<jiff_sqlx::Timestamp>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision, freeze_state, retired_at FROM {} WHERE id = $1 AND {}",
         source.physical_relation(),
         source.scope_predicate()
     )))
@@ -453,6 +453,6 @@ async fn row_state(
     Ok(RowLifecycleOutcome {
         row_revision,
         freeze_state: FreezeState::parse(&state)?,
-        archived_at: archived_at.map(|value| value.to_jiff()),
+        retired_at: retired_at.map(|value| value.to_jiff()),
     })
 }

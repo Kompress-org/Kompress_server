@@ -99,16 +99,16 @@ BEGIN
         END IF;
 
         -- Case A: the lifecycle operation changes only lifecycle fields.
-        IF transition_allowed AND (new_doc - 'freeze_state' - 'archived_at' - 'archived_by')
-            = (old_doc - 'freeze_state' - 'archived_at' - 'archived_by') THEN
+        IF transition_allowed AND (new_doc - 'freeze_state' - 'retired_at' - 'retired_by')
+            = (old_doc - 'freeze_state' - 'retired_at' - 'retired_by') THEN
             RETURN NEW;
         END IF;
 
         -- Case B: an allowlisted ledger projection on a row that stays frozen.
         IF NEW.freeze_state = 'frozen'
-           AND (old_doc ->> 'archived_at') IS NULL
-           AND (new_doc -> 'archived_at') IS NOT DISTINCT FROM (old_doc -> 'archived_at')
-           AND (new_doc -> 'archived_by') IS NOT DISTINCT FROM (old_doc -> 'archived_by')
+           AND (old_doc ->> 'retired_at') IS NULL
+           AND (new_doc -> 'retired_at') IS NOT DISTINCT FROM (old_doc -> 'retired_at')
+           AND (new_doc -> 'retired_by') IS NOT DISTINCT FROM (old_doc -> 'retired_by')
            AND COALESCE(current_setting('komp_ac.allowed_frozen_columns', true), '') <> '' THEN
             allowed_cols := string_to_array(current_setting('komp_ac.allowed_frozen_columns', true), ',');
             IF NOT EXISTS (
@@ -127,8 +127,8 @@ BEGIN
 
     IF NOT transition_allowed AND (
         NEW.freeze_state IS DISTINCT FROM OLD.freeze_state
-        OR NEW.archived_at IS DISTINCT FROM OLD.archived_at
-        OR NEW.archived_by IS DISTINCT FROM OLD.archived_by
+        OR NEW.retired_at IS DISTINCT FROM OLD.retired_at
+        OR NEW.retired_by IS DISTINCT FROM OLD.retired_by
     ) THEN
         RAISE EXCEPTION 'Row lifecycle fields are changed only by lifecycle operations'
             USING ERRCODE = '55000';

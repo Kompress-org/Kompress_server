@@ -38,6 +38,8 @@ impl Capability for LegalArchiveCapability {
                     "search_text",
                     "source_table_id",
                     "source_record_id",
+                    "archived_by",
+                    "archived_at",
                 ])
                 .display_by("title")
                 .created_at("archived_at"),

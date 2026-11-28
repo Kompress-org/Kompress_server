@@ -85,7 +85,7 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
         RowAuditEventKind::RowUnfrozen,
         RowAuditEventKind::RowRetired,
         RowAuditEventKind::RowUnretired,
-        RowAuditEventKind::VersionSnapshotted,
+        RowAuditEventKind::VersionSaved,
         RowAuditEventKind::RowSoftDeleted,
     ] {
         assert_eq!(
@@ -103,7 +103,7 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
     assert_eq!(unfrozen.event.reason, "correct the name");
     let snapshot = events
         .iter()
-        .find(|record| record.event.event_kind == RowAuditEventKind::VersionSnapshotted)
+        .find(|record| record.event.event_kind == RowAuditEventKind::VersionSaved)
         .unwrap();
     assert!(snapshot.event.row_revision.is_some());
     let version = snapshot.event.version_number.unwrap();

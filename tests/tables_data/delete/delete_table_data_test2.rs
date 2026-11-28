@@ -46,7 +46,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
     let delete_error = delete_table_data(&context.pool, delete_req.clone()).await.unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
 
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &context.pool,
         ArchiveTableDataRequest {
             profile_name: context.profile_name.clone(),

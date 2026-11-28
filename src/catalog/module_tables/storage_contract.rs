@@ -1,7 +1,7 @@
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
-use crate::tables_data::row_locks::{ROW_ARCHIVED_AT_COLUMN, ROW_ARCHIVED_BY_COLUMN, ROW_FREEZE_STATE_COLUMN};
+use crate::tables_data::row_locks::{ROW_RETIRED_AT_COLUMN, ROW_RETIRED_BY_COLUMN, ROW_FREEZE_STATE_COLUMN};
 
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 
@@ -210,7 +210,7 @@ pub(crate) async fn validate(
     {
         require("row_revision", "int8", true)?;
         require(ROW_FREEZE_STATE_COLUMN, "text", true)?;
-        for (name, kind) in [(ROW_ARCHIVED_AT_COLUMN, "timestamptz"), (ROW_ARCHIVED_BY_COLUMN, "uuid")] {
+        for (name, kind) in [(ROW_RETIRED_AT_COLUMN, "timestamptz"), (ROW_RETIRED_BY_COLUMN, "uuid")] {
             require(name, kind, false)?;
             if columns.iter().any(|column| column.name == name && column.required) {
                 return Err(crate::i18n::status_args(
@@ -259,7 +259,7 @@ pub(crate) async fn validate_navigation(
          AND tgfoid = 'public.track_table_navigation_visibility'::regproc AND tgargs = $2
          AND (NOT $3 OR tgattr = ''::int2vector OR EXISTS (
              SELECT 1 FROM pg_attribute
-             WHERE attrelid = tgrelid AND attname = 'archived_at' AND attnum = ANY(tgattr)
+             WHERE attrelid = tgrelid AND attname = 'retired_at' AND attnum = ANY(tgattr)
          )))",
     )
     .bind(relation)
@@ -332,7 +332,7 @@ pub(crate) async fn provision_lifecycle(
             .map_err(crate::error::internal)?;
         }
     }
-    for (name, kind) in [(ROW_ARCHIVED_AT_COLUMN, "TIMESTAMPTZ"), (ROW_ARCHIVED_BY_COLUMN, "UUID")] {
+    for (name, kind) in [(ROW_RETIRED_AT_COLUMN, "TIMESTAMPTZ"), (ROW_RETIRED_BY_COLUMN, "UUID")] {
         if !columns.iter().any(|column| column.name == name) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE {relation} ADD COLUMN {name} {kind}"

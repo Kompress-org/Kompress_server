@@ -30,11 +30,11 @@ DECLARE
     new_visible BOOLEAN := FALSE;
 BEGIN
     IF TG_OP <> 'INSERT' THEN
-        old_visible := NOT COALESCE(OLD.deleted, TRUE) AND (to_jsonb(OLD) ->> 'archived_at') IS NULL;
+        old_visible := NOT COALESCE(OLD.deleted, TRUE) AND (to_jsonb(OLD) ->> 'retired_at') IS NULL;
         affected_id := OLD.id;
     END IF;
     IF TG_OP <> 'DELETE' THEN
-        new_visible := NOT COALESCE(NEW.deleted, TRUE) AND (to_jsonb(NEW) ->> 'archived_at') IS NULL;
+        new_visible := NOT COALESCE(NEW.deleted, TRUE) AND (to_jsonb(NEW) ->> 'retired_at') IS NULL;
         affected_id := NEW.id;
     END IF;
     delta := new_visible::INTEGER - old_visible::INTEGER;

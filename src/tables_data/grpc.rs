@@ -644,7 +644,7 @@ impl TablesData for TablesDataService {
         ))
     }
 
-    /// Implements the wire RPC for snapshotting the current row version.
+    /// Implements the wire RPC for saving the current row version.
     async fn archive_table_data(
         &self,
         request: Request<ArchiveTableDataRequest>,
@@ -657,9 +657,16 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        Ok(Response::new(
-            row_versioning::snapshot_row_version(&self.db_pool, request.into_inner(), actor_id).await?,
-        ))
+        let saved =
+            row_versioning::save_row_version(&self.db_pool, request.into_inner(), actor_id).await?;
+        Ok(Response::new(ArchiveTableDataResponse {
+            success: true,
+            archived_version: saved.saved_version,
+            archived_at: saved.saved_at.to_string(),
+            affected_profiles: saved.affected_profiles,
+            current_version: saved.current_version,
+            row_revision: saved.row_revision,
+        }))
     }
 
     async fn delete_table_data(

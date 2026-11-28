@@ -206,7 +206,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 if !unchanged && source.has_retirement_columns() {
                     // FOR SHARE conflicts with retiring the target even when its key is unchanged.
                     let retired: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                        "SELECT archived_at IS NOT NULL FROM {} WHERE id = $1 AND {} FOR SHARE",
+                        "SELECT retired_at IS NOT NULL FROM {} WHERE id = $1 AND {} FOR SHARE",
                         source.physical_relation(),
                         source.scope_predicate(),
                     )))

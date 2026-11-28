@@ -11,7 +11,7 @@ use common::proto::komp_ac::tables_data::{
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
-use server::tables_data::{get_table_data, post_table_data, put_table_data, snapshot_row_version};
+use server::tables_data::{get_table_data, post_table_data, put_table_data, save_row_version};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -92,7 +92,7 @@ async fn saved_row_versions_reject_update_delete_and_truncate() {
     )
     .await
     .unwrap();
-    snapshot_row_version(
+    save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
@@ -265,7 +265,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
     )
     .await
     .unwrap();
-    let archived = snapshot_row_version(
+    let archived = save_row_version(
         &pool,
         ArchiveTableDataRequest {
             profile_name: profile.clone(),
