@@ -4,7 +4,7 @@ CREATE TABLE row_audit_events (
     table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE RESTRICT,
     row_id BIGINT,
     event_kind TEXT NOT NULL CHECK (event_kind IN (
-        'row_created', 'row_updated', 'version_saved',
+        'version_saved',
         'row_frozen', 'row_unfrozen', 'row_sealed',
         'row_retired', 'row_unretired', 'row_soft_deleted',
         'period_closed', 'period_reopened', 'profile_approved'

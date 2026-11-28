@@ -5,8 +5,6 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAuditEventKind {
-    RowCreated,
-    RowUpdated,
     VersionSaved,
     RowFrozen,
     RowUnfrozen,
@@ -22,8 +20,6 @@ pub enum RowAuditEventKind {
 impl RowAuditEventKind {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::RowCreated => "row_created",
-            Self::RowUpdated => "row_updated",
             Self::VersionSaved => "version_saved",
             Self::RowFrozen => "row_frozen",
             Self::RowUnfrozen => "row_unfrozen",
@@ -39,8 +35,6 @@ impl RowAuditEventKind {
 
     pub fn parse(value: &str) -> Result<Self, Status> {
         match value {
-            "row_created" => Ok(Self::RowCreated),
-            "row_updated" => Ok(Self::RowUpdated),
             "version_saved" => Ok(Self::VersionSaved),
             "row_frozen" => Ok(Self::RowFrozen),
             "row_unfrozen" => Ok(Self::RowUnfrozen),

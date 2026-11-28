@@ -1334,12 +1334,15 @@ async fn post_table_data_attempt(
                 schema_id,
                 table_definition_id: Some(table_def.id),
                 row_id: Some(inserted_id),
-                event_kind: crate::tables_data::audit_events::RowAuditEventKind::RowCreated,
+                event_kind: crate::tables_data::audit_events::RowAuditEventKind::RowSealed,
                 actor_id: selected_by_user_id,
                 row_revision: Some(row_revision),
                 version_number: Some(1),
                 reason: "append_only_table".into(),
-                details: serde_json::json!({ "sealed_on_insert": true }),
+                details: serde_json::json!({
+                    "sealed_on_insert": true,
+                    "resulting_freeze_state": "sealed",
+                }),
             },
         )
         .await?;

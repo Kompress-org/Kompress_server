@@ -301,13 +301,14 @@ async fn append_only_inserts_are_audited_as_sealed_on_insert() {
         .await
         .unwrap();
     assert_eq!(events.len(), 1, "{events:?}");
-    let created = &events[0].event;
-    assert_eq!(created.event_kind, RowAuditEventKind::RowCreated);
-    assert_eq!(created.reason, "append_only_table");
-    assert_eq!(created.details["sealed_on_insert"], true);
-    assert_eq!(created.version_number, Some(1));
+    let sealed = &events[0].event;
+    assert_eq!(sealed.event_kind, RowAuditEventKind::RowSealed);
+    assert_eq!(sealed.reason, "append_only_table");
+    assert_eq!(sealed.details["sealed_on_insert"], true);
+    assert_eq!(sealed.details["resulting_freeze_state"], "sealed");
+    assert_eq!(sealed.version_number, Some(1));
     assert_eq!(
-        created.row_revision,
+        sealed.row_revision,
         Some(fixture.revision(&table, row_id).await)
     );
 }
