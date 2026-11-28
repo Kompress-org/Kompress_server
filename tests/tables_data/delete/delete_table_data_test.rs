@@ -17,7 +17,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest,
+    SaveRowVersionRequest, DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest,
     PutTableDataRequest,
 };
 use server::search::IndexCommand;

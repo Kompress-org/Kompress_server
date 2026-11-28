@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     LinkMode, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
+    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
     PutTableDataRequest, ResolvedTableLinkStatus,
 };
 use server::db::DatabaseContext;
@@ -205,7 +205,7 @@ impl Fixture {
         let expected_revision = self.revision(table, id).await;
         save_row_version(
             &self.pool,
-            ArchiveTableDataRequest {
+            SaveRowVersionRequest {
                 profile_name: self.profile.clone(),
                 table_name: table.to_string(),
                 id,

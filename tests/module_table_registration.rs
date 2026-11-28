@@ -1421,7 +1421,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
         db_pool: db.clone(),
         indexer_tx: indexer,
     };
-    let archive = |profile: &str, id, revision| data::ArchiveTableDataRequest {
+    let archive = |profile: &str, id, revision| data::SaveRowVersionRequest {
         profile_name: profile.into(),
         table_name: "reports".into(),
         id,
@@ -1434,7 +1434,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
         expected_revision: revision,
     };
     assert_eq!(
-        rows.archive_table_data(request(writer, archive("first", 2, 1)))
+        rows.save_row_version(request(writer, archive("first", 2, 1)))
             .await
             .unwrap_err()
             .code(),
@@ -1482,20 +1482,20 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
         Code::FailedPrecondition
     );
     let result = rows
-        .archive_table_data(request(writer, archive("first", 1, 1)))
+        .save_row_version(request(writer, archive("first", 1, 1)))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(
         (
-            result.archived_version,
+            result.saved_version,
             result.current_version,
             result.row_revision
         ),
         (1, 2, 2)
     );
     assert_eq!(
-        rows.archive_table_data(request(writer, archive("first", 1, 1)))
+        rows.save_row_version(request(writer, archive("first", 1, 1)))
             .await
             .unwrap_err()
             .code(),
@@ -1687,7 +1687,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         record_id: 1,
         expected_revision: 1,
     };
-    let archive = |name: &str| data::ArchiveTableDataRequest {
+    let archive = |name: &str| data::SaveRowVersionRequest {
         profile_name: "first".into(),
         table_name: name.into(),
         id: 1,
@@ -1701,7 +1701,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         Code::PermissionDenied
     );
     assert_eq!(
-        rows.archive_table_data(request(admin, archive("history")))
+        rows.save_row_version(request(admin, archive("history")))
             .await
             .unwrap_err()
             .code(),
@@ -1715,14 +1715,14 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         Code::FailedPrecondition
     );
     assert_eq!(
-        rows.archive_table_data(request(writer, archive("plain")))
+        rows.save_row_version(request(writer, archive("plain")))
             .await
             .unwrap_err()
             .code(),
         Code::FailedPrecondition
     );
     assert_eq!(
-        rows.archive_table_data(request(writer, archive("soft")))
+        rows.save_row_version(request(writer, archive("soft")))
             .await
             .unwrap_err()
             .code(),
@@ -1743,7 +1743,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
         Code::PermissionDenied
     );
     assert_eq!(
-        rows.archive_table_data(request(reader, archive("history")))
+        rows.save_row_version(request(reader, archive("history")))
             .await
             .unwrap_err()
             .code(),
@@ -1761,7 +1761,7 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
             .await
             .unwrap();
     assert_eq!(deleted, (true, 2));
-    rows.archive_table_data(request(reader, archive("history")))
+    rows.save_row_version(request(reader, archive("history")))
         .await
         .unwrap();
     let stored_actor: Uuid =
@@ -4097,9 +4097,9 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         Code::NotFound
     );
     assert_eq!(
-        rows.archive_table_data(request(
+        rows.save_row_version(request(
             writer,
-            data::ArchiveTableDataRequest {
+            data::SaveRowVersionRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: inserted[1].inserted_id,
@@ -4112,9 +4112,9 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         Code::NotFound
     );
     let archive = rows
-        .archive_table_data(request(
+        .save_row_version(request(
             writer,
-            data::ArchiveTableDataRequest {
+            data::SaveRowVersionRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: inserted[0].inserted_id,

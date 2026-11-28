@@ -5,7 +5,7 @@ use common::proto::komp_ac::search::{
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
+    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
     GetTableDataRequest, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
     RowNavigationMode, TableUpdateImpactRequest,
 };
@@ -93,7 +93,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
 
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             id: inserted.inserted_id,
@@ -462,7 +462,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
 
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: rows.clone(),
             id: row_id,
@@ -1139,7 +1139,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
 
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: first_profile.clone(),
             table_name: global_table.clone(),
             id: current.inserted_id,
@@ -1387,7 +1387,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
 
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
@@ -1577,7 +1577,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
 
     let archived_current = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
@@ -1805,7 +1805,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
 
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,

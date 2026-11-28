@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use common::proto::komp_ac::common::CellValue as Value;
 use common::proto::komp_ac::common::cell_value::Kind;
@@ -204,7 +204,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
 
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,

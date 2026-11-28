@@ -25,8 +25,8 @@ use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
 use common::proto::komp_ac::tables_data::{
-    AbortTableDataImportRequest, AbortTableDataImportResponse, ArchiveTableDataRequest,
-    ArchiveTableDataResponse, BeginTableDataImportRequest, BeginTableDataImportResponse,
+    AbortTableDataImportRequest, AbortTableDataImportResponse, BeginTableDataImportRequest,
+    BeginTableDataImportResponse, SaveRowVersionRequest, SaveRowVersionResponse,
     CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
     DeleteTableDataResponse, GetAdjacentTableDataRequest, GetAdjacentTableDataResponse,
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
@@ -644,11 +644,10 @@ impl TablesData for TablesDataService {
         ))
     }
 
-    /// Implements the wire RPC for saving the current row version.
-    async fn archive_table_data(
+    async fn save_row_version(
         &self,
-        request: Request<ArchiveTableDataRequest>,
-    ) -> Result<Response<ArchiveTableDataResponse>, Status> {
+        request: Request<SaveRowVersionRequest>,
+    ) -> Result<Response<SaveRowVersionResponse>, Status> {
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -659,10 +658,10 @@ impl TablesData for TablesDataService {
         .await?;
         let saved =
             row_versioning::save_row_version(&self.db_pool, request.into_inner(), actor_id).await?;
-        Ok(Response::new(ArchiveTableDataResponse {
+        Ok(Response::new(SaveRowVersionResponse {
             success: true,
-            archived_version: saved.saved_version,
-            archived_at: saved.saved_at.to_string(),
+            saved_version: saved.saved_version,
+            saved_at: saved.saved_at.to_string(),
             affected_profiles: saved.affected_profiles,
             current_version: saved.current_version,
             row_revision: saved.row_revision,

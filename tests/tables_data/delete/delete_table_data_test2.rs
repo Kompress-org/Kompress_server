@@ -48,7 +48,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
 
     let archived = save_row_version(
         &context.pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
             id: category_id,

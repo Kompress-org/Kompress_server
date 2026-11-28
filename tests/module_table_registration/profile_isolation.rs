@@ -368,9 +368,9 @@ async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_f
         assert_eq!(
             fixture
                 .rows
-                .archive_table_data(request(
+                .save_row_version(request(
                     fixture.writer,
-                    data::ArchiveTableDataRequest {
+                    data::SaveRowVersionRequest {
                         profile_name: profile.into(),
                         table_name: "entries".into(),
                         id: foreign.inserted_id,
@@ -523,9 +523,9 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
         archives.push(
             fixture
                 .rows
-                .archive_table_data(request(
+                .save_row_version(request(
                     fixture.writer,
-                    data::ArchiveTableDataRequest {
+                    data::SaveRowVersionRequest {
                         profile_name: profile.into(),
                         table_name: "entries".into(),
                         id: entry.inserted_id,
@@ -567,9 +567,9 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
         .into_inner();
     let archived = fixture
         .rows
-        .archive_table_data(request(
+        .save_row_version(request(
             fixture.writer,
-            data::ArchiveTableDataRequest {
+            data::SaveRowVersionRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: entries[0].inserted_id,
@@ -579,7 +579,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(archived.archived_version, 2);
+    assert_eq!(archived.saved_version, 2);
     fixture
         .rows
         .delete_table_data(request(
@@ -1086,9 +1086,9 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
     assert_eq!(
         fixture
             .rows
-            .archive_table_data(request(
+            .save_row_version(request(
                 writer,
-                data::ArchiveTableDataRequest {
+                data::SaveRowVersionRequest {
                     profile_name: "second".into(),
                     table_name: "entries".into(),
                     id: foreign.inserted_id,
@@ -1767,9 +1767,9 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
         indexer_tx: indexer,
     };
     let archive = rows
-        .archive_table_data(request(
+        .save_row_version(request(
             writer,
-            data::ArchiveTableDataRequest {
+            data::SaveRowVersionRequest {
                 profile_name: profiles[0].clone(),
                 table_name: "records".into(),
                 id: entries[0].inserted_id,

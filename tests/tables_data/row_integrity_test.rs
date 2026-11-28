@@ -6,7 +6,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
@@ -94,7 +94,7 @@ async fn saved_row_versions_reject_update_delete_and_truncate() {
     .unwrap();
     save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
@@ -267,7 +267,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
     .unwrap();
     let archived = save_row_version(
         &pool,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,

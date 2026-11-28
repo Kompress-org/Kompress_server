@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, TableUpdateImpactRequest,
+    SaveRowVersionRequest, TableUpdateImpactRequest,
     TableUpdateImpactResponse,
 };
 use serde_json::Value;
@@ -37,7 +37,7 @@ pub async fn table_update_impact(
 
 pub async fn save_row_version(
     db_pool: &PgPool,
-    request: ArchiveTableDataRequest,
+    request: SaveRowVersionRequest,
     actor_id: Uuid,
 ) -> Result<SavedRowVersion, Status> {
     if request.expected_revision < 1 {

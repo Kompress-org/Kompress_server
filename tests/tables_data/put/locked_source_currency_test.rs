@@ -436,7 +436,7 @@ async fn manual_row_currency_needs_no_account_or_source_link() {
 
 #[tokio::test]
 async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_cleared() {
-    use common::proto::komp_ac::tables_data::{ArchiveTableDataRequest, GetTableDataVersionRequest};
+    use common::proto::komp_ac::tables_data::{SaveRowVersionRequest, GetTableDataVersionRequest};
     let pool = setup_isolated_db().await;
     let profile = customers_and_invoices(&pool).await;
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
@@ -451,7 +451,7 @@ async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_clea
             ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::save_row_version(&pool, ArchiveTableDataRequest {
+    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
         expected_revision: invoice.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();

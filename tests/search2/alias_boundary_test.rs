@@ -1090,7 +1090,7 @@ mod linked_index {
     use common::proto::komp_ac::search::{ColumnConstraint, LinkedConstraint, MatchMode};
     use common::proto::komp_ac::table_definition::{LinkMode, LinkedValueDefinition};
     use common::proto::komp_ac::tables_data::{
-        ArchiveTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+        SaveRowVersionRequest, PostTableDataRequest, PutTableDataRequest,
     };
     use server::db::DatabaseContext;
     use server::search::IndexCommand;
@@ -1200,7 +1200,7 @@ mod linked_index {
             }
         }
         // The COPIED invoice shows this version, so later edits need a new one.
-        let archived = save_row_version(&pool, ArchiveTableDataRequest {
+        let archived = save_row_version(&pool, SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
             expected_revision: revision,
         }, uuid::Uuid::nil()).await.unwrap();
@@ -1224,7 +1224,7 @@ mod linked_index {
             common::proto::komp_ac::tables_data::GetTableDataRequest {
                 profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
             }).await.unwrap();
-        save_row_version(&pool, ArchiveTableDataRequest {
+        save_row_version(&pool, SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
             expected_revision: invoice_row.data["row_revision"].parse().unwrap(),
         }, uuid::Uuid::nil()).await.unwrap();
@@ -1343,7 +1343,7 @@ mod linked_index {
         let (sender, _receiver) = mpsc::channel(100);
         let (customer, customer_revision) = insert(&pool, &profile, "customers", &[("name", value("Oldname"))], &sender).await;
         let (invoice, invoice_revision) = insert(&pool, &profile, "invoices", &[("customer", link(customer))], &sender).await;
-        let archive = |table: &str, id: i64, expected_revision: i64| ArchiveTableDataRequest {
+        let archive = |table: &str, id: i64, expected_revision: i64| SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: table.into(), id, expected_revision,
         };
         save_row_version(&pool, archive("invoices", invoice, invoice_revision), uuid::Uuid::nil()).await.unwrap();

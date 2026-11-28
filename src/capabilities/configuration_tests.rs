@@ -912,7 +912,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         GetTableImportDescriptorRequest, GetTableStructureRequest,
     };
     use common::proto::komp_ac::tables_data::{
-        ArchiveTableDataRequest, GetTableDataRequest, GetTableDataVersionRequest,
+        SaveRowVersionRequest, GetTableDataRequest, GetTableDataVersionRequest,
         PostTableDataRequest, PutTableDataRequest,
     };
     use std::collections::HashMap;
@@ -1011,7 +1011,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         .unwrap();
     let archived = crate::tables_data::save_row_version(
         &db,
-        ArchiveTableDataRequest {
+        SaveRowVersionRequest {
             profile_name: "books".into(),
             table_name: "accounts".into(),
             id: inserted.inserted_id,

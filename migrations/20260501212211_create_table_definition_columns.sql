@@ -127,17 +127,3 @@ FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
 
 CREATE TRIGGER table_row_versions_no_truncate BEFORE TRUNCATE ON table_row_versions
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_table_row_version_mutation();
-
--- OFFSET 0 keeps the compatibility view from being automatically updatable.
-CREATE VIEW table_row_archives AS
-SELECT
-    id,
-    table_definition_id,
-    source_row_id,
-    version_number,
-    source_row_revision,
-    snapshot,
-    saved_by AS archived_by,
-    saved_at AS archived_at
-FROM table_row_versions
-OFFSET 0;

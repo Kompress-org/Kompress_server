@@ -515,7 +515,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
 
     let archived = server::tables_data::save_row_version(
         &context.pool,
-        common::proto::komp_ac::tables_data::ArchiveTableDataRequest {
+        common::proto::komp_ac::tables_data::SaveRowVersionRequest {
             profile_name: read.profile_name.clone(),
             table_name: read.table_name.clone(),
             id: read.id,
@@ -1276,7 +1276,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
 #[parallel(db)]
 async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching() {
     use common::proto::komp_ac::table_definition::LinkMode;
-    use common::proto::komp_ac::tables_data::{ArchiveTableDataRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
+    use common::proto::komp_ac::tables_data::{SaveRowVersionRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name();
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1311,7 +1311,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
             ("saved".into(), crate::common::link_cell(middle.inserted_id)),
         ]),
     }, &indexer_tx).await.unwrap();
-    let archived = server::tables_data::save_row_version(&pool, ArchiveTableDataRequest {
+    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
         expected_revision: leaf.row_revision,
     }, actor).await.unwrap();
@@ -1323,7 +1323,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
     }).await.unwrap();
     assert_eq!(current_middle.row_display_values, ["New", "Old"]);
-    let archived = server::tables_data::save_row_version(&pool, ArchiveTableDataRequest {
+    let archived = server::tables_data::save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
         expected_revision: middle.row_revision,
     }, actor).await.unwrap();
