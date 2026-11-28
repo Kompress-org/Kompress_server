@@ -338,7 +338,7 @@ async fn post_table_data_with_script_engine(
     computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = post_table_data_attempt(
+        let result = Box::pin(post_table_data_attempt(
             db_pool,
             request.profile_name.clone(),
             request.table_name.clone(),
@@ -353,7 +353,7 @@ async fn post_table_data_with_script_engine(
             link_display_cache.as_deref_mut(),
             None,
             computed,
-        )
+        ))
         .await;
         match result {
             Err(status)
@@ -397,7 +397,7 @@ pub(super) async fn insert_row_in_transaction_with_options(
     link_display_cache: &mut LinkDisplayCache,
     options: Option<crate::capabilities::RowOptions>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_attempt(
+    Box::pin(post_table_data_attempt(
         db_pool,
         insert.profile_name,
         insert.table_name,
@@ -412,7 +412,7 @@ pub(super) async fn insert_row_in_transaction_with_options(
         Some(link_display_cache),
         Some(transaction),
         insert.computed,
-    )
+    ))
     .await
 }
 

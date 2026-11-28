@@ -34,9 +34,9 @@ pub(super) async fn delete_row_in_transaction(
     actor: uuid::Uuid,
     options: crate::capabilities::RowOptions,
 ) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_attempt_with_transaction(
+    Box::pin(delete_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options),
-    )
+    ))
     .await
 }
 
@@ -46,9 +46,9 @@ async fn delete_table_data_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_attempt_with_transaction(
+    Box::pin(delete_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, actor_id, None, None,
-    )
+    ))
     .await
 }
 

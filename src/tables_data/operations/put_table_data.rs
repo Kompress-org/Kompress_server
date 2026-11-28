@@ -216,11 +216,11 @@ pub(super) async fn update_row_in_transaction(
     affected_profiles: &[String],
     options: crate::capabilities::RowOptions,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_attempt_with_transaction(
+    Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
         ComputedValues::Supplied, Some(transaction),
-    )
+    ))
     .await
 }
 
@@ -238,11 +238,11 @@ async fn put_table_data_attempt(
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_attempt_with_transaction(
+    Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
         selected_by_user_id, computed, None,
-    )
+    ))
     .await
 }
 
