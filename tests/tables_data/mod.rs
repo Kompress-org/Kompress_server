@@ -13,3 +13,4 @@ mod row_locks_test;
 mod module_locks_test;
 mod row_versioning_test;
 mod row_audit_test;
+mod row_lifecycle_grpc_test;

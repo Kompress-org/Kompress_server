@@ -107,6 +107,7 @@ pub async fn list_row_audit_events(
         Some(table_definition_id),
         Some(row_id),
         None,
+        None,
     )
     .await
 }
@@ -116,7 +117,50 @@ pub async fn list_schema_audit_events(
     schema_id: i64,
     event_kind_filter: Option<RowAuditEventKind>,
 ) -> Result<Vec<RowAuditEventRecord>, Status> {
-    list_events(conn, schema_id, None, None, event_kind_filter).await
+    list_events(conn, schema_id, None, None, event_kind_filter, None).await
+}
+
+pub async fn list_row_audit_events_limited(
+    conn: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_id: i64,
+    limit: u32,
+) -> Result<Vec<RowAuditEventRecord>, Status> {
+    list_events(
+        conn,
+        schema_id,
+        Some(table_definition_id),
+        Some(row_id),
+        None,
+        Some(audit_event_limit(limit)),
+    )
+    .await
+}
+
+pub async fn list_schema_audit_events_limited(
+    conn: &mut PgConnection,
+    schema_id: i64,
+    event_kind_filter: Option<RowAuditEventKind>,
+    limit: u32,
+) -> Result<Vec<RowAuditEventRecord>, Status> {
+    list_events(
+        conn,
+        schema_id,
+        None,
+        None,
+        event_kind_filter,
+        Some(audit_event_limit(limit)),
+    )
+    .await
+}
+
+fn audit_event_limit(limit: u32) -> i64 {
+    if limit == 0 {
+        200
+    } else {
+        i64::from(limit.min(1000))
+    }
 }
 
 async fn list_events(
@@ -125,6 +169,7 @@ async fn list_events(
     table_definition_id: Option<i64>,
     row_id: Option<i64>,
     event_kind: Option<RowAuditEventKind>,
+    limit: Option<i64>,
 ) -> Result<Vec<RowAuditEventRecord>, Status> {
     let rows: Vec<StoredEvent> = sqlx::query_as(
         "SELECT id, table_definition_id, row_id, event_kind, actor_id, occurred_at,
@@ -133,12 +178,14 @@ async fn list_events(
          WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
            AND ($3::BIGINT IS NULL OR row_id = $3)
            AND ($4::TEXT IS NULL OR event_kind = $4)
-         ORDER BY occurred_at DESC, id DESC",
+         ORDER BY occurred_at DESC, id DESC
+         LIMIT $5",
     )
     .bind(schema_id)
     .bind(table_definition_id)
     .bind(row_id)
     .bind(event_kind.map(RowAuditEventKind::as_str))
+    .bind(limit)
     .fetch_all(conn)
     .await
     .map_err(crate::error::internal)?;

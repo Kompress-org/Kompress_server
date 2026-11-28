@@ -7,8 +7,18 @@ use tonic::{Request, Response, Status};
 
 use crate::auth::jwt::Claims;
 use crate::auth::rbac::{self, action};
+use crate::catalog::shared::table_resolution::{
+    GLOBAL_SCHEMA_NAME, require_data_scope, resolve_visible_table,
+};
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
+use crate::table_definition::operations::post_table_definition::{
+    is_reserved_schema, validate_profile_scope,
+};
+use crate::tables_data::audit_events::{
+    RowAuditEventKind as AuditKind, RowAuditEventRecord, list_row_audit_events_limited,
+    list_schema_audit_events_limited,
+};
 use crate::tables_data::operations::get_last_table_data::{
     get_adjacent_table_data_with_resolved, get_last_table_data_with_resolved,
 };
@@ -21,6 +31,8 @@ use crate::tables_data::operations::{
     put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
     table_update_impact,
 };
+use crate::tables_data::row_locks::FreezeState;
+use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row};
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
@@ -31,6 +43,9 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataResponse, GetAdjacentTableDataRequest, GetAdjacentTableDataResponse,
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
+    ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
+    RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
+    RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
     PostTableDataResponse, PutAccountingTableDataRequest, PutTableDataConfirmedRequest,
     PutTableDataRequest, PutTableDataResponse, StageTableDataImportRequest,
@@ -107,6 +122,94 @@ pub(crate) async fn authorize_table_action<T>(
             "server-3cef941d4635",
         ))?;
     Ok(claims.sub)
+}
+
+fn require_positive_row_id(id: i64) -> Result<(), Status> {
+    if id <= 0 {
+        return Err(Status::invalid_argument("Row ID must be positive"));
+    }
+    Ok(())
+}
+
+impl TablesDataService {
+    async fn authorize_lifecycle_action(
+        &self,
+        request: &Request<RowLifecycleActionRequest>,
+    ) -> Result<Uuid, Status> {
+        let args = request.get_ref();
+        require_positive_row_id(args.id)?;
+        authorize_table_action(
+            &self.db_pool,
+            request,
+            &args.profile_name,
+            &args.table_name,
+            action::UPDATE,
+        )
+        .await
+    }
+}
+
+impl From<RowLifecycleOutcome> for RowLifecycleActionResponse {
+    fn from(outcome: RowLifecycleOutcome) -> Self {
+        let freeze_state = match outcome.freeze_state {
+            FreezeState::Open => RowFreezeState::Open,
+            FreezeState::Frozen => RowFreezeState::Frozen,
+            FreezeState::Sealed => RowFreezeState::Sealed,
+        };
+        Self {
+            row_revision: outcome.row_revision,
+            freeze_state: freeze_state.into(),
+            retired_at: outcome.retired_at.map(|at| at.to_string()),
+        }
+    }
+}
+
+fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
+    let kind = RowAuditEventKind::try_from(value)
+        .map_err(|_| Status::invalid_argument("Unknown audit event kind"))?;
+    Ok(Some(match kind {
+        RowAuditEventKind::Unspecified => return Ok(None),
+        RowAuditEventKind::VersionSaved => AuditKind::VersionSaved,
+        RowAuditEventKind::RowFrozen => AuditKind::RowFrozen,
+        RowAuditEventKind::RowUnfrozen => AuditKind::RowUnfrozen,
+        RowAuditEventKind::RowSealed => AuditKind::RowSealed,
+        RowAuditEventKind::RowRetired => AuditKind::RowRetired,
+        RowAuditEventKind::RowUnretired => AuditKind::RowUnretired,
+        RowAuditEventKind::RowSoftDeleted => AuditKind::RowSoftDeleted,
+        RowAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
+        RowAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
+        RowAuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
+    }))
+}
+
+impl From<RowAuditEventRecord> for RowAuditEvent {
+    fn from(record: RowAuditEventRecord) -> Self {
+        let event = record.event;
+        let kind = match event.event_kind {
+            AuditKind::VersionSaved => RowAuditEventKind::VersionSaved,
+            AuditKind::RowFrozen => RowAuditEventKind::RowFrozen,
+            AuditKind::RowUnfrozen => RowAuditEventKind::RowUnfrozen,
+            AuditKind::RowSealed => RowAuditEventKind::RowSealed,
+            AuditKind::RowRetired => RowAuditEventKind::RowRetired,
+            AuditKind::RowUnretired => RowAuditEventKind::RowUnretired,
+            AuditKind::RowSoftDeleted => RowAuditEventKind::RowSoftDeleted,
+            AuditKind::PeriodClosed => RowAuditEventKind::PeriodClosed,
+            AuditKind::PeriodReopened => RowAuditEventKind::PeriodReopened,
+            AuditKind::ProfileApproved => RowAuditEventKind::ProfileApproved,
+        };
+        Self {
+            id: record.id,
+            table_definition_id: event.table_definition_id,
+            row_id: event.row_id,
+            event_kind: kind.into(),
+            actor_id: event.actor_id.map(|actor| actor.to_string()),
+            occurred_at: record.occurred_at.to_string(),
+            row_revision: event.row_revision,
+            version_number: event.version_number,
+            reason: event.reason,
+            details_json: event.details.to_string(),
+        }
+    }
 }
 
 async fn readable_link_targets(
@@ -665,6 +768,161 @@ impl TablesData for TablesDataService {
             affected_profiles: saved.affected_profiles,
             current_version: saved.current_version,
             row_revision: saved.row_revision,
+        }))
+    }
+
+    async fn freeze_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let outcome = freeze_row(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            args.id,
+            args.expected_revision,
+            Some(actor_id),
+            &args.reason,
+        )
+        .await?;
+        Ok(Response::new(outcome.into()))
+    }
+
+    async fn unfreeze_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let outcome = unfreeze_row(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            args.id,
+            args.expected_revision,
+            Some(actor_id),
+            &args.reason,
+        )
+        .await?;
+        Ok(Response::new(outcome.into()))
+    }
+
+    async fn seal_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let outcome = seal_row(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            args.id,
+            args.expected_revision,
+            Some(actor_id),
+            &args.reason,
+        )
+        .await?;
+        Ok(Response::new(outcome.into()))
+    }
+
+    async fn retire_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let outcome = retire_row(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            args.id,
+            args.expected_revision,
+            Some(actor_id),
+            &args.reason,
+            &self.indexer_tx,
+        )
+        .await?;
+        Ok(Response::new(outcome.into()))
+    }
+
+    async fn unretire_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let outcome = unretire_row(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            args.id,
+            args.expected_revision,
+            Some(actor_id),
+            &args.reason,
+            &self.indexer_tx,
+        )
+        .await?;
+        Ok(Response::new(outcome.into()))
+    }
+
+    async fn list_row_audit_events(
+        &self,
+        request: Request<ListRowAuditEventsRequest>,
+    ) -> Result<Response<ListAuditEventsResponse>, Status> {
+        let args = request.get_ref();
+        require_positive_row_id(args.id)?;
+        let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &args.profile_name,
+            &args.table_name,
+            action::READ,
+        )
+        .await?;
+        let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
+        require_data_scope(&mut *conn, &args.profile_name).await?;
+        let table = resolve_visible_table(&mut *conn, &args.profile_name, &args.table_name).await?;
+        let events = list_row_audit_events_limited(
+            &mut conn,
+            table.schema_id,
+            table.table_definition_id,
+            args.id,
+            args.limit,
+        )
+        .await?;
+        Ok(Response::new(ListAuditEventsResponse {
+            events: events.into_iter().map(RowAuditEvent::from).collect(),
+        }))
+    }
+
+    async fn list_schema_audit_events(
+        &self,
+        request: Request<ListSchemaAuditEventsRequest>,
+    ) -> Result<Response<ListAuditEventsResponse>, Status> {
+        let args = request.get_ref();
+        let profile = validate_profile_scope(&args.profile_name)?;
+        if is_reserved_schema(&profile) || profile == GLOBAL_SCHEMA_NAME {
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d00d91ff597c",
+            ));
+        }
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        if !rbac::may_manage_area(&role, rbac::area::PROFILE)?
+            && !rbac::may_read_any_in_profile(&role, &profile)?
+        {
+            return Err(Status::permission_denied("Profile audit access denied"));
+        }
+        let kind = audit_kind_filter(args.event_kind)?;
+        let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
+        let schema_id = require_data_scope(&mut *conn, &profile).await?;
+        let events = list_schema_audit_events_limited(&mut conn, schema_id, kind, args.limit).await?;
+        Ok(Response::new(ListAuditEventsResponse {
+            events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))
     }
 
