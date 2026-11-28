@@ -108,14 +108,14 @@ pub async fn delete_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
     if !profile_table_ids.is_empty() {
-        let has_archived_rows = sqlx::query_scalar!(
+        let has_saved_versions = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM table_row_versions WHERE table_definition_id = ANY($1)) AS "exists!""#,
             &profile_table_ids,
         )
         .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Archived-row lookup failed: {error}")))?;
-        if has_archived_rows {
+        .map_err(|error| crate::error::internal(format!("Saved-version lookup failed: {error}")))?;
+        if has_saved_versions {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-652d815d3433",

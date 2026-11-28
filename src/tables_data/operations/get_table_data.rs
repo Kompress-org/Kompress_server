@@ -386,12 +386,12 @@ pub(crate) async fn load_table_read_plan(
         .await?
         .column_visibility(&resolved.table_name, &column_mappings)?;
     let at_version = crate::catalog::shared::link_paths::join_at_version(
-        &source, resolved.table_definition_id, "current_row", "requested.saved_version", "archived_row",
+        &source, resolved.table_definition_id, "current_row", "requested.saved_version", "saved_row",
     );
     Ok(TableReadPlan {
         resolved,
         qualified_table,
-        snapshot_source: source.snapshot_sql("archive_row.snapshot"),
+        snapshot_source: source.snapshot_sql("saved_snapshot.snapshot"),
         current_snapshot_source: source.snapshot_sql("to_jsonb(current_source)"),
         at_version,
         conversion_proof: source.storage.as_ref().is_some_and(|storage| storage.relation == "conversions"),
@@ -419,7 +419,7 @@ fn plan_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid table read metadata: {error}"))
 }
 
-/// Rows of one table at the given `(id, version)`, current or archived, read
+/// Rows of one table at the given `(id, version)`, current or saved, read
 /// like any other row. A row missing at that version, or deleted in its
 /// current version, is left out. Instants keep their canonical spelling.
 pub(crate) struct BatchedLinkRow {
@@ -466,7 +466,7 @@ pub(crate) async fn load_link_rows_batch(
         let expression = if plan.history == HistoryPolicy::CurrentOnly {
             format!("current_row.{column}")
         } else {
-            format!("CASE WHEN requested.saved_version = 0 THEN current_row.{column} ELSE archived_row.{column} END")
+            format!("CASE WHEN requested.saved_version = 0 THEN current_row.{column} ELSE saved_row.{column} END")
         };
         selected_columns.push(format!("{expression} AS {}", quote_identifier(&link.alias)));
         selected_columns.push(format!("current_row.{} AS {}",
@@ -488,7 +488,7 @@ pub(crate) async fn load_link_rows_batch(
         } else {
             format!(
                 "CASE WHEN requested.saved_version = 0 THEN {current} ELSE {} END AS {}",
-                crate::column_types::row_currency::currency_sql(row_currency, "archived_row.", &plan.currency_sources)?.unwrap(),
+                crate::column_types::row_currency::currency_sql(row_currency, "saved_row.", &plan.currency_sources)?.unwrap(),
                 quote_identifier(&alias)
             )
         });
@@ -505,7 +505,7 @@ pub(crate) async fn load_link_rows_batch(
         let physical_name = mapping
             .map(|mapping| mapping.physical_name.as_str())
             .unwrap_or(column_name);
-        let archived_cast = if plan.text_storage_columns.contains(physical_name) {
+        let saved_cast = if plan.text_storage_columns.contains(physical_name) {
             "::TEXT"
         } else {
             ""
@@ -515,7 +515,7 @@ pub(crate) async fn load_link_rows_batch(
             format!("current_row.{physical_name}")
         } else {
             format!(
-                "CASE WHEN requested.saved_version = 0 THEN current_row.{physical_name} ELSE archived_row.{physical_name}{archived_cast} END"
+                "CASE WHEN requested.saved_version = 0 THEN current_row.{physical_name} ELSE saved_row.{physical_name}{saved_cast} END"
             )
         };
         let current_value = format!("current_row.{physical_name}");
@@ -551,7 +551,7 @@ pub(crate) async fn load_link_rows_batch(
          SELECT {} \
          FROM requested \
          JOIN {} current_row ON current_row.id = requested.id {} \
-         WHERE requested.saved_version = 0 OR archived_row.id IS NOT NULL",
+         WHERE requested.saved_version = 0 OR saved_row.id IS NOT NULL",
             selected_columns.join(", "),
             plan.qualified_table,
             plan.at_version,
@@ -800,21 +800,21 @@ async fn load_table_data_payload_with_plan(
     } else {
         requested_version
     };
-    let archived = selected_version != current_version;
-    if archived && plan.history == HistoryPolicy::CurrentOnly {
+    let is_saved_version = selected_version != current_version;
+    if is_saved_version && plan.history == HistoryPolicy::CurrentOnly {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,
             "server-2f4d5c7ed060",
         ));
     }
-    if current_deleted && !archived {
+    if current_deleted && !is_saved_version {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,
             "server-60de363f3674",
         ));
     }
     let frozen_current = requested_version != 0 && plan.history == HistoryPolicy::ManagedVersions;
-    let qualifier = if archived || frozen_current { "restored." } else { "current_source." };
+    let qualifier = if is_saved_version || frozen_current { "restored." } else { "current_source." };
     let mut select_columns = plan
         .all_column_names
         .iter()
@@ -859,12 +859,12 @@ async fn load_table_data_payload_with_plan(
     )?);
     let columns_clause = select_columns.join(", ");
 
-    let sql = if archived {
+    let sql = if is_saved_version {
         format!(
-            "SELECT {} FROM table_row_versions archive_row \
+            "SELECT {} FROM table_row_versions saved_snapshot \
              CROSS JOIN LATERAL {} restored \
-             WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
-               AND archive_row.version_number = $3",
+             WHERE saved_snapshot.source_row_id = $1 AND saved_snapshot.table_definition_id = $2 \
+               AND saved_snapshot.version_number = $3",
             columns_clause, plan.snapshot_source,
         )
     } else if frozen_current {
@@ -880,7 +880,7 @@ async fn load_table_data_payload_with_plan(
     };
 
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    if archived {
+    if is_saved_version {
         query = query
             .bind(record_id)
             .bind(plan.resolved.table_definition_id)
@@ -968,8 +968,8 @@ async fn load_table_data_payload_with_plan(
         }
     }
 
-    // Overrides describe the row as it is now, not an archived version.
-    let mut script_overrides = if archived {
+    // Overrides describe the row as it is now, not a saved version.
+    let mut script_overrides = if is_saved_version {
         Vec::new()
     } else {
         super::script_overrides::warnings(db_pool, plan.resolved.table_definition_id, record_id)

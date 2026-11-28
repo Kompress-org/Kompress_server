@@ -205,7 +205,7 @@ pub(crate) async fn validate_lifecycle_policy_in_tx(
         crate::catalog::shared::features::require(
             &mut **tx,
             table_definition_id,
-            common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows,
+            common::proto::komp_ac::table_definition::CatalogFeature::SaveRowVersions,
         )
         .await?;
     }

@@ -216,7 +216,7 @@ impl ExposedTable {
         self
     }
 
-    /// Enables managed versions and the shared archive API.
+    /// Enables managed versions and the shared row version API.
     pub fn versioned(mut self) -> Self {
         self.history = HistoryPolicy::ManagedVersions;
         self.created_at = CreatedAt::Column("created_at".into());

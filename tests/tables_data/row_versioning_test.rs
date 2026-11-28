@@ -40,7 +40,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 
 #[tokio::test]
 #[cfg(feature = "tantivy")]
-async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames() {
+async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_renames() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     let table_name = format!(
@@ -91,7 +91,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         1
     );
 
-    let archived = save_row_version(
+    let saved_version = save_row_version(
         &pool,
         SaveRowVersionRequest {
             profile_name: profile.clone(),
@@ -110,7 +110,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             table_name: table_name.clone(),
             id: inserted.inserted_id,
             data: HashMap::from([("name".to_string(), text("New searchable name"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
     )
@@ -137,11 +137,11 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         &table_name,
         "name",
         "Old searchable name",
-        SearchVersionScope::Archived,
+        SearchVersionScope::SavedVersions,
     )
     .await;
     assert_eq!(old.len(), 1);
-    assert!(old[0].archived);
+    assert!(old[0].is_saved_version);
     assert_eq!(old[0].version, 1);
     assert_eq!(
         exact_versioned_search(
@@ -181,7 +181,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             limit: Some(20),
             offset: None,
             order: None,
-            version_scope: SearchVersionScope::Archived as i32,
+            version_scope: SearchVersionScope::SavedVersions as i32,
             linked: Vec::new(),
             children: Vec::new(),
         }))
@@ -275,7 +275,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
 
 #[tokio::test]
 #[cfg(feature = "tantivy")]
-async fn current_rows_and_archives_index_the_same_search_terms() {
+async fn current_rows_and_saved_versions_index_the_same_search_terms() {
     use sqlx::Row;
 
     let pool = setup_isolated_db().await;
@@ -460,7 +460,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         );
     }
 
-    let archived = save_row_version(
+    let saved_version = save_row_version(
         &pool,
         SaveRowVersionRequest {
             profile_name: profile.clone(),
@@ -482,7 +482,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
                 ("name".to_string(), text("Replaced row")),
                 ("amount".to_string(), crate::common::decimal_cell("20.00")),
             ]),
-            expected_revision: archived.row_revision,
+            expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
     )
@@ -498,13 +498,13 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             &rows,
             column_name,
             query,
-            SearchVersionScope::Archived,
+            SearchVersionScope::SavedVersions,
         )
         .await;
-        assert_eq!(found.len(), 1, "archived {column_name} = {query}");
+        assert_eq!(found.len(), 1, "saved version {column_name} = {query}");
         assert_eq!(found[0].id, row_id);
-        assert!(found[0].archived);
-        assert_eq!(found[0].version, archived.saved_version);
+        assert!(found[0].is_saved_version);
+        assert_eq!(found[0].version, saved_version.saved_version);
     }
     for (column_name, query) in typed_numbers {
         let found = fuzzy_versioned_search(
@@ -513,11 +513,11 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
             &rows,
             column_name,
             query,
-            SearchVersionScope::Archived,
+            SearchVersionScope::SavedVersions,
         )
         .await;
-        assert_eq!(found.len(), 1, "archived fuzzy {column_name:?} ~ {query}");
-        assert!(found[0].archived);
+        assert_eq!(found.len(), 1, "saved version fuzzy {column_name:?} ~ {query}");
+        assert!(found[0].is_saved_version);
     }
     for (column_name, query) in [(Some("amount"), "20.00"), (None, "20.00")] {
         let found = fuzzy_versioned_search(
@@ -530,7 +530,7 @@ async fn current_rows_and_archives_index_the_same_search_terms() {
         )
         .await;
         assert_eq!(found.len(), 1, "current fuzzy {column_name:?} ~ {query}");
-        assert!(!found[0].archived);
+        assert!(!found[0].is_saved_version);
     }
     for (query, expected) in [("20", 1), ("20.00", 1), ("10.5", 0)] {
         let found = exact_versioned_search(
@@ -977,7 +977,7 @@ async fn exact_versioned_search(
 }
 
 #[tokio::test]
-async fn archive_keeps_existing_reference_versions_and_advances_new_references() {
+async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_references() {
     let pool = setup_isolated_db().await;
     let first_profile = test_profile_name(&pool).await;
     let second_profile = unique_profile_name();
@@ -1137,7 +1137,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = save_row_version(
+    let saved_version = save_row_version(
         &pool,
         SaveRowVersionRequest {
             profile_name: first_profile.clone(),
@@ -1149,15 +1149,15 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     )
     .await
     .unwrap();
-    assert_eq!(archived.saved_version, 1);
-    assert_eq!(archived.current_version, 2);
+    assert_eq!(saved_version.saved_version, 1);
+    assert_eq!(saved_version.current_version, 2);
     let mut expected_profiles = vec![
         first_profile.clone(),
         second_profile.clone(),
         late_profile.clone(),
     ];
     expected_profiles.sort();
-    assert_eq!(archived.affected_profiles, expected_profiles);
+    assert_eq!(saved_version.affected_profiles, expected_profiles);
 
     for profile in [&first_profile, &second_profile] {
         let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
@@ -1202,13 +1202,13 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
             table_name: global_table.clone(),
             id: current.inserted_id,
             data: HashMap::from([("address".to_string(), text("New Street"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    assert_eq!(updated.row_revision, archived.row_revision + 1);
+    assert_eq!(updated.row_revision, saved_version.row_revision + 1);
 
     let newest = get_table_data(
         &pool,
@@ -1290,7 +1290,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
 }
 
 #[tokio::test]
-async fn profile_table_links_are_versioned_and_require_archiving_too() {
+async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     let pool = setup_isolated_db().await;
     let pool = server::db::DatabaseContext::new(pool.pool().clone());
     let profile = test_profile_name(&pool).await;
@@ -1385,7 +1385,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = save_row_version(
+    let saved_version = save_row_version(
         &pool,
         SaveRowVersionRequest {
             profile_name: profile.clone(),
@@ -1397,8 +1397,8 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     )
     .await
     .unwrap();
-    assert_eq!(archived.affected_profiles, [profile.clone()]);
-    assert_eq!(archived.current_version, 2);
+    assert_eq!(saved_version.affected_profiles, [profile.clone()]);
+    assert_eq!(saved_version.current_version, 2);
 
     let customer = resolve_db_column_name(&pool, &profile, &documents, "customer").await;
     let supplier = resolve_db_column_name(&pool, &profile, &documents, "supplier").await;
@@ -1417,13 +1417,13 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             table_name: companies.clone(),
             id: company.inserted_id,
             data: HashMap::from([("name".to_string(), text("New name"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    assert_eq!(updated_company.row_revision, archived.row_revision + 1);
+    assert_eq!(updated_company.row_revision, saved_version.row_revision + 1);
 
     let stored_document = get_table_data(
         &pool,
@@ -1575,7 +1575,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         .unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
 
-    let archived_current = save_row_version(
+    let saved_current = save_row_version(
         &pool,
         SaveRowVersionRequest {
             profile_name: profile.clone(),
@@ -1587,8 +1587,8 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     )
     .await
     .unwrap();
-    assert_eq!(archived_current.saved_version, 2);
-    assert_eq!(archived_current.current_version, 3);
+    assert_eq!(saved_current.saved_version, 2);
+    assert_eq!(saved_current.current_version, 3);
 
     delete_table_data(
         &pool,
@@ -1596,7 +1596,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             record_id: company.inserted_id,
-            expected_revision: archived_current.row_revision,
+            expected_revision: saved_current.row_revision,
         },
         &indexer_tx,
         None,
@@ -1803,7 +1803,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     .await
     .unwrap();
 
-    let archived = save_row_version(
+    let saved_version = save_row_version(
         &pool,
         SaveRowVersionRequest {
             profile_name: profile.clone(),
@@ -1829,7 +1829,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
                 ("registered_at".to_string(), crate::common::temporal_cell("2025-02-16T11:45:00")),
                 ("registered_on".to_string(), crate::common::temporal_cell("2025-02-16")),
             ]),
-            expected_revision: archived.row_revision,
+            expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
     )

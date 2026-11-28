@@ -126,15 +126,15 @@ pub(crate) async fn rate_by_id(
     let source = crate::catalog::shared::table_source::load(&mut *connection, definition_id)
         .await.map_err(ExchangeRateError::Internal)?;
     let fields = ["id", "row_revision", "rate_date", "accounting_currency", "accounting_units", "foreign_currency", "foreign_units", "note"]
-        .iter().map(|field| format!("CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.{field} ELSE archived.{field} END AS {field}"))
+        .iter().map(|field| format!("CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.{field} ELSE saved_row.{field} END AS {field}"))
         .collect::<Vec<_>>().join(", ");
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {fields} FROM {} rates
-         LEFT JOIN table_row_versions archive_row ON archive_row.table_definition_id = $3
-           AND archive_row.source_row_id = rates.id AND archive_row.version_number = $2
-         LEFT JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) archived ON archive_row.id IS NOT NULL
-         WHERE rates.id = $1 AND ($2::BIGINT IS NULL OR rates.version = $2 OR archive_row.id IS NOT NULL)
-           AND NOT CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.deleted ELSE archived.deleted END",
+         LEFT JOIN table_row_versions saved_snapshot ON saved_snapshot.table_definition_id = $3
+           AND saved_snapshot.source_row_id = rates.id AND saved_snapshot.version_number = $2
+         LEFT JOIN LATERAL jsonb_populate_record(NULL::{}, saved_snapshot.snapshot) saved_row ON saved_snapshot.id IS NOT NULL
+         WHERE rates.id = $1 AND ($2::BIGINT IS NULL OR rates.version = $2 OR saved_snapshot.id IS NOT NULL)
+           AND NOT CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.deleted ELSE saved_row.deleted END",
         source.read_sql(), source.physical_relation(),
     )))
     .bind(record_id).bind(version).bind(definition_id).fetch_optional(connection).await?;

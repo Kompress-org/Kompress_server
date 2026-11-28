@@ -177,7 +177,7 @@ async fn read_hits(
                 display_value(names, column, value)
             })
             .collect();
-        let script_overrides = if row.archived {
+        let script_overrides = if row.is_saved_version {
             Vec::new()
         } else {
             overrides
@@ -200,7 +200,7 @@ async fn read_hits(
             row_display_columns,
             position: row.position,
             version_number: row.version,
-            archived: row.archived,
+            is_saved_version: row.is_saved_version,
             script_overrides,
         });
     }
@@ -208,9 +208,9 @@ async fn read_hits(
 }
 
 /// Current hits read the live row (version 0), so LOOKUP values follow their
-/// targets; archived hits read the version that matched.
+/// targets; saved-version hits read the version that matched.
 fn read_key(row: &FoundRow) -> (i64, i64) {
-    (row.id, if row.archived { row.version } else { 0 })
+    (row.id, if row.is_saved_version { row.version } else { 0 })
 }
 
 async fn resolve_option_alias_constraints(

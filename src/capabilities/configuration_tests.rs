@@ -1009,7 +1009,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         .fetch_one(&pool)
         .await
         .unwrap();
-    let archived = crate::tables_data::save_row_version(
+    let saved_version = crate::tables_data::save_row_version(
         &db,
         SaveRowVersionRequest {
             profile_name: "books".into(),
@@ -1028,7 +1028,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             table_name: "accounts".into(),
             id: inserted.inserted_id,
             data: HashMap::from([("note".into(), text("after"))]),
-            expected_revision: archived.row_revision,
+            expected_revision: saved_version.row_revision,
         },
         &indexer,
     )
@@ -1161,7 +1161,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
                     profile_name: "books".into(),
                     table_name: "accounts".into(),
                     id: inserted.inserted_id,
-                    version: archived.saved_version,
+                    version: saved_version.saved_version,
                 },
                 "UTC",
             )

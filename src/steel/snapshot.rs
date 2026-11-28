@@ -511,7 +511,7 @@ async fn load_linked_input_at(
         let sql = format!(
             "SELECT frozen_row.\"{column}\"{cast} AS value FROM {physical} current_row {at_version} \
              WHERE current_row.id = $1{scope} AND frozen_row.id IS NOT NULL \
-               AND (current_row.deleted = FALSE OR frozen_row_archive.id IS NOT NULL) \
+               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL) \
              FOR SHARE OF current_row",
             cast = read_cast(&field_type),
             physical = source.physical_relation(),

@@ -921,11 +921,11 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
             .code(),
         Code::NotFound
     );
-    let mut archived = query.clone();
-    archived.version_scope = 1;
+    let mut saved_version_query = query.clone();
+    saved_version_query.version_scope = common::proto::komp_ac::search::SearchVersionScope::SavedVersions as i32;
     assert_eq!(
         service
-            .get_filtered_row(superadmin_request(archived))
+            .get_filtered_row(superadmin_request(saved_version_query))
             .await
             .unwrap_err()
             .code(),
@@ -1200,7 +1200,7 @@ mod linked_index {
             }
         }
         // The COPIED invoice shows this version, so later edits need a new one.
-        let archived = save_row_version(&pool, SaveRowVersionRequest {
+        let saved_version = save_row_version(&pool, SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
             expected_revision: revision,
         }, uuid::Uuid::nil()).await.unwrap();
@@ -1211,7 +1211,7 @@ mod linked_index {
                 .bind(&profile).bind(name).bind(id).execute(&pool).await.unwrap();
         }
         let updated = put_table_data(&pool, PutTableDataRequest {
-            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: archived.row_revision,
+            profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: saved_version.row_revision,
             data: HashMap::from([("private_note".into(), value("Unshown"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
@@ -1250,14 +1250,14 @@ mod linked_index {
         }
         let customer_id = customer.to_string();
         for (column, query) in [("customer", customer_id.as_str()), ("customer_ico", "ICOalpha"), ("customer_amount", "123.45"), ("customer_date", "2026-11-15")] {
-            let archived = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
+            let saved_version = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
                 profile_name: profile.clone(), table_name: Some("lookup_invoices".into()),
-                version_scope: common::proto::komp_ac::search::SearchVersionScope::Archived as i32,
+                version_scope: common::proto::komp_ac::search::SearchVersionScope::SavedVersions as i32,
                 must: vec![ColumnConstraint { column: column.into(), query: query.into(), mode: MatchMode::Exact as i32 }],
                 ..Default::default()
             })).await.unwrap().into_inner();
-            assert_eq!(archived.hits.len(), 1);
-            assert_eq!(archived.hits[0].id, lookup_invoice);
+            assert_eq!(saved_version.hits.len(), 1);
+            assert_eq!(saved_version.hits[0].id, lookup_invoice);
         }
     }
 
@@ -1333,7 +1333,7 @@ mod linked_index {
 
     #[tokio::test]
     #[parallel(db)]
-    async fn archived_hits_show_the_labels_they_were_saved_with() {
+    async fn saved_version_hits_show_the_labels_they_were_saved_with() {
         use common::proto::komp_ac::search::SearchVersionScope;
         let pool = setup_isolated_db().await;
         let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1343,18 +1343,18 @@ mod linked_index {
         let (sender, _receiver) = mpsc::channel(100);
         let (customer, customer_revision) = insert(&pool, &profile, "customers", &[("name", value("Oldname"))], &sender).await;
         let (invoice, invoice_revision) = insert(&pool, &profile, "invoices", &[("customer", link(customer))], &sender).await;
-        let archive = |table: &str, id: i64, expected_revision: i64| SaveRowVersionRequest {
+        let save_version_request = |table: &str, id: i64, expected_revision: i64| SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: table.into(), id, expected_revision,
         };
-        save_row_version(&pool, archive("invoices", invoice, invoice_revision), uuid::Uuid::nil()).await.unwrap();
-        let archived = save_row_version(&pool, archive("customers", customer, customer_revision), uuid::Uuid::nil()).await.unwrap();
+        save_row_version(&pool, save_version_request("invoices", invoice, invoice_revision), uuid::Uuid::nil()).await.unwrap();
+        let saved_version = save_row_version(&pool, save_version_request("customers", customer, customer_revision), uuid::Uuid::nil()).await.unwrap();
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: archived.row_revision, data: HashMap::from([("name".into(), value("Newname"))]),
+            expected_revision: saved_version.row_revision, data: HashMap::from([("name".into(), value("Newname"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         for (scope, query, shown) in [
-            (SearchVersionScope::Archived, "Oldname", "Oldname"),
+            (SearchVersionScope::SavedVersions, "Oldname", "Oldname"),
             (SearchVersionScope::Current, "Newname", "Newname"),
         ] {
             let response = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
@@ -1363,7 +1363,7 @@ mod linked_index {
             })).await.unwrap().into_inner();
             assert_eq!(response.hits.len(), 1, "{query}");
             assert_eq!(response.hits[0].id, invoice);
-            // The LOOKUP link inside the archived invoice is read at its saved version.
+            // The saved invoice resolves its LOOKUP link at the pinned customer version.
             assert_eq!(response.hits[0].row_display_values, [shown]);
         }
     }

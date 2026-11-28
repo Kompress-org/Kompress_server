@@ -62,7 +62,7 @@ pub async fn save_row_version(
     crate::catalog::shared::features::require(
         &mut *tx,
         target.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows,
+        common::proto::komp_ac::table_definition::CatalogFeature::SaveRowVersions,
     )
     .await?;
     let loaded = load_row_snapshot(&mut tx, &target, &source, request.id).await?;
@@ -225,7 +225,7 @@ async fn load_row_snapshot(
     let typed = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
     let values = snapshot
         .as_object_mut()
-        .ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+        .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
     for column in &columns {
         if column.field_type.is_temporal()
             || column.field_type.is_decimal()
@@ -250,7 +250,7 @@ async fn load_row_snapshot(
     if let Some(storage) = &source.storage {
         let values = snapshot
             .as_object_mut()
-            .ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+            .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
         values.retain(|physical, _| {
             matches!(
                 physical.as_str(),

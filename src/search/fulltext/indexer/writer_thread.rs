@@ -207,7 +207,7 @@ mod tests {
             table_definition_id: 40,
             row_ids: vec![7],
             rows: vec![(7, row(value))],
-            archives: vec![(7, 1, row("original"))],
+            saved_versions: vec![(7, 1, row("original"))],
             started: std::time::Instant::now(),
         }
     }
@@ -260,7 +260,7 @@ mod tests {
             .apply_and_commit("profile", |writer| {
                 let mut missing = batch("unused");
                 missing.rows.clear();
-                missing.archives.clear();
+                missing.saved_versions.clear();
                 missing.apply(writer)
             })
             .await
