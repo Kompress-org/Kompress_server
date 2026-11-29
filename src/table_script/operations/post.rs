@@ -262,7 +262,7 @@ pub(crate) async fn store_table_script(
         .filter(|equation| !equation.is_empty())
     {
         Some(equation) => equation.to_string(),
-        None => common::script_formula::suggested_equation(
+        None => common::steel::formula::suggested_equation(
             &naming.to_alias(&stored_script)?,
             &table_def.table_name,
         ),
