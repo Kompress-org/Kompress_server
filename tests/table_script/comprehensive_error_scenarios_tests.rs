@@ -332,6 +332,7 @@ async fn test_comprehensive_error_scenarios(
             script: script.to_string(),
             description: description.to_string(), // Fixed: removed Some(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         };
 
         let result = post_table_script(&pool, request).await;
@@ -384,6 +385,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
         script: script.to_string(),
         description: description.to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -426,6 +428,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
         script: script.to_string(),
         description: description.to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -583,6 +586,7 @@ async fn test_circular_dependency_is_recorded() {
         script: script_a.to_string(),
         description: "First dependency".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result_a = post_table_script(&pool, request_a).await;
@@ -597,6 +601,7 @@ async fn test_circular_dependency_is_recorded() {
         script: script_b.to_string(),
         description: "Circular dependency".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result_b = post_table_script(&pool, request_b).await;
@@ -645,6 +650,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
         script,
         description: description.to_string(), // Fixed: removed Some(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -703,6 +709,7 @@ async fn test_sql_injection_prevention() {
             script: script.to_string(),
             description: "SQL injection attempt".to_string(), // Fixed: removed Some(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         };
 
         let result = post_table_script(&pool, request).await;
@@ -799,6 +806,7 @@ async fn test_performance_with_deeply_nested_expressions() {
         script: deeply_nested_script.to_string(),
         description: "Performance test with deeply nested expressions".to_string(), // Fixed: removed Some(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let start_time = std::time::Instant::now();
@@ -898,6 +906,7 @@ async fn test_concurrent_script_creation() {
                     script: r#"(decimal-add (steel_get_column "concurrent_test" "value") 10)"#.to_string(),
                     description: "Concurrent script 1".to_string(), // Fixed: removed Some(),
                     enforcement: Default::default(),
+                    display_equation: String::new(),
                 };
                 post_table_script(&pool, request).await
             }
@@ -911,6 +920,7 @@ async fn test_concurrent_script_creation() {
                     script: r#"(decimal-mul (steel_get_column "concurrent_test" "value") 2)"#.to_string(),
                     description: "Concurrent script 2".to_string(), // Fixed: removed Some(),
                     enforcement: Default::default(),
+                    display_equation: String::new(),
                 };
                 post_table_script(&pool, request).await
             }
@@ -924,6 +934,7 @@ async fn test_concurrent_script_creation() {
                     script: r#"(decimal-div (steel_get_column "concurrent_test" "value") 3)"#.to_string(),
                     description: "Concurrent script 3".to_string(), // Fixed: removed Some(),
                     enforcement: Default::default(),
+                    display_equation: String::new(),
                 };
                 post_table_script(&pool, request).await
             }
@@ -995,6 +1006,7 @@ async fn test_error_message_localization_and_clarity() {
         script: script.to_string(),
         description: "Error message clarity test".to_string(), // Fixed: removed Some(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;

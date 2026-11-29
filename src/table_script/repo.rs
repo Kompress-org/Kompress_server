@@ -11,6 +11,7 @@ pub struct TableScriptRecord {
     pub target_column_type: common::field_type::FieldType,
     pub script: String,
     pub description: Option<String>,
+    pub display_equation: Option<String>,
     pub enforcement: common::blueprint::ScriptEnforcement,
 }
 
@@ -81,7 +82,8 @@ pub async fn get_scripts_for_table(
 ) -> Result<Vec<TableScriptRecord>> {
     let rows = sqlx::query!(
         r#"
-        SELECT id, target_column, target_column_type, script, description, enforcement
+        SELECT id, target_column, target_column_type, script, description, display_equation,
+               enforcement
         FROM table_scripts
         WHERE schema_id = $1 AND target_table = $2
         ORDER BY target_column
@@ -99,6 +101,7 @@ pub async fn get_scripts_for_table(
                 target_column_type: row.target_column_type.try_into()?,
                 script: row.script,
                 description: row.description,
+                display_equation: row.display_equation,
                 enforcement: row.enforcement.try_into()?,
             })
         })

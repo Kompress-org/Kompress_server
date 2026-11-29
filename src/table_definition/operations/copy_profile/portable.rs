@@ -1237,9 +1237,15 @@ async fn declare_table(
     if !contract.scripts.is_empty() {
         let naming = ScriptNaming::load(tx, schema_id, id).await?;
         for script in &contract.scripts {
+            let source = naming.to_alias(&script.script)?;
             table.scripts.push(ScriptDeclaration {
                 column: naming.own_column_to_alias(&script.target_column)?,
-                script: naming.to_alias(&script.script)?,
+                display_equation: ScriptDeclaration::declared_equation(
+                    script.display_equation.as_deref(),
+                    &source,
+                    &contract.name,
+                ),
+                script: source,
                 description: script.description.clone(),
                 enforcement: script.enforcement,
             });
@@ -1578,7 +1584,7 @@ async fn load_table_contract(
         .fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
         .into_iter().map(|row| ValidationContract { data_key: row.data_key, config: row.config, locked: row.locked }).collect();
     let scripts = sqlx::query!(
-        "SELECT target_column, target_column_type, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+        "SELECT target_column, target_column_type, script, description, display_equation, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
         id,
     ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint scripts"))?
         .into_iter().map(|row| Ok(ScriptContract {
@@ -1586,6 +1592,7 @@ async fn load_table_contract(
             target_column_type: FieldType::parse(&row.target_column_type)
                 .map_err(crate::error::internal)?,
             script: row.script, description: row.description,
+            display_equation: row.display_equation,
             enforcement: common::blueprint::ScriptEnforcement::try_from(row.enforcement)
                 .map_err(crate::error::internal)?,
         })).collect::<Result<Vec<_>, Status>>()?;
@@ -1938,7 +1945,9 @@ async fn plan_in_tx(
 /// A declaration with the currencies it leaves to creation filled in as the
 /// existing table resolved them. Creation stores the profile's currency as an
 /// omitted table default, and gives that default to every column declared
-/// without one, so an omitted currency matches the resolved one.
+/// without one, so an omitted currency matches the resolved one. A script's
+/// display equation is compared as a blueprint records it, so one spelling
+/// out the suggested equation matches the stored suggestion.
 fn with_resolved_currencies(
     expected: &TableDeclaration,
     actual: &TableDeclaration,
@@ -1964,6 +1973,13 @@ fn with_resolved_currencies(
             .and_then(|existing| normalized(&existing.currency))
             .filter(|currency| resolved.default_currency.as_ref() == Some(currency));
         column.currency = filled;
+    }
+    for script in &mut resolved.scripts {
+        script.display_equation = ScriptDeclaration::declared_equation(
+            script.display_equation.as_deref(),
+            &script.script,
+            &actual.name,
+        );
     }
     resolved
 }
@@ -3237,6 +3253,7 @@ async fn store_scripts(
                 target_column: naming.own_column_to_stored(&script.column)?,
                 script: naming.to_stored(&script.script)?,
                 description: script.description.clone(),
+                display_equation: script.display_equation.clone(),
                 enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
@@ -3473,6 +3490,7 @@ mod tests {
             column: "Note".into(),
             script: "\"imported\"".into(),
             description: None,
+            display_equation: None,
             enforcement: Default::default(),
         });
         expected.validations.push(ValidationDeclaration {
@@ -3555,6 +3573,7 @@ mod tests {
             column: "Total".into(),
             script: "(+ 1 1)".into(),
             description: None,
+            display_equation: None,
             enforcement: Default::default(),
         });
         let detail = declaration_difference(&expected, &actual);
@@ -3613,6 +3632,7 @@ mod tests {
             column: "Count".into(),
             script: "(steel_related_count_rows \"end\" \"anchor\")".into(),
             description: None,
+            display_equation: None,
             enforcement: Default::default(),
         });
         let bridge = declaration(serde_json::json!({

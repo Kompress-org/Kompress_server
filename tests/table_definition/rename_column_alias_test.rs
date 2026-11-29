@@ -1486,6 +1486,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
             script: r#"(steel_get_column "odberatel" "amount")"#.into(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

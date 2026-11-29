@@ -85,6 +85,7 @@ async fn create_text_script_table(pool: &DatabaseContext) {
             script: r#"(steel_get_column "documents" "source")"#.to_string(),
             description: "Copy source text".to_string(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await
@@ -144,6 +145,7 @@ async fn create_money_script_table(pool: &DatabaseContext) {
             script: r#"(money-new "EUR" (decimal "12.349"))"#.to_string(),
             description: "Computed rounded invoice amount".to_string(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

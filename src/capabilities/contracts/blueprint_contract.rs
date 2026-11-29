@@ -98,5 +98,6 @@ pub(crate) struct ScriptContract {
     pub target_column_type: FieldType,
     pub script: String,
     pub description: Option<String>,
+    pub display_equation: Option<String>,
     pub enforcement: ScriptEnforcement,
 }

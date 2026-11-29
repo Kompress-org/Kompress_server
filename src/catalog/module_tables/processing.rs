@@ -1012,7 +1012,7 @@ pub(crate) async fn export_customizations(
                 }
             }
             let rows = sqlx::query!(
-                "SELECT target_column, script, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+                "SELECT target_column, script, description, display_equation, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
                 table_id,
             ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
             if !rows.is_empty() {
@@ -1022,9 +1022,15 @@ pub(crate) async fn export_customizations(
                     crate::script_support::naming::ScriptNaming::load(tx, schema_id, table_id)
                         .await?;
                 for row in rows {
+                    let script = naming.to_alias(&row.script)?;
                     scripts.push(ScriptDeclaration {
                         column: row.target_column,
-                        script: naming.to_alias(&row.script)?,
+                        display_equation: ScriptDeclaration::declared_equation(
+                            row.display_equation.as_deref(),
+                            &script,
+                            &table,
+                        ),
+                        script,
                         description: row.description,
                         enforcement: common::blueprint::ScriptEnforcement::try_from(row.enforcement)
                             .map_err(crate::error::internal)?,
@@ -1212,6 +1218,7 @@ pub(crate) async fn store_customization_scripts(
                 target_column: script.column.clone(),
                 script: naming.to_stored(&script.script)?,
                 description: script.description.clone(),
+                display_equation: script.display_equation.clone(),
                 enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,

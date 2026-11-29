@@ -163,6 +163,7 @@ pub(super) async fn starter_tables(
                     script: movement_script(&table_name),
                     description: STOCK_SCRIPT_DESCRIPTION.into(),
                     enforcement: Default::default(),
+                    display_equation: String::new(),
                 },
             )
             .await?;

@@ -1000,6 +1000,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             script: "1".into(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await
@@ -1013,6 +1014,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             script: r#"(decimal-add (steel_get_column "copies" "stock") 1)"#.into(),
             description: "Read a system-copied value".into(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await
@@ -1802,6 +1804,7 @@ async fn script_inputs_require_copied_links(
             }.into(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     ).await;
     match mode {
@@ -2086,6 +2089,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#.into(),
         description: String::new(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     }).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let product = post_table_data(&pool, PostTableDataRequest {
@@ -2149,6 +2153,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         table_definition_id: targets.id, target_column: "note".into(),
         script: r#"(steel_get_column "targets" "ledger_value")"#.into(), description: String::new(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     }).await.unwrap();
     for mode in [LinkMode::Lookup, LinkMode::Copied] {
         let mut target = column("target", "link(targets)");
@@ -2173,6 +2178,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
                 table_definition_id: owner.id, target_column: "result".into(), script: script.into(),
                 description: String::new(),
                 enforcement: Default::default(),
+                display_equation: String::new(),
             }).await.unwrap_err();
             assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
         }
@@ -2288,6 +2294,7 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
             table_definition_id: items.id, target_column: "result".into(),
             script: format!(r#"(steel_get_column "items" "{input}")"#), description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         });
     let error = script("card_name").await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);

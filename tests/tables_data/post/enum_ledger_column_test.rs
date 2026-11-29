@@ -144,6 +144,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
                 .to_string(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

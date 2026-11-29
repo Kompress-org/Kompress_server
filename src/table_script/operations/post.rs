@@ -36,6 +36,7 @@ pub async fn post_table_script(
             target_column: request.target_column,
             script: request.script,
             description: Some(request.description),
+            display_equation: Some(request.display_equation),
             enforcement,
         },
         ScriptWritePolicy::EditEmptyTarget,
@@ -56,6 +57,9 @@ pub(crate) struct ScriptDefinition {
     pub target_column: String,
     pub script: String,
     pub description: Option<String>,
+    /// The equation shown for the script; empty or absent asks the server to
+    /// suggest one.
+    pub display_equation: Option<String>,
     pub enforcement: ScriptEnforcement,
 }
 
@@ -97,8 +101,8 @@ pub(crate) async fn store_table_script(
     )
     .await?;
 
+    let naming = ScriptNaming::load(tx, table_def.schema_id, table_def.id).await?;
     if policy == ScriptWritePolicy::EditEmptyTarget {
-        let naming = ScriptNaming::load(tx, table_def.schema_id, table_def.id).await?;
         request.target_column = naming.own_column_to_stored(&request.target_column)?;
         request.script = naming.to_stored(&request.script)?;
     }
@@ -249,6 +253,21 @@ pub(crate) async fn store_table_script(
 
     let stored_script = request.script.clone();
     let stored_target_column = request.target_column.clone();
+    // Suggested from the script in the names its readers know, not the real
+    // ones it is stored in.
+    let display_equation = match request
+        .display_equation
+        .as_deref()
+        .map(str::trim)
+        .filter(|equation| !equation.is_empty())
+    {
+        Some(equation) => equation.to_string(),
+        None => common::script_formula::suggested_equation(
+            &naming.to_alias(&stored_script)?,
+            &table_def.table_name,
+        ),
+    };
+    let display_equation = (!display_equation.is_empty()).then_some(display_equation);
 
     // Dependencies are read off the stored script, so they record real names
     // too and nothing has to be translated when they are used.
@@ -283,7 +302,7 @@ pub(crate) async fn store_table_script(
 
     if policy == ScriptWritePolicy::RestoreMissing {
         let existing = sqlx::query!(
-            "SELECT id, script, target_column_type, description, enforcement FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
+            "SELECT id, script, target_column_type, description, display_equation, enforcement FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
             table_def.id,
             &stored_target_column,
         ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
@@ -294,6 +313,7 @@ pub(crate) async fn store_table_script(
             if existing.script != stored_script
                 || kind != column_type
                 || existing.description != request.description
+                || existing.display_equation != display_equation
                 || enforcement != request.enforcement
             {
                 return Err(crate::i18n::status(
@@ -312,12 +332,13 @@ pub(crate) async fn store_table_script(
     let script_id = sqlx::query_scalar!(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
-         target_column_type, script, description, schema_id, enforcement)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         target_column_type, script, description, schema_id, enforcement, display_equation)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (table_definitions_id, target_column)
         DO UPDATE SET
             script = EXCLUDED.script,
             description = EXCLUDED.description,
+            display_equation = EXCLUDED.display_equation,
             target_column_type = EXCLUDED.target_column_type,
             enforcement = EXCLUDED.enforcement
         RETURNING id"#,
@@ -329,6 +350,7 @@ pub(crate) async fn store_table_script(
         request.description.as_deref(),
         table_def.schema_id,
         request.enforcement.as_db(),
+        display_equation.as_deref(),
     )
     .fetch_one(&mut **tx)
     .await

@@ -177,6 +177,7 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
             script: r#"(steel_related_aggregate "sum" "line" "amount" "line")"#.to_string(),
             description: "Sum of the lines that belong to this invoice".to_string(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await
@@ -278,6 +279,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 script: script.to_string(),
                 description: String::new(),
                 enforcement: Default::default(),
+                display_equation: String::new(),
             },
         )
         .await
