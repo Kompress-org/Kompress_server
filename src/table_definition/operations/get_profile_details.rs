@@ -39,6 +39,7 @@ struct ScriptRecord {
     target_column_type: String,
     script: String,
     description: Option<String>,
+    display_equation: Option<String>,
 }
 
 pub async fn get_profile_details(
@@ -183,7 +184,7 @@ pub async fn get_profile_details(
         r#"
         SELECT ts.id, ts.table_definitions_id,
                target_column.display_name AS target_column,
-               ts.target_column_type, ts.script, ts.description
+               ts.target_column_type, ts.script, ts.description, ts.display_equation
         FROM table_scripts ts
         JOIN table_definitions td ON ts.table_definitions_id = td.id AND td.deleted = FALSE
         JOIN table_definition_columns target_column
@@ -225,6 +226,7 @@ pub async fn get_profile_details(
             target_column_type: rec.target_column_type.to_string(),
             script: naming.to_alias(&rec.script)?,
             description: rec.description.unwrap_or_default(),
+            display_equation: rec.display_equation.unwrap_or_default(),
         };
         scripts_by_table
             .entry(rec.table_definitions_id)
