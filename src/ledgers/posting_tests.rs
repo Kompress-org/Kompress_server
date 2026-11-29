@@ -839,3 +839,199 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
     assert_eq!(read_card("value").await, "60.00");
     assert_eq!(read_card("unit_cost").await, "3.00");
 }
+
+#[sqlx::test(migrations = false)]
+async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::table_definition::{LinkMode, LinkedValueDefinition};
+
+    crate::db::migrate(&pool).await.unwrap();
+    let raw_pool = pool.clone();
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+
+    define_goods(&pool).await;
+    define(&pool, "cards", vec![column("goods", "link(goods)")]).await.unwrap();
+    define(
+        &pool,
+        "receipts",
+        vec![
+            ColumnDefinition {
+                link_mode: LinkMode::Copied.into(),
+                ..column("card", "link(cards)")
+            },
+            ColumnDefinition {
+                name: "goods".to_string(),
+                linked_value: Some(LinkedValueDefinition {
+                    link_column: "card".to_string(),
+                    source_column: "goods".to_string(),
+                    mode: LinkMode::Copied.into(),
+                }),
+                ..Default::default()
+            },
+            column("quantity", "int"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let chair = goods(&pool, &indexer_tx).await;
+    let table = post_table_data(
+        &raw_pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "goods".to_string(),
+            data: HashMap::from([("name".to_string(), text("Table"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap()
+    .inserted_id;
+
+    let make_card = |goods_id: i64| {
+        let raw_pool = raw_pool.clone();
+        let indexer_tx = indexer_tx.clone();
+        async move {
+            post_table_data(
+                &raw_pool,
+                PostTableDataRequest {
+                    profile_name: PROFILE.to_string(),
+                    table_name: "cards".to_string(),
+                    data: HashMap::from([("goods".to_string(), link(goods_id))]),
+                },
+                &indexer_tx,
+            )
+            .await
+            .unwrap()
+            .inserted_id
+        }
+    };
+    let chair_card = make_card(chair).await;
+    let table_card = make_card(table).await;
+
+    let post_receipt = |card_id: i64, qty: i64| {
+        let raw_pool = raw_pool.clone();
+        let indexer_tx = indexer_tx.clone();
+        async move {
+            post_table_data(
+                &raw_pool,
+                PostTableDataRequest {
+                    profile_name: PROFILE.to_string(),
+                    table_name: "receipts".to_string(),
+                    data: HashMap::from([
+                        ("card".to_string(), link(card_id)),
+                        ("quantity".to_string(), integer(qty)),
+                    ]),
+                },
+                &indexer_tx,
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let first = post_receipt(chair_card, 4).await;
+    let second = post_receipt(table_card, 6).await;
+    assert_eq!(read(&pool, chair, "stock").await, "0");
+    assert_eq!(read(&pool, table, "stock").await, "0");
+
+    let (column_id, row_version): (i64, i64) = sqlx::query_as(
+        "SELECT c.id, td.row_revision
+         FROM table_definition_columns c
+         JOIN active_table_definitions td ON td.id = c.table_definition_id
+         JOIN schemas s ON s.id = td.schema_id
+         WHERE s.name = $1 AND td.table_name = 'receipts' AND c.display_name = 'quantity'",
+    )
+    .bind(PROFILE)
+    .fetch_one(&raw_pool)
+    .await
+    .unwrap();
+
+    // Attaching postings on a populated table must resolve the virtual projected link `goods`.
+    let added = set_column_ledger_postings(
+        &pool,
+        SetColumnLedgerPostingsRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "receipts".to_string(),
+            column_id,
+            expected_row_version: row_version,
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "goods".to_string(),
+                target_column: "stock".to_string(),
+                date_column: String::new(),
+                direction: LedgerPostingDirection::Add.into(),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.reposted_rows, 2);
+    assert_eq!(read(&pool, chair, "stock").await, "4");
+    assert_eq!(read(&pool, table, "stock").await, "6");
+
+    // Updating quantity without resending `card` keeps posting via the projected link.
+    let updated = put_table_data(
+        &raw_pool,
+        PutTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "receipts".to_string(),
+            id: first.inserted_id,
+            data: HashMap::from([("quantity".to_string(), integer(9))]),
+            expected_revision: first.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&pool, chair, "stock").await, "9");
+    assert_eq!(read(&pool, table, "stock").await, "6");
+
+    // Re-linking `card` moves the posting to the new projected target.
+    put_table_data(
+        &raw_pool,
+        PutTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "receipts".to_string(),
+            id: first.inserted_id,
+            data: HashMap::from([("card".to_string(), link(table_card))]),
+            expected_revision: updated.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&pool, chair, "stock").await, "0");
+    assert_eq!(read(&pool, table, "stock").await, "15");
+
+    // Deleting a receipt reverses its contribution cleanly.
+    delete_table_data(
+        &raw_pool,
+        DeleteTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "receipts".to_string(),
+            record_id: second.inserted_id,
+            expected_revision: second.row_revision,
+        },
+        &indexer_tx,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&pool, table, "stock").await, "9");
+
+    // Clearing postings reposts and zeroes remaining contributions.
+    let cleared = set_column_ledger_postings(
+        &pool,
+        SetColumnLedgerPostingsRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "receipts".to_string(),
+            column_id,
+            expected_row_version: added.row_version,
+            ledger_postings: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.reposted_rows, 1);
+    assert_eq!(read(&pool, table, "stock").await, "0");
+}

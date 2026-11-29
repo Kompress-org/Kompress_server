@@ -641,11 +641,21 @@ pub(crate) async fn repost_column(
         "current_source.",
     )
     .await?;
-    let table = source.physical_relation();
+    // Lock the physical rows first, then read through `read_sql()` so postings
+    // referencing virtual `linked_value` columns (such as projected links) resolve.
+    let physical = source.physical_relation();
     let scope = source.scope_predicate();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {physical} WHERE deleted = FALSE AND {scope} ORDER BY id FOR UPDATE",
+    )))
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+
+    let read_source = source.read_sql();
     let select_sql = format!(
-        "SELECT {columns_clause} FROM {table} current_source
-         WHERE deleted = FALSE AND {scope} ORDER BY id FOR UPDATE",
+        "SELECT {columns_clause} FROM {read_source} current_source
+         WHERE deleted = FALSE ORDER BY id",
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .fetch_all(&mut **tx)
