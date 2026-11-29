@@ -118,6 +118,7 @@ pub async fn get_table_scripts(
             description: script.description.unwrap_or_default(),
             dependencies: response_dependencies,
             enforcement: script.enforcement.to_proto(),
+            display_equation: script.display_equation.unwrap_or_default(),
         });
     }
 

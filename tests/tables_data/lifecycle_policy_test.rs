@@ -709,6 +709,7 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
                 script,
                 description: String::new(),
                 enforcement: Default::default(),
+                display_equation: String::new(),
             },
         )
         .await

@@ -170,6 +170,7 @@ async fn setup_quantity_tables(
                 .to_string(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

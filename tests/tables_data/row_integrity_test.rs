@@ -235,6 +235,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
             script: r#"(steel_get_column "customer" "name")"#.into(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

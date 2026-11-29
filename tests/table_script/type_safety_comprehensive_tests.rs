@@ -228,6 +228,7 @@ async fn test_allowed_types_in_math_operations(
         script,
         description: description.to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -312,6 +313,7 @@ async fn test_prohibited_types_in_math_operations(
         script,
         description: description.to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -387,6 +389,7 @@ async fn test_prohibited_target_column_types(
         script: script.to_string(),
         description: description.to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -439,6 +442,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
         script: script.to_string(),
         description: description.to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let error = post_table_script(&pool, request)
@@ -656,6 +660,7 @@ async fn test_comprehensive_type_matrix() {
                 source_col, operation, target_col
             ),
             enforcement: Default::default(),
+            display_equation: String::new(),
         };
 
         let result = post_table_script(&pool, request).await;
@@ -770,6 +775,7 @@ async fn test_complex_mathematical_expressions() {
         script: complex_script.to_string(),
         description: "Complex compound interest calculation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -830,6 +836,7 @@ async fn test_nonexistent_column_reference() {
         script: script.to_string(),
         description: "Test nonexistent column".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -899,6 +906,7 @@ async fn test_nonexistent_table_reference() {
         script: script.to_string(),
         description: "Test nonexistent table".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let result = post_table_script(&pool, request).await;

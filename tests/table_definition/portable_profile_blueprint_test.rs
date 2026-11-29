@@ -609,6 +609,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
             script: "(begin \"imported\")".into(),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

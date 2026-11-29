@@ -194,6 +194,7 @@ async fn test_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let script_response = post_table_script(&pool, script_request).await.unwrap();
@@ -248,6 +249,7 @@ async fn test_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -316,6 +318,7 @@ async fn test_division_with_precision(pool: sqlx::PgPool) {
         script: r#"(decimal-mul (decimal-div (steel_get_column "calculation" "total") (steel_get_column "calculation" "price")) (decimal "100.0"))"#.to_string(),
         description: "Percentage = (Total / Price) × 100".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -368,6 +371,7 @@ async fn test_complex_formula_validation(pool: sqlx::PgPool) {
         script: r#"(decimal-add (decimal-mul (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (decimal-mul (decimal-mul (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (decimal "0.08")))"#.to_string(),
         description: "Total with 8% tax".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -418,6 +422,7 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
         script: r#"(decimal-add (decimal-mul (steel_get_column "test" "price") (steel_get_column "test" "quantity")) (decimal "5.00"))"#.to_string(),
         description: "Direct steel decimal functions".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -467,6 +472,7 @@ async fn test_scientific_notation_is_rejected(pool: sqlx::PgPool) {
         script: r#"(decimal-add (steel_get_column "scientific" "price") 1e2)"#.to_string(), // Add 100 (1e2) to price
         description: "Scientific notation test".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     // 1e2 is a float, so the script itself is refused: a script writes
@@ -570,6 +576,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
         script: r#"(decimal-sqrt (steel_get_column "calculations" "input"))"#.to_string(),
         description: "Square root validation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, sqrt_script).await.unwrap();
@@ -581,6 +588,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
         script: r#"(decimal-pow (steel_get_column "calculations" "input") (decimal "2.0"))"#.to_string(),
         description: "Power function validation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, power_script).await.unwrap();
@@ -743,6 +751,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
         script: r#"(decimal-mul (steel_get_column "finance" "principal") (decimal-pow (decimal-add (decimal "1.0") (steel_get_column "finance" "rate")) (steel_get_column "finance" "time")))"#.to_string(),
         description: "Compound interest calculation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, compound_script).await.unwrap();
@@ -756,6 +765,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Percentage calculation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, percentage_script).await.unwrap();
@@ -818,6 +828,7 @@ async fn test_precision_handling(pool: sqlx::PgPool) {
         script: r#"(decimal-div (decimal "1.0") (decimal "3.0"))"#.to_string(), // 1/3 should be handled with proper precision
         description: "Precision test".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -857,6 +868,7 @@ async fn test_multiple_script_validations(pool: sqlx::PgPool) {
         script: r#"(decimal-mul (steel_get_column "multi_validation" "price") (steel_get_column "multi_validation" "quantity"))"#.to_string(),
         description: "Basic multiplication".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let script2 = PostTableScriptRequest {
@@ -865,6 +877,7 @@ async fn test_multiple_script_validations(pool: sqlx::PgPool) {
         script: r#"(decimal-div (steel_get_column "multi_validation" "total") (steel_get_column "multi_validation" "price"))"#.to_string(),
         description: "Percentage calculation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script1).await.unwrap();
@@ -922,6 +935,7 @@ async fn test_steel_script_error_handling(pool: sqlx::PgPool) {
         script: r#"(decimal-div (steel_get_column "error_test" "price") (decimal "0.0"))"#.to_string(), // Division by zero
         description: "Error test".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -967,6 +981,7 @@ async fn test_decimal_overflow_protection(pool: sqlx::PgPool) {
         script: r#"(decimal-pow (steel_get_column "overflow_test" "price") (decimal "100.0"))"#.to_string(), // Large power operation
         description: "Overflow test".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     post_table_script(&pool, script_request).await.unwrap();

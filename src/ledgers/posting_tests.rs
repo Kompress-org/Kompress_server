@@ -655,6 +655,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
             description: "value / qty".to_string(),
             script: r#"(if (decimal-eq (steel_get_column "card" "qty") 0) (money-new "EUR" 0) (money-div (steel_get_column "card" "value") (steel_get_column "card" "qty")))"#.to_string(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

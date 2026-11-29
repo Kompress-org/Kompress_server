@@ -283,6 +283,7 @@ impl MoneyFixture {
                     ),
                     description: "Copy money without changing its currency".into(),
                     enforcement: Default::default(),
+                    display_equation: String::new(),
                 },
             )
             .await
@@ -913,6 +914,7 @@ async fn money_scripts_use_the_same_current_aliases_as_public_rows() {
                 script: format!("(steel_get_column \"{TABLE}\" \"{rejected}\")"),
                 description: String::new(),
                 enforcement: Default::default(),
+                display_equation: String::new(),
             },
         )
         .await
@@ -936,6 +938,7 @@ async fn money_scripts_use_the_same_current_aliases_as_public_rows() {
                 script: format!("(steel_get_column \"{TABLE}\" \"{}\")", fixture.aliases[1]),
                 description: String::new(),
                 enforcement: Default::default(),
+                display_equation: String::new(),
             },
         )
         .await
@@ -954,6 +957,7 @@ async fn money_scripts_use_the_same_current_aliases_as_public_rows() {
             script: format!("(steel_get_column \"{TABLE}\" \"TOTAL\")"),
             description: String::new(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         },
     )
     .await

@@ -660,6 +660,7 @@ mod tests {
             column: "Text".into(),
             script: "(steel_get_column \"ledger_accounts\" \"id\")".into(),
             description: None,
+            display_equation: None,
             enforcement: Default::default(),
         });
         assert!(declaration_requires_account_catalog(&source).unwrap());

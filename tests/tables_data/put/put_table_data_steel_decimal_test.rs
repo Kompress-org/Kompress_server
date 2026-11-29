@@ -285,6 +285,7 @@ async fn test_put_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -340,6 +341,7 @@ async fn test_put_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -404,6 +406,7 @@ async fn test_put_complex_formula_validation(pool: sqlx::PgPool) {
         script: r#"(decimal-add (decimal-mul (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (decimal-mul (decimal-mul (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (decimal "0.08")))"#.to_string(),
         description: "Total with 8% tax".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -455,6 +458,7 @@ async fn test_put_division_with_precision(pool: sqlx::PgPool) {
         script: r#"(decimal-div (steel_get_column "calculation" "total") (steel_get_column "calculation" "price"))"#.to_string(),
         description: "Percentage = Total / Price".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -587,6 +591,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         script: r#"(decimal-sqrt (steel_get_column "calculations" "input"))"#.to_string(),
         description: "Square root validation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, sqrt_script).await.unwrap();
 
@@ -596,6 +601,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         script: r#"(decimal-pow (steel_get_column "calculations" "input") (decimal "2.0"))"#.to_string(),
         description: "Power function validation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, power_script).await.unwrap();
 
@@ -783,6 +789,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         script: r#"(decimal-mul (steel_get_column "finance" "principal") (decimal-pow (decimal-add (decimal "1.0") (steel_get_column "finance" "rate")) (steel_get_column "finance" "time")))"#.to_string(),
         description: "Compound interest calculation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, compound_script).await.unwrap();
 
@@ -794,6 +801,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Percentage calculation".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, percentage_script).await.unwrap();
 
@@ -898,6 +906,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
                 .to_string(),
         description: "Total = Price × Quantity".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -1039,6 +1048,7 @@ async fn test_put_steel_script_error_handling(pool: sqlx::PgPool) {
         script: r#"(decimal-div (steel_get_column "error_test" "price") (decimal "0.0"))"#.to_string(),
         description: "Error test".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -1165,6 +1175,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
         script: r#"(decimal-div (steel_get_column "precision_test" "dividend") (steel_get_column "precision_test" "divisor"))"#.to_string(),
         description: "Division test for precision".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -1365,6 +1376,7 @@ async fn add_validation_script_via_handler(
         script: script.to_string(),
         description: "Test validation script".to_string(),
         enforcement: Default::default(),
+        display_equation: String::new(),
     };
 
     let response = post_table_script(pool, request).await?;

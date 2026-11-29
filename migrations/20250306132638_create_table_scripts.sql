@@ -9,6 +9,7 @@ CREATE TABLE table_scripts (
     target_column_type TEXT NOT NULL,
     script TEXT NOT NULL,
     description TEXT,
+    display_equation TEXT,
     enforcement TEXT NOT NULL DEFAULT 'strict' CHECK (enforcement IN ('strict', 'overridable')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),

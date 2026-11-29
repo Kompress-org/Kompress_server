@@ -1114,6 +1114,7 @@ async fn copy_scripts(
             target_column_type,
             script,
             description,
+            display_equation,
             enforcement
         FROM table_scripts
         WHERE schema_id = $1
@@ -1138,6 +1139,7 @@ async fn copy_scripts(
                 target_column: row.target_column,
                 script: row.script,
                 description: row.description,
+                display_equation: row.display_equation,
                 enforcement: common::blueprint::ScriptEnforcement::try_from(
                     row.enforcement,
                 )

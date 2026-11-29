@@ -151,6 +151,7 @@ impl TableScriptTestHelper {
             script: script.to_string(),
             description: "Test script".to_string(),
             enforcement: Default::default(),
+            display_equation: String::new(),
         };
 
         post_table_script(&self.pool, request).await

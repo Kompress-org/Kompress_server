@@ -294,6 +294,7 @@ mod server_computed_tests {
                 description: String::new(),
                 script: r#"(decimal-mul (steel_get_column "items" "quantity") 2)"#.into(),
                 enforcement: Default::default(),
+                display_equation: String::new(),
             },
         )
         .await
