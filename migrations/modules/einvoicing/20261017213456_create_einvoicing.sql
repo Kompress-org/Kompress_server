@@ -53,6 +53,9 @@ CREATE TABLE einvoicing_deliveries (
     response TEXT NOT NULL DEFAULT '',
     document_sha256 TEXT NOT NULL,
     provider_document_id TEXT NOT NULL DEFAULT '',
+    xml TEXT NOT NULL DEFAULT '',
+    archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    archive_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

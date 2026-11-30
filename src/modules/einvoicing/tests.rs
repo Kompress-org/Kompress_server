@@ -945,6 +945,15 @@ mod database {
         invoice
     }
 
+    /// The document and the archive entry a delivery keeps.
+    async fn kept_delivery(pool: &sqlx::PgPool, id: i64) -> (String, Option<i64>) {
+        sqlx::query_as("SELECT xml, archive_id FROM einvoicing_deliveries WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     /// A customer imports the bundled preset into an empty profile, fills in
     /// an invoice, checks it and sends it. Nothing in the module knows UBL.
     #[sqlx::test(migrations = false)]
@@ -1030,6 +1039,12 @@ mod database {
             "{request}"
         );
         assert!(request.ends_with(EXPECTED), "{request}");
+        // The sent document is kept even when it is not archived.
+        assert_eq!(delivery.archive_id, None);
+        assert_eq!(
+            kept_delivery(&pool, delivery.id).await,
+            (EXPECTED.to_string(), None)
+        );
 
         // A second send needs an explicit resend.
         let again = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -1126,6 +1141,13 @@ mod database {
             entry.search_text
         );
         assert_eq!(entry.archived_by, writer.actor.to_string());
+        let delivery = sent.delivery.unwrap();
+        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
+        assert_eq!(delivery.archive_id, sent.archive_id);
+        assert_eq!(
+            kept_delivery(&pool, delivery.id).await,
+            (EXPECTED.to_string(), sent.archive_id)
+        );
 
         // An error blocks sending; nothing reaches the endpoint.
         let incomplete = insert(&db, customer, "einvoices", &[("Number", "FA-2027-0002")]).await;
@@ -1149,6 +1171,63 @@ mod database {
                 .iter()
                 .any(|issue| issue.path == "cac:InvoiceLine")
         );
+
+        // A send still in flight is listed as pending and does not count as
+        // sent; once it finishes, it does.
+        let mut connection = db.acquire().await.unwrap();
+        let schema_id = service::require_enabled(&mut connection, customer)
+            .await
+            .unwrap();
+        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
+            .await
+            .unwrap();
+        let pending = storage::begin_delivery(
+            &mut connection,
+            storage::BeginDelivery {
+                channel_id: channel.id,
+                record_id: incomplete,
+                xml: EXPECTED,
+                document_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
+                archive_requested: false,
+            },
+        )
+        .await
+        .unwrap();
+        let listed = storage::deliveries(&mut connection, &channel, Some(incomplete))
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, pending);
+        assert_eq!(listed[0].status, api::DeliveryStatus::Pending as i32);
+        assert_eq!(listed[0].archive_id, None);
+        assert!(
+            !storage::already_sent(&mut connection, channel.id, incomplete)
+                .await
+                .unwrap()
+        );
+        storage::finish_delivery(
+            &mut connection,
+            storage::FinishDelivery {
+                id: pending,
+                status: storage::DeliveryStatus::Accepted,
+                http_status: 202,
+                response: "202 Accepted",
+                provider_document_id: "",
+                archive_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let listed = storage::deliveries(&mut connection, &channel, Some(incomplete))
+            .await
+            .unwrap();
+        assert_eq!(listed[0].status, api::DeliveryStatus::Accepted as i32);
+        assert!(
+            storage::already_sent(&mut connection, channel.id, incomplete)
+                .await
+                .unwrap()
+        );
+        drop(connection);
 
         // The mapping a channel sends cannot be deleted under it.
         let error = crate::modules::xml::service::delete_mapping(&db, customer, MAPPING)
