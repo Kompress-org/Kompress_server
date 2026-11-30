@@ -1,6 +1,7 @@
 use common::proto::komp_ac::document_data::document_data_service_server::DocumentDataService;
 use common::proto::komp_ac::document_data::*;
 use sqlx::PgPool;
+use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
 use super::{repo, templates};
@@ -306,15 +307,25 @@ impl DocumentDataService for DocumentDataServiceImpl {
         )
         .await
         .map_err(repo::status)?;
-        let mut documents = Vec::new();
+        let mut visible = Vec::new();
         for snapshot in snapshots {
             if request.schema_id.is_some_and(|id| id != snapshot.schema_id) {
                 continue;
             }
             if may_read_sources(&self.db_pool, &role, &snapshot.source_records).await? {
-                documents.push(snapshot_to_document(snapshot));
+                visible.push(snapshot);
             }
         }
+        let archived = self
+            .archive_status(&role, &request.profile_name, &visible)
+            .await?;
+        let documents = visible
+            .into_iter()
+            .map(|snapshot| {
+                let archived = archived.get(&snapshot.id).copied();
+                snapshot_to_document(snapshot, archived)
+            })
+            .collect();
         Ok(Response::new(GetDocumentsResponse { documents }))
     }
 
@@ -332,7 +343,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .await
         .map_err(repo::status)?;
         Ok(Response::new(GetDocumentResponse {
-            document: self.visible_document(&role, snapshot).await?,
+            document: self
+                .visible_document(&role, &request.profile_name, snapshot)
+                .await?,
         }))
     }
 
@@ -351,7 +364,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .await
         .map_err(repo::status)?;
         Ok(Response::new(GetDocumentVersionResponse {
-            document: self.visible_document(&role, snapshot).await?,
+            document: self
+                .visible_document(&role, &request.profile_name, snapshot)
+                .await?,
         }))
     }
 
@@ -408,20 +423,63 @@ impl DocumentDataServiceImpl {
     async fn visible_document(
         &self,
         role: &str,
+        profile: &str,
         snapshot: Option<repo::DocumentDataSnapshotRow>,
     ) -> Result<Option<Document>, Status> {
         match snapshot {
             Some(snapshot)
                 if may_read_sources(&self.db_pool, role, &snapshot.source_records).await? =>
             {
-                Ok(Some(snapshot_to_document(snapshot)))
+                let archived = self
+                    .archive_status(role, profile, std::slice::from_ref(&snapshot))
+                    .await?
+                    .get(&snapshot.id)
+                    .copied();
+                Ok(Some(snapshot_to_document(snapshot, archived)))
             }
             _ => Ok(None),
         }
     }
+
+    /// The legal archive entries of the given revisions, as
+    /// snapshot id -> (entry id, archived at). Empty when the caller may not
+    /// read `legal_archive` or the profile has it disabled: archive status is
+    /// extra detail and never fails a document read.
+    async fn archive_status(
+        &self,
+        role: &str,
+        profile: &str,
+        snapshots: &[repo::DocumentDataSnapshotRow],
+    ) -> Result<HashMap<i64, (i64, jiff::Timestamp)>, Status> {
+        use crate::modules::legal_archive;
+
+        let Some(first) = snapshots.first() else {
+            return Ok(HashMap::new());
+        };
+        if !rbac::may_read_table(&self.db_pool, role, profile, legal_archive::TABLE).await? {
+            return Ok(HashMap::new());
+        }
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+        if !crate::capabilities::for_profile_on(&mut tx, profile)
+            .await?
+            .contains(legal_archive::ID)
+        {
+            return Ok(HashMap::new());
+        }
+        // Every snapshot of one listing belongs to the profile's data schema.
+        let snapshot_ids: Vec<i64> = snapshots.iter().map(|snapshot| snapshot.id).collect();
+        let found =
+            legal_archive::documents::find_for_snapshots(&mut tx, first.schema_id, &snapshot_ids)
+                .await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(found)
+    }
 }
 
-fn snapshot_to_document(snapshot: repo::DocumentDataSnapshotRow) -> Document {
+fn snapshot_to_document(
+    snapshot: repo::DocumentDataSnapshotRow,
+    archived: Option<(i64, jiff::Timestamp)>,
+) -> Document {
     Document {
         snapshot_id: snapshot.id,
         document_id: snapshot.document_run_id,
@@ -444,6 +502,8 @@ fn snapshot_to_document(snapshot: repo::DocumentDataSnapshotRow) -> Document {
             repo::DocumentState::Finalized => DocumentState::Finalized,
         }
         .into(),
+        archive_entry_id: archived.map(|(id, _)| id),
+        archived_at: archived.map(|(_, at)| at.to_string()).unwrap_or_default(),
     }
 }
 
