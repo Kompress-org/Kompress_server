@@ -2546,7 +2546,7 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
                     }],
                     row_display_columns: vec!["Number".into()],
                     ..Default::default()
-                }],
+                }),
             }],
             field_bindings: vec![regular_binding("invoice.number", "", "Number")],
         },
