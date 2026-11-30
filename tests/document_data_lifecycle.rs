@@ -2729,7 +2729,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
                 profile_name: profile.clone(),
                 template_name: template.template_name.clone(),
                 expected_template_version_id: template.id,
-                source_records: vec![invoice],
+                source_records: vec![invoice.clone()],
                 data: json!({"invoice": {"number": "A-1"}}),
                 created_by: None,
             },
@@ -2777,6 +2777,44 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         } else {
             assert_eq!(first.content, b"Invoice A-1");
         }
+        let metadata: serde_json::Value = serde_json::from_str(&first.metadata_json).unwrap();
+        match format {
+            DocumentFormat::Typst => {
+                assert!(first.search_text.contains("A-1"), "{}", first.search_text);
+                assert_eq!(metadata["render_provenance"], "client_supplied");
+            }
+            DocumentFormat::PlainText => {
+                assert_eq!(first.search_text, "Invoice A-1");
+                assert_eq!(metadata["render_provenance"], "server");
+            }
+        }
+
+        let other = generate_document(
+            &pool,
+            GeneratedDocumentInput {
+                profile_name: profile.clone(),
+                template_name: template.template_name.clone(),
+                expected_template_version_id: template.id,
+                source_records: vec![invoice],
+                data: json!({"invoice": {"number": "A-1"}}),
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        let supplied = store_document(
+            &db,
+            StoreDocumentRequest {
+                document_id: other.snapshot.document_run_id,
+                expected_version_number: other.snapshot.version_number,
+                search_text: "  supplied words  ".into(),
+                ..request(b"%PDF-1.7 other")
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(supplied.search_text, "supplied words");
     }
 }
 

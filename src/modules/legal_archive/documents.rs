@@ -1,0 +1,177 @@
+//! Archiving issued documents: one entry per finalized document revision.
+
+use std::collections::HashMap;
+
+use common::proto::komp_ac::legal_archive as api;
+use serde_json::json;
+use sqlx::PgConnection;
+use tonic::Status;
+use uuid::Uuid;
+
+use super::service::{
+    Store, require_enabled, resolve_retention, store_with_retention_on, stored,
+};
+use super::{EntryKind, text};
+use crate::db::DatabaseContext;
+use crate::documents::DocumentFormat;
+
+/// Archives a document revision; a draft is finalized in the same commit.
+/// Retrying an archived revision returns its entry; different content for it
+/// is rejected as already existing.
+pub async fn store_document(
+    db: &DatabaseContext,
+    request: api::StoreDocumentRequest,
+    actor: Option<Uuid>,
+) -> Result<api::Entry, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
+    let frozen = crate::documents::freeze_document(
+        &mut tx,
+        &request.profile_name,
+        request.document_id,
+        request.expected_version_number,
+        request.rendered_output,
+        &request.renderer_version,
+    )
+    .await
+    .map_err(crate::documents::status)?;
+    let snapshot = &frozen.snapshot;
+    let template = &frozen.template_version;
+    let output_sha256 = crate::digest::sha256_hex(&frozen.output);
+    if let Some((existing_id, existing_sha256)) =
+        find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id).await?
+    {
+        if existing_sha256 != output_sha256 {
+            return Err(Status::already_exists(
+                "This document revision is already archived with different content",
+            ));
+        }
+        let entry = stored(&mut tx, schema_id, &request.profile_name, existing_id).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        return Ok(entry);
+    }
+    let title = match request.title.trim() {
+        "" => format!(
+            "{} {} v{}",
+            template.template_name, snapshot.document_run_id, snapshot.version_number
+        ),
+        title => title.to_string(),
+    };
+    // A PDF has no extractable words here, so Typst output is searched by the
+    // data it was rendered from; plain text is searched by its own words.
+    let search_text = match request.search_text.trim() {
+        "" => match frozen.format {
+            DocumentFormat::Typst => text::json_searchable(&snapshot.data),
+            DocumentFormat::PlainText => String::new(),
+        },
+        supplied => supplied.to_string(),
+    };
+    let id = store_with_retention_on(
+        &mut tx,
+        schema_id,
+        Store {
+            kind: EntryKind::Document,
+            title,
+            media_type: match frozen.format {
+                DocumentFormat::Typst => "application/pdf",
+                DocumentFormat::PlainText => "text/plain",
+            }
+            .into(),
+            content: frozen.output,
+            search_text,
+            source: snapshot
+                .source_records
+                .first()
+                .map(|source| (source.table_def_id, source.record_id)),
+            // Everything needed to show how the output came about.
+            metadata: json!({
+                "document_id": snapshot.document_run_id,
+                "snapshot_id": snapshot.id,
+                "version_number": snapshot.version_number,
+                "template_version_id": template.id,
+                "template_name": template.template_name,
+                "format": frozen.format,
+                "source_records": snapshot.source_records,
+                "data": snapshot.data,
+                "data_sha256": snapshot.data_sha256,
+                "template_source": template.source_code,
+                "template_source_sha256": template.source_sha256,
+                "renderer_version": template.renderer_version,
+                "render_provenance": render_provenance(frozen.format),
+            }),
+            archived_by: actor,
+        },
+        retain_until,
+        archived_at,
+    )
+    .await?;
+    let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(entry)
+}
+
+/// Who rendered the archived output: the server renders plain text itself,
+/// a Typst PDF is compiled by the client and only checked for its inputs.
+fn render_provenance(format: DocumentFormat) -> &'static str {
+    match format {
+        DocumentFormat::PlainText => "server",
+        DocumentFormat::Typst => "client_supplied",
+    }
+}
+
+/// The entry already archived for a document revision, as (id, content digest).
+async fn find_document_entry(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    document_id: i64,
+    snapshot_id: i64,
+) -> Result<Option<(i64, String)>, Status> {
+    sqlx::query_as(
+        "SELECT id, content_sha256 FROM legal_archive
+         WHERE schema_id = $1
+           AND kind = 'document'
+           AND metadata->>'document_id' = $2
+           AND metadata->>'snapshot_id' = $3
+         ORDER BY id ASC
+         LIMIT 1",
+    )
+    .bind(schema_id)
+    .bind(document_id.to_string())
+    .bind(snapshot_id.to_string())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)
+}
+
+/// The archive entries of document revisions, as
+/// snapshot id -> (entry id, archived at). Revisions never archived are absent.
+pub(crate) async fn find_for_snapshots(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    snapshot_ids: &[i64],
+) -> Result<HashMap<i64, (i64, jiff::Timestamp)>, Status> {
+    if snapshot_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let keys: Vec<String> = snapshot_ids.iter().map(i64::to_string).collect();
+    let rows: Vec<(String, i64, jiff_sqlx::Timestamp)> = sqlx::query_as(
+        "SELECT metadata->>'snapshot_id', id, archived_at FROM legal_archive
+         WHERE schema_id = $1 AND kind = 'document' AND metadata->>'snapshot_id' = ANY($2::TEXT[])
+         ORDER BY id ASC",
+    )
+    .bind(schema_id)
+    .bind(&keys)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut found = HashMap::with_capacity(rows.len());
+    for (snapshot_id, id, archived_at) in rows {
+        let snapshot_id: i64 = snapshot_id.parse().map_err(crate::error::data_loss)?;
+        // The first entry is the archived one; a revision is archived once.
+        found
+            .entry(snapshot_id)
+            .or_insert((id, archived_at.to_jiff()));
+    }
+    Ok(found)
+}
