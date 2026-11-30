@@ -140,6 +140,8 @@ pub async fn store_file(
 }
 
 /// Archives a document revision; a draft is finalized in the same commit.
+/// Retrying an archived revision returns its entry; different content for it
+/// is rejected as already existing.
 pub async fn store_document(
     db: &DatabaseContext,
     request: api::StoreDocumentRequest,
@@ -159,6 +161,20 @@ pub async fn store_document(
     .map_err(crate::documents::status)?;
     let snapshot = &frozen.snapshot;
     let template = &frozen.template_version;
+    let output_sha256 = crate::digest::sha256_hex(&frozen.output);
+    if let Some((existing_id, existing_sha256)) =
+        storage::find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id)
+            .await?
+    {
+        if existing_sha256 != output_sha256 {
+            return Err(Status::already_exists(
+                "This document revision is already archived with different content",
+            ));
+        }
+        let entry = stored(&mut tx, schema_id, &request.profile_name, existing_id).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        return Ok(entry);
+    }
     let title = match request.title.trim() {
         "" => format!(
             "{} {} v{}",

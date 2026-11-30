@@ -2658,6 +2658,128 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
     assert_eq!(latest.state, DocumentState::Draft);
 }
 
+#[tokio::test]
+async fn archiving_a_document_revision_again_returns_the_stored_entry() {
+    use common::proto::komp_ac::legal_archive::{ListEntriesRequest, StoreDocumentRequest};
+    use server::modules::legal_archive::service::{list_entries, store_document};
+
+    let pool = setup_isolated_db().await;
+    let db = server::db::DatabaseContext::uncached(pool.pool().clone());
+    for format in [DocumentFormat::PlainText, DocumentFormat::Typst] {
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(
+            &pool,
+            &profile,
+            &[format.module_id(), "legal_archive"],
+        )
+        .await;
+        let template = register_document_template_version(
+            &pool,
+            DocumentTemplateVersionInput {
+                pdf_layout: None,
+                template_name: format!("archived_{}", uuid::Uuid::new_v4().simple()),
+                input_table_name: "invoices".into(),
+                format,
+                source_code: match format {
+                    DocumentFormat::Typst => "#let komp_ac_fields = (\"invoice.number\",)".into(),
+                    DocumentFormat::PlainText => "Invoice {{invoice.number}}".into(),
+                },
+                renderer_version: match format {
+                    DocumentFormat::Typst => "typst 0.13.1".into(),
+                    DocumentFormat::PlainText => {
+                        server::modules::documents_text::template::VERSION.into()
+                    }
+                },
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        apply_invoice_template_table(
+            &pool,
+            ApplyInvoiceTemplateTableRequest {
+                profile_name: profile.clone(),
+                template_name: template.template_name.clone(),
+                template_version_id: template.id,
+                tables: vec![InvoiceTemplateTableDefinition {
+                    collection_path: String::new(),
+                    definition: Some(PostTableDefinitionRequest {
+                        profile_name: profile.clone(),
+                        table_name: "invoices".into(),
+                        columns: vec![ColumnDefinition {
+                            name: "Number".into(),
+                            field_type: "text".into(),
+                            ..Default::default()
+                        }],
+                        row_display_columns: vec!["Number".into()],
+                        ..Default::default()
+                    }),
+                }],
+                field_bindings: vec![regular_binding("invoice.number", "", "Number")],
+            },
+        )
+        .await
+        .unwrap();
+        let invoice =
+            insert_source_row(&pool, &profile, "invoices", &[("Number", Kind::Text("A-1".into()))])
+                .await;
+        let generated = generate_document(
+            &pool,
+            GeneratedDocumentInput {
+                profile_name: profile.clone(),
+                template_name: template.template_name.clone(),
+                expected_template_version_id: template.id,
+                source_records: vec![invoice],
+                data: json!({"invoice": {"number": "A-1"}}),
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        let request = |pdf: &[u8]| StoreDocumentRequest {
+            profile_name: profile.clone(),
+            document_id: generated.snapshot.document_run_id,
+            expected_version_number: generated.snapshot.version_number,
+            rendered_output: match format {
+                DocumentFormat::Typst => pdf.to_vec(),
+                DocumentFormat::PlainText => Vec::new(),
+            },
+            renderer_version: match format {
+                DocumentFormat::Typst => "typst 0.13.1".into(),
+                DocumentFormat::PlainText => String::new(),
+            },
+            ..Default::default()
+        };
+        async fn archived(db: &server::db::DatabaseContext, profile: &str) -> usize {
+            list_entries(
+                db,
+                &ListEntriesRequest {
+                    profile_name: profile.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .len()
+        }
+
+        let first = store_document(&db, request(b"%PDF-1.7 first"), None).await.unwrap();
+        let again = store_document(&db, request(b"%PDF-1.7 first"), None).await.unwrap();
+        assert_eq!(again, first);
+        assert_eq!(archived(&db, &profile).await, 1);
+        if format == DocumentFormat::Typst {
+            assert_eq!(first.content, b"%PDF-1.7 first");
+            let error = store_document(&db, request(b"%PDF-1.7 second"), None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), tonic::Code::AlreadyExists);
+            assert_eq!(archived(&db, &profile).await, 1);
+        } else {
+            assert_eq!(first.content, b"Invoice A-1");
+        }
+    }
+}
+
 async fn insert_source_row(
     pool: &server::db::DatabaseContext,
     profile: &str,

@@ -30,6 +30,12 @@ CREATE UNIQUE INDEX legal_archive_chain_successor
     ON legal_archive (schema_id, COALESCE(prev_entry_sha256, 'GENESIS'));
 
 CREATE INDEX legal_archive_source ON legal_archive (schema_id, source_table_id, source_record_id);
+-- One archived copy per document revision; a retry returns the stored one.
+CREATE UNIQUE INDEX legal_archive_document_snapshot
+    ON legal_archive (schema_id, (metadata->>'document_id'), (metadata->>'snapshot_id'))
+    WHERE kind = 'document'
+      AND metadata->>'document_id' IS NOT NULL
+      AND metadata->>'snapshot_id' IS NOT NULL;
 
 CREATE FUNCTION reject_legal_archive_mutation()
 RETURNS TRIGGER
