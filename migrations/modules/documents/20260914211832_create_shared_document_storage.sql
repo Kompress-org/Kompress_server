@@ -92,6 +92,26 @@ CREATE TABLE doc_runs (
 
 CREATE INDEX document_runs_profile_updated ON doc_runs (schema_id, updated_at DESC, id DESC);
 
+CREATE FUNCTION reject_finalized_document_run_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF OLD.finalized_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Finalized document runs are immutable';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER reject_finalized_document_run_mutation
+BEFORE UPDATE OR DELETE ON doc_runs
+FOR EACH ROW
+EXECUTE FUNCTION reject_finalized_document_run_mutation();
+
 CREATE TABLE doc_snapshots (
     id BIGINT PRIMARY KEY DEFAULT nextval('document_snapshot_ids'),
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
@@ -108,6 +128,20 @@ CREATE TABLE doc_snapshots (
     UNIQUE (schema_id, document_run_id, version_number),
     UNIQUE (schema_id, id, document_run_id)
 );
+
+CREATE FUNCTION reject_document_snapshot_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'Document snapshots are immutable';
+END;
+$$;
+
+CREATE TRIGGER reject_document_snapshot_mutation
+BEFORE UPDATE OR DELETE ON doc_snapshots
+FOR EACH ROW
+EXECUTE FUNCTION reject_document_snapshot_mutation();
 
 CREATE TABLE doc_bindings (
     id BIGSERIAL PRIMARY KEY,
