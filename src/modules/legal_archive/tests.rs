@@ -225,6 +225,80 @@ async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
     assert!(xml_only.is_empty());
 }
 
+fn mapping(table: &str, column: &str) -> xml_api::XmlMapping {
+    xml_api::XmlMapping {
+        profile_name: PROFILE.into(),
+        name: "Invoice".into(),
+        table_name: table.into(),
+        root_element: "Invoice".into(),
+        nodes: vec![xml_api::XmlMappingNode {
+            path: "ID".into(),
+            column: column.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// What was authorized is what is archived: a mapping changed after its
+/// template was authorized does not change what that template exports.
+#[sqlx::test(migrations = false)]
+async fn xml_is_archived_through_the_authorized_template(pool: sqlx::PgPool) {
+    let (db, writer) = setup(&pool, &["xml", "legal_archive"]).await;
+    create_table(&db, "invoices", &[("Number", "text")]).await;
+    create_table(&db, "secrets", &[("Code", "text")]).await;
+    let invoice = insert(&db, "invoices", &[("Number", "FA-7")]).await;
+    insert(&db, "secrets", &[("Code", "TOP-SECRET")]).await;
+    crate::modules::xml::service::put_mapping(&db, mapping("invoices", "Number"))
+        .await
+        .unwrap();
+    let pinned = crate::modules::xml::service::template(&db, PROFILE, " invoice ")
+        .await
+        .unwrap();
+
+    // The mapping now reads another table.
+    crate::modules::xml::service::put_mapping(&db, mapping("secrets", "Code"))
+        .await
+        .unwrap();
+    let current = crate::modules::xml::service::template(&db, PROFILE, "Invoice")
+        .await
+        .unwrap();
+    assert_eq!(current.scopes[0].table_name, "secrets");
+
+    let request = api::StoreXmlRequest {
+        profile_name: PROFILE.into(),
+        mapping: " invoice ".into(),
+        record_id: invoice,
+        title: String::new(),
+    };
+    let entry =
+        service::store_xml_with_template(&db, request.clone(), &pinned, Some(writer.actor))
+            .await
+            .unwrap();
+    let xml = String::from_utf8(entry.content).unwrap();
+    assert!(xml.contains("<ID>FA-7</ID>"), "{xml}");
+    assert!(!xml.contains("TOP-SECRET"), "{xml}");
+    assert_eq!(
+        entry.source,
+        Some(api::SourceRecord {
+            table_name: "invoices".into(),
+            record_id: invoice,
+        })
+    );
+    // Named by the mapping's stored name, not the caller's spelling.
+    assert_eq!(entry.title, format!("Invoice {invoice}"));
+    let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
+    assert_eq!(metadata, serde_json::json!({ "mapping": "Invoice" }));
+
+    // A template of no table of this profile exports nothing.
+    let mut foreign = pinned.clone();
+    foreign.scopes[0].table_id = i64::MAX;
+    let error = service::store_xml_with_template(&db, request, &foreign, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
+}
+
 #[sqlx::test(migrations = false)]
 async fn the_module_must_be_enabled(pool: sqlx::PgPool) {
     let (db, _) = setup(&pool, &["xml"]).await;

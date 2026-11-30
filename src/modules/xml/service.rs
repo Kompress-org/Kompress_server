@@ -14,7 +14,7 @@ use super::infer::{Inferred, infer};
 use super::path::Path;
 use super::read::{Misfits, extract, parse};
 use super::storage::{self, Catalog};
-use super::template::Template;
+pub(crate) use super::template::Template;
 use super::write::render;
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -138,8 +138,39 @@ pub(crate) async fn export_record_on(
     record_id: i64,
 ) -> Result<(String, i64), Status> {
     let (_, template) = storage::load(connection, &mut Catalog::new(schema_id), mapping).await?;
-    let record = data::load_record(connection, &template, record_id).await?;
-    Ok((render(&template, &record)?, template.scopes[0].table_id))
+    render_record_on(connection, &template, record_id).await
+}
+
+/// [`export_record_on`] through a template the caller already compiled and
+/// authorized, so what was authorized is exactly what is exported. The
+/// template must be one of `schema_id`'s mappings.
+pub(crate) async fn export_template_on(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    template: &Template,
+    record_id: i64,
+) -> Result<(String, i64), Status> {
+    let table_id = template.scopes[0].table_id;
+    let owner = crate::catalog::repo::tables::schema_id_by_id(&mut *connection, table_id)
+        .await
+        .map_err(crate::error::internal)?;
+    if owner != Some(schema_id) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::NotFound,
+            "server-template-c84d1f7a2b63",
+            &[("v0", template.name.clone())],
+        ));
+    }
+    render_record_on(connection, template, record_id).await
+}
+
+async fn render_record_on(
+    connection: &mut PgConnection,
+    template: &Template,
+    record_id: i64,
+) -> Result<(String, i64), Status> {
+    let record = data::load_record(connection, template, record_id).await?;
+    Ok((render(template, &record)?, template.scopes[0].table_id))
 }
 
 pub(crate) async fn export(
