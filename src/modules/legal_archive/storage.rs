@@ -5,7 +5,9 @@ use sqlx::{FromRow, PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::{EntryKind, invalid_entry, retention};
+use super::{EntryKind, chain, invalid_entry, retention};
+
+pub use super::chain::verify_chain_on;
 
 /// Largest record kept, so one entry stays one gRPC message.
 const MAX_CONTENT: usize = 100 * 1024 * 1024;
@@ -70,15 +72,43 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    // Hash the metadata as JSONB will hand it back, so verification reads the
+    // same value that was hashed.
+    let metadata: Value = sqlx::query_scalar("SELECT $1::JSONB")
+        .bind(&entry.metadata)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
     let content_sha256 = crate::digest::sha256_hex(&entry.content);
     let kind = entry.kind.as_str();
-    let chain_sha256 = chain_digest(previous.as_deref(), &content_sha256, kind, title);
+    let byte_size = i64::try_from(entry.content.len()).map_err(crate::error::internal)?;
+    // PostgreSQL keeps whole microseconds; the digest must cover what it keeps.
+    let archived_at = jiff::Timestamp::now()
+        .round(jiff::Unit::Microsecond)
+        .map_err(crate::error::internal)?;
+    let chain_sha256 = chain::digest(
+        chain::CURRENT,
+        &chain::Envelope {
+            previous: previous.as_deref(),
+            content_sha256: &content_sha256,
+            kind,
+            title,
+            media_type: &media_type,
+            byte_size,
+            source_table_id: source_table,
+            source_record_id: source_record,
+            metadata: &metadata,
+            archived_by: entry.archived_by,
+            archived_at,
+            retain_until: Some(retain_until),
+        },
+    );
     sqlx::query_scalar(
         "INSERT INTO legal_archive
              (schema_id, kind, title, media_type, content, content_sha256, byte_size, search_text,
               source_table_id, source_record_id, metadata, archived_by,
-              prev_entry_sha256, chain_sha256, retain_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+              prev_entry_sha256, chain_sha256, retain_until, chain_version, archived_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          RETURNING id",
     )
     .bind(entry.schema_id)
@@ -87,15 +117,17 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     .bind(&media_type)
     .bind(&entry.content)
     .bind(content_sha256)
-    .bind(i64::try_from(entry.content.len()).map_err(crate::error::internal)?)
+    .bind(byte_size)
     .bind(&entry.search_text)
     .bind(source_table)
     .bind(source_record)
-    .bind(&entry.metadata)
+    .bind(&metadata)
     .bind(entry.archived_by)
     .bind(previous)
     .bind(chain_sha256)
     .bind(retain_until.to_sqlx())
+    .bind(chain::CURRENT.as_i16())
+    .bind(archived_at.to_sqlx())
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| {
@@ -135,48 +167,6 @@ pub(crate) async fn find_document_entry(
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)
-}
-
-fn chain_digest(previous: Option<&str>, content_sha256: &str, kind: &str, title: &str) -> String {
-    let previous = previous.unwrap_or("GENESIS");
-    crate::digest::sha256_hex(format!("{previous}|{content_sha256}|{kind}|{title}").as_bytes())
-}
-
-#[derive(sqlx::FromRow)]
-struct ChainEntry {
-    id: i64,
-    kind: String,
-    title: String,
-    content: Vec<u8>,
-    content_sha256: String,
-    prev_entry_sha256: Option<String>,
-    chain_sha256: String,
-}
-
-pub async fn verify_chain_on(conn: &mut PgConnection, schema_id: i64) -> Result<usize, Status> {
-    use futures::TryStreamExt;
-
-    let mut entries = sqlx::query_as::<_, ChainEntry>(
-        "SELECT id, kind, title, content, content_sha256, prev_entry_sha256, chain_sha256
-         FROM legal_archive WHERE schema_id = $1 ORDER BY id ASC",
-    )
-    .bind(schema_id)
-    .fetch(conn);
-    let mut previous: Option<String> = None;
-    let mut count = 0;
-    while let Some(entry) = entries.try_next().await.map_err(crate::error::internal)? {
-        let digest = crate::digest::sha256_hex(&entry.content);
-        if digest != entry.content_sha256
-            || previous != entry.prev_entry_sha256
-            || chain_digest(previous.as_deref(), &digest, &entry.kind, &entry.title)
-                != entry.chain_sha256
-        {
-            return Err(Status::data_loss(format!("Invalid legal archive chain at entry {}", entry.id)));
-        }
-        previous = Some(entry.chain_sha256);
-        count += 1;
-    }
-    Ok(count)
 }
 
 #[derive(FromRow)]

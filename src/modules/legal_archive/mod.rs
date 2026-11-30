@@ -6,6 +6,7 @@
 //! finalized artifacts in the same transaction.
 
 mod capability;
+pub mod chain;
 pub mod grpc;
 mod retention;
 pub mod service;

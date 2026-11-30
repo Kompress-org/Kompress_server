@@ -2,7 +2,7 @@ use common::proto::komp_ac::legal_archive as api;
 use common::proto::komp_ac::table_definition::DeleteProfileRequest;
 use common::proto::komp_ac::xml as xml_api;
 
-use super::{EntryKind, service, storage, text};
+use super::{EntryKind, chain, service, storage, text};
 use crate::modules::xml::tests::database::{PROFILE, create_table, insert, setup};
 
 #[test]
@@ -599,6 +599,163 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
         error.message(),
         format!("Invalid legal archive chain at entry {renamed}")
     );
+}
+
+/// Inserts a V2 row whose chain digest covers the `hashed` metadata and
+/// retention date while the row itself keeps the `stored` ones.
+async fn insert_v2(
+    pool: &sqlx::PgPool,
+    schema_id: i64,
+    previous: Option<&str>,
+    hashed: (&serde_json::Value, jiff::civil::Date),
+    stored: (&serde_json::Value, jiff::civil::Date),
+    chain_version: i16,
+) -> Result<i64, sqlx::Error> {
+    use jiff_sqlx::ToSqlx;
+
+    let content: &[u8] = b"raw v2";
+    let content_sha256 = crate::digest::sha256_hex(content);
+    let archived_at = jiff::Timestamp::from_microsecond(1_732_990_000_123_456).unwrap();
+    let chain_sha256 = chain::digest(
+        chain::ChainVersion::V2,
+        &chain::Envelope {
+            previous,
+            content_sha256: &content_sha256,
+            kind: "file",
+            title: "Raw",
+            media_type: "text/plain",
+            byte_size: content.len() as i64,
+            source_table_id: None,
+            source_record_id: None,
+            metadata: hashed.0,
+            archived_by: None,
+            archived_at,
+            retain_until: Some(hashed.1),
+        },
+    );
+    sqlx::query_scalar(
+        "INSERT INTO legal_archive
+             (schema_id, kind, title, media_type, content, byte_size, content_sha256,
+              prev_entry_sha256, chain_sha256, chain_version, metadata, archived_at, retain_until)
+         VALUES ($1, 'file', 'Raw', 'text/plain', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id",
+    )
+    .bind(schema_id)
+    .bind(content)
+    .bind(content.len() as i64)
+    .bind(content_sha256)
+    .bind(previous)
+    .bind(chain_sha256)
+    .bind(chain_version)
+    .bind(stored.0)
+    .bind(archived_at.to_sqlx())
+    .bind(stored.1.to_sqlx())
+    .fetch_one(pool)
+    .await
+}
+
+/// The current chain covers every stored field, so a record whose metadata
+/// or retention date differs from what was hashed breaks the chain there.
+#[sqlx::test(migrations = false)]
+async fn v2_chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let mut ids = Vec::new();
+    for (title, content) in [("First", "one"), ("Second", "two")] {
+        let entry = service::store_file(&db, file(title, content.as_bytes()), None)
+            .await
+            .unwrap();
+        ids.push(entry.id);
+    }
+    for id in &ids {
+        let version: i16 =
+            sqlx::query_scalar("SELECT chain_version FROM legal_archive WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(version, chain::CURRENT.as_i16());
+    }
+    let (schema_id, tip): (i64, String) =
+        sqlx::query_as("SELECT schema_id, chain_sha256 FROM legal_archive WHERE id = $1")
+            .bind(ids[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
+    assert_eq!(
+        report,
+        chain::ChainReport {
+            valid: true,
+            verified_count: 2,
+            broken_entry_id: None,
+            detail: String::new(),
+        }
+    );
+
+    let honest = serde_json::json!({ "origin": "honest", "nested": { "b": 2, "a": 1 } });
+    let forged = serde_json::json!({ "origin": "forged", "nested": { "b": 2, "a": 1 } });
+    let retain = jiff::civil::date(2036, 11, 30);
+
+    // Only known chain versions can be stored.
+    let error = insert_v2(&pool, schema_id, Some(&tip), (&honest, retain), (&honest, retain), 3)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|db| db.constraint()),
+        Some("legal_archive_chain_version_valid"),
+        "{error}"
+    );
+
+    // Metadata changed after hashing.
+    let tampered = insert_v2(&pool, schema_id, Some(&tip), (&honest, retain), (&forged, retain), 2)
+        .await
+        .unwrap();
+    let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
+    assert!(!report.valid);
+    assert_eq!(report.verified_count, 2);
+    assert_eq!(report.broken_entry_id, Some(tampered));
+    assert!(!report.detail.is_empty());
+    let error = storage::verify_chain_on(&mut conn, schema_id).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    assert_eq!(
+        error.message(),
+        format!("Invalid legal archive chain at entry {tampered}")
+    );
+
+    // A raw V2 row that matches its digest verifies, so the stored
+    // timestamp, date and metadata read back exactly as they were hashed.
+    let other: i64 =
+        sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('archive_other') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let genesis = insert_v2(&pool, other, None, (&honest, retain), (&honest, retain), 2)
+        .await
+        .unwrap();
+    assert_eq!(storage::verify_chain_on(&mut conn, other).await.unwrap(), 1);
+
+    // Retention changed after hashing.
+    let genesis_sha256: String =
+        sqlx::query_scalar("SELECT chain_sha256 FROM legal_archive WHERE id = $1")
+            .bind(genesis)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let shortened = insert_v2(
+        &pool,
+        other,
+        Some(&genesis_sha256),
+        (&honest, retain),
+        (&honest, jiff::civil::date(2030, 1, 1)),
+        2,
+    )
+    .await
+    .unwrap();
+    let report = chain::inspect_chain_on(&mut conn, other).await.unwrap();
+    assert!(!report.valid);
+    assert_eq!(report.verified_count, 1);
+    assert_eq!(report.broken_entry_id, Some(shortened));
 }
 
 fn as_user<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
