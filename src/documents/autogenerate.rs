@@ -174,8 +174,10 @@ async fn generate(
             let Some(deleted) = deleted else {
                 continue;
             };
-            let run: Option<i64> = sqlx::query_scalar!(
-                "SELECT run.id FROM doc_runs run
+            // Every document of this invoice, not just the oldest: a later
+            // finalized run freezes the row even while an older draft exists.
+            let runs: Vec<(i64, bool)> = sqlx::query_as(
+                "SELECT run.id, run.finalized_at IS NOT NULL FROM doc_runs run
                  JOIN LATERAL (
                      SELECT template_version_id, source_records FROM doc_snapshots
                      WHERE document_run_id = run.id AND schema_id = run.schema_id
@@ -184,32 +186,29 @@ async fn generate(
                  WHERE run.schema_id = $1 AND snapshot.template_version_id = $2
                    AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
                    AND (snapshot.source_records->0->>'record_id')::bigint = $4
-                 ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
-                profile.schema_id,
-                template_id,
-                root,
-                root_record,
+                 ORDER BY run.id FOR UPDATE OF run",
             )
-            .fetch_optional(&mut **tx)
+            .bind(profile.schema_id)
+            .bind(template_id)
+            .bind(root)
+            .bind(root_record)
+            .fetch_all(&mut **tx)
             .await?;
-            let previous = match run {
-                Some(run) => Some(
+            // An archived invoice is frozen: its row and lines can no longer change.
+            if runs.iter().any(|&(_, finalized)| finalized) {
+                return Err(
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
+                        .into(),
+                );
+            }
+            let previous = match runs.first() {
+                Some(&(run, _)) => Some(
                     repo::snapshot_on(tx, &profile, run, None)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?,
                 ),
                 None => None,
             };
-            // An archived invoice is frozen: its row and lines can no longer change.
-            if previous
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.finalized_at.is_some())
-            {
-                return Err(
-                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
-                        .into(),
-                );
-            }
             if deleted {
                 continue;
             }

@@ -11,6 +11,7 @@ use super::storage::{self, Filter, NewEntry};
 use super::{EntryKind, invalid_entry, text};
 use crate::db::DatabaseContext;
 use crate::documents::DocumentFormat;
+use crate::modules::xml;
 
 /// The profile's schema id, if the archive is enabled for it.
 pub(crate) async fn require_enabled(
@@ -139,6 +140,8 @@ pub async fn store_file(
 }
 
 /// Archives a document revision; a draft is finalized in the same commit.
+/// Retrying an archived revision returns its entry; different content for it
+/// is rejected as already existing.
 pub async fn store_document(
     db: &DatabaseContext,
     request: api::StoreDocumentRequest,
@@ -158,6 +161,20 @@ pub async fn store_document(
     .map_err(crate::documents::status)?;
     let snapshot = &frozen.snapshot;
     let template = &frozen.template_version;
+    let output_sha256 = crate::digest::sha256_hex(&frozen.output);
+    if let Some((existing_id, existing_sha256)) =
+        storage::find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id)
+            .await?
+    {
+        if existing_sha256 != output_sha256 {
+            return Err(Status::already_exists(
+                "This document revision is already archived with different content",
+            ));
+        }
+        let entry = stored(&mut tx, schema_id, &request.profile_name, existing_id).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        return Ok(entry);
+    }
     let title = match request.title.trim() {
         "" => format!(
             "{} {} v{}",
@@ -211,18 +228,25 @@ pub async fn store_xml(
     request: api::StoreXmlRequest,
     actor: Option<Uuid>,
 ) -> Result<api::Entry, Status> {
+    let template = xml::service::template(db, &request.profile_name, &request.mapping).await?;
+    store_xml_with_template(db, request, &template, actor).await
+}
+
+/// Archives a record rendered through `template`, the one the caller
+/// authorized; `request.mapping` is not looked up again.
+pub(crate) async fn store_xml_with_template(
+    db: &DatabaseContext,
+    request: api::StoreXmlRequest,
+    template: &xml::service::Template,
+    actor: Option<Uuid>,
+) -> Result<api::Entry, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
-    crate::modules::xml::service::require_enabled(&mut tx, &request.profile_name).await?;
-    let (xml, table_id) = crate::modules::xml::service::export_record_on(
-        &mut tx,
-        schema_id,
-        &request.mapping,
-        request.record_id,
-    )
-    .await?;
+    xml::service::require_enabled(&mut tx, &request.profile_name).await?;
+    let (xml, table_id) =
+        xml::service::export_template_on(&mut tx, schema_id, template, request.record_id).await?;
     let title = match request.title.trim() {
-        "" => format!("{} {}", request.mapping.trim(), request.record_id),
+        "" => format!("{} {}", template.name, request.record_id),
         title => title.to_string(),
     };
     let id = store_on(
@@ -235,7 +259,7 @@ pub async fn store_xml(
             content: xml.into_bytes(),
             search_text: String::new(),
             source: Some((table_id, request.record_id)),
-            metadata: json!({ "mapping": request.mapping.trim() }),
+            metadata: json!({ "mapping": template.name }),
             archived_by: actor,
         },
     )

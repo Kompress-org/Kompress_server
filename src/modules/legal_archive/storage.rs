@@ -90,8 +90,37 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
         {
             return Status::aborted("Legal archive chain changed during the transaction");
         }
+        if error.as_database_error().and_then(|db| db.constraint())
+            == Some("legal_archive_document_snapshot")
+        {
+            return Status::already_exists("This document revision is already archived");
+        }
         crate::error::internal(error)
     })
+}
+
+/// The entry already archived for a document revision, as (id, content digest).
+pub(crate) async fn find_document_entry(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    document_id: i64,
+    snapshot_id: i64,
+) -> Result<Option<(i64, String)>, Status> {
+    sqlx::query_as(
+        "SELECT id, content_sha256 FROM legal_archive
+         WHERE schema_id = $1
+           AND kind = 'document'
+           AND metadata->>'document_id' = $2
+           AND metadata->>'snapshot_id' = $3
+         ORDER BY id ASC
+         LIMIT 1",
+    )
+    .bind(schema_id)
+    .bind(document_id.to_string())
+    .bind(snapshot_id.to_string())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::error::internal)
 }
 
 fn chain_digest(previous: Option<&str>, content_sha256: &str, kind: &str, title: &str) -> String {

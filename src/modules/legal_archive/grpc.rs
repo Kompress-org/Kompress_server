@@ -104,8 +104,16 @@ impl LegalArchive for LegalArchiveService {
             )
             .await?;
         }
+        // Export through the very template just authorized, not a reload
+        // of the mapping that may have changed since.
         Ok(Response::new(
-            service::store_xml(&self.db_pool, request.into_inner(), Some(actor)).await?,
+            service::store_xml_with_template(
+                &self.db_pool,
+                request.into_inner(),
+                &template,
+                Some(actor),
+            )
+            .await?,
         ))
     }
 
