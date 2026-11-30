@@ -7,6 +7,7 @@
 
 mod capability;
 pub mod grpc;
+mod retention;
 pub mod service;
 pub mod storage;
 mod text;

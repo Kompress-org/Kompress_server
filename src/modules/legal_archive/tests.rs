@@ -162,6 +162,73 @@ async fn files_are_kept_immutable_and_listed_newest_first(pool: sqlx::PgPool) {
     assert_eq!(indexed, 2);
 }
 
+/// A record is kept ten years unless the caller asks for a later day.
+#[sqlx::test(migrations = false)]
+async fn custom_retain_until_is_stored_and_past_dates_are_rejected(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let ten_years: jiff_sqlx::Date =
+        sqlx::query_scalar("SELECT (CURRENT_DATE + INTERVAL '10 years')::DATE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let default = service::store_file(&db, file("Default", b"default"), None)
+        .await
+        .unwrap();
+    assert_eq!(default.retain_until, ten_years.to_jiff().to_string());
+
+    let custom = service::store_file(
+        &db,
+        api::StoreFileRequest {
+            retain_until: " 2045-12-31 ".into(),
+            ..file("Custom", b"custom")
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(custom.retain_until, "2045-12-31");
+    let got = service::get_entry(&db, PROFILE, custom.id).await.unwrap();
+    assert_eq!(got.retain_until, "2045-12-31");
+    let listed = service::list_entries(
+        &db,
+        &api::ListEntriesRequest {
+            profile_name: PROFILE.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|entry| (entry.id, entry.retain_until.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (custom.id, "2045-12-31"),
+            (default.id, default.retain_until.as_str()),
+        ]
+    );
+
+    for retain_until in ["2000-01-01", "not-a-date"] {
+        let error = service::store_file(
+            &db,
+            api::StoreFileRequest {
+                retain_until: retain_until.into(),
+                ..file("Rejected", b"rejected")
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument, "{retain_until}");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 2);
+}
+
 #[sqlx::test(migrations = false)]
 async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
     let (db, writer) = setup(&pool, &["xml", "legal_archive"]).await;
@@ -191,6 +258,7 @@ async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
             mapping: "Invoice".into(),
             record_id: invoice,
             title: String::new(),
+            retain_until: String::new(),
         },
         Some(writer.actor),
     )
@@ -270,6 +338,7 @@ async fn xml_is_archived_through_the_authorized_template(pool: sqlx::PgPool) {
         mapping: " invoice ".into(),
         record_id: invoice,
         title: String::new(),
+        retain_until: String::new(),
     };
     let entry =
         service::store_xml_with_template(&db, request.clone(), &pinned, Some(writer.actor))
@@ -607,6 +676,7 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
         mapping: "Invoice".into(),
         record_id: invoice,
         title: String::new(),
+        retain_until: String::new(),
     };
     let get = |id: i64| api::GetEntryRequest {
         profile_name: PROFILE.into(),
