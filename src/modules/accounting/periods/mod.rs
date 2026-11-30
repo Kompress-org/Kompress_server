@@ -1,3 +1,4 @@
+pub(crate) mod approval_archive;
 pub(crate) mod balance_carry_forward;
 mod balances;
 pub(crate) mod closing;
@@ -7,6 +8,7 @@ pub(crate) mod profit_loss_setup;
 pub(crate) mod revaluation;
 pub(crate) mod revaluation_setup;
 
+pub use approval_archive::archive_profile_approval;
 pub use balance_carry_forward::list_carry_forward;
 pub use closing::{configure_closing_period, list_closing_periods};
 pub use lifecycle::{

@@ -46,9 +46,10 @@ pub(crate) use accounts::{
 pub(crate) use definition::{AccountingColumns, accounting_columns};
 pub use definition::{clone_accounting_definitions, register_accounting_definition};
 pub use periods::{
-    approve_profile, close_accounting_period, configure_accounting_period,
-    configure_closing_period, get_accounting_period, get_profile_approval, list_accounting_periods,
-    list_carry_forward, list_closing_periods, list_period_balances, reopen_accounting_period,
+    approve_profile, archive_profile_approval, close_accounting_period,
+    configure_accounting_period, configure_closing_period, get_accounting_period,
+    get_profile_approval, list_accounting_periods, list_carry_forward, list_closing_periods,
+    list_period_balances, reopen_accounting_period,
 };
 pub(crate) use posting::journal_id_for_source;
 pub use posting::{

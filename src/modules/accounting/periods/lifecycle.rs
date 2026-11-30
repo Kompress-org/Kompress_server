@@ -1,6 +1,6 @@
 //! Accounting-period lifecycle and snapshots.
 
-use crate::modules::legal_archive::{self, EntryKind};
+use crate::modules::legal_archive;
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use serde_json::json;
 use super::PeriodStatus;
@@ -770,29 +770,19 @@ pub async fn approve_profile(
         .await?
         .contains(legal_archive::ID)
     {
-        let metadata = json!({
-            "kind": "accounting_profile_approval",
-            "schema_id": schema_id,
-            "approved_by": approved_by_user_id,
-        });
-        let certificate = json!({
-            "schema_id": schema_id,
-            "profile": request.profile_name,
-            "approval": details,
-        });
-        legal_archive::service::store_on(
+        let (approved_at, _) = load_profile_approval(&mut tx, schema_id)
+            .await?
+            .ok_or_else(|| crate::error::internal("The profile approval is missing"))?;
+        super::approval_archive::store_certificate_on(
             &mut tx,
-            schema_id,
-            legal_archive::service::Store {
-                kind: EntryKind::File,
-                title: format!("accounting-approval-schema-{schema_id}.json"),
-                media_type: "application/json".into(),
-                content: crate::tables_data::operations::row_versioning::canonical_json_bytes(&certificate),
-                search_text: String::new(),
-                source: None,
-                metadata,
-                archived_by: Some(approved_by_user_id),
+            super::approval_archive::ApprovalCertificateInput {
+                schema_id,
+                profile_name: &request.profile_name,
+                approved_by: approved_by_user_id,
+                approved_at: approved_at.to_jiff(),
+                approval_details: details,
             },
+            approved_by_user_id,
         )
         .await?;
     }
@@ -940,7 +930,7 @@ async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<Profil
     })
 }
 
-async fn load_profile_approval(
+pub(super) async fn load_profile_approval(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<Option<(jiff_sqlx::Timestamp, Uuid)>, Status> {
