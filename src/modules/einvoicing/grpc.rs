@@ -274,16 +274,30 @@ impl Einvoicing for EinvoicingService {
                 }
             }
         }
-        if input.archive {
-            authorize_table_action(
-                &self.db_pool,
-                &request,
-                &input.profile_name,
-                crate::modules::legal_archive::TABLE,
-                action::INSERT,
-            )
-            .await?;
-        }
+        // A document an earlier receive was asked to archive is archived when
+        // it is finished, so whether the user may archive is known even when
+        // this receive does not ask to.
+        let may_archive = match authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            crate::modules::legal_archive::TABLE,
+            action::INSERT,
+        )
+        .await
+        {
+            Ok(_) => true,
+            Err(status)
+                if !input.archive
+                    && matches!(
+                        status.code(),
+                        tonic::Code::PermissionDenied | tonic::Code::NotFound
+                    ) =>
+            {
+                false
+            }
+            Err(status) => return Err(status),
+        };
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let writer = crate::modules::xml::Writer {
             actor,
@@ -295,6 +309,7 @@ impl Einvoicing for EinvoicingService {
                 &self.indexer_tx,
                 &writer,
                 &importable,
+                may_archive,
                 input,
             )
             .await?,

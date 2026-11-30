@@ -1580,10 +1580,16 @@ mod database {
             RECEIVED_INVOICE.to_string(),
             RECEIVED_CREDIT_NOTE.to_string(),
         ]);
-        let received =
-            service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
-                .await
-                .unwrap();
+        let received = service::receive_documents(
+            &db,
+            &mpsc::channel(64).0,
+            &writer,
+            &importable,
+            true,
+            &receive,
+        )
+        .await
+        .unwrap();
         let ids = |documents: &[api::ReceivedDocument]| {
             documents
                 .iter()
@@ -1636,13 +1642,64 @@ mod database {
             ]
         );
 
-        // Once the other receive gives up, the next one finishes in-1 from
-        // what was kept, archive included, without fetching it again.
+        // Once the other receive gives up, in-1 is still to be archived: a
+        // receive by someone who may not archive leaves it unarchived,
+        // unsettled and unacknowledged, and says why.
         other_receive.rollback().await.unwrap();
-        let resumed =
-            service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
+        let refused = service::receive_documents(
+            &db,
+            &mpsc::channel(64).0,
+            &writer,
+            &importable,
+            false,
+            &receive,
+        )
+        .await
+        .unwrap();
+        assert!(refused.documents.is_empty());
+        assert_eq!(refused.failures.len(), 2);
+        assert_eq!(refused.failures[0].provider_document_id, "in-1");
+        let error = &refused.failures[0].error;
+        assert!(error.contains("legal archive"), "{error}");
+        assert_eq!(refused.failures[1].provider_document_id, "gone");
+        {
+            let mut connection = db.acquire().await.unwrap();
+            match storage::received_progress(&mut connection, channel.id, "in-1")
                 .await
-                .unwrap();
+                .unwrap()
+            {
+                storage::Progress::Kept(id) => assert_eq!(id, kept_in_1),
+                other => panic!("{other:?}"),
+            }
+            assert!(
+                !crate::modules::legal_archive::storage::any(&mut connection, schema_id)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            acknowledged(&seen.lock().unwrap()),
+            [
+                "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
+                "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
+            ]
+        );
+
+        // The next receive by someone who may archive finishes in-1 from
+        // what was kept, archive included, without fetching it again, though
+        // it does not ask for the archive itself.
+        let resumed = service::receive_documents(
+            &db,
+            &mpsc::channel(64).0,
+            &writer,
+            &importable,
+            true,
+            &receive,
+        )
+        .await
+        .unwrap();
         assert_eq!(ids(&resumed.documents), ["in-1"]);
         assert_eq!(resumed.failures.len(), 1);
         let invoice_in = &resumed.documents[0];
@@ -1692,6 +1749,8 @@ mod database {
             [
                 "/sapi/document/receive/in-2/acknowledge",
                 "/sapi/document/receive/in-3/acknowledge",
+                "/sapi/document/receive/in-2/acknowledge",
+                "/sapi/document/receive/in-3/acknowledge",
                 "/sapi/document/receive/in-1/acknowledge",
                 "/sapi/document/receive/in-2/acknowledge",
                 "/sapi/document/receive/in-3/acknowledge",
@@ -1700,13 +1759,19 @@ mod database {
 
         // Listed again (an acknowledgement lost on the way), nothing is kept
         // or imported twice; it is only acknowledged again.
-        let again =
-            service::receive_documents(&db, &mpsc::channel(64).0, &writer, &importable, &receive)
-                .await
-                .unwrap();
+        let again = service::receive_documents(
+            &db,
+            &mpsc::channel(64).0,
+            &writer,
+            &importable,
+            true,
+            &receive,
+        )
+        .await
+        .unwrap();
         assert!(again.documents.is_empty());
         assert_eq!(again.failures.len(), 1);
-        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 8);
+        assert_eq!(acknowledged(&seen.lock().unwrap()).len(), 10);
 
         // The inbox comes a page at a time without the XML; one document
         // comes with it.
@@ -2405,6 +2470,7 @@ mod database {
             &mpsc::channel(64).0,
             &writer,
             &BTreeSet::new(),
+            true,
             &api::ReceiveDocumentsRequest {
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),

@@ -390,12 +390,14 @@ pub(crate) async fn inbound_mapping(
 /// but did not finish is finished by the next one; one another receive is
 /// finishing right now is left to it. Whatever fails stays waiting at the
 /// endpoint and is reported. A document only `importable` mappings can
-/// read is kept but not imported.
+/// read is kept but not imported. A document asked to be archived is
+/// finished only by a writer who `may_archive`.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
     writer: &xml::Writer,
     importable: &BTreeSet<String>,
+    may_archive: bool,
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
@@ -426,6 +428,7 @@ pub(crate) async fn receive_documents(
         channel: &channel,
         sapi,
         archive: request.archive,
+        may_archive,
     };
     let waiting = sapi
         .waiting(&channel.participant_id)
@@ -475,6 +478,8 @@ struct Inbox<'a> {
     channel: &'a Channel,
     sapi: Sapi<'a>,
     archive: bool,
+    /// The writer may insert into the legal archive.
+    may_archive: bool,
 }
 
 impl Inbox<'_> {
@@ -540,6 +545,15 @@ impl Inbox<'_> {
             tx.rollback().await.map_err(crate::error::internal)?;
             return Ok(None);
         };
+        if claimed.archive {
+            legal_archive::service::require_enabled(&mut tx, self.profile).await?;
+            // Left unsettled for a receive by someone who may archive it.
+            if !self.may_archive {
+                return Err(Status::permission_denied(
+                    "the document is to be archived, and you may not insert into the legal archive",
+                ));
+            }
+        }
         // A document that is not the channel's, or that the mappings cannot
         // read, is kept all the same, with what went wrong; a document the
         // import refuses stays in the XML import history too.
@@ -580,7 +594,6 @@ impl Inbox<'_> {
         let pending = kept.and_then(|kept| kept.pending);
         let record_id = pending.as_ref().map(|pending| pending.record_id());
         let archive_id = if claimed.archive {
-            legal_archive::service::require_enabled(&mut tx, self.profile).await?;
             let document_id = claimed.metadata["documentId"]
                 .as_str()
                 .unwrap_or(&claimed.provider_document_id);
