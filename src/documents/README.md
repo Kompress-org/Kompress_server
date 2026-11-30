@@ -36,17 +36,23 @@ callers supply the assembled JSON snapshot.
    and `expected_template_version_id` along with the data and source references.
 4. `UpdateDocument` appends a revision. Supply `profile_name` and the current
    `expected_version_number`; stale updates are rejected.
-5. `FinalizeDocument` checks the expected version, freezes that revision and the
-   exact output into global `document_archive`, and marks the owning profile's run finalized.
-   Further edits and repeated finalization are rejected. Finalization does not
-   freeze or close the business invoice rows.
-6. `GetArchivedDocument` retrieves the immutable output, source references, data,
-   template source, renderer version, and SHA-256 hashes for its owning profile.
-   Existing document/version reads and lists also require `profile_name`.
+5. `FinalizeDocument` checks the expected version and stamps `finalized_at` on
+   the owning profile's run. It takes no rendered output and creates zero archive
+   entries. Further document edits and repeated finalization are rejected. The
+   document provider's `AfterWrite` hook rejects edits and deletes on covered
+   invoice rows and their lines.
+6. `LegalArchive.StoreDocument` requires the optional `legal_archive` module.
+   It locks the run, checks the expected version, and renders plain text or
+   validates the caller's Typst PDF. It finalizes the run if it is still a draft
+   and appends an immutable, hash-chained entry to `legal_archive` in the same
+   transaction. Use `LegalArchive.GetEntry` for the output and metadata and
+   `LegalArchive.ListEntries` to browse entries by profile. Document/version
+   reads and lists also require `profile_name`.
 
-Reads require access to every recorded source table. Disabling or switching a
-provider is rejected while the profile has applied templates, bindings, drafts,
-or document history. Empty provisioned storage does not block switching.
+Document reads and archiving require access to every recorded source table.
+Disabling or switching a provider is rejected while the profile has applied
+templates, bindings, drafts, or document history. Empty provisioned storage
+does not block switching.
 
 Profile copy and blueprint export/import carry the module selection, template
 versions, table definitions, and field bindings. Shared source tables remain
@@ -55,24 +61,25 @@ Blueprint import rejects an incompatible document provider in the destination.
 
 ## Catalog access
 
-Activation registers `active_templates`, `doc_runs`,
-`doc_snapshots`, `doc_bindings`, and `document_archive` as ordinary readable system
-tables. They use the shared [module storage registration API](../catalog/README.md).
+Activation registers `active_templates`, `doc_runs`, `doc_snapshots`, and
+`doc_bindings` as ordinary readable system tables. They use the shared
+[module storage registration API](../catalog/README.md).
 Each provider declares its tables through `Capability::tables`; the framework
 registers them after shared migrations. Every declaration explicitly selects metadata
 columns, so newly added storage columns remain private. SQL types and nullability
 are discovered from the migrated storage.
-All five use `ExposedTable::shared`: their catalog entries belong to the enabled
+All four use `ExposedTable::shared`: their catalog entries belong to the enabled
 profile and apply a mandatory `schema_id` filter. They are not globally visible
 catalog tables.
 
-A role can read archive metadata through the usual grant
-`data:<profile>/document_archive` with action `read`. The same table grants apply
-to data reads, navigation, search, analytics, and link access. Reads expose IDs,
-revision metadata, timestamps, actors, format, and hashes as declared for each
-table. Snapshot data, source references, template source, and rendered output
-are excluded. Use the document RPCs for those payloads; their source-table
-authorization checks still apply.
+The `legal_archive` capability separately registers `legal_archive` as a
+profile-scoped, read-only catalog table when enabled. The
+`data:<profile>/legal_archive` grant uses `read` for catalog and archive RPC
+reads and `insert` for storing entries through the archive RPCs. The same table
+grants apply to data reads, navigation, search, analytics, and link access.
+Catalog reads expose the declared metadata columns for each table. Use the
+document RPCs for snapshot data and source references, and
+`LegalArchive.GetEntry` for archived output and its full metadata.
 
 The shared template library also registers `doc_templates` and
 `doc_versions` once in the global catalog at startup, even before
@@ -111,19 +118,20 @@ This declares bindings for `invoice.number`, `invoice.lines[].description`,
 literal text, null becomes empty text, and missing fields or wrong value types
 are errors. There is no calculation or scripting language.
 
-`RenderTextDocument` previews a pinned draft revision. Plain-text finalization
-renders on the server; leave `rendered_output` and `renderer_version` empty in
-`FinalizeDocument`. Source is limited to 1 MiB, output to 16 MiB, nesting to 32
-sections, and rendering to one million node/item steps.
+`RenderTextDocument` previews a pinned draft revision. Archiving plain text
+renders on the server. Leave `rendered_output` and `renderer_version` empty in
+`LegalArchive.StoreDocument`. Source is limited to 1 MiB, output to 16 MiB,
+nesting to 32 sections, and rendering to one million node/item steps.
 
 ## Typst
 
 Register `DOCUMENT_FORMAT_TYPST` with the existing `komp_ac_fields` contract and
-a pinned compiler version. Rendering remains caller-side. Finalization accepts
-PDF bytes (up to 32 MiB) and requires that pinned renderer-version string. The
-server checks the PDF signature and version string; it does not recompile or
-verify that a caller's PDF was produced from the snapshot. Archives preserve the
-submitted PDF exactly. No new UI controls are included in this server change.
+a pinned compiler version. Rendering remains caller-side.
+`LegalArchive.StoreDocument` accepts PDF bytes (up to 32 MiB) and requires that
+pinned renderer-version string. The server checks the PDF signature and version
+string. Archives preserve the submitted PDF exactly, without recompiling it or
+verifying that it was produced from the snapshot. No new UI controls are included
+in this server change.
 
 ## Verification
 
