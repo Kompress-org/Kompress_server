@@ -329,3 +329,20 @@ pub async fn list_entries(
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(entries)
 }
+
+/// Verifies every record in the profile's archive chain from genesis onward.
+pub async fn verify_chain(
+    db: &DatabaseContext,
+    profile: &str,
+) -> Result<api::VerifyChainResponse, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, profile).await?;
+    let report = super::chain::inspect_chain_on(&mut tx, schema_id).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok(api::VerifyChainResponse {
+        valid: report.valid,
+        verified_count: i64::try_from(report.verified_count).map_err(crate::error::internal)?,
+        broken_entry_id: report.broken_entry_id,
+        detail: report.detail,
+    })
+}

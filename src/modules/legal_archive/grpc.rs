@@ -140,4 +140,16 @@ impl LegalArchive for LegalArchiveService {
             entries: service::list_entries(&self.db_pool, input).await?,
         }))
     }
+
+    async fn verify_chain(
+        &self,
+        request: Request<VerifyChainRequest>,
+    ) -> Result<Response<VerifyChainResponse>, Status> {
+        let input = request.get_ref();
+        self.authorize(&request, &input.profile_name, action::READ)
+            .await?;
+        Ok(Response::new(
+            service::verify_chain(&self.db_pool, &input.profile_name).await?,
+        ))
+    }
 }

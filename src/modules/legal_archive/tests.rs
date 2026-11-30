@@ -863,6 +863,19 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
     assert_eq!(code(service.store_xml(as_user(actor, xml())).await), denied);
     assert_eq!(code(service.get_entry(as_user(actor, get(note.id))).await), denied);
     assert_eq!(code(service.list_entries(as_user(actor, list())).await), denied);
+    assert_eq!(
+        code(
+            service
+                .verify_chain(as_user(
+                    actor,
+                    api::VerifyChainRequest {
+                        profile_name: PROFILE.into(),
+                    },
+                ))
+                .await
+        ),
+        denied
+    );
 
     grant(&pool, "invoices", action::READ).await;
     grant(&pool, "legal_archive", action::READ).await;
@@ -893,4 +906,18 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
         listed.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
         [exported.id, scan.id, note.id]
     );
+    let verified = service
+        .verify_chain(as_user(
+            actor,
+            api::VerifyChainRequest {
+                profile_name: PROFILE.into(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(verified.valid);
+    assert_eq!(verified.verified_count, 3);
+    assert_eq!(verified.broken_entry_id, None);
+    assert!(verified.detail.is_empty());
 }
