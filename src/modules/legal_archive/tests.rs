@@ -307,3 +307,113 @@ async fn the_module_must_be_enabled(pool: sqlx::PgPool) {
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
 }
+
+struct RawRow {
+    kind: &'static str,
+    title: &'static str,
+    media_type: &'static str,
+    content: &'static [u8],
+    byte_size: i64,
+    content_sha256: String,
+    prev_entry_sha256: Option<String>,
+    chain_sha256: String,
+    source: (Option<i64>, Option<i64>),
+    metadata: serde_json::Value,
+}
+
+async fn insert_raw(pool: &sqlx::PgPool, schema_id: i64, row: RawRow) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO legal_archive
+             (schema_id, kind, title, media_type, content, byte_size, content_sha256,
+              prev_entry_sha256, chain_sha256, source_table_id, source_record_id, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING id",
+    )
+    .bind(schema_id)
+    .bind(row.kind)
+    .bind(row.title)
+    .bind(row.media_type)
+    .bind(row.content)
+    .bind(row.byte_size)
+    .bind(row.content_sha256)
+    .bind(row.prev_entry_sha256)
+    .bind(row.chain_sha256)
+    .bind(row.source.0)
+    .bind(row.source.1)
+    .bind(row.metadata)
+    .fetch_one(pool)
+    .await
+}
+
+/// A writer that bypasses the service still cannot store a malformed record.
+#[sqlx::test(migrations = false)]
+async fn database_constraints_reject_malformed_archive_rows(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    // Media type parameters are allowed.
+    let first = service::store_file(
+        &db,
+        api::StoreFileRequest {
+            media_type: "text/plain; charset=utf-8".into(),
+            ..file("Note", b"first")
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let (schema_id, previous): (i64, String) =
+        sqlx::query_as("SELECT schema_id, chain_sha256 FROM legal_archive WHERE id = $1")
+            .bind(first.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let valid = || RawRow {
+        kind: "file",
+        title: "Raw",
+        media_type: "application/vnd.oasis+xml",
+        content: b"raw",
+        byte_size: 3,
+        content_sha256: crate::digest::sha256_hex(b"raw"),
+        prev_entry_sha256: Some(previous.clone()),
+        chain_sha256: crate::digest::sha256_hex(b"chain"),
+        source: (Some(1), Some(7)),
+        metadata: serde_json::json!({ "origin": "raw" }),
+    };
+
+    let cases: &[(&str, fn(&mut RawRow))] = &[
+        ("legal_archive_kind_valid", |row| row.kind = "pdf"),
+        ("legal_archive_title_nonempty", |row| row.title = "   "),
+        ("legal_archive_media_type_valid", |row| row.media_type = "pdf"),
+        ("legal_archive_media_type_valid", |row| row.media_type = "/plain"),
+        ("legal_archive_media_type_valid", |row| row.media_type = "text/"),
+        ("legal_archive_byte_size_matches", |row| {
+            row.content = b"";
+            row.byte_size = 0;
+        }),
+        ("legal_archive_byte_size_matches", |row| row.byte_size = 4),
+        ("legal_archive_content_sha256_valid", |row| row.content_sha256 = "abc".into()),
+        ("legal_archive_content_sha256_valid", |row| {
+            row.content_sha256 = row.content_sha256.to_uppercase()
+        }),
+        ("legal_archive_chain_sha256_valid", |row| row.chain_sha256 = String::new()),
+        ("legal_archive_prev_entry_sha256_valid", |row| {
+            row.prev_entry_sha256 = Some("GENESIS".into())
+        }),
+        ("legal_archive_metadata_object", |row| row.metadata = serde_json::json!([1])),
+        ("legal_archive_source_pair", |row| row.source = (Some(1), None)),
+        ("legal_archive_source_pair", |row| row.source = (None, Some(7))),
+        ("legal_archive_source_pair", |row| row.source = (Some(1), Some(0))),
+    ];
+    for &(constraint, change) in cases {
+        let mut row = valid();
+        change(&mut row);
+        let error = insert_raw(&pool, schema_id, row).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|db| db.constraint()),
+            Some(constraint),
+            "{error}"
+        );
+    }
+
+    // A well-formed row passes every constraint.
+    insert_raw(&pool, schema_id, valid()).await.unwrap();
+}

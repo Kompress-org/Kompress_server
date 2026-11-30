@@ -10,7 +10,7 @@ CREATE TABLE legal_archive (
     content BYTEA NOT NULL,
     content_sha256 TEXT NOT NULL,
     prev_entry_sha256 TEXT,
-    chain_sha256 TEXT NOT NULL DEFAULT '',
+    chain_sha256 TEXT NOT NULL,
     retain_until DATE,
     byte_size BIGINT NOT NULL,
     search_text TEXT NOT NULL DEFAULT '',
@@ -20,7 +20,24 @@ CREATE TABLE legal_archive (
     source_record_id BIGINT,
     metadata JSONB NOT NULL DEFAULT '{}',
     archived_by UUID REFERENCES users(id),
-    archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- The application validates first; these hold for every writer.
+    CONSTRAINT legal_archive_kind_valid CHECK (kind IN ('file', 'document', 'xml')),
+    CONSTRAINT legal_archive_title_nonempty CHECK (btrim(title) <> ''),
+    -- A type and a subtype around the first '/'; parameters may follow.
+    CONSTRAINT legal_archive_media_type_valid
+        CHECK (strpos(media_type, '/') > 1 AND strpos(media_type, '/') < char_length(media_type)),
+    CONSTRAINT legal_archive_byte_size_matches
+        CHECK (byte_size > 0 AND byte_size = octet_length(content)),
+    CONSTRAINT legal_archive_content_sha256_valid CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT legal_archive_chain_sha256_valid CHECK (chain_sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT legal_archive_prev_entry_sha256_valid
+        CHECK (prev_entry_sha256 IS NULL OR prev_entry_sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT legal_archive_metadata_object CHECK (jsonb_typeof(metadata) = 'object'),
+    CONSTRAINT legal_archive_source_pair CHECK (
+        (source_table_id IS NULL) = (source_record_id IS NULL)
+        AND (source_record_id IS NULL OR source_record_id > 0)
+    )
 );
 
 CREATE INDEX legal_archive_profile ON legal_archive (schema_id, id DESC);
