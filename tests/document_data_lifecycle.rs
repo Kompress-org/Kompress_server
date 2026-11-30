@@ -2506,6 +2506,158 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     assert_eq!(versions_after, versions_before);
 }
 
+#[tokio::test]
+async fn finalized_later_run_freezes_invoice_with_older_draft() {
+    use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
+
+    let pool = setup_isolated_db().await;
+    server::db::migrate(pool.pool()).await.unwrap();
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&pool, &profile, &["documents_text"]).await;
+    let template = register_document_template_version(
+        &pool,
+        DocumentTemplateVersionInput {
+            pdf_layout: None,
+            template_name: format!("frozen_{}", uuid::Uuid::new_v4().simple()),
+            input_table_name: "invoices".into(),
+            format: DocumentFormat::PlainText,
+            source_code: "Invoice {{invoice.number}}".into(),
+            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    apply_invoice_template_table(
+        &pool,
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(),
+            template_name: template.template_name.clone(),
+            template_version_id: template.id,
+            tables: vec![InvoiceTemplateTableDefinition {
+                collection_path: String::new(),
+                definition: Some(PostTableDefinitionRequest {
+                    profile_name: profile.clone(),
+                    table_name: "invoices".into(),
+                    columns: vec![ColumnDefinition {
+                        name: "Number".into(),
+                        field_type: "TEXT".into(),
+                        ..Default::default()
+                    }],
+                    row_display_columns: vec!["Number".into()],
+                    ..Default::default()
+                }],
+            }],
+            field_bindings: vec![regular_binding("invoice.number", "", "Number")],
+        },
+    )
+    .await
+    .unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let inserted = server::tables_data::post_table_data(
+        &pool,
+        common::proto::komp_ac::tables_data::PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "invoices".into(),
+            data: std::collections::HashMap::from([(
+                "Number".into(),
+                CellValue {
+                    kind: Some(Kind::Text("F-1".into())),
+                },
+            )]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let drafts = server::documents::list_documents(
+        &pool,
+        &profile,
+        Some(&template.template_name),
+        None,
+        None,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(drafts.len(), 1);
+    let draft = &drafts[0];
+    let source = draft.source_records[0].clone();
+    assert_eq!(source.record_id, inserted.inserted_id);
+
+    // A second run for the same invoice, finalized while the older automatic
+    // draft (the lower run id) stays a draft.
+    let generated = generate_document(
+        &pool,
+        GeneratedDocumentInput {
+            profile_name: profile.clone(),
+            template_name: template.template_name.clone(),
+            expected_template_version_id: template.id,
+            source_records: vec![source],
+            data: json!({"invoice": {"number": "F-1"}}),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let finalized = generated.snapshot.document_run_id;
+    assert!(draft.document_run_id < finalized);
+    finalize_document(
+        &pool,
+        FinalizeDocumentInput {
+            profile_name: profile.clone(),
+            document_run_id: finalized,
+            expected_version_number: 1,
+        },
+    )
+    .await
+    .unwrap();
+
+    let error = server::tables_data::put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "invoices".into(),
+            id: inserted.inserted_id,
+            expected_revision: inserted.row_revision,
+            data: std::collections::HashMap::from([(
+                "Number".into(),
+                CellValue {
+                    kind: Some(Kind::Text("F-2".into())),
+                },
+            )]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-document-row-frozen");
+    let error = server::tables_data::delete_table_data(
+        &pool,
+        DeleteTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "invoices".into(),
+            record_id: inserted.inserted_id,
+            expected_revision: inserted.row_revision,
+        },
+        &indexer,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-document-row-frozen");
+
+    // The older draft was not touched by the rejected writes.
+    let latest = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.version_number, 1);
+    assert_eq!(latest.state, DocumentState::Draft);
+}
+
 async fn insert_source_row(
     pool: &server::db::DatabaseContext,
     profile: &str,
