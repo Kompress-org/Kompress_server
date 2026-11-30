@@ -232,10 +232,19 @@ pub async fn list_entries(
     db: &DatabaseContext,
     request: &api::ListEntriesRequest,
 ) -> Result<Vec<api::Entry>, Status> {
+    list_entries_page(db, request).await.map(|page| page.entries)
+}
+
+/// One page of entries, newest first; `next_before_id` continues the listing.
+pub async fn list_entries_page(
+    db: &DatabaseContext,
+    request: &api::ListEntriesRequest,
+) -> Result<api::ListEntriesResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let source = resolve_source(&mut tx, &request.profile_name, request.source.as_ref()).await?;
-    let entries = storage::list(
+    let query = request.query.trim();
+    let page = storage::list(
         &mut tx,
         schema_id,
         &request.profile_name,
@@ -247,11 +256,16 @@ pub async fn list_entries(
                 _ => 100,
             },
             before_id: (request.before_id > 0).then_some(request.before_id),
+            query: (!query.is_empty()).then(|| query.to_string()),
         },
     )
     .await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(entries)
+    Ok(api::ListEntriesResponse {
+        entries: page.entries,
+        has_more: page.has_more,
+        next_before_id: page.next_before_id,
+    })
 }
 
 /// Verifies every record in the profile's archive chain from genesis onward.
