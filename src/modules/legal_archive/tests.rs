@@ -2,7 +2,7 @@ use common::proto::komp_ac::legal_archive as api;
 use common::proto::komp_ac::table_definition::DeleteProfileRequest;
 use common::proto::komp_ac::xml as xml_api;
 
-use super::{EntryKind, service, text};
+use super::{EntryKind, service, storage, text};
 use crate::modules::xml::tests::database::{PROFILE, create_table, insert, setup};
 
 #[test]
@@ -416,4 +416,254 @@ async fn database_constraints_reject_malformed_archive_rows(pool: sqlx::PgPool) 
 
     // A well-formed row passes every constraint.
     insert_raw(&pool, schema_id, valid()).await.unwrap();
+}
+
+fn chain(previous: &str, content_sha256: &str, kind: &str, title: &str) -> String {
+    crate::digest::sha256_hex(format!("{previous}|{content_sha256}|{kind}|{title}").as_bytes())
+}
+
+/// Every record links to the one before it, so a changed record breaks the
+/// chain right where it was changed, and the table cannot be emptied.
+#[sqlx::test(migrations = false)]
+async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let mut ids = Vec::new();
+    for (title, content) in [("First", "one"), ("Second", "two"), ("Third", "three")] {
+        let entry = service::store_file(&db, file(title, content.as_bytes()), None)
+            .await
+            .unwrap();
+        ids.push(entry.id);
+    }
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(PROFILE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(storage::verify_chain_on(&mut conn, schema_id).await.unwrap(), 3);
+
+    // A profile without records has an empty, valid chain.
+    let other: i64 =
+        sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('archive_other') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(storage::verify_chain_on(&mut conn, other).await.unwrap(), 0);
+
+    // Records are kept for ten years from the day they were archived.
+    let retained = sqlx::query_scalar::<_, bool>(
+        "SELECT retain_until = (CURRENT_DATE + INTERVAL '10 years')::DATE FROM legal_archive WHERE id = $1",
+    )
+    .bind(ids[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(retained);
+
+    // Nor can the whole table be emptied at once.
+    let error = sqlx::query("TRUNCATE TABLE legal_archive")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().map(|database| database.message()),
+        Some("Archived records are immutable"),
+        "{error}"
+    );
+    assert_eq!(storage::verify_chain_on(&mut conn, schema_id).await.unwrap(), 3);
+
+    // Content that does not match its digest breaks the chain at that record.
+    let tip: String = sqlx::query_scalar("SELECT chain_sha256 FROM legal_archive WHERE id = $1")
+        .bind(ids[2])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let forged = crate::digest::sha256_hex(b"forged");
+    let tampered = insert_raw(
+        &pool,
+        schema_id,
+        RawRow {
+            kind: "file",
+            title: "Tampered",
+            media_type: "text/plain",
+            content: b"real",
+            byte_size: 4,
+            chain_sha256: chain(&tip, &forged, "file", "Tampered"),
+            content_sha256: forged,
+            prev_entry_sha256: Some(tip),
+            source: (None, None),
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let error = storage::verify_chain_on(&mut conn, schema_id).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    assert_eq!(
+        error.message(),
+        format!("Invalid legal archive chain at entry {tampered}")
+    );
+
+    // A first record whose chain digest covers another title is caught too.
+    let genesis = crate::digest::sha256_hex(b"genesis");
+    let renamed = insert_raw(
+        &pool,
+        other,
+        RawRow {
+            kind: "file",
+            title: "Genesis",
+            media_type: "text/plain",
+            content: b"genesis",
+            byte_size: 7,
+            chain_sha256: chain("GENESIS", &genesis, "file", "Renamed"),
+            content_sha256: genesis,
+            prev_entry_sha256: None,
+            source: (None, None),
+            metadata: serde_json::json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let error = storage::verify_chain_on(&mut conn, other).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    assert_eq!(
+        error.message(),
+        format!("Invalid legal archive chain at entry {renamed}")
+    );
+}
+
+fn as_user<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(value);
+    request.extensions_mut().insert(crate::auth::jwt::Claims {
+        sub: actor,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+}
+
+fn code<T>(result: Result<T, tonic::Status>) -> tonic::Code {
+    result.err().map_or(tonic::Code::Ok, |status| status.code())
+}
+
+async fn grant(pool: &sqlx::PgPool, table: &str, action: &str) {
+    let object = crate::auth::rbac::resolve_table_object(pool, PROFILE, table)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('archivist', $1, $2)")
+        .bind(object)
+        .bind(action)
+        .execute(pool)
+        .await
+        .unwrap();
+    crate::auth::rbac::reload(pool).await.unwrap();
+}
+
+/// Archiving needs `insert` on the archive and `read` on what is archived;
+/// reading the archive needs `read` on it.
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
+    use crate::auth::rbac::action;
+    use api::legal_archive_server::LegalArchive;
+
+    let (db, writer) = setup(&pool, &["xml", "legal_archive"]).await;
+    create_table(&db, "invoices", &[("Number", "text")]).await;
+    let invoice = insert(&db, "invoices", &[("Number", "FA-9")]).await;
+    crate::modules::xml::service::put_mapping(&db, mapping("invoices", "Number"))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('archivist', 'data', FALSE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET role = 'archivist' WHERE id = $1")
+        .bind(writer.actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    match crate::auth::rbac::init_rbac(&pool).await {
+        Ok(()) => {}
+        Err(crate::auth::error::AuthError::ConfigError(message))
+            if message == "RBAC already initialized" =>
+        {
+            crate::auth::rbac::reload(&pool).await.unwrap();
+        }
+        Err(error) => panic!("{error}"),
+    }
+    let service = super::grpc::LegalArchiveService { db_pool: db.clone() };
+    let actor = writer.actor;
+    let sourced = || api::StoreFileRequest {
+        source: Some(api::SourceRecord {
+            table_name: "invoices".into(),
+            record_id: invoice,
+        }),
+        ..file("Scan", b"scan")
+    };
+    let xml = || api::StoreXmlRequest {
+        profile_name: PROFILE.into(),
+        mapping: "Invoice".into(),
+        record_id: invoice,
+        title: String::new(),
+    };
+    let get = |id: i64| api::GetEntryRequest {
+        profile_name: PROFILE.into(),
+        id,
+    };
+    let list = || api::ListEntriesRequest {
+        profile_name: PROFILE.into(),
+        ..Default::default()
+    };
+    let denied = tonic::Code::PermissionDenied;
+
+    // Without grants nothing is stored or read.
+    assert_eq!(code(service.store_file(as_user(actor, file("Note", b"x"))).await), denied);
+    assert_eq!(code(service.store_xml(as_user(actor, xml())).await), denied);
+    assert_eq!(code(service.get_entry(as_user(actor, get(1))).await), denied);
+    assert_eq!(code(service.list_entries(as_user(actor, list())).await), denied);
+
+    // Inserting into the archive does not grant reading what is archived.
+    grant(&pool, "legal_archive", action::INSERT).await;
+    let note = service
+        .store_file(as_user(actor, file("Note", b"x")))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(note.archived_by, actor.to_string());
+    assert_eq!(code(service.store_file(as_user(actor, sourced())).await), denied);
+    assert_eq!(code(service.store_xml(as_user(actor, xml())).await), denied);
+    assert_eq!(code(service.get_entry(as_user(actor, get(note.id))).await), denied);
+    assert_eq!(code(service.list_entries(as_user(actor, list())).await), denied);
+
+    grant(&pool, "invoices", action::READ).await;
+    grant(&pool, "legal_archive", action::READ).await;
+    let scan = service
+        .store_file(as_user(actor, sourced()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(scan.source, sourced().source);
+    let exported = service
+        .store_xml(as_user(actor, xml()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(exported.kind, api::EntryKind::Xml as i32);
+    let got = service
+        .get_entry(as_user(actor, get(note.id)))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(got, note);
+    let listed = service
+        .list_entries(as_user(actor, list()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        listed.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [exported.id, scan.id, note.id]
+    );
 }
