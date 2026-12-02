@@ -162,6 +162,74 @@ async fn files_are_kept_immutable_and_listed_newest_first(pool: sqlx::PgPool) {
     assert_eq!(indexed, 2);
 }
 
+async fn page(
+    db: &crate::db::DatabaseContext,
+    limit: i32,
+    before_id: i64,
+    query: &str,
+) -> api::ListEntriesResponse {
+    service::list_entries_page(
+        db,
+        &api::ListEntriesRequest {
+            profile_name: PROFILE.into(),
+            limit,
+            before_id,
+            query: query.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn ids(page: &api::ListEntriesResponse) -> Vec<i64> {
+    page.entries.iter().map(|entry| entry.id).collect()
+}
+
+#[sqlx::test(migrations = false)]
+async fn list_entries_supports_cursor_pagination_and_query_filter(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let mut stored = Vec::new();
+    for (title, content) in [
+        ("Alpha invoice", &b"Supplier ACME"[..]),
+        ("Beta", &b"Discount 50% off, code a_b"[..]),
+        ("Gamma", &b"500 units, code axb"[..]),
+    ] {
+        let entry = service::store_file(&db, file(title, content), None)
+            .await
+            .unwrap();
+        stored.push(entry);
+    }
+    let [alpha, beta, gamma] = [stored[0].id, stored[1].id, stored[2].id];
+
+    // A full page reports more and where the next one starts.
+    let first = page(&db, 2, 0, "").await;
+    assert_eq!(ids(&first), [gamma, beta]);
+    assert!(first.has_more);
+    assert_eq!(first.next_before_id, first.entries[1].id);
+    let second = page(&db, 2, first.next_before_id, "").await;
+    assert_eq!(ids(&second), [alpha]);
+    assert!(!second.has_more);
+    assert_eq!(second.next_before_id, 0);
+
+    // Exactly `limit` remaining entries is the last page.
+    let exact = page(&db, 2, gamma, "").await;
+    assert_eq!(ids(&exact), [beta, alpha]);
+    assert!(!exact.has_more);
+    assert_eq!(exact.next_before_id, 0);
+
+    // The query matches title or searchable text, ignoring case and blanks.
+    assert_eq!(ids(&page(&db, 0, 0, "ALPHA").await), [alpha]);
+    assert_eq!(ids(&page(&db, 0, 0, " acme ").await), [alpha]);
+    assert_eq!(ids(&page(&db, 0, 0, "   ").await), [gamma, beta, alpha]);
+
+    // `%` and `_` are literal characters, not wildcards.
+    assert_eq!(ids(&page(&db, 0, 0, "50%").await), [beta]);
+    assert_eq!(ids(&page(&db, 0, 0, "a_b").await), [beta]);
+    assert_eq!(ids(&page(&db, 0, 0, "%").await), [beta]);
+    assert_eq!(ids(&page(&db, 0, 0, "_").await), [beta]);
+}
+
 /// A record is kept ten years unless the caller asks for a later day.
 #[sqlx::test(migrations = false)]
 async fn custom_retain_until_is_stored_and_past_dates_are_rejected(pool: sqlx::PgPool) {

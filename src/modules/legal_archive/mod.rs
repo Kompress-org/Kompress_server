@@ -7,6 +7,7 @@
 
 mod capability;
 pub mod chain;
+pub(crate) mod documents;
 pub mod grpc;
 mod retention;
 pub mod service;

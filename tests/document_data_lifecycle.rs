@@ -1872,6 +1872,212 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
+async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
+    use common::proto::komp_ac::document_data::document_data_service_server::DocumentDataService;
+    use common::proto::komp_ac::document_data::{
+        GetDocumentRequest, GetDocumentVersionRequest, GetDocumentsRequest,
+    };
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
+    use server::documents::grpc::DocumentDataServiceImpl;
+
+    fn as_role<T>(role: &str, message: T) -> tonic::Request<T> {
+        let id = uuid::Uuid::new_v4();
+        let mut request = tonic::Request::new(message);
+        request.extensions_mut().insert(Claims {
+            sub: id,
+            exp: i64::MAX,
+            iat: 0,
+            epoch: 0,
+        });
+        request.extensions_mut().insert(AuthenticatedUser {
+            id,
+            role: role.into(),
+        });
+        request
+    }
+
+    /// Archive status as seen by `role` through GetDocument, GetDocumentVersion
+    /// and GetDocuments, in that order.
+    async fn statuses(
+        service: &DocumentDataServiceImpl,
+        role: &str,
+        profile_name: &str,
+        document_id: i64,
+    ) -> Vec<(Option<i64>, String)> {
+        let latest = service
+            .get_document(as_role(
+                role,
+                GetDocumentRequest {
+                    document_id,
+                    profile_name: profile_name.into(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .document
+            .unwrap();
+        let version = service
+            .get_document_version(as_role(
+                role,
+                GetDocumentVersionRequest {
+                    document_id,
+                    version_number: 1,
+                    profile_name: profile_name.into(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .document
+            .unwrap();
+        let listed = service
+            .get_documents(as_role(
+                role,
+                GetDocumentsRequest {
+                    profile_name: profile_name.into(),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .documents;
+        assert_eq!(listed.len(), 1);
+        [latest, version, listed.into_iter().next().unwrap()]
+            .into_iter()
+            .map(|document| {
+                assert_eq!(document.document_id, document_id);
+                (document.archive_entry_id, document.archived_at)
+            })
+            .collect()
+    }
+
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    test_support::enable_profile_modules(&pool, &profile_name, &["documents_text"]).await;
+    let template = register_document_template_version(
+        &pool,
+        DocumentTemplateVersionInput {
+            pdf_layout: None,
+            template_name: format!("invoice_{}", uuid::Uuid::new_v4().simple()),
+            input_table_name: "sales_invoice".into(),
+            format: DocumentFormat::PlainText,
+            source_code: "Invoice {{invoice.number}}".into(),
+            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    apply_invoice_template_table(
+        &pool,
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: profile_name.clone(),
+            template_name: template.template_name.clone(),
+            template_version_id: template.id,
+            tables: vec![InvoiceTemplateTableDefinition {
+                collection_path: String::new(),
+                definition: Some(PostTableDefinitionRequest {
+                    profile_name: profile_name.clone(),
+                    table_name: "sales_invoice".into(),
+                    columns: vec![ColumnDefinition {
+                        name: "number".into(),
+                        field_type: "text".into(),
+                        ..Default::default()
+                    }],
+                    row_display_columns: vec!["number".into()],
+                    ..Default::default()
+                }),
+            }],
+            field_bindings: vec![regular_binding("invoice.number", "", "number")],
+        },
+    )
+    .await
+    .unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "sales_invoice".into(),
+            data: std::collections::HashMap::from([(
+                "number".into(),
+                CellValue {
+                    kind: Some(Kind::Text("INV-001".into())),
+                },
+            )]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let document_id = server::documents::list_documents(&pool, &profile_name, None, None, None, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .document_run_id;
+
+    // Both roles read the invoice; only the archivist reads the archive.
+    let reader = format!("doc_reader_{}", uuid::Uuid::new_v4().simple());
+    let archivist = format!("doc_archivist_{}", uuid::Uuid::new_v4().simple());
+    for (role, tables) in [
+        (&reader, &["sales_invoice"][..]),
+        (&archivist, &["sales_invoice", "legal_archive"][..]),
+    ] {
+        sqlx::query("INSERT INTO roles (name, kind, built_in, parent) VALUES ($1, 'data', FALSE, NULL)")
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for table in tables {
+            sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+                .bind(role)
+                .bind(format!("data:{profile_name}/{table}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+    rbac::reload(&pool).await.unwrap();
+    let service = DocumentDataServiceImpl {
+        db_pool: pool.pool().clone(),
+    };
+    let unarchived = vec![(None, String::new()); 3];
+
+    // legal_archive disabled: no archive status even for the archivist.
+    assert_eq!(statuses(&service, &archivist, &profile_name, document_id).await, unarchived);
+
+    test_support::enable_profile_modules(&pool, &profile_name, &["legal_archive"]).await;
+    assert_eq!(statuses(&service, &archivist, &profile_name, document_id).await, unarchived);
+
+    let db = server::db::DatabaseContext::uncached(pool.pool().clone());
+    let entry = server::modules::legal_archive::service::store_document(
+        &db,
+        common::proto::komp_ac::legal_archive::StoreDocumentRequest {
+            profile_name: profile_name.clone(),
+            document_id,
+            expected_version_number: 1,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    let archived = statuses(&service, &archivist, &profile_name, document_id).await;
+    for (entry_id, archived_at) in &archived {
+        assert_eq!(*entry_id, Some(entry.id));
+        archived_at.parse::<jiff::Timestamp>().unwrap();
+    }
+    assert_eq!(statuses(&service, &reader, &profile_name, document_id).await, unarchived);
+}
+
+#[tokio::test]
 async fn both_formats_copy_template_configuration_and_shared_sources_without_history() {
     use common::proto::komp_ac::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
@@ -2729,7 +2935,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
                 profile_name: profile.clone(),
                 template_name: template.template_name.clone(),
                 expected_template_version_id: template.id,
-                source_records: vec![invoice],
+                source_records: vec![invoice.clone()],
                 data: json!({"invoice": {"number": "A-1"}}),
                 created_by: None,
             },
@@ -2777,6 +2983,44 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         } else {
             assert_eq!(first.content, b"Invoice A-1");
         }
+        let metadata: serde_json::Value = serde_json::from_str(&first.metadata_json).unwrap();
+        match format {
+            DocumentFormat::Typst => {
+                assert!(first.search_text.contains("A-1"), "{}", first.search_text);
+                assert_eq!(metadata["render_provenance"], "client_supplied");
+            }
+            DocumentFormat::PlainText => {
+                assert_eq!(first.search_text, "Invoice A-1");
+                assert_eq!(metadata["render_provenance"], "server");
+            }
+        }
+
+        let other = generate_document(
+            &pool,
+            GeneratedDocumentInput {
+                profile_name: profile.clone(),
+                template_name: template.template_name.clone(),
+                expected_template_version_id: template.id,
+                source_records: vec![invoice],
+                data: json!({"invoice": {"number": "A-1"}}),
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        let supplied = store_document(
+            &db,
+            StoreDocumentRequest {
+                document_id: other.snapshot.document_run_id,
+                expected_version_number: other.snapshot.version_number,
+                search_text: "  supplied words  ".into(),
+                ..request(b"%PDF-1.7 other")
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(supplied.search_text, "supplied words");
     }
 }
 

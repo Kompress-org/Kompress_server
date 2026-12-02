@@ -136,9 +136,9 @@ impl LegalArchive for LegalArchiveService {
         let input = request.get_ref();
         self.authorize(&request, &input.profile_name, action::READ)
             .await?;
-        Ok(Response::new(ListEntriesResponse {
-            entries: service::list_entries(&self.db_pool, input).await?,
-        }))
+        Ok(Response::new(
+            service::list_entries_page(&self.db_pool, input).await?,
+        ))
     }
 
     async fn verify_chain(

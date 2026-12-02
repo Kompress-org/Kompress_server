@@ -144,30 +144,6 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     })
 }
 
-/// The entry already archived for a document revision, as (id, content digest).
-pub(crate) async fn find_document_entry(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    document_id: i64,
-    snapshot_id: i64,
-) -> Result<Option<(i64, String)>, Status> {
-    sqlx::query_as(
-        "SELECT id, content_sha256 FROM legal_archive
-         WHERE schema_id = $1
-           AND kind = 'document'
-           AND metadata->>'document_id' = $2
-           AND metadata->>'snapshot_id' = $3
-         ORDER BY id ASC
-         LIMIT 1",
-    )
-    .bind(schema_id)
-    .bind(document_id.to_string())
-    .bind(snapshot_id.to_string())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::error::internal)
-}
-
 #[derive(FromRow)]
 struct EntryRow {
     id: i64,
@@ -246,6 +222,25 @@ pub(crate) struct Filter {
     pub kind: Option<EntryKind>,
     pub limit: i64,
     pub before_id: Option<i64>,
+    pub query: Option<String>,
+}
+
+pub(crate) struct ListPage {
+    pub entries: Vec<api::Entry>,
+    pub has_more: bool,
+    pub next_before_id: i64,
+}
+
+/// Makes `%`, `_` and `\` match themselves in an `ILIKE ... ESCAPE '\'` pattern.
+fn escape_like(q: &str) -> String {
+    let mut escaped = String::with_capacity(q.len());
+    for c in q.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 pub(crate) async fn list(
@@ -253,9 +248,13 @@ pub(crate) async fn list(
     schema_id: i64,
     profile: &str,
     filter: Filter,
-) -> Result<Vec<api::Entry>, Status> {
+) -> Result<ListPage, Status> {
     let (source_table, source_record) = filter.source.unzip();
-    let rows = sqlx::query_as::<_, EntryRow>(
+    let pattern = filter
+        .query
+        .as_deref()
+        .map(|q| format!("%{}%", escape_like(q)));
+    let mut rows = sqlx::query_as::<_, EntryRow>(
         "SELECT entry.id, entry.kind, entry.title, entry.media_type, entry.content_sha256,
                 entry.byte_size, entry.search_text, entry.source_record_id, entry.metadata,
                 entry.archived_by, entry.archived_at, entry.retain_until,
@@ -266,20 +265,38 @@ pub(crate) async fn list(
            AND ($2::BIGINT IS NULL OR (entry.source_table_id = $2 AND entry.source_record_id = $3))
            AND ($4::TEXT IS NULL OR entry.kind = $4)
            AND ($5::BIGINT IS NULL OR entry.id < $5)
-         ORDER BY entry.id DESC LIMIT $6",
+           AND ($6::TEXT IS NULL OR entry.title ILIKE $6 ESCAPE '\\' OR entry.search_text ILIKE $6 ESCAPE '\\')
+         ORDER BY entry.id DESC LIMIT $7",
     )
     .bind(schema_id)
     .bind(source_table)
     .bind(source_record)
     .bind(filter.kind.map(EntryKind::as_str))
     .bind(filter.before_id)
-    .bind(filter.limit)
+    .bind(pattern)
+    // One extra row tells whether another page follows.
+    .bind(filter.limit + 1)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    rows.into_iter()
+    let has_more = rows.len() as i64 > filter.limit;
+    if has_more {
+        rows.truncate(filter.limit as usize);
+    }
+    let entries = rows
+        .into_iter()
         .map(|row| decode!(row, profile, Vec::new()))
-        .collect()
+        .collect::<Result<Vec<_>, Status>>()?;
+    let next_before_id = if has_more {
+        entries.last().map_or(0, |entry| entry.id)
+    } else {
+        0
+    };
+    Ok(ListPage {
+        entries,
+        has_more,
+        next_before_id,
+    })
 }
 
 pub(crate) async fn any(connection: &mut PgConnection, schema_id: i64) -> Result<bool, Status> {
