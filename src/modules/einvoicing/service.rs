@@ -12,7 +12,9 @@ use uuid::Uuid;
 use super::format::{Checked, Format};
 use super::protocol::Protocol;
 use super::sapi::{self, Sapi};
-use super::storage::{self, Channel, DeliveryStatus, NewDelivery, NewReceived, Progress};
+use super::storage::{
+    self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, NewReceived, Progress,
+};
 use super::{credential_missing, invalid_channel, provider_failed, transport};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
@@ -219,10 +221,12 @@ pub(crate) async fn send_document(
     }
     let channel = &prepared.channel;
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
-    let outcome = match channel.protocol {
+    // Everything the send needs is checked before it is recorded, so a
+    // document that cannot go out leaves no pending delivery behind.
+    let outgoing = match channel.protocol {
         Protocol::HttpPost => {
             ready(channel)?;
-            transport::post(&channel.endpoint, &channel.headers, prepared.xml.clone()).await
+            Outgoing::HttpPost
         }
         Protocol::SapiSk => {
             let sapi = sapi_of(channel)?;
@@ -241,28 +245,32 @@ pub(crate) async fn send_document(
                     metadata.sender_participant_id, channel.participant_id
                 )));
             }
+            Outgoing::SapiSk(sapi, metadata)
+        }
+    };
+    // The exact document is kept before it leaves.
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let id = storage::begin_delivery(
+        &mut tx,
+        BeginDelivery {
+            channel_id: channel.id,
+            record_id: request.record_id,
+            xml: &prepared.xml,
+            document_sha256: &document_sha256,
+            archive_requested: request.archive,
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    let outcome = match outgoing {
+        Outgoing::HttpPost => {
+            transport::post(&channel.endpoint, &channel.headers, prepared.xml.clone()).await
+        }
+        Outgoing::SapiSk(sapi, metadata) => {
             sapi.send(&metadata, &prepared.xml, Uuid::new_v4()).await
         }
     };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let id = storage::record_delivery(
-        &mut tx,
-        NewDelivery {
-            channel_id: channel.id,
-            record_id: request.record_id,
-            status: outcome.status,
-            http_status: outcome.http_status,
-            response: &outcome.response,
-            document_sha256: &document_sha256,
-            provider_document_id: &outcome.provider_document_id,
-        },
-    )
-    .await?;
-    let delivery = storage::deliveries(&mut tx, channel, Some(request.record_id))
-        .await?
-        .into_iter()
-        .find(|delivery| delivery.id == id)
-        .ok_or_else(|| crate::error::internal("the recorded delivery is missing"))?;
     let archive_id = if request.archive && outcome.status == DeliveryStatus::Accepted {
         Some(
             legal_archive::service::store_on(
@@ -281,10 +289,10 @@ pub(crate) async fn send_document(
                         "mapping": channel.mapping,
                         "endpoint": channel.endpoint,
                         "protocol": channel.protocol.as_str(),
-                        "provider_document_id": delivery.provider_document_id,
-                        "delivery_id": delivery.id,
-                        "http_status": delivery.http_status,
-                        "response": delivery.response,
+                        "provider_document_id": outcome.provider_document_id,
+                        "delivery_id": id,
+                        "http_status": outcome.http_status,
+                        "response": outcome.response,
                     }),
                     archived_by: actor,
                 },
@@ -294,12 +302,35 @@ pub(crate) async fn send_document(
     } else {
         None
     };
+    storage::finish_delivery(
+        &mut tx,
+        FinishDelivery {
+            id,
+            status: outcome.status,
+            http_status: outcome.http_status,
+            response: &outcome.response,
+            provider_document_id: &outcome.provider_document_id,
+            archive_id,
+        },
+    )
+    .await?;
+    let delivery = storage::deliveries(&mut tx, channel, Some(request.record_id))
+        .await?
+        .into_iter()
+        .find(|delivery| delivery.id == id)
+        .ok_or_else(|| crate::error::internal("the recorded delivery is missing"))?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(api::SendDocumentResponse {
         check: Some(check),
         delivery: Some(delivery),
         archive_id,
     })
+}
+
+/// How a checked document goes out, once nothing it needs is missing.
+enum Outgoing<'a> {
+    HttpPost,
+    SapiSk(Sapi<'a>, sapi::Metadata),
 }
 
 /// The channel has an endpoint and every header set.

@@ -1,9 +1,10 @@
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest,
-    ConfigureAccountingPeriodRequest, ReopenAccountingPeriodRequest,
+    ConfigureAccountingPeriodRequest, GetProfileApprovalRequest, ReopenAccountingPeriodRequest,
 };
 use server::modules::accounting::{
-    approve_profile, configure_accounting_period, reopen_accounting_period,
+    approve_profile, archive_profile_approval, configure_accounting_period, get_profile_approval,
+    reopen_accounting_period,
 };
 use server::modules::legal_archive::storage::verify_chain_on;
 use server::table_definition::lifecycle_policy::{
@@ -267,6 +268,124 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
         format!("accounting-approval-schema-{schema_id}.json")
     );
     assert!(retained);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn approval_given_before_the_archive_is_archived_once_on_request() {
+    let fixture = Fixture::new().await;
+    provision_accounting(&fixture.pool, &fixture.profile).await;
+    let insert_user = "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id";
+    let approver: Uuid = sqlx::query_scalar(insert_user)
+        .bind(suffixed("approver"))
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+    let archivist: Uuid = sqlx::query_scalar(insert_user)
+        .bind(suffixed("archivist"))
+        .fetch_one(&*fixture.pool)
+        .await
+        .unwrap();
+    let period = configure_accounting_period(
+        &fixture.pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: fixture.profile.clone(),
+            period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    close_balance_only_fixture(
+        &fixture.pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+            ..Default::default()
+        },
+        approver,
+    )
+    .await
+    .unwrap();
+    approve_profile(
+        &fixture.pool,
+        ApproveProfileRequest {
+            profile_name: fixture.profile.clone(),
+        },
+        approver,
+    )
+    .await
+    .unwrap();
+    let approval = get_profile_approval(
+        &fixture.pool,
+        GetProfileApprovalRequest {
+            profile_name: fixture.profile.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(approval.approved);
+
+    let mut conn = fixture.pool.acquire().await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(&fixture.profile)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    let disabled = archive_profile_approval(&fixture.pool, &fixture.profile, archivist)
+        .await
+        .unwrap_err();
+    assert_eq!(disabled.code(), tonic::Code::FailedPrecondition);
+
+    // The archive's storage may only exist once the module is enabled.
+    enable_profile_modules(&fixture.pool, &fixture.profile, &["legal_archive"]).await;
+    let archived: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive WHERE schema_id = $1")
+            .bind(schema_id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(archived, 0);
+    let (archive_id, already_archived) =
+        archive_profile_approval(&fixture.pool, &fixture.profile, archivist)
+            .await
+            .unwrap();
+    assert!(!already_archived);
+
+    type ArchivedCertificate = (String, serde_json::Value, Vec<u8>, Option<Uuid>);
+    let (title, metadata, content, archived_by): ArchivedCertificate = sqlx::query_as(
+        "SELECT title, metadata, content, archived_by FROM legal_archive
+         WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(schema_id)
+    .bind(archive_id)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(title, format!("accounting-approval-schema-{schema_id}.json"));
+    assert_eq!(archived_by, Some(archivist));
+    assert_eq!(metadata["kind"], "accounting_profile_approval");
+    assert_eq!(metadata["approved_by"], approver.to_string());
+    assert_eq!(metadata["approved_at"], approval.approved_at);
+    let certificate: serde_json::Value = serde_json::from_slice(&content).unwrap();
+    assert_eq!(certificate["profile"], fixture.profile);
+    assert_eq!(certificate["approved_at"], approval.approved_at);
+    assert_eq!(certificate["approval"]["approved_by"], approver.to_string());
+    assert_eq!(certificate["approval"]["closed_period_count"], 1);
+    assert_eq!(verify_chain_on(&mut conn, schema_id).await.unwrap(), 1);
+
+    let repeated = archive_profile_approval(&fixture.pool, &fixture.profile, archivist)
+        .await
+        .unwrap();
+    assert_eq!(repeated, (archive_id, true));
+    let archived: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive WHERE schema_id = $1")
+            .bind(schema_id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(archived, 1);
 }
 
 #[tokio::test]

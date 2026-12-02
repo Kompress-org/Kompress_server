@@ -126,7 +126,7 @@ mod database {
     use tokio::sync::{mpsc, oneshot};
 
     use crate::db::DatabaseContext;
-    use crate::modules::einvoicing::{presets, service, storage};
+    use crate::modules::einvoicing::{archive, presets, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, create_table, setup};
 
     const UBL: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
@@ -945,6 +945,15 @@ mod database {
         invoice
     }
 
+    /// The document and the archive entry a delivery keeps.
+    async fn kept_delivery(pool: &sqlx::PgPool, id: i64) -> (String, Option<i64>) {
+        sqlx::query_as("SELECT xml, archive_id FROM einvoicing_deliveries WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     /// A customer imports the bundled preset into an empty profile, fills in
     /// an invoice, checks it and sends it. Nothing in the module knows UBL.
     #[sqlx::test(migrations = false)]
@@ -1030,6 +1039,12 @@ mod database {
             "{request}"
         );
         assert!(request.ends_with(EXPECTED), "{request}");
+        // The sent document is kept even when it is not archived.
+        assert_eq!(delivery.archive_id, None);
+        assert_eq!(
+            kept_delivery(&pool, delivery.id).await,
+            (EXPECTED.to_string(), None)
+        );
 
         // A second send needs an explicit resend.
         let again = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -1126,6 +1141,13 @@ mod database {
             entry.search_text
         );
         assert_eq!(entry.archived_by, writer.actor.to_string());
+        let delivery = sent.delivery.unwrap();
+        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
+        assert_eq!(delivery.archive_id, sent.archive_id);
+        assert_eq!(
+            kept_delivery(&pool, delivery.id).await,
+            (EXPECTED.to_string(), sent.archive_id)
+        );
 
         // An error blocks sending; nothing reaches the endpoint.
         let incomplete = insert(&db, customer, "einvoices", &[("Number", "FA-2027-0002")]).await;
@@ -1149,6 +1171,63 @@ mod database {
                 .iter()
                 .any(|issue| issue.path == "cac:InvoiceLine")
         );
+
+        // A send still in flight is listed as pending and does not count as
+        // sent; once it finishes, it does.
+        let mut connection = db.acquire().await.unwrap();
+        let schema_id = service::require_enabled(&mut connection, customer)
+            .await
+            .unwrap();
+        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
+            .await
+            .unwrap();
+        let pending = storage::begin_delivery(
+            &mut connection,
+            storage::BeginDelivery {
+                channel_id: channel.id,
+                record_id: incomplete,
+                xml: EXPECTED,
+                document_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
+                archive_requested: false,
+            },
+        )
+        .await
+        .unwrap();
+        let listed = storage::deliveries(&mut connection, &channel, Some(incomplete))
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, pending);
+        assert_eq!(listed[0].status, api::DeliveryStatus::Pending as i32);
+        assert_eq!(listed[0].archive_id, None);
+        assert!(
+            !storage::already_sent(&mut connection, channel.id, incomplete)
+                .await
+                .unwrap()
+        );
+        storage::finish_delivery(
+            &mut connection,
+            storage::FinishDelivery {
+                id: pending,
+                status: storage::DeliveryStatus::Accepted,
+                http_status: 202,
+                response: "202 Accepted",
+                provider_document_id: "",
+                archive_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let listed = storage::deliveries(&mut connection, &channel, Some(incomplete))
+            .await
+            .unwrap();
+        assert_eq!(listed[0].status, api::DeliveryStatus::Accepted as i32);
+        assert!(
+            storage::already_sent(&mut connection, channel.id, incomplete)
+                .await
+                .unwrap()
+        );
+        drop(connection);
 
         // The mapping a channel sends cannot be deleted under it.
         let error = crate::modules::xml::service::delete_mapping(&db, customer, MAPPING)
@@ -2518,5 +2597,233 @@ mod database {
             .await
             .unwrap();
         println!("acknowledged {id}");
+    }
+
+    /// The preset's channel posting to a plain HTTP endpoint.
+    async fn http_channel(db: &DatabaseContext, answer: &'static str) {
+        let (url, _request) = endpoint(answer).await;
+        service::put_channel(
+            db,
+            api::Channel {
+                profile_name: PROFILE.into(),
+                name: CHANNEL.into(),
+                format: FORMAT.into(),
+                mapping: MAPPING.into(),
+                endpoint: url,
+                protocol: api::Protocol::HttpPost as i32,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A document sent without the archive is archived afterwards exactly as
+    /// it went out, and only once.
+    #[sqlx::test(migrations = false)]
+    async fn an_accepted_delivery_is_archived_afterwards(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        http_channel(&db, "202 Accepted").await;
+        let send = api::SendDocumentRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            record_id: invoice,
+            resend: false,
+            archive: false,
+        };
+        let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
+            .await
+            .unwrap();
+        assert_eq!(sent.archive_id, None);
+        let delivery = sent.delivery.unwrap();
+        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
+        let (xml, archive_id) = kept_delivery(&pool, delivery.id).await;
+        assert_eq!(archive_id, None);
+        assert_eq!(
+            archive::delivery_source_table(&db, PROFILE, delivery.id)
+                .await
+                .unwrap(),
+            "einvoices"
+        );
+
+        let archived = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor))
+            .await
+            .unwrap();
+        assert!(!archived.already_archived);
+        let entry =
+            crate::modules::legal_archive::service::get_entry(&db, PROFILE, archived.archive_id)
+                .await
+                .unwrap();
+        assert_eq!(entry.content, xml.as_bytes());
+        assert_eq!(entry.media_type, "application/xml");
+        assert_eq!(entry.title, format!("{CHANNEL} {invoice}"));
+        assert_eq!(entry.source.unwrap().table_name, "einvoices");
+        assert_eq!(entry.archived_by, writer.actor.to_string());
+        let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
+        assert_eq!(metadata["delivery_id"], delivery.id);
+        assert_eq!(metadata["http_status"], 202);
+        assert_eq!(metadata["protocol"], "http_post");
+        assert_eq!(
+            kept_delivery(&pool, delivery.id).await,
+            (xml, Some(archived.archive_id))
+        );
+
+        let again = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor))
+            .await
+            .unwrap();
+        assert_eq!(again.archive_id, archived.archive_id);
+        assert!(again.already_archived);
+    }
+
+    /// Only a document the endpoint accepted is archived afterwards.
+    #[sqlx::test(migrations = false)]
+    async fn only_accepted_deliveries_are_archived(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let mut connection = db.acquire().await.unwrap();
+        let schema_id = service::require_enabled(&mut connection, PROFILE)
+            .await
+            .unwrap();
+        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
+            .await
+            .unwrap();
+        let pending = storage::begin_delivery(
+            &mut connection,
+            storage::BeginDelivery {
+                channel_id: channel.id,
+                record_id: 1,
+                xml: EXPECTED,
+                document_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
+                archive_requested: false,
+            },
+        )
+        .await
+        .unwrap();
+        drop(connection);
+        let error = archive::archive_delivery(&db, PROFILE, pending, Some(writer.actor))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+
+        let mut connection = db.acquire().await.unwrap();
+        storage::finish_delivery(
+            &mut connection,
+            storage::FinishDelivery {
+                id: pending,
+                status: storage::DeliveryStatus::Rejected,
+                http_status: 400,
+                response: "400 Bad Request",
+                provider_document_id: "",
+                archive_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        drop(connection);
+        let error = archive::archive_delivery(&db, PROFILE, pending, Some(writer.actor))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(
+            kept_delivery(&pool, pending).await,
+            (EXPECTED.to_string(), None)
+        );
+        let error = archive::archive_delivery(&db, PROFILE, pending + 1, Some(writer.actor))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::NotFound);
+    }
+
+    /// The archive entry a received document keeps.
+    async fn inbox_archive(pool: &sqlx::PgPool, id: i64) -> Option<i64> {
+        sqlx::query_scalar("SELECT archive_id FROM e_inbox WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// A document received without the archive is archived afterwards
+    /// exactly as it came in, once it is settled, and only once.
+    #[sqlx::test(migrations = false)]
+    async fn a_settled_inbox_entry_is_archived_afterwards(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let mut connection = db.acquire().await.unwrap();
+        let schema_id = service::require_enabled(&mut connection, PROFILE)
+            .await
+            .unwrap();
+        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
+            .await
+            .unwrap();
+        let routing = listed("in-1");
+        storage::keep_received(
+            &mut connection,
+            storage::NewReceived {
+                schema_id,
+                channel_id: channel.id,
+                provider_document_id: "in-1",
+                metadata: &routing,
+                xml: EXPECTED,
+                archive: false,
+            },
+        )
+        .await
+        .unwrap();
+        let storage::Progress::Kept(id) =
+            storage::received_progress(&mut connection, channel.id, "in-1")
+                .await
+                .unwrap()
+        else {
+            panic!("the received document was not kept");
+        };
+        drop(connection);
+        let error = archive::archive_inbox_entry(&db, PROFILE, id, Some(writer.actor))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+
+        let mut connection = db.acquire().await.unwrap();
+        storage::settle_received(
+            &mut connection,
+            storage::Settled {
+                id,
+                import_id: None,
+                record_id: None,
+                import_error: "",
+                archive_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        drop(connection);
+        assert_eq!(inbox_archive(&pool, id).await, None);
+
+        let archived = archive::archive_inbox_entry(&db, PROFILE, id, Some(writer.actor))
+            .await
+            .unwrap();
+        assert!(!archived.already_archived);
+        let entry =
+            crate::modules::legal_archive::service::get_entry(&db, PROFILE, archived.archive_id)
+                .await
+                .unwrap();
+        assert_eq!(entry.content, EXPECTED.as_bytes());
+        assert_eq!(entry.media_type, "application/xml");
+        assert_eq!(entry.title, format!("{CHANNEL} in-1"));
+        assert!(entry.source.is_none());
+        assert_eq!(entry.archived_by, writer.actor.to_string());
+        let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
+        assert_eq!(metadata["direction"], "received");
+        assert_eq!(metadata["provider_document_id"], "in-1");
+        assert_eq!(metadata["routing"], routing);
+        assert_eq!(inbox_archive(&pool, id).await, Some(archived.archive_id));
+
+        let again = archive::archive_inbox_entry(&db, PROFILE, id, Some(writer.actor))
+            .await
+            .unwrap();
+        assert_eq!(again.archive_id, archived.archive_id);
+        assert!(again.already_archived);
     }
 }

@@ -1,6 +1,7 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingStatus, ApproveProfileRequest,
+    AccountingPeriod, AccountingStatus, ApproveProfileRequest, ArchiveProfileApprovalRequest,
+    ArchiveProfileApprovalResponse,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     ConfigureClosingPeriodRequest, CorrectJournalRequest,
     GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest,
@@ -18,11 +19,11 @@ use tonic::{Request, Response, Status};
 use crate::auth::jwt::Claims;
 use crate::auth::rbac;
 use crate::modules::accounting::{
-    approve_profile, close_accounting_period, configure_accounting_period, correct_journal,
-    get_accounting_period, get_accounting_status, get_journal,
-    get_profile_approval, list_accounting_periods, list_carry_forward, list_period_balances,
-    list_unbalanced_journals, post_journal_for_actor, reopen_accounting_period, search_journals,
-    soft_delete_journal_line,
+    approve_profile, archive_profile_approval, close_accounting_period,
+    configure_accounting_period, correct_journal, get_accounting_period, get_accounting_status,
+    get_journal, get_profile_approval, list_accounting_periods, list_carry_forward,
+    list_period_balances, list_unbalanced_journals, post_journal_for_actor,
+    reopen_accounting_period, search_journals, soft_delete_journal_line,
 };
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use uuid::Uuid;
@@ -388,6 +389,34 @@ impl Accounting for AccountingServiceImpl {
         let approval =
             approve_profile(&self.db_pool, request.into_inner(), approved_by_user_id).await?;
         Ok(Response::new(approval))
+    }
+
+    async fn archive_profile_approval(
+        &self,
+        request: Request<ArchiveProfileApprovalRequest>,
+    ) -> Result<Response<ArchiveProfileApprovalResponse>, Status> {
+        let archived_by = authorize_accounting_setup(&self.db_pool, &request).await?;
+        let profile_name = &request.get_ref().profile_name;
+        crate::capabilities::runtime::selection::require_enabled(
+            &self.db_pool,
+            profile_name,
+            "accounting",
+        )
+        .await?;
+        rbac::authorize_table(
+            &self.db_pool,
+            &request,
+            profile_name,
+            crate::modules::legal_archive::TABLE,
+            rbac::action::INSERT,
+        )
+        .await?;
+        let (archive_id, already_archived) =
+            archive_profile_approval(&self.db_pool, profile_name, archived_by).await?;
+        Ok(Response::new(ArchiveProfileApprovalResponse {
+            archive_id,
+            already_archived,
+        }))
     }
 
     async fn get_profile_approval(

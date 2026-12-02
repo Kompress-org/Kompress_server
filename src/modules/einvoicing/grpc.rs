@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{presets, providers, service};
+use super::{archive, presets, providers, service};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -337,6 +337,71 @@ impl Einvoicing for EinvoicingService {
             .await?;
         Ok(Response::new(
             service::get_received(&self.db_pool, input).await?,
+        ))
+    }
+
+    /// Archiving a sent document afterwards takes `insert` on the archive and
+    /// `read` on the table of the record it sent.
+    async fn archive_delivery(
+        &self,
+        request: Request<ArchiveDeliveryRequest>,
+    ) -> Result<Response<ArchiveDeliveryResponse>, Status> {
+        let input = request.get_ref();
+        let actor = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            crate::modules::legal_archive::TABLE,
+            action::INSERT,
+        )
+        .await?;
+        let table =
+            archive::delivery_source_table(&self.db_pool, &input.profile_name, input.delivery_id)
+                .await?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            &table,
+            action::READ,
+        )
+        .await?;
+        Ok(Response::new(
+            archive::archive_delivery(
+                &self.db_pool,
+                &input.profile_name,
+                input.delivery_id,
+                Some(actor),
+            )
+            .await?,
+        ))
+    }
+
+    /// Archiving a received document afterwards takes `read` on the inbox
+    /// and `insert` on the archive.
+    async fn archive_inbox_entry(
+        &self,
+        request: Request<ArchiveInboxEntryRequest>,
+    ) -> Result<Response<ArchiveInboxEntryResponse>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ)
+            .await?;
+        let actor = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &input.profile_name,
+            crate::modules::legal_archive::TABLE,
+            action::INSERT,
+        )
+        .await?;
+        Ok(Response::new(
+            archive::archive_inbox_entry(
+                &self.db_pool,
+                &input.profile_name,
+                input.inbox_id,
+                Some(actor),
+            )
+            .await?,
         ))
     }
 

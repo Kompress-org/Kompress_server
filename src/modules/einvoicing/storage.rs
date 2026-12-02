@@ -422,6 +422,8 @@ pub(crate) async fn delete_channel(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeliveryStatus {
+    /// Recorded before the send; what the endpoint answered is not known yet.
+    Pending,
     Accepted,
     Rejected,
     Failed,
@@ -432,6 +434,7 @@ pub(crate) enum DeliveryStatus {
 impl DeliveryStatus {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Pending => "pending",
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
             Self::Failed => "failed",
@@ -441,6 +444,7 @@ impl DeliveryStatus {
 
     fn parse(value: &str) -> Result<Self, Status> {
         match value {
+            "pending" => Ok(Self::Pending),
             "accepted" => Ok(Self::Accepted),
             "rejected" => Ok(Self::Rejected),
             "failed" => Ok(Self::Failed),
@@ -453,6 +457,7 @@ impl DeliveryStatus {
 
     fn to_proto(self) -> api::DeliveryStatus {
         match self {
+            Self::Pending => api::DeliveryStatus::Pending,
             Self::Accepted => api::DeliveryStatus::Accepted,
             Self::Rejected => api::DeliveryStatus::Rejected,
             Self::Failed => api::DeliveryStatus::Failed,
@@ -461,35 +466,69 @@ impl DeliveryStatus {
     }
 }
 
-pub(crate) struct NewDelivery<'a> {
+/// A send about to happen, with the exact document that goes out.
+pub(crate) struct BeginDelivery<'a> {
     pub channel_id: i64,
     pub record_id: i64,
-    pub status: DeliveryStatus,
-    pub http_status: i32,
-    pub response: &'a str,
+    pub xml: &'a str,
     pub document_sha256: &'a str,
-    pub provider_document_id: &'a str,
+    pub archive_requested: bool,
 }
 
-pub(crate) async fn record_delivery(
+/// Records a send as pending before anything leaves, so the document is kept
+/// even when the send never finishes.
+pub(crate) async fn begin_delivery(
     connection: &mut PgConnection,
-    delivery: NewDelivery<'_>,
+    delivery: BeginDelivery<'_>,
 ) -> Result<i64, Status> {
-    sqlx::query_scalar!(
+    sqlx::query_scalar::<_, i64>(
         "INSERT INTO einvoicing_deliveries
-             (channel_id, record_id, status, http_status, response, document_sha256, provider_document_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
-        delivery.channel_id,
-        delivery.record_id,
-        delivery.status.as_str(),
-        delivery.http_status,
-        delivery.response,
-        delivery.document_sha256,
-        delivery.provider_document_id,
+             (channel_id, record_id, status, xml, document_sha256, archive_requested)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
+    .bind(delivery.channel_id)
+    .bind(delivery.record_id)
+    .bind(DeliveryStatus::Pending.as_str())
+    .bind(delivery.xml)
+    .bind(delivery.document_sha256)
+    .bind(delivery.archive_requested)
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)
+}
+
+/// What a pending send came to.
+pub(crate) struct FinishDelivery<'a> {
+    pub id: i64,
+    pub status: DeliveryStatus,
+    pub http_status: i32,
+    pub response: &'a str,
+    pub provider_document_id: &'a str,
+    pub archive_id: Option<i64>,
+}
+
+pub(crate) async fn finish_delivery(
+    connection: &mut PgConnection,
+    delivery: FinishDelivery<'_>,
+) -> Result<(), Status> {
+    let updated = sqlx::query(
+        "UPDATE einvoicing_deliveries
+         SET status = $2, http_status = $3, response = $4, provider_document_id = $5, archive_id = $6
+         WHERE id = $1",
+    )
+    .bind(delivery.id)
+    .bind(delivery.status.as_str())
+    .bind(delivery.http_status)
+    .bind(delivery.response)
+    .bind(delivery.provider_document_id)
+    .bind(delivery.archive_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    if updated.rows_affected() == 0 {
+        return Err(crate::error::internal("the pending delivery is missing"));
+    }
+    Ok(())
 }
 
 /// The record was accepted on the channel, or may have been: an unconfirmed
@@ -510,20 +549,33 @@ pub(crate) async fn already_sent(
     .map_err(crate::error::internal)
 }
 
+#[derive(sqlx::FromRow)]
+struct DeliveryRow {
+    id: i64,
+    record_id: i64,
+    status: String,
+    http_status: i32,
+    response: String,
+    document_sha256: String,
+    provider_document_id: String,
+    archive_id: Option<i64>,
+    created_at: jiff_sqlx::Timestamp,
+}
+
 pub(crate) async fn deliveries(
     connection: &mut PgConnection,
     channel: &Channel,
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
-    let rows = sqlx::query!(
-        r#"SELECT id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                created_at AS "created_at: jiff_sqlx::Timestamp"
+    let rows = sqlx::query_as::<_, DeliveryRow>(
+        "SELECT id, record_id, status, http_status, response, document_sha256, provider_document_id,
+                archive_id, created_at
          FROM einvoicing_deliveries
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
-         ORDER BY id DESC"#,
-        channel.id,
-        record_id,
+         ORDER BY id DESC",
     )
+    .bind(channel.id)
+    .bind(record_id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -539,6 +591,7 @@ pub(crate) async fn deliveries(
                 document_sha256: row.document_sha256,
                 created_at: row.created_at.to_jiff().to_string(),
                 provider_document_id: row.provider_document_id,
+                archive_id: row.archive_id,
             })
         })
         .collect()
