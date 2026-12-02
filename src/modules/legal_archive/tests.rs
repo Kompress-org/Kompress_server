@@ -487,10 +487,6 @@ async fn database_constraints_reject_malformed_archive_rows(pool: sqlx::PgPool) 
     insert_raw(&pool, schema_id, valid()).await.unwrap();
 }
 
-fn chain(previous: &str, content_sha256: &str, kind: &str, title: &str) -> String {
-    crate::digest::sha256_hex(format!("{previous}|{content_sha256}|{kind}|{title}").as_bytes())
-}
-
 /// Every record links to the one before it, so a changed record breaks the
 /// chain right where it was changed, and the table cannot be emptied.
 #[sqlx::test(migrations = false)]
@@ -557,7 +553,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
             media_type: "text/plain",
             content: b"real",
             byte_size: 4,
-            chain_sha256: chain(&tip, &forged, "file", "Tampered"),
+            chain_sha256: crate::digest::sha256_hex(b"tampered-chain"),
             content_sha256: forged,
             prev_entry_sha256: Some(tip),
             source: (None, None),
@@ -575,6 +571,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
 
     // A first record whose chain digest covers another title is caught too.
     let genesis = crate::digest::sha256_hex(b"genesis");
+    let empty_metadata = serde_json::json!({});
     let renamed = insert_raw(
         &pool,
         other,
@@ -584,11 +581,27 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
             media_type: "text/plain",
             content: b"genesis",
             byte_size: 7,
-            chain_sha256: chain("GENESIS", &genesis, "file", "Renamed"),
+            chain_sha256: chain::digest(
+                chain::CURRENT,
+                &chain::Envelope {
+                    previous: None,
+                    content_sha256: &genesis,
+                    kind: "file",
+                    title: "Renamed",
+                    media_type: "text/plain",
+                    byte_size: 7,
+                    source_table_id: None,
+                    source_record_id: None,
+                    metadata: &empty_metadata,
+                    archived_by: None,
+                    archived_at: jiff::Timestamp::from_microsecond(1_732_990_000_123_456).unwrap(),
+                    retain_until: None,
+                },
+            ),
             content_sha256: genesis,
             prev_entry_sha256: None,
             source: (None, None),
-            metadata: serde_json::json!({}),
+            metadata: empty_metadata,
         },
     )
     .await
@@ -601,9 +614,9 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
     );
 }
 
-/// Inserts a V2 row whose chain digest covers the `hashed` metadata and
+/// Inserts a row whose chain digest covers the `hashed` metadata and
 /// retention date while the row itself keeps the `stored` ones.
-async fn insert_v2(
+async fn insert_chain_row(
     pool: &sqlx::PgPool,
     schema_id: i64,
     previous: Option<&str>,
@@ -613,11 +626,11 @@ async fn insert_v2(
 ) -> Result<i64, sqlx::Error> {
     use jiff_sqlx::ToSqlx;
 
-    let content: &[u8] = b"raw v2";
+    let content: &[u8] = b"raw";
     let content_sha256 = crate::digest::sha256_hex(content);
     let archived_at = jiff::Timestamp::from_microsecond(1_732_990_000_123_456).unwrap();
     let chain_sha256 = chain::digest(
-        chain::ChainVersion::V2,
+        chain::CURRENT,
         &chain::Envelope {
             previous,
             content_sha256: &content_sha256,
@@ -654,10 +667,10 @@ async fn insert_v2(
     .await
 }
 
-/// The current chain covers every stored field, so a record whose metadata
-/// or retention date differs from what was hashed breaks the chain there.
+/// The chain covers every stored field, so a record whose metadata or
+/// retention date differs from what was hashed breaks the chain there.
 #[sqlx::test(migrations = false)]
-async fn v2_chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
+async fn chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
     let (db, _) = setup(&pool, &["legal_archive"]).await;
     let mut ids = Vec::new();
     for (title, content) in [("First", "one"), ("Second", "two")] {
@@ -698,9 +711,16 @@ async fn v2_chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
     let retain = jiff::civil::date(2036, 11, 30);
 
     // Only known chain versions can be stored.
-    let error = insert_v2(&pool, schema_id, Some(&tip), (&honest, retain), (&honest, retain), 3)
-        .await
-        .unwrap_err();
+    let error = insert_chain_row(
+        &pool,
+        schema_id,
+        Some(&tip),
+        (&honest, retain),
+        (&honest, retain),
+        2,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         error.as_database_error().and_then(|db| db.constraint()),
         Some("legal_archive_chain_version_valid"),
@@ -708,9 +728,16 @@ async fn v2_chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
     );
 
     // Metadata changed after hashing.
-    let tampered = insert_v2(&pool, schema_id, Some(&tip), (&honest, retain), (&forged, retain), 2)
-        .await
-        .unwrap();
+    let tampered = insert_chain_row(
+        &pool,
+        schema_id,
+        Some(&tip),
+        (&honest, retain),
+        (&forged, retain),
+        1,
+    )
+    .await
+    .unwrap();
     let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
     assert!(!report.valid);
     assert_eq!(report.verified_count, 2);
@@ -723,16 +750,23 @@ async fn v2_chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
         format!("Invalid legal archive chain at entry {tampered}")
     );
 
-    // A raw V2 row that matches its digest verifies, so the stored
-    // timestamp, date and metadata read back exactly as they were hashed.
+    // A raw row that matches its digest verifies, so the stored timestamp,
+    // date and metadata read back exactly as they were hashed.
     let other: i64 =
         sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('archive_other') RETURNING id")
             .fetch_one(&pool)
             .await
             .unwrap();
-    let genesis = insert_v2(&pool, other, None, (&honest, retain), (&honest, retain), 2)
-        .await
-        .unwrap();
+    let genesis = insert_chain_row(
+        &pool,
+        other,
+        None,
+        (&honest, retain),
+        (&honest, retain),
+        1,
+    )
+    .await
+    .unwrap();
     assert_eq!(storage::verify_chain_on(&mut conn, other).await.unwrap(), 1);
 
     // Retention changed after hashing.
@@ -742,13 +776,13 @@ async fn v2_chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    let shortened = insert_v2(
+    let shortened = insert_chain_row(
         &pool,
         other,
         Some(&genesis_sha256),
         (&honest, retain),
         (&honest, jiff::civil::date(2030, 1, 1)),
-        2,
+        1,
     )
     .await
     .unwrap();

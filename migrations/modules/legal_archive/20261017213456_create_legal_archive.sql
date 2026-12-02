@@ -33,7 +33,7 @@ CREATE TABLE legal_archive (
         CHECK (byte_size > 0 AND byte_size = octet_length(content)),
     CONSTRAINT legal_archive_content_sha256_valid CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT legal_archive_chain_sha256_valid CHECK (chain_sha256 ~ '^[0-9a-f]{64}$'),
-    CONSTRAINT legal_archive_chain_version_valid CHECK (chain_version IN (1, 2)),
+    CONSTRAINT legal_archive_chain_version_valid CHECK (chain_version = 1),
     CONSTRAINT legal_archive_prev_entry_sha256_valid
         CHECK (prev_entry_sha256 IS NULL OR prev_entry_sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT legal_archive_metadata_object CHECK (jsonb_typeof(metadata) = 'object'),

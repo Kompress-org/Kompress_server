@@ -19,14 +19,12 @@ const GENESIS: &str = "GENESIS";
 /// Which formula a row's `chain_sha256` was computed with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChainVersion {
-    /// Previous digest, content digest, kind and title.
-    V1 = 1,
     /// Every stored field of the record except its search text.
-    V2 = 2,
+    V1 = 1,
 }
 
 /// The formula new records are written with.
-pub(crate) const CURRENT: ChainVersion = ChainVersion::V2;
+pub(crate) const CURRENT: ChainVersion = ChainVersion::V1;
 
 impl ChainVersion {
     pub(crate) fn as_i16(self) -> i16 {
@@ -36,7 +34,6 @@ impl ChainVersion {
     pub(crate) fn parse(version: i16) -> Result<Self, String> {
         match version {
             1 => Ok(Self::V1),
-            2 => Ok(Self::V2),
             other => Err(format!("unknown chain version {other}")),
         }
     }
@@ -63,16 +60,9 @@ pub(crate) struct Envelope<'a> {
 pub(crate) fn digest(version: ChainVersion, envelope: &Envelope<'_>) -> String {
     let previous = envelope.previous.unwrap_or(GENESIS);
     match version {
-        ChainVersion::V1 => sha256_hex(
-            format!(
-                "{previous}|{}|{}|{}",
-                envelope.content_sha256, envelope.kind, envelope.title
-            )
-            .as_bytes(),
-        ),
-        ChainVersion::V2 => {
+        ChainVersion::V1 => {
             let payload = json!({
-                "v": ChainVersion::V2.as_i16(),
+                "v": ChainVersion::V1.as_i16(),
                 "prev": previous,
                 "content_sha256": envelope.content_sha256,
                 "kind": envelope.kind,
@@ -232,50 +222,20 @@ mod tests {
 
     #[test]
     fn versions_round_trip_and_unknown_ones_are_rejected() {
-        for version in [ChainVersion::V1, ChainVersion::V2] {
-            assert_eq!(ChainVersion::parse(version.as_i16()).unwrap(), version);
-        }
+        assert_eq!(
+            ChainVersion::parse(ChainVersion::V1.as_i16()).unwrap(),
+            ChainVersion::V1
+        );
         assert!(ChainVersion::parse(0).is_err());
-        assert!(ChainVersion::parse(3).is_err());
-        assert_eq!(CURRENT, ChainVersion::V2);
-    }
-
-    /// Records written before versioning keep their digest.
-    #[test]
-    fn v1_is_the_legacy_formula() {
-        let metadata = json!({ "a": 1 });
-        let envelope = sample(&metadata);
-        assert_eq!(
-            digest(ChainVersion::V1, &envelope),
-            sha256_hex(b"ab|cd|file|Invoice")
-        );
-        let genesis = Envelope {
-            previous: None,
-            ..sample(&metadata)
-        };
-        assert_eq!(
-            digest(ChainVersion::V1, &genesis),
-            sha256_hex(b"GENESIS|cd|file|Invoice")
-        );
-        // Fields outside the legacy formula do not change a V1 digest.
-        let other = json!({ "a": 2 });
-        let changed = Envelope {
-            media_type: "application/pdf",
-            retain_until: None,
-            ..sample(&other)
-        };
-        assert_eq!(
-            digest(ChainVersion::V1, &changed),
-            digest(ChainVersion::V1, &envelope)
-        );
+        assert!(ChainVersion::parse(2).is_err());
+        assert_eq!(CURRENT, ChainVersion::V1);
     }
 
     #[test]
-    fn v2_covers_every_field() {
+    fn digest_covers_every_field() {
         let metadata = json!({ "a": 1 });
         let other_metadata = json!({ "a": 2 });
-        let base = digest(ChainVersion::V2, &sample(&metadata));
-        assert_ne!(base, digest(ChainVersion::V1, &sample(&metadata)));
+        let base = digest(ChainVersion::V1, &sample(&metadata));
         let changes: Vec<(&str, Envelope<'_>)> = vec![
             (
                 "previous",
@@ -386,17 +346,17 @@ mod tests {
             ),
         ];
         for (field, envelope) in &changes {
-            assert_ne!(digest(ChainVersion::V2, envelope), base, "{field}");
+            assert_ne!(digest(ChainVersion::V1, envelope), base, "{field}");
         }
     }
 
     #[test]
-    fn v2_ignores_metadata_key_order() {
+    fn digest_ignores_metadata_key_order() {
         let ordered: Value = serde_json::from_str(r#"{"a":1,"b":{"x":1,"y":2}}"#).unwrap();
         let shuffled: Value = serde_json::from_str(r#"{"b":{"y":2,"x":1},"a":1}"#).unwrap();
         assert_eq!(
-            digest(ChainVersion::V2, &sample(&ordered)),
-            digest(ChainVersion::V2, &sample(&shuffled))
+            digest(ChainVersion::V1, &sample(&ordered)),
+            digest(ChainVersion::V1, &sample(&shuffled))
         );
     }
 }
