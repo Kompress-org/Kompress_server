@@ -51,15 +51,18 @@ pub(crate) async fn store_on(
     schema_id: i64,
     store: Store,
 ) -> Result<i64, Status> {
-    store_with_retention_on(connection, schema_id, store, None).await
+    let (today, archived_at) = storage::clock(&mut *connection).await?;
+    let retain_until = retention::default_retain_until(today)?;
+    store_with_retention_on(connection, schema_id, store, retain_until, archived_at).await
 }
 
-/// Keeps a record until `retain_until`, ten years from today when `None`.
+/// Keeps a record until `retain_until`, stamped with `archived_at`.
 pub(crate) async fn store_with_retention_on(
     connection: &mut PgConnection,
     schema_id: i64,
     store: Store,
-    retain_until: Option<jiff::civil::Date>,
+    retain_until: jiff::civil::Date,
+    archived_at: jiff::Timestamp,
 ) -> Result<i64, Status> {
     let search_text = if store.search_text.trim().is_empty() {
         text::searchable(&store.media_type, &store.content)
@@ -79,18 +82,22 @@ pub(crate) async fn store_with_retention_on(
             metadata: store.metadata,
             archived_by: store.archived_by,
             retain_until,
+            archived_at,
         },
     )
     .await
 }
 
-/// The requested retention day; empty means the default.
-async fn requested_retention(
+/// Resolves the requested retention day and archive timestamp from a single
+/// database clock query; empty input falls back to ten years from today.
+pub(crate) async fn resolve_retention(
     connection: &mut PgConnection,
     input: &str,
-) -> Result<Option<jiff::civil::Date>, Status> {
-    let today = storage::current_date(connection).await?;
-    retention::parse_optional(input, today)
+) -> Result<(jiff::civil::Date, jiff::Timestamp), Status> {
+    let (today, archived_at) = storage::clock(connection).await?;
+    let requested = retention::parse_optional(input, today)?;
+    let retain_until = retention::resolve(requested, today)?;
+    Ok((retain_until, archived_at))
 }
 
 async fn resolve_source(
@@ -139,7 +146,7 @@ pub async fn store_file(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let source = resolve_source(&mut tx, &request.profile_name, request.source.as_ref()).await?;
-    let retain_until = requested_retention(&mut tx, &request.retain_until).await?;
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
     let id = store_with_retention_on(
         &mut tx,
         schema_id,
@@ -154,6 +161,7 @@ pub async fn store_file(
             archived_by: actor,
         },
         retain_until,
+        archived_at,
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
@@ -171,7 +179,7 @@ pub async fn store_document(
 ) -> Result<api::Entry, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
-    let retain_until = requested_retention(&mut tx, &request.retain_until).await?;
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
     let frozen = crate::documents::freeze_document(
         &mut tx,
         &request.profile_name,
@@ -240,6 +248,7 @@ pub async fn store_document(
             archived_by: actor,
         },
         retain_until,
+        archived_at,
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
@@ -267,7 +276,7 @@ pub(crate) async fn store_xml_with_template(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     xml::service::require_enabled(&mut tx, &request.profile_name).await?;
-    let retain_until = requested_retention(&mut tx, &request.retain_until).await?;
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
     let (xml, table_id) =
         xml::service::export_template_on(&mut tx, schema_id, template, request.record_id).await?;
     let title = match request.title.trim() {
@@ -288,6 +297,7 @@ pub(crate) async fn store_xml_with_template(
             archived_by: actor,
         },
         retain_until,
+        archived_at,
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;

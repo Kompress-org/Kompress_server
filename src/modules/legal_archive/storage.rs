@@ -5,7 +5,7 @@ use sqlx::{FromRow, PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::{EntryKind, chain, invalid_entry, retention};
+use super::{EntryKind, chain, invalid_entry};
 
 pub use super::chain::verify_chain_on;
 
@@ -23,17 +23,22 @@ pub(crate) struct NewEntry {
     pub source: Option<(i64, i64)>,
     pub metadata: Value,
     pub archived_by: Option<Uuid>,
-    /// Ten years from today when `None`.
-    pub retain_until: Option<jiff::civil::Date>,
+    pub retain_until: jiff::civil::Date,
+    /// Whole microseconds, from [`clock`].
+    pub archived_at: jiff::Timestamp,
 }
 
-/// The database's `CURRENT_DATE`, fixed for the whole transaction.
-pub(crate) async fn current_date(connection: &mut PgConnection) -> Result<jiff::civil::Date, Status> {
-    sqlx::query_scalar::<_, jiff_sqlx::Date>("SELECT CURRENT_DATE")
-        .fetch_one(&mut *connection)
-        .await
-        .map(jiff_sqlx::Date::to_jiff)
-        .map_err(crate::error::internal)
+/// The database's current date and microsecond-precision timestamp, fixed for
+/// the whole transaction.
+pub(crate) async fn clock(
+    connection: &mut PgConnection,
+) -> Result<(jiff::civil::Date, jiff::Timestamp), Status> {
+    let (today, now): (jiff_sqlx::Date, jiff_sqlx::Timestamp) =
+        sqlx::query_as("SELECT CURRENT_DATE, date_trunc('microsecond', CURRENT_TIMESTAMP)")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
+    Ok((today.to_jiff(), now.to_jiff()))
 }
 
 pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> Result<i64, Status> {
@@ -57,8 +62,6 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     if !entry.metadata.is_object() {
         return Err(invalid_entry("metadata must be a JSON object"));
     }
-    let today = current_date(&mut *connection).await?;
-    let retain_until = retention::resolve(entry.retain_until, today)?;
     let (source_table, source_record) = entry.source.unzip();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal_archive_chain', $1))")
         .bind(entry.schema_id)
@@ -82,10 +85,6 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     let content_sha256 = crate::digest::sha256_hex(&entry.content);
     let kind = entry.kind.as_str();
     let byte_size = i64::try_from(entry.content.len()).map_err(crate::error::internal)?;
-    // PostgreSQL keeps whole microseconds; the digest must cover what it keeps.
-    let archived_at = jiff::Timestamp::now()
-        .round(jiff::Unit::Microsecond)
-        .map_err(crate::error::internal)?;
     let chain_sha256 = chain::digest(
         chain::CURRENT,
         &chain::Envelope {
@@ -99,8 +98,8 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
             source_record_id: source_record,
             metadata: &metadata,
             archived_by: entry.archived_by,
-            archived_at,
-            retain_until: Some(retain_until),
+            archived_at: entry.archived_at,
+            retain_until: Some(entry.retain_until),
         },
     );
     sqlx::query_scalar(
@@ -125,9 +124,9 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
     .bind(entry.archived_by)
     .bind(previous)
     .bind(chain_sha256)
-    .bind(retain_until.to_sqlx())
+    .bind(entry.retain_until.to_sqlx())
     .bind(chain::CURRENT.as_i16())
-    .bind(archived_at.to_sqlx())
+    .bind(entry.archived_at.to_sqlx())
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| {
