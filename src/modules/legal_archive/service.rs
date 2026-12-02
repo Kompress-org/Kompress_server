@@ -8,7 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::storage::{self, Filter, NewEntry};
-use super::{EntryKind, invalid_entry, text};
+use super::{EntryKind, invalid_entry, retention, text};
 use crate::db::DatabaseContext;
 use crate::documents::DocumentFormat;
 use crate::modules::xml;
@@ -45,11 +45,24 @@ pub(crate) struct Store {
     pub archived_by: Option<Uuid>,
 }
 
-/// Keeps a record for the profile and returns its id.
+/// Keeps a record for the profile, for ten years, and returns its id.
 pub(crate) async fn store_on(
     connection: &mut PgConnection,
     schema_id: i64,
     store: Store,
+) -> Result<i64, Status> {
+    let (today, archived_at) = storage::clock(&mut *connection).await?;
+    let retain_until = retention::default_retain_until(today)?;
+    store_with_retention_on(connection, schema_id, store, retain_until, archived_at).await
+}
+
+/// Keeps a record until `retain_until`, stamped with `archived_at`.
+pub(crate) async fn store_with_retention_on(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    store: Store,
+    retain_until: jiff::civil::Date,
+    archived_at: jiff::Timestamp,
 ) -> Result<i64, Status> {
     let search_text = if store.search_text.trim().is_empty() {
         text::searchable(&store.media_type, &store.content)
@@ -68,9 +81,23 @@ pub(crate) async fn store_on(
             source: store.source,
             metadata: store.metadata,
             archived_by: store.archived_by,
+            retain_until,
+            archived_at,
         },
     )
     .await
+}
+
+/// Resolves the requested retention day and archive timestamp from a single
+/// database clock query; empty input falls back to ten years from today.
+pub(crate) async fn resolve_retention(
+    connection: &mut PgConnection,
+    input: &str,
+) -> Result<(jiff::civil::Date, jiff::Timestamp), Status> {
+    let (today, archived_at) = storage::clock(connection).await?;
+    let requested = retention::parse_optional(input, today)?;
+    let retain_until = retention::resolve(requested, today)?;
+    Ok((retain_until, archived_at))
 }
 
 async fn resolve_source(
@@ -119,7 +146,8 @@ pub async fn store_file(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let source = resolve_source(&mut tx, &request.profile_name, request.source.as_ref()).await?;
-    let id = store_on(
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
+    let id = store_with_retention_on(
         &mut tx,
         schema_id,
         Store {
@@ -132,6 +160,8 @@ pub async fn store_file(
             metadata: metadata(&request.metadata_json)?,
             archived_by: actor,
         },
+        retain_until,
+        archived_at,
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
@@ -149,6 +179,7 @@ pub async fn store_document(
 ) -> Result<api::Entry, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
     let frozen = crate::documents::freeze_document(
         &mut tx,
         &request.profile_name,
@@ -182,7 +213,7 @@ pub async fn store_document(
         ),
         title => title.to_string(),
     };
-    let id = store_on(
+    let id = store_with_retention_on(
         &mut tx,
         schema_id,
         Store {
@@ -216,6 +247,8 @@ pub async fn store_document(
             }),
             archived_by: actor,
         },
+        retain_until,
+        archived_at,
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
@@ -243,13 +276,14 @@ pub(crate) async fn store_xml_with_template(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     xml::service::require_enabled(&mut tx, &request.profile_name).await?;
+    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
     let (xml, table_id) =
         xml::service::export_template_on(&mut tx, schema_id, template, request.record_id).await?;
     let title = match request.title.trim() {
         "" => format!("{} {}", template.name, request.record_id),
         title => title.to_string(),
     };
-    let id = store_on(
+    let id = store_with_retention_on(
         &mut tx,
         schema_id,
         Store {
@@ -262,6 +296,8 @@ pub(crate) async fn store_xml_with_template(
             metadata: json!({ "mapping": template.name }),
             archived_by: actor,
         },
+        retain_until,
+        archived_at,
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
@@ -302,4 +338,21 @@ pub async fn list_entries(
     .await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(entries)
+}
+
+/// Verifies every record in the profile's archive chain from genesis onward.
+pub async fn verify_chain(
+    db: &DatabaseContext,
+    profile: &str,
+) -> Result<api::VerifyChainResponse, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, profile).await?;
+    let report = super::chain::inspect_chain_on(&mut tx, schema_id).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok(api::VerifyChainResponse {
+        valid: report.valid,
+        verified_count: i64::try_from(report.verified_count).map_err(crate::error::internal)?,
+        broken_entry_id: report.broken_entry_id,
+        detail: report.detail,
+    })
 }

@@ -2,7 +2,7 @@ use common::proto::komp_ac::legal_archive as api;
 use common::proto::komp_ac::table_definition::DeleteProfileRequest;
 use common::proto::komp_ac::xml as xml_api;
 
-use super::{EntryKind, service, storage, text};
+use super::{EntryKind, chain, service, storage, text};
 use crate::modules::xml::tests::database::{PROFILE, create_table, insert, setup};
 
 #[test]
@@ -162,6 +162,73 @@ async fn files_are_kept_immutable_and_listed_newest_first(pool: sqlx::PgPool) {
     assert_eq!(indexed, 2);
 }
 
+/// A record is kept ten years unless the caller asks for a later day.
+#[sqlx::test(migrations = false)]
+async fn custom_retain_until_is_stored_and_past_dates_are_rejected(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let ten_years: jiff_sqlx::Date =
+        sqlx::query_scalar("SELECT (CURRENT_DATE + INTERVAL '10 years')::DATE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let default = service::store_file(&db, file("Default", b"default"), None)
+        .await
+        .unwrap();
+    assert_eq!(default.retain_until, ten_years.to_jiff().to_string());
+
+    let custom = service::store_file(
+        &db,
+        api::StoreFileRequest {
+            retain_until: " 2045-12-31 ".into(),
+            ..file("Custom", b"custom")
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(custom.retain_until, "2045-12-31");
+    let got = service::get_entry(&db, PROFILE, custom.id).await.unwrap();
+    assert_eq!(got.retain_until, "2045-12-31");
+    let listed = service::list_entries(
+        &db,
+        &api::ListEntriesRequest {
+            profile_name: PROFILE.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|entry| (entry.id, entry.retain_until.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (custom.id, "2045-12-31"),
+            (default.id, default.retain_until.as_str()),
+        ]
+    );
+
+    for retain_until in ["2000-01-01", "not-a-date"] {
+        let error = service::store_file(
+            &db,
+            api::StoreFileRequest {
+                retain_until: retain_until.into(),
+                ..file("Rejected", b"rejected")
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument, "{retain_until}");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM legal_archive")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 2);
+}
+
 #[sqlx::test(migrations = false)]
 async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
     let (db, writer) = setup(&pool, &["xml", "legal_archive"]).await;
@@ -191,6 +258,7 @@ async fn records_are_exported_as_xml_through_a_mapping(pool: sqlx::PgPool) {
             mapping: "Invoice".into(),
             record_id: invoice,
             title: String::new(),
+            retain_until: String::new(),
         },
         Some(writer.actor),
     )
@@ -270,6 +338,7 @@ async fn xml_is_archived_through_the_authorized_template(pool: sqlx::PgPool) {
         mapping: " invoice ".into(),
         record_id: invoice,
         title: String::new(),
+        retain_until: String::new(),
     };
     let entry =
         service::store_xml_with_template(&db, request.clone(), &pinned, Some(writer.actor))
@@ -418,10 +487,6 @@ async fn database_constraints_reject_malformed_archive_rows(pool: sqlx::PgPool) 
     insert_raw(&pool, schema_id, valid()).await.unwrap();
 }
 
-fn chain(previous: &str, content_sha256: &str, kind: &str, title: &str) -> String {
-    crate::digest::sha256_hex(format!("{previous}|{content_sha256}|{kind}|{title}").as_bytes())
-}
-
 /// Every record links to the one before it, so a changed record breaks the
 /// chain right where it was changed, and the table cannot be emptied.
 #[sqlx::test(migrations = false)]
@@ -488,7 +553,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
             media_type: "text/plain",
             content: b"real",
             byte_size: 4,
-            chain_sha256: chain(&tip, &forged, "file", "Tampered"),
+            chain_sha256: crate::digest::sha256_hex(b"tampered-chain"),
             content_sha256: forged,
             prev_entry_sha256: Some(tip),
             source: (None, None),
@@ -506,6 +571,7 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
 
     // A first record whose chain digest covers another title is caught too.
     let genesis = crate::digest::sha256_hex(b"genesis");
+    let empty_metadata = serde_json::json!({});
     let renamed = insert_raw(
         &pool,
         other,
@@ -515,11 +581,27 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
             media_type: "text/plain",
             content: b"genesis",
             byte_size: 7,
-            chain_sha256: chain("GENESIS", &genesis, "file", "Renamed"),
+            chain_sha256: chain::digest(
+                chain::CURRENT,
+                &chain::Envelope {
+                    previous: None,
+                    content_sha256: &genesis,
+                    kind: "file",
+                    title: "Renamed",
+                    media_type: "text/plain",
+                    byte_size: 7,
+                    source_table_id: None,
+                    source_record_id: None,
+                    metadata: &empty_metadata,
+                    archived_by: None,
+                    archived_at: jiff::Timestamp::from_microsecond(1_732_990_000_123_456).unwrap(),
+                    retain_until: None,
+                },
+            ),
             content_sha256: genesis,
             prev_entry_sha256: None,
             source: (None, None),
-            metadata: serde_json::json!({}),
+            metadata: empty_metadata,
         },
     )
     .await
@@ -530,6 +612,184 @@ async fn chain_verification_detects_tampering_and_accepts_valid_chains(pool: sql
         error.message(),
         format!("Invalid legal archive chain at entry {renamed}")
     );
+}
+
+/// Inserts a row whose chain digest covers the `hashed` metadata and
+/// retention date while the row itself keeps the `stored` ones.
+async fn insert_chain_row(
+    pool: &sqlx::PgPool,
+    schema_id: i64,
+    previous: Option<&str>,
+    hashed: (&serde_json::Value, jiff::civil::Date),
+    stored: (&serde_json::Value, jiff::civil::Date),
+    chain_version: i16,
+) -> Result<i64, sqlx::Error> {
+    use jiff_sqlx::ToSqlx;
+
+    let content: &[u8] = b"raw";
+    let content_sha256 = crate::digest::sha256_hex(content);
+    let archived_at = jiff::Timestamp::from_microsecond(1_732_990_000_123_456).unwrap();
+    let chain_sha256 = chain::digest(
+        chain::CURRENT,
+        &chain::Envelope {
+            previous,
+            content_sha256: &content_sha256,
+            kind: "file",
+            title: "Raw",
+            media_type: "text/plain",
+            byte_size: content.len() as i64,
+            source_table_id: None,
+            source_record_id: None,
+            metadata: hashed.0,
+            archived_by: None,
+            archived_at,
+            retain_until: Some(hashed.1),
+        },
+    );
+    sqlx::query_scalar(
+        "INSERT INTO legal_archive
+             (schema_id, kind, title, media_type, content, byte_size, content_sha256,
+              prev_entry_sha256, chain_sha256, chain_version, metadata, archived_at, retain_until)
+         VALUES ($1, 'file', 'Raw', 'text/plain', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id",
+    )
+    .bind(schema_id)
+    .bind(content)
+    .bind(content.len() as i64)
+    .bind(content_sha256)
+    .bind(previous)
+    .bind(chain_sha256)
+    .bind(chain_version)
+    .bind(stored.0)
+    .bind(archived_at.to_sqlx())
+    .bind(stored.1.to_sqlx())
+    .fetch_one(pool)
+    .await
+}
+
+/// The chain covers every stored field, so a record whose metadata or
+/// retention date differs from what was hashed breaks the chain there.
+#[sqlx::test(migrations = false)]
+async fn chain_detects_metadata_and_retention_tampering(pool: sqlx::PgPool) {
+    let (db, _) = setup(&pool, &["legal_archive"]).await;
+    let mut ids = Vec::new();
+    for (title, content) in [("First", "one"), ("Second", "two")] {
+        let entry = service::store_file(&db, file(title, content.as_bytes()), None)
+            .await
+            .unwrap();
+        ids.push(entry.id);
+    }
+    for id in &ids {
+        let version: i16 =
+            sqlx::query_scalar("SELECT chain_version FROM legal_archive WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(version, chain::CURRENT.as_i16());
+    }
+    let (schema_id, tip): (i64, String) =
+        sqlx::query_as("SELECT schema_id, chain_sha256 FROM legal_archive WHERE id = $1")
+            .bind(ids[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
+    assert_eq!(
+        report,
+        chain::ChainReport {
+            valid: true,
+            verified_count: 2,
+            broken_entry_id: None,
+            detail: String::new(),
+        }
+    );
+
+    let honest = serde_json::json!({ "origin": "honest", "nested": { "b": 2, "a": 1 } });
+    let forged = serde_json::json!({ "origin": "forged", "nested": { "b": 2, "a": 1 } });
+    let retain = jiff::civil::date(2036, 11, 30);
+
+    // Only known chain versions can be stored.
+    let error = insert_chain_row(
+        &pool,
+        schema_id,
+        Some(&tip),
+        (&honest, retain),
+        (&honest, retain),
+        2,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|db| db.constraint()),
+        Some("legal_archive_chain_version_valid"),
+        "{error}"
+    );
+
+    // Metadata changed after hashing.
+    let tampered = insert_chain_row(
+        &pool,
+        schema_id,
+        Some(&tip),
+        (&honest, retain),
+        (&forged, retain),
+        1,
+    )
+    .await
+    .unwrap();
+    let report = chain::inspect_chain_on(&mut conn, schema_id).await.unwrap();
+    assert!(!report.valid);
+    assert_eq!(report.verified_count, 2);
+    assert_eq!(report.broken_entry_id, Some(tampered));
+    assert!(!report.detail.is_empty());
+    let error = storage::verify_chain_on(&mut conn, schema_id).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DataLoss);
+    assert_eq!(
+        error.message(),
+        format!("Invalid legal archive chain at entry {tampered}")
+    );
+
+    // A raw row that matches its digest verifies, so the stored timestamp,
+    // date and metadata read back exactly as they were hashed.
+    let other: i64 =
+        sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('archive_other') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let genesis = insert_chain_row(
+        &pool,
+        other,
+        None,
+        (&honest, retain),
+        (&honest, retain),
+        1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(storage::verify_chain_on(&mut conn, other).await.unwrap(), 1);
+
+    // Retention changed after hashing.
+    let genesis_sha256: String =
+        sqlx::query_scalar("SELECT chain_sha256 FROM legal_archive WHERE id = $1")
+            .bind(genesis)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let shortened = insert_chain_row(
+        &pool,
+        other,
+        Some(&genesis_sha256),
+        (&honest, retain),
+        (&honest, jiff::civil::date(2030, 1, 1)),
+        1,
+    )
+    .await
+    .unwrap();
+    let report = chain::inspect_chain_on(&mut conn, other).await.unwrap();
+    assert!(!report.valid);
+    assert_eq!(report.verified_count, 1);
+    assert_eq!(report.broken_entry_id, Some(shortened));
 }
 
 fn as_user<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
@@ -607,6 +867,7 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
         mapping: "Invoice".into(),
         record_id: invoice,
         title: String::new(),
+        retain_until: String::new(),
     };
     let get = |id: i64| api::GetEntryRequest {
         profile_name: PROFILE.into(),
@@ -636,6 +897,19 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
     assert_eq!(code(service.store_xml(as_user(actor, xml())).await), denied);
     assert_eq!(code(service.get_entry(as_user(actor, get(note.id))).await), denied);
     assert_eq!(code(service.list_entries(as_user(actor, list())).await), denied);
+    assert_eq!(
+        code(
+            service
+                .verify_chain(as_user(
+                    actor,
+                    api::VerifyChainRequest {
+                        profile_name: PROFILE.into(),
+                    },
+                ))
+                .await
+        ),
+        denied
+    );
 
     grant(&pool, "invoices", action::READ).await;
     grant(&pool, "legal_archive", action::READ).await;
@@ -666,4 +940,18 @@ async fn grpc_enforces_archive_and_source_permissions(pool: sqlx::PgPool) {
         listed.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
         [exported.id, scan.id, note.id]
     );
+    let verified = service
+        .verify_chain(as_user(
+            actor,
+            api::VerifyChainRequest {
+                profile_name: PROFILE.into(),
+            },
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(verified.valid);
+    assert_eq!(verified.verified_count, 3);
+    assert_eq!(verified.broken_entry_id, None);
+    assert!(verified.detail.is_empty());
 }

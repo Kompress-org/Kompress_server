@@ -11,6 +11,8 @@ CREATE TABLE legal_archive (
     content_sha256 TEXT NOT NULL,
     prev_entry_sha256 TEXT,
     chain_sha256 TEXT NOT NULL,
+    -- The formula chain_sha256 was computed with; see chain.rs.
+    chain_version SMALLINT NOT NULL DEFAULT 1,
     retain_until DATE,
     byte_size BIGINT NOT NULL,
     search_text TEXT NOT NULL DEFAULT '',
@@ -31,6 +33,7 @@ CREATE TABLE legal_archive (
         CHECK (byte_size > 0 AND byte_size = octet_length(content)),
     CONSTRAINT legal_archive_content_sha256_valid CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT legal_archive_chain_sha256_valid CHECK (chain_sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT legal_archive_chain_version_valid CHECK (chain_version = 1),
     CONSTRAINT legal_archive_prev_entry_sha256_valid
         CHECK (prev_entry_sha256 IS NULL OR prev_entry_sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT legal_archive_metadata_object CHECK (jsonb_typeof(metadata) = 'object'),

@@ -2546,7 +2546,7 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
                     }],
                     row_display_columns: vec!["Number".into()],
                     ..Default::default()
-                }],
+                }),
             }],
             field_bindings: vec![regular_binding("invoice.number", "", "Number")],
         },
@@ -2778,6 +2778,143 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
             assert_eq!(first.content, b"Invoice A-1");
         }
     }
+}
+
+#[tokio::test]
+async fn finalized_runs_and_snapshots_are_immutable_in_database() {
+    let pool = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&pool, &profile, &["documents_text"]).await;
+    let template = register_document_template_version(
+        &pool,
+        DocumentTemplateVersionInput {
+            pdf_layout: None,
+            template_name: format!("immutable_{}", uuid::Uuid::new_v4().simple()),
+            input_table_name: "invoices".into(),
+            format: DocumentFormat::PlainText,
+            source_code: "Invoice {{invoice.number}}".into(),
+            renderer_version: server::modules::documents_text::template::VERSION.into(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    apply_invoice_template_table(
+        &pool,
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(),
+            template_name: template.template_name.clone(),
+            template_version_id: template.id,
+            tables: vec![InvoiceTemplateTableDefinition {
+                collection_path: String::new(),
+                definition: Some(PostTableDefinitionRequest {
+                    profile_name: profile.clone(),
+                    table_name: "invoices".into(),
+                    columns: vec![ColumnDefinition {
+                        name: "Number".into(),
+                        field_type: "text".into(),
+                        ..Default::default()
+                    }],
+                    row_display_columns: vec!["Number".into()],
+                    ..Default::default()
+                }),
+            }],
+            field_bindings: vec![regular_binding("invoice.number", "", "Number")],
+        },
+    )
+    .await
+    .unwrap();
+    let invoice =
+        insert_source_row(&pool, &profile, "invoices", &[("Number", Kind::Text("A-1".into()))])
+            .await;
+    let generated = generate_document(
+        &pool,
+        GeneratedDocumentInput {
+            profile_name: profile.clone(),
+            template_name: template.template_name.clone(),
+            expected_template_version_id: template.id,
+            source_records: vec![invoice],
+            data: json!({"invoice": {"number": "A-1"}}),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let snapshot = generated.snapshot;
+    let rejection = |error: sqlx::Error| error.as_database_error().unwrap().message().to_string();
+
+    for statement in [
+        "UPDATE doc_snapshots SET data_sha256 = 'tampered' WHERE id = $1 AND schema_id = $2",
+        "DELETE FROM doc_snapshots WHERE id = $1 AND schema_id = $2",
+    ] {
+        let error = sqlx::query(statement)
+            .bind(snapshot.id)
+            .bind(snapshot.schema_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert_eq!(rejection(error), "Document snapshots are immutable");
+    }
+
+    // A draft run still moves forward and may be removed while empty.
+    let revised = save_snapshot_version(
+        &pool,
+        DocumentDataSnapshotInput {
+            profile_name: profile.clone(),
+            document_run_id: snapshot.document_run_id,
+            expected_version_number: snapshot.version_number,
+            data: json!({"invoice": {"number": "A-2"}}),
+            changed_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(revised.version_number, snapshot.version_number + 1);
+    let empty_draft: i64 =
+        sqlx::query_scalar("INSERT INTO doc_runs (schema_id) VALUES ($1) RETURNING id")
+            .bind(snapshot.schema_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("DELETE FROM doc_runs WHERE id = $1 AND schema_id = $2")
+        .bind(empty_draft)
+        .bind(snapshot.schema_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    finalize_document(
+        &pool,
+        FinalizeDocumentInput {
+            profile_name: profile.clone(),
+            document_run_id: snapshot.document_run_id,
+            expected_version_number: revised.version_number,
+        },
+    )
+    .await
+    .unwrap();
+    for statement in [
+        "UPDATE doc_runs SET finalized_at = NULL WHERE id = $1 AND schema_id = $2",
+        "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
+        "DELETE FROM doc_runs WHERE id = $1 AND schema_id = $2",
+    ] {
+        let error = sqlx::query(statement)
+            .bind(snapshot.document_run_id)
+            .bind(snapshot.schema_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert_eq!(rejection(error), "Finalized document runs are immutable");
+    }
+    let finalized: bool = sqlx::query_scalar(
+        "SELECT finalized_at IS NOT NULL FROM doc_runs WHERE id = $1 AND schema_id = $2",
+    )
+    .bind(snapshot.document_run_id)
+    .bind(snapshot.schema_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(finalized);
 }
 
 async fn insert_source_row(

@@ -40,6 +40,7 @@ impl Capability for LegalArchiveCapability {
                     "source_record_id",
                     "archived_by",
                     "archived_at",
+                    "retain_until",
                 ])
                 .display_by("title")
                 .created_at("archived_at"),
