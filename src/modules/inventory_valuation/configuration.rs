@@ -327,10 +327,7 @@ pub(super) async fn validate_bindings(
                 "server-8a476bde0f04",
             ));
         }
-        if binding.enabled
-            && binding.effect.moves_quantity()
-            && !sources.insert(binding.source_table_id)
-        {
+        if binding.enabled && !sources.insert(binding.source_table_id) {
             return Err(crate::i18n::status(
                 tonic::Code::AlreadyExists,
                 "server-79314f0157eb",
@@ -357,15 +354,6 @@ async fn validate_connections(
                     "server-9e9061d4a93a",
                 ));
             }
-        }
-    }
-    if !settings.sales_enabled {
-        let linked: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM doc_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit')) AS \"exists!\"", settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if linked {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-2fb52bf6b235",
-            ));
         }
     }
     Ok(())

@@ -152,7 +152,6 @@ fn correction(
     ManualRequest {
         kind: OperationKind::CorrectMovements,
         reason: "Correct mistaken quantities without erasing the original documents".into(),
-        accounting: None,
         pools: vec![PoolChange {
             pool_id: fixture.pool_id,
             events: vec![],
@@ -199,27 +198,22 @@ async fn all_goods_can_leave_and_return_two_days_later_at_their_original_cost(po
     )
     .await;
     let delivery = outgoing.prepared.pools[0].events[1].event.id;
-    let wire_request = wire::PreviewRequest {
-        kind: wire::OperationKind::Movements as i32,
-        reason: "Goods came back; reason is not yet known".into(),
-        pools: vec![wire::PoolChange {
-            pool_id: fixture.pool_id.to_string(),
-            entries: vec![wire::Entry {
-                kind: wire::EntryKind::CustomerReturn as i32,
-                quantity: "100".into(),
-                sequence: "1".into(),
-                original_event_id: delivery.0.to_string(),
-                effective: Some(wire::EffectiveTime {
-                    kind: wire::TimeKind::Date as i32,
-                    value: "2026-01-04".into(),
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
+    let request = movements(
+        &fixture,
+        vec![EventDraft {
+            reserved_id: None,
+            replaces: None,
+            effective: EffectiveTime::Date(Date::new(2026, 1, 4).unwrap()),
+            sequence: 1,
+            movement: Movement::CustomerReturn {
+                location: Location::Unlocated,
+                quantity: dec!(100),
+                issue: delivery,
+            },
+            external_identity: None,
+            accounting_date: None,
         }],
-        ..Default::default()
-    };
-    let request = super::api_contract::request(wire_request).unwrap();
+    );
     post(&pool, &fixture, request.clone()).await;
     assert_eq!(
         latest(&pool, &fixture, 3).await.physical[&Location::Unlocated],
@@ -445,7 +439,7 @@ async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(
     )
     .await;
     let event = original.prepared.pools[0].events[1].event.id;
-    let (preview, _) = post(
+    let _ = post(
         &pool,
         &fixture,
         correction(
@@ -455,7 +449,6 @@ async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(
         ),
     )
     .await;
-    assert!(preview.prepared.pools[0].accounting.is_empty());
     assert_eq!(
         latest(&pool, &fixture, 3).await.physical[&Location::Unlocated],
         dec!(10)
@@ -484,7 +477,7 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
     replacement.accounting_date = Some(super::accounting::BusinessDate(
         Date::new(2026, 1, 4).unwrap(),
     ));
-    let (preview, applied) = post(
+    let (_, applied) = post(
         &pool,
         &fixture,
         correction(
@@ -494,8 +487,7 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
         ),
     )
     .await;
-    assert!(preview.prepared.pools[0].accounting.is_empty());
-    let (next, _) = post(
+    let _ = post(
         &pool,
         &fixture,
         correction(
@@ -505,7 +497,6 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
         ),
     )
     .await;
-    assert!(next.prepared.pools[0].accounting.is_empty());
 }
 
 #[test]

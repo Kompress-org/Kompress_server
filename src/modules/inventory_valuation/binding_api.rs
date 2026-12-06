@@ -21,8 +21,7 @@ macro_rules! wire_enum {
 wire_enum!(effect_value, api::DocumentEffect, BindingEffect, {
     Opening => Opening, Receipt => Receipt, Delivery => Delivery, Scrap => Scrap, CustomerReturn => CustomerReturn,
     SupplierReturn => SupplierReturn, Transfer => Transfer, Dispatch => Dispatch, Arrival => Arrival,
-    StockCount => StockCount, AcquisitionInvoice => AcquisitionInvoice, SalesInvoice => SalesInvoice,
-    SalesCredit => SalesCredit, NoInventoryEffect => NoInventoryEffect,
+    StockCount => StockCount,
 });
 wire_enum!(trigger_value, api::DocumentTrigger, PostingTrigger, { PostingFlag => BooleanTransition, RowWrite => RowWrite, QuantityContribution => QuantityContribution });
 wire_enum!(basis_value, api::CostBasis, AmountSemantics, { LineTotal => LineTotal, UnitCost => UnitCost });

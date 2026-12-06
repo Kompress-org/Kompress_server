@@ -284,16 +284,6 @@ pub(super) async fn workspace(
                 allowed = false;
                 break;
             }
-            if !plan.accounting.is_empty()
-                && crate::capabilities::for_schema_on(&mut *tx, schema)
-                    .await?
-                    .inventory_accounting_engine()?
-                    .authorize_inventory_accounting_read(context.role, context.profile_name)
-                    .is_err()
-            {
-                allowed = false;
-                break;
-            }
         }
         if allowed {
             output.operations.push(api::OperationSummary {
@@ -440,12 +430,10 @@ pub(super) async fn create_pool(
     )
     .await?;
     let prepared = PreparedOperation {
-        document_accounting: vec![],
         format_version: 1,
         kind: OperationKind::AdoptPool,
         reason: input.reason,
         pools: vec![],
-        accounting: None,
     };
     let applied = AppliedOperation {
         operation_id,
@@ -598,32 +586,6 @@ pub(super) async fn preview_on(
                     quantity: format_decimal(&quantity),
                 })
                 .collect(),
-            accounting: plan
-                .accounting
-                .iter()
-                .map(|value| {
-                    Ok(api::AccountingEffect {
-                        event_id: value.change.event.0.to_string(),
-                        obligation_id: value.id.to_string(),
-                        carrying_delta: money_text(&value.change.carrying_delta),
-                        posting_delta: money_text(&value.posting_delta()?),
-                        currency: value.change.carrying_delta.currency().iso_alpha_code.into(),
-                        state: match value.state {
-                            accounting::ObligationState::Pending => api::AccountingState::Pending,
-                            accounting::ObligationState::Posted => api::AccountingState::Posted,
-                            accounting::ObligationState::NoMonetaryEffect => {
-                                api::AccountingState::NoMonetaryEffect
-                            }
-                        } as i32,
-                        business_date: value.business_date.0.to_string(),
-                        posting_date: value
-                            .recognition
-                            .as_ref()
-                            .map(|date| date.posting.0.to_string())
-                            .unwrap_or_default(),
-                    })
-                })
-                .collect::<Result<Vec<_>, Status>>()?,
         });
     }
     Ok(result)

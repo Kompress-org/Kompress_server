@@ -3,9 +3,6 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(super) const ACCOUNTING_RULES: &str = "stock_rules";
 pub(super) const ACCOUNTING_RULE_REVISIONS: &str = "stock_rule_versions";
-pub(super) const ACCOUNTING_OBLIGATIONS: &str = "stock_obligations";
-pub(super) const RECOGNITION_RUNS: &str = "stock_runs";
-pub(super) const RECOGNITION_ITEMS: &str = "stock_run_items";
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![
@@ -28,26 +25,6 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             .requires_module("inventory_valuation"),
         ExposedTable::shared(ACCOUNTING_RULE_REVISIONS)
             .columns(["rule_id", "source_revision", "fingerprint", "accepted_by"])
-            .requires_module("inventory_valuation"),
-        ExposedTable::shared(ACCOUNTING_OBLIGATIONS)
-            .columns([
-                "calculation_id",
-                "event_id",
-                "effect",
-                "rule_id",
-                "state",
-                "recognition_date",
-                "amount",
-                "currency",
-                "journal_id",
-                "previous_obligation_id",
-            ])
-            .requires_module("inventory_valuation"),
-        ExposedTable::shared(RECOGNITION_RUNS)
-            .columns(["actor_id", "state", "applied_at"])
-            .requires_module("inventory_valuation"),
-        ExposedTable::shared(RECOGNITION_ITEMS)
-            .columns(["run_id", "obligation_id", "journal_id"])
             .requires_module("inventory_valuation"),
     ]
 }

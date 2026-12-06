@@ -12,8 +12,6 @@ pub(super) const MOVEMENT_REVISIONS: &str = "stock_move_versions";
 pub(super) const COST_ACCEPTANCES: &str = "cost_acceptances";
 pub(super) const CALCULATIONS: &str = "stock_calcs";
 pub(super) const QUANTITY_TARGETS: &str = "stock_targets";
-pub(super) const QUANTITY_CONTRIBUTIONS: &str = "stock_contributions";
-pub(super) const DOCUMENT_ALLOCATIONS: &str = "doc_allocations";
 pub(super) const RESULTS: &str = "stock_results";
 pub(super) const RESULT_BINDINGS: &str = "result_outputs";
 pub(super) const RESULT_USES: &str = "result_uses";
@@ -30,8 +28,6 @@ pub(super) const ALL: &[&str] = &[
     COST_ACCEPTANCES,
     CALCULATIONS,
     QUANTITY_TARGETS,
-    QUANTITY_CONTRIBUTIONS,
-    DOCUMENT_ALLOCATIONS,
     RESULTS,
     RESULT_BINDINGS,
     RESULT_USES,
@@ -223,23 +219,6 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "opening_mode",
             "adoption_calculation_id",
             "adoption_operation_id",
-        ]),
-        ExposedTable::shared(QUANTITY_CONTRIBUTIONS).columns([
-            "operation_id",
-            "target_id",
-            "calculation_id",
-            "event_id",
-            "ledger_entry_id",
-            "signed_quantity",
-        ]),
-        ExposedTable::shared(DOCUMENT_ALLOCATIONS).columns([
-            "operation_id",
-            "event_id",
-            "allocation_kind",
-            "quantity",
-            "amount",
-            "currency",
-            "reverses_id",
         ]),
     ]
 }

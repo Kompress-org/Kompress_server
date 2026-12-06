@@ -558,24 +558,6 @@ pub(super) async fn preflight(
     tx: &mut Transaction<'_, Postgres>,
     binding: &Binding,
 ) -> Result<(), Status> {
-    if !matches!(
-        binding.effect,
-        BindingEffect::Opening
-            | BindingEffect::Receipt
-            | BindingEffect::Delivery
-            | BindingEffect::Scrap
-            | BindingEffect::CustomerReturn
-            | BindingEffect::SupplierReturn
-            | BindingEffect::Transfer
-            | BindingEffect::Dispatch
-            | BindingEffect::Arrival
-            | BindingEffect::StockCount
-    ) {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-8ff861728517",
-        ));
-    }
     for table in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
         use crate::table_definition::managed_table::ManagedTableKind;
         let kind: ManagedTableKind = sqlx::query_scalar!(
@@ -830,13 +812,6 @@ async fn derive_line(
             dispatch: require_original(original)?,
             quantity,
         },
-        _ => {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-01e2b0bec2bb",
-            )
-            .into());
-        }
     };
     let key = format!(
         "document:{}:{}:{}:{}",
@@ -1295,8 +1270,8 @@ pub(super) async fn refresh_sources(
         pools.entry(pool_id).or_insert_with(|| PoolChange { pool_id, events: Vec::new(), costs: Vec::new(), corrections: Vec::new() });
     }
     if pools.is_empty() { return Ok(()); }
-    let request = ManualRequest { kind: OperationKind::CorrectMovements, reason: "Refresh inventory".into(), pools: pools.into_values().collect(), accounting: None };
-    let preview = operations::prepare_document_on(tx, actor, Uuid::new_v4(), request, &sources, Vec::new()).await?;
+    let request = ManualRequest { kind: OperationKind::CorrectMovements, reason: "Refresh inventory".into(), pools: pools.into_values().collect() };
+    let preview = operations::prepare_document_on(tx, actor, Uuid::new_v4(), request, &sources).await?;
     operations::apply_on(tx, actor, preview.operation_id, &preview.fingerprint).await?;
     Ok::<(), RefreshFailure>(())
     }.await;

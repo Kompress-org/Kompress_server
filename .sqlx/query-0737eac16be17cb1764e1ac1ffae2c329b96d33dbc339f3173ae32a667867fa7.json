@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS (SELECT 1 FROM doc_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit')) AS \"exists!\"",
+  "query": "SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND deleted = FALSE) AS \"configured!\"",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "exists!",
+        "name": "configured!",
         "type_info": "Bool",
         "origin": "Expression"
       }
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "54b7c02b72a114772cb607f944dc547656cb9c5b69517841090161d077414ed4"
+  "hash": "0737eac16be17cb1764e1ac1ffae2c329b96d33dbc339f3173ae32a667867fa7"
 }

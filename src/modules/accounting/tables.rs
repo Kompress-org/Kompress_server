@@ -6,9 +6,6 @@ use tonic::Status;
 pub(crate) const CATALOG_TABLES: &[&str] = &[
     "stock_rules",
     "stock_rule_versions",
-    "stock_obligations",
-    "stock_runs",
-    "stock_run_items",
     "ledger_accounts",
     "journal_books",
     "journal_lines",

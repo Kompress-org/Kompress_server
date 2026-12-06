@@ -121,7 +121,6 @@ pub(super) struct ManualRequest {
     pub kind: OperationKind,
     pub reason: String,
     pub pools: Vec<PoolChange>,
-    pub accounting: Option<super::accounting::AccountingOptions>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,19 +141,16 @@ pub(super) struct PreparedPool {
     pub dependency_fingerprint: String,
     pub events: Vec<PreparedEvent>,
     pub costs: Vec<ReceiptCostRevision>,
-    pub accounting: Vec<super::accounting::PreparedObligation>,
     pub corrections: Option<Vec<PreparedCorrection>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PreparedOperation {
-    pub document_accounting: Vec<super::accounting::DocumentAccountingChange>,
     pub format_version: u32,
     pub kind: OperationKind,
     pub reason: String,
     pub pools: Vec<PreparedPool>,
-    pub accounting: Option<super::accounting::AccountingOptions>,
 }
 
 #[derive(Clone, Debug)]
