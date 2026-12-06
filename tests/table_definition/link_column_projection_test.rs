@@ -342,7 +342,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .await
     .unwrap_err();
     assert_eq!(confirmed.code(), tonic::Code::FailedPrecondition);
-    assert!(confirmed.message().contains("archive"));
+    assert!(confirmed.message().contains("Save the version before editing"));
 
     let archived = save_row_version(
         &pool,

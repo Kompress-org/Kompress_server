@@ -1,0 +1,88 @@
+name: Server Tests
+
+# Native Gitea Actions workflow inside server (GitLab ignores .gitea/workflows/).
+# Runs independently on server PRs, pushes to main, tags, and manual dispatch.
+# Checks out sibling workspace crates from komp_ac, then overlays this repository at server/.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+      - "server-v*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Server Tests (make test_unit & make test)
+    runs-on: nixos
+    steps:
+      - name: Checkout workspace dependencies (komp_ac)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/komp_ac
+          ref: main
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_TOKEN }}
+        env:
+          # Rewrite GitLab submodule URLs to local Gitea without touching .gitmodules.
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: url.http://x-access-token:${{ secrets.SUBMODULES_TOKEN }}@127.0.0.1:3000/${{ github.repository_owner }}/.insteadOf
+          GIT_CONFIG_VALUE_0: git@gitlab.com:filipriec/
+          GIT_CONFIG_KEY_1: url.http://x-access-token:${{ secrets.SUBMODULES_TOKEN }}@127.0.0.1:3000/${{ github.repository_owner }}/.insteadOf
+          GIT_CONFIG_VALUE_1: https://gitlab.com/filipriec/
+
+      - name: Checkout server
+        uses: actions/checkout@v4
+        with:
+          path: server
+          token: ${{ secrets.SUBMODULES_TOKEN || github.token }}
+
+      - name: Run make test_unit and make test (ephemeral PostgreSQL)
+        run: |
+          nix develop . --command bash -euo pipefail -c '
+            PG_TMP="$(mktemp -d /tmp/komp-ac-server-ci-pg.XXXXXX)"
+            PG_PORT=55433
+            DB_NAME="multi_rust_test"
+            DB_URL="postgres://postgres:postgres@127.0.0.1:${PG_PORT}/${DB_NAME}"
+            CI_JWT_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d " \n")"
+
+            cleanup() {
+              pg_ctl -D "$PG_TMP/data" -m immediate stop >/dev/null 2>&1 || true
+              rm -rf "$PG_TMP" server/.env_test.ci server/.env_active.ci
+            }
+            trap cleanup EXIT
+
+            initdb -D "$PG_TMP/data" --username=postgres --auth=trust --encoding=UTF8 >/dev/null
+            pg_ctl -D "$PG_TMP/data" -l "$PG_TMP/postgres.log" \
+              -o "-p $PG_PORT -k $PG_TMP -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=500" \
+              start
+
+            cat > server/.env_test.ci <<EOF
+          TEST_DATABASE_URL="${DB_URL}"
+          JWT_SECRET="${CI_JWT_SECRET}"
+          EOF
+
+            cat > server/.env_active.ci <<EOF
+          DATABASE_URL="${DB_URL}"
+          RUST_DB_MODE=external
+          RUST_DB_NAME="${DB_NAME}"
+          RUST_DB_USER=postgres
+          RUST_DB_PASSWORD=postgres
+          RUST_DB_HOST=127.0.0.1
+          RUST_DB_PORT="${PG_PORT}"
+          JWT_SECRET="${CI_JWT_SECRET}"
+          EOF
+
+            make -C server TEST_ENV_FILE=.env_test.ci reset_db
+            make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test_unit
+            RUST_TEST_THREADS=4 make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test
+          '
