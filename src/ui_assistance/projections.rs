@@ -2,11 +2,11 @@ use common::field_type::FieldType;
 use ui_guide::{protocol as g, types::*};
 
 /// Only the type discriminant and temporal precision are projected, never link payloads.
-pub(super) fn field_type(value: &FieldType) -> Result<g::FieldType, tonic::Status> {
-    Ok(g::FieldType {
-        kind: value.name().parse().map_err(super::internal)?,
+pub(super) fn field_type(value: &FieldType) -> g::FieldType {
+    g::FieldType {
+        kind: value.name().to_string(),
         precision: value.precision().map(|p| u32::from(p.get())),
-    })
+    }
 }
 pub(super) fn format_hint(value: &FieldType) -> FormatHint {
     match value {
@@ -95,10 +95,23 @@ mod ui_guide_tests {
     fn hidden_link_type_does_not_reveal_target() {
         let ty = FieldType::Link("HOSTILE_HIDDEN_TABLE".into());
         assert!(
-            !serde_json::to_string(&field_type(&ty).unwrap())
+            !serde_json::to_string(&field_type(&ty))
                 .unwrap()
                 .contains("HOSTILE")
         );
+    }
+    #[test]
+    fn every_field_type_projects_valid_slug() {
+        for ty in [
+            FieldType::Currency,
+            FieldType::ChildReference,
+            FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode),
+            FieldType::Money,
+            FieldType::Text,
+        ] {
+            let projected = field_type(&ty);
+            assert!(is_slug(&projected.kind), "bad slug: {}", projected.kind);
+        }
     }
     #[test]
     fn validation_literals_never_escape() {

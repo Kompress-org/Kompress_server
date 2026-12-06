@@ -1,7 +1,7 @@
 use super::{internal, permission::PermissionContext};
 use sqlx::PgPool;
 use tonic::Status;
-use ui_guide::{catalog::Requirement, protocol as g, types::*};
+use ui_guide::{help::Requirement, protocol as g, types::*};
 
 pub(super) async fn state(
     pool: &PgPool,
@@ -15,7 +15,7 @@ pub(super) async fn state(
     if !ctx.permits(&Requirement::Journal(PermissionAction::Read)) {
         return Err(super::denied());
     }
-    if !ctx.modules.contains(&ModuleId::Accounting) {
+    if !ctx.modules.contains("accounting") {
         return Err(Status::failed_precondition("module off"));
     }
     let rows = sqlx::query!(
@@ -45,7 +45,8 @@ pub(super) async fn state(
     ).fetch_one(pool).await.map_err(internal)?;
     Ok(output)
 }
-pub(super) fn modules(ctx: &PermissionContext, module: Option<ModuleId>) -> g::Modules {
+
+pub(super) fn modules(ctx: &PermissionContext, module: Option<&str>) -> g::Modules {
     if !ctx.visible {
         return g::Modules {
             modules: Vec::new(),
@@ -53,14 +54,14 @@ pub(super) fn modules(ctx: &PermissionContext, module: Option<ModuleId>) -> g::M
     }
     let setup = ctx.permits(&Requirement::Area(StructArea::Profile));
     g::Modules {
-        modules: ModuleId::ALL
-            .iter()
-            .copied()
+        modules: crate::capabilities::registry()
+            .ids()
+            .into_iter()
             .filter(|id| module.is_none_or(|requested| requested == *id))
-            .map(|module| {
-                let enabled = ctx.modules.contains(&module);
+            .map(|id| {
+                let enabled = ctx.modules.contains(id);
                 g::ModuleState {
-                    module,
+                    module: id.to_string(),
                     enabled,
                     missing_setup: if setup && !enabled {
                         vec![SetupStepCategory::EnableModule]
@@ -72,6 +73,7 @@ pub(super) fn modules(ctx: &PermissionContext, module: Option<ModuleId>) -> g::M
             .collect(),
     }
 }
+
 pub(super) fn diagnostics(
     ctx: &PermissionContext,
     component: Option<DiagnosticComponent>,
@@ -96,8 +98,25 @@ pub(super) fn diagnostics(
         output.components.push(g::ComponentHealth {
             component: id,
             healthy,
-            fix_destination: None,
         });
     }
     output
+}
+
+#[cfg(test)]
+mod ui_guide_tests {
+    use super::*;
+
+    #[test]
+    fn module_status_includes_all_registered_capabilities() {
+        let ctx = PermissionContext::for_tests(&[], true);
+        let result = modules(&ctx, None);
+        let ids: Vec<&str> = result.modules.iter().map(|m| m.module.as_str()).collect();
+        for expected in crate::capabilities::registry().ids() {
+            assert!(ids.contains(&expected), "missing registered module {expected}");
+        }
+        assert!(ids.contains(&"carry_basic"));
+        assert!(ids.contains(&"carry_exact"));
+        assert!(ids.contains(&"carry_manual"));
+    }
 }

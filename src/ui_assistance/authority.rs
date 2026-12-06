@@ -5,7 +5,7 @@ use super::{
 use crate::auth::rbac;
 use sqlx::PgPool;
 use tonic::Status;
-use ui_guide::{catalog::Requirement, protocol as g, types::*};
+use ui_guide::{help::Requirement, protocol as g, types::*};
 
 fn resource(object: &str, profile: &str) -> Option<g::PermissionResource> {
     let bare = |kind| g::PermissionResource {

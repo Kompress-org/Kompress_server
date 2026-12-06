@@ -1,13 +1,13 @@
 //! What the caller may be guided to. Every decision here comes from the guards in
-//! `auth::rbac`; this module only collects them so catalog search stays synchronous.
+//! `auth::rbac`; this module collects them so help filtering stays synchronous.
 use super::internal;
 use crate::auth::rbac::{self, roles};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::managed_table::ManagedTableKind;
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use tonic::Status;
-use ui_guide::{catalog::Requirement, types::*};
+use ui_guide::{help::Requirement, types::*};
 
 pub(super) struct Table {
     pub id: i64,
@@ -15,6 +15,7 @@ pub(super) struct Table {
     pub kind: TableKind,
 }
 
+#[allow(dead_code)]
 struct TableRow {
     id: i64,
     table_name: String,
@@ -23,14 +24,6 @@ struct TableRow {
     owner: String,
     root_table: String,
     is_global: bool,
-}
-
-/// Only the tools that evaluate catalog requirements need per-table actions.
-/// Without them a table requirement is denied.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TableActions {
-    Load,
-    Skip,
 }
 
 /// What to do when a profile's modules cannot be loaded. Most tools must fail:
@@ -46,11 +39,10 @@ pub(super) struct PermissionContext {
     /// profile and a hidden one are deliberately the same state.
     pub visible: bool,
     pub tables: Vec<Table>,
-    pub modules: HashSet<ModuleId>,
+    pub modules: HashSet<&'static str>,
     pub modules_healthy: bool,
     areas: HashSet<StructArea>,
     journal: HashSet<PermissionAction>,
-    table_actions: HashMap<String, HashSet<PermissionAction>>,
     structural: bool,
     superadmin: bool,
 }
@@ -82,7 +74,6 @@ impl PermissionContext {
         pool: &PgPool,
         role: &str,
         profile: &str,
-        table_actions: TableActions,
         module_failure: ModuleFailure,
     ) -> Result<Self, Status> {
         let mut context = Self {
@@ -92,7 +83,6 @@ impl PermissionContext {
             modules_healthy: true,
             areas: HashSet::new(),
             journal: HashSet::new(),
-            table_actions: HashMap::new(),
             structural: roles::is_structural(role),
             superadmin: role == roles::SUPERADMIN,
         };
@@ -112,9 +102,7 @@ impl PermissionContext {
         if !exists {
             return Ok(context);
         }
-        context
-            .load_tables(pool, role, profile, table_actions)
-            .await?;
+        context.load_tables(pool, role, profile).await?;
         for action in PermissionAction::ALL {
             match rbac::authorize_journal_for_role(role, profile, action.as_str()) {
                 Ok(()) => {
@@ -130,11 +118,7 @@ impl PermissionContext {
         if context.visible {
             match crate::capabilities::for_profile(pool, profile).await {
                 Ok(registry) => {
-                    context.modules = registry
-                        .ids()
-                        .into_iter()
-                        .filter_map(|id| id.parse().ok())
-                        .collect();
+                    context.modules = registry.ids().into_iter().collect();
                 }
                 Err(status) if module_failure == ModuleFailure::Report => {
                     // Keeps the detail server-side; the caller only learns it failed.
@@ -153,11 +137,8 @@ impl PermissionContext {
         pool: &PgPool,
         role: &str,
         profile: &str,
-        table_actions: TableActions,
     ) -> Result<(), Status> {
         let sees_every_table = self.areas.contains(&StructArea::Table);
-        // Everything the per-table checks need comes from this one read, so a
-        // profile's table count does not multiply its queries.
         let records = sqlx::query_as!(
             TableRow,
             r#"SELECT definition.id, definition.table_name,
@@ -175,41 +156,10 @@ impl PermissionContext {
         .fetch_all(pool)
         .await
         .map_err(internal)?;
-        let configuration = if table_actions == TableActions::Load && self.superadmin {
-            rbac::configuration_tables(pool, profile).await?
-        } else {
-            HashSet::new()
-        };
-        // A name means what `resolve_table_object` says: the profile's own table
-        // wins over a global one.
-        let mut resolved: HashMap<&str, String> = HashMap::new();
-        for record in &records {
-            if !record.is_global || !resolved.contains_key(record.canonical_table_name.as_str()) {
-                resolved.insert(
-                    &record.canonical_table_name,
-                    rbac::table_object(&record.owner, &record.root_table),
-                );
-            }
-        }
-        let actions: Vec<&str> = PermissionAction::ALL.iter().map(|a| a.as_str()).collect();
         for record in &records {
             let own_object = rbac::table_object(&record.owner, &record.root_table);
             if !sees_every_table && !rbac::may_see_object(role, &own_object)? {
                 continue;
-            }
-            if table_actions == TableActions::Load {
-                let canonical = record.canonical_table_name.as_str();
-                let object = resolved.get(canonical).unwrap_or(&own_object);
-                let allowed = rbac::allowed_table_actions(
-                    role,
-                    object,
-                    configuration.contains(canonical),
-                    &actions,
-                )?
-                .into_iter()
-                .filter_map(|action| action.parse().ok())
-                .collect();
-                self.table_actions.insert(record.table_name.clone(), allowed);
             }
             self.tables.push(Table {
                 id: record.id,
@@ -220,20 +170,12 @@ impl PermissionContext {
         Ok(())
     }
 
-    /// Whether a catalog requirement holds. Anything not established above is false.
+    /// Whether a help requirement holds. Anything not established above is false.
     pub fn permits(&self, requirement: &Requirement) -> bool {
         match requirement {
             Requirement::Authenticated => true,
             Requirement::Area(area) => self.areas.contains(area),
             Requirement::Journal(action) => self.journal.contains(action),
-            Requirement::Table { table, action } => self
-                .table_actions
-                .get(table.as_str())
-                .is_some_and(|actions| actions.contains(action)),
-            Requirement::AnyTable(action) => self
-                .table_actions
-                .values()
-                .any(|actions| actions.contains(action)),
             Requirement::Module(module) => self.modules.contains(module),
             Requirement::StructuralRole => self.structural,
             Requirement::Superadmin => self.superadmin,
@@ -277,10 +219,9 @@ impl PermissionContext {
         };
         Self {
             visible: true,
-            table_actions: names.iter().map(|name| (name.clone(), actions())).collect(),
             tables,
             modules: if privileged {
-                ModuleId::ALL.iter().copied().collect()
+                crate::capabilities::registry().ids().into_iter().collect()
             } else {
                 HashSet::new()
             },

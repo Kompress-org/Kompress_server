@@ -251,9 +251,6 @@ impl Fixture {
             record!(s.explain_error(request(role, p::ExplainErrorRequest { profile: profile(), key })));
         }
         for query in [VISIBLE, HIDDEN, SENTINEL, "", "period", "table"] {
-            for client in [p::ClientKind::Tui, p::ClientKind::Gui] {
-                record!(s.find_destination(request(role, p::FindDestinationRequest { profile: profile(), query: query.into(), client_kind: client as i32 })));
-            }
             record!(s.search_help(request(role, p::SearchHelpRequest { profile: profile(), query: query.into() })));
         }
         for table in [VISIBLE, HIDDEN, "does_not_exist"] {
@@ -261,31 +258,6 @@ impl Fixture {
             record!(s.inspect_validation(request(role, p::InspectValidationRequest { profile: profile(), table: Some(text(table)), column: None })));
             for field in ["note", "total", "id", "does_not_exist"] {
                 record!(s.explain_field(request(role, p::ExplainFieldRequest { profile: profile(), table: Some(text(table)), column: Some(text(field)) })));
-            }
-            for target in [t::WorkflowId::ALL] {
-                for workflow in target {
-                    let workflow = p::WorkflowId::from(*workflow) as i32;
-                    for client in [p::ClientKind::Tui, p::ClientKind::Gui] {
-                        record!(s.how_to(request(role, p::HowToRequest { profile: profile(), workflow, client_kind: client as i32, table: Some(text(table)) })));
-                    }
-                    record!(s.why_blocked(request(role, p::WhyBlockedRequest {
-                        profile: profile(),
-                        target: Some(p::BlockTarget { target: Some(p::block_target::Target::Workflow(workflow)) }),
-                        table: Some(text(table)),
-                        client_kind: p::ClientKind::Tui as i32,
-                    })));
-                }
-            }
-            for destination in t::DestinationId::ALL {
-                for client in [p::ClientKind::Tui, p::ClientKind::Gui] {
-                    record!(s.route_to(request(role, p::RouteToRequest {
-                        profile: profile(),
-                        destination: Some(p::DestinationRef { id: p::DestinationId::from(*destination) as i32, table: Some(text(table)) }),
-                        from: p::PageKind::Intro as i32,
-                        client_kind: client as i32,
-                        from_table: Some(text(table)),
-                    })));
-                }
             }
             for action in [p::PermissionAction::Read, p::PermissionAction::Update] {
                 record!(s.explain_authority(request(role, p::ExplainAuthorityRequest {
@@ -392,47 +364,6 @@ async fn ui_guide_accountant_is_limited_to_its_grants() {
         .await
         .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::PermissionDenied);
-}
-
-/// From any page, and from another table, a table is the same two steps away.
-#[tokio::test]
-#[serial(db)]
-async fn ui_guide_tui_table_route_uses_the_table_list_from_anywhere() {
-    let fx = Fixture::new().await;
-    let role = "ui_guide_table_route";
-    fx.role(role, None, &[(fx.table_object(VISIBLE), rbac::action::READ)])
-        .await;
-    for (from, from_table) in [
-        (p::PageKind::Intro, None),
-        (p::PageKind::Auth, None),
-        (p::PageKind::TableForm, Some(text(VISIBLE))),
-    ] {
-        let route = fx
-            .service
-            .route_to(request(
-                role,
-                p::RouteToRequest {
-                    profile: fx.profile().to_string(),
-                    from: from as i32,
-                    from_table,
-                    client_kind: p::ClientKind::Tui as i32,
-                    destination: Some(p::DestinationRef {
-                        id: p::DestinationId::Table as i32,
-                        table: Some(text(VISIBLE)),
-                    }),
-                },
-            ))
-            .await
-            .unwrap()
-            .into_inner();
-        if from == p::PageKind::TableForm {
-            assert!(route.reachable && route.steps.is_empty(), "already there");
-            continue;
-        }
-        assert!(route.reachable, "{from:?}");
-        assert_eq!(route.steps.len(), 2, "{from:?}");
-        assert!(matches!(route.steps[0].kind, Some(p::step::Kind::Command(_))));
-    }
 }
 
 #[tokio::test]
