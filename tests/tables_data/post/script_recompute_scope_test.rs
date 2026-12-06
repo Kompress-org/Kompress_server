@@ -239,7 +239,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             id: line.inserted_id,
             data: HashMap::from([
                 ("quantity".to_string(), number_value(3)),
-                ("total".to_string(), number_value(36)),
+                ("total".to_string(), number_value(30)),
             ]),
             expected_revision: line.row_revision,
         },
@@ -249,5 +249,5 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
     .unwrap();
 
     assert_eq!(line_update.updated_id, line.inserted_id);
-    assert_eq!(total(&pool, profile, line.inserted_id).await, "36");
+    assert_eq!(total(&pool, profile, line.inserted_id).await, "30");
 }

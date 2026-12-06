@@ -84,5 +84,5 @@ jobs:
 
             make -C server TEST_ENV_FILE=.env_test.ci reset_db
             make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test_unit
-            make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test
+            RUST_TEST_THREADS=4 make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test
           '
