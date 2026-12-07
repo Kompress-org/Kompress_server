@@ -74,6 +74,9 @@ CREATE TABLE table_definitions (
     -- How rows are versioned, frozen and sealed; `{}` is the default policy.
     -- A parent freeze link is stored by its physical column name.
     lifecycle_policy JSONB NOT NULL DEFAULT '{}'::JSONB,
+    -- Client-side QR scanning config; `{}` is disabled with no field mappings.
+    -- Mapped target columns are stored by physical column name.
+    qr_input_config JSONB NOT NULL DEFAULT '{}'::JSONB,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     -- Set only on tables generated as part of a template family (an invoice

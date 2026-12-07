@@ -3,6 +3,7 @@ use common::field_type::FieldType;
 use common::lifecycle_policy::TableLifecyclePolicy;
 use common::money::MoneyRounding;
 use common::proto::komp_ac::table_definition::LinkMode;
+use common::qr_input_config::TableQrInputConfig;
 use common::row_currency::RowCurrency;
 use serde::Serialize;
 use serde_json::Value;
@@ -28,6 +29,7 @@ pub(crate) struct TableContract {
     pub validations: Vec<ValidationContract>,
     pub scripts: Vec<ScriptContract>,
     pub lifecycle_policy: TableLifecyclePolicy,
+    pub qr_input_config: TableQrInputConfig,
     /// What the selected modules keep about the table, by setting name.
     pub settings: BlueprintSettings,
 }

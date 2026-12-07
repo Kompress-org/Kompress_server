@@ -669,6 +669,20 @@ fn validate_declaration_references(
             ));
         }
     }
+    if let Err(detail) = table.qr_input_config.validate_invariants() {
+        return Err(Status::invalid_argument(format!(
+            "Table '{}': {detail}",
+            table.name
+        )));
+    }
+    for mapping in &table.qr_input_config.field_mappings {
+        if created.column(table, &mapping.column_name).is_none() {
+            return Err(Status::invalid_argument(format!(
+                "Table '{}': QR mapping references unknown column '{}'",
+                table.name, mapping.column_name
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -1327,6 +1341,16 @@ fn declare_from_recipe(
         })?;
         lifecycle_policy.parent_freeze_link_column = Some(column.display_name.clone());
     }
+    let mut qr_input_config = contract.qr_input_config.clone();
+    for mapping in &mut qr_input_config.field_mappings {
+        let column = by_physical.get(mapping.column_name.as_str()).ok_or_else(|| {
+            export_error(
+                &contract.name,
+                format!("unknown QR mapping column {}", mapping.column_name),
+            )
+        })?;
+        mapping.column_name = column.display_name.clone();
+    }
     let mut table = TableDeclaration {
         name: contract.name.clone(),
         global: contract.global,
@@ -1354,6 +1378,7 @@ fn declare_from_recipe(
         scripts: Vec::new(),
         carry: Vec::new(),
         lifecycle_policy,
+        qr_input_config,
     };
 
     let expanded = expand_creation(&table, &table.columns, modules, &|column| {
@@ -1599,6 +1624,9 @@ async fn load_table_contract(
     let lifecycle_policy =
         crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, id)
             .await?;
+    let qr_input_config =
+        crate::table_definition::qr_input_config::load_table_qr_input_config(&mut **tx, id)
+            .await?;
     let settings = crate::capabilities::registry()
         .export_table_blueprint(tx, id)
         .await?;
@@ -1619,6 +1647,7 @@ async fn load_table_contract(
         validations,
         scripts,
         lifecycle_policy,
+        qr_input_config,
         settings,
     })
 }
@@ -2152,7 +2181,8 @@ fn table_differences(
         (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
         (expected.indexes != actual.indexes, BlueprintTablePart::Indexes),
         (
-            expected.lifecycle_policy != actual.lifecycle_policy,
+            expected.lifecycle_policy != actual.lifecycle_policy
+                || expected.qr_input_config != actual.qr_input_config,
             BlueprintTablePart::Settings,
         ),
         (
@@ -2190,6 +2220,8 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "indexes differ"
     } else if expected.lifecycle_policy != actual.lifecycle_policy {
         "lifecycle policy differs"
+    } else if expected.qr_input_config != actual.qr_input_config {
+        "QR input configuration differs"
     } else if expected.root_table != actual.root_table
         || expected.row_display_columns != actual.row_display_columns
         || expected.default_currency != actual.default_currency
@@ -3064,6 +3096,14 @@ async fn restore_declared_settings(
         )
         .await?;
     }
+    if !table.qr_input_config.is_default() {
+        crate::table_definition::qr_input_config::restore_qr_input_config_in_tx(
+            tx,
+            table_id,
+            &table.qr_input_config,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -3397,6 +3437,7 @@ mod tests {
             validations: Vec::new(),
             scripts: Vec::new(),
             lifecycle_policy: Default::default(),
+            qr_input_config: Default::default(),
             settings: Default::default(),
         }
     }

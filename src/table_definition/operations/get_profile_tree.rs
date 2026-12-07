@@ -3,6 +3,9 @@ use crate::auth::rbac;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::get_table_catalog::{CatalogTable, order_tables};
+use crate::table_definition::qr_input_config::{
+    TableQrInputConfig, load_table_qr_input_configs_public,
+};
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
@@ -118,6 +121,7 @@ pub async fn get_profile_tree(
             table_kind: record.table_kind,
             global: record.is_global,
             profile_name: record.owner_profile,
+            qr_input_config: TableQrInputConfig::default(),
         };
         visible_tables.push((schema_id, table));
     }
@@ -152,10 +156,18 @@ pub async fn get_profile_tree(
         .collect::<Vec<_>>();
     let mappings =
         super::get_table_catalog::load_column_mappings(db_pool, &shown_tables).await?;
+    let shown_table_ids = shown_tables.iter().map(|table| table.id).collect::<Vec<_>>();
+    let qr_configs =
+        load_table_qr_input_configs_public(db_pool, &shown_table_ids, &mappings).await?;
 
     for ((profile_name, mut proto_tables), selected) in
         listed_profiles.into_iter().zip(selected_modules)
     {
+        for table in &mut proto_tables {
+            if let Some(config) = qr_configs.get(&table.id) {
+                table.qr_input_config = config.clone();
+            }
+        }
         super::get_table_catalog::filter_column_visibility(
             &selected,
             &mappings,

@@ -1,6 +1,9 @@
 use crate::auth::rbac;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::table_definition::qr_input_config::{
+    TableQrInputConfig, load_table_qr_input_configs_public,
+};
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use common::proto::komp_ac::table_definition::{
     GetTableCatalogRequest, GetTableCatalogResponse,
@@ -22,10 +25,13 @@ pub(super) struct CatalogTable {
     pub table_kind: ManagedTableKind,
     pub global: bool,
     pub profile_name: String,
+    pub qr_input_config: TableQrInputConfig,
 }
 
 impl From<CatalogTable> for Table {
     fn from(table: CatalogTable) -> Self {
+        let qr_input_config = (!table.qr_input_config.is_default())
+            .then(|| table.qr_input_config.to_proto());
         Self {
             id: table.id,
             name: table.name,
@@ -37,6 +43,7 @@ impl From<CatalogTable> for Table {
             .into(),
             global: table.global,
             profile_name: table.profile_name,
+            qr_input_config,
         }
     }
 }
@@ -161,6 +168,7 @@ pub async fn get_table_catalog(
             table_kind: record.table_kind,
             global: record.is_global,
             profile_name: record.owner_profile,
+            qr_input_config: TableQrInputConfig::default(),
         });
     }
 
@@ -170,6 +178,7 @@ pub async fn get_table_catalog(
     )
     .await?;
     let mappings = load_column_mappings(db_pool, &tables).await?;
+    attach_qr_input_configs(db_pool, &mappings, &mut tables).await?;
     filter_column_visibility(&selected, &mappings, &mut tables)?;
     order_tables(&mut tables);
 
@@ -194,6 +203,24 @@ pub(super) async fn load_column_mappings(
         })
 }
 
+pub(super) async fn attach_qr_input_configs(
+    pool: &PgPool,
+    mappings: &HashMap<i64, Vec<TableColumnMapping>>,
+    tables: &mut [CatalogTable],
+) -> Result<(), Status> {
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let table_ids = tables.iter().map(|table| table.id).collect::<Vec<_>>();
+    let configs = load_table_qr_input_configs_public(pool, &table_ids, mappings).await?;
+    for table in tables {
+        if let Some(config) = configs.get(&table.id) {
+            table.qr_input_config = config.clone();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn filter_column_visibility(
     selected: &crate::capabilities::CapabilityRegistry,
     mappings: &HashMap<i64, Vec<TableColumnMapping>>,
@@ -210,6 +237,10 @@ pub(super) fn filter_column_visibility(
         table
             .depends_on
             .retain(|dependency| visibility.is_visible(&dependency.column_name));
+        table
+            .qr_input_config
+            .field_mappings
+            .retain(|mapping| visibility.is_visible(&mapping.column_name));
     }
     Ok(())
 }
@@ -246,6 +277,7 @@ mod tests {
             depends_on: Vec::new(),
             row_display_columns: Vec::new(),
             profile_name: String::new(),
+            qr_input_config: TableQrInputConfig::default(),
         }
     }
 
