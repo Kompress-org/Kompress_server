@@ -26,6 +26,7 @@ BEGIN
            NEW.default_currency,
            NEW.row_display_columns,
            NEW.lifecycle_policy,
+           NEW.qr_input_config,
            NEW.created_at,
            NEW.schema_id,
            NEW.root_table_definition_id
@@ -39,6 +40,7 @@ BEGIN
            OLD.default_currency,
            OLD.row_display_columns,
            OLD.lifecycle_policy,
+           OLD.qr_input_config,
            OLD.created_at,
            OLD.schema_id,
            OLD.root_table_definition_id

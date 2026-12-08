@@ -65,6 +65,7 @@ fn to_public_aliases(
         enabled: config.enabled,
         field_mappings,
     }
+    .normalized()
 }
 
 /// Batch-loads non-default QR input configs for catalog tables and resolves their
@@ -204,11 +205,13 @@ async fn resolve_and_validate_in_tx(
         TableQrInputConfig {
             enabled: config.enabled,
             field_mappings: physical_mappings,
-        },
+        }
+        .normalized(),
         TableQrInputConfig {
             enabled: config.enabled,
             field_mappings: public_mappings,
-        },
+        }
+        .normalized(),
     ))
 }
 
@@ -217,13 +220,14 @@ async fn store_qr_input_config(
     table_definition_id: i64,
     config: &TableQrInputConfig,
 ) -> Result<Option<i64>, Status> {
-    if load_table_qr_input_config(&mut **tx, table_definition_id).await? == *config {
+    let config = config.normalized();
+    if load_table_qr_input_config(&mut **tx, table_definition_id).await? == config {
         return Ok(None);
     }
     let payload = if config.is_default() {
         serde_json::json!({})
     } else {
-        serde_json::to_value(config).map_err(crate::error::internal)?
+        serde_json::to_value(&config).map_err(crate::error::internal)?
     };
     let revision: i64 = sqlx::query_scalar(
         "UPDATE table_definitions SET qr_input_config = $2 WHERE id = $1 RETURNING row_revision",
@@ -350,4 +354,99 @@ pub(crate) fn qr_input_config_from_proto(
 
 pub(crate) fn qr_input_config_to_proto(config: &TableQrInputConfig) -> proto::TableQrInputConfig {
     config.to_proto()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::field_type::FieldType;
+    use common::money::MoneyRounding;
+    use common::row_currency::RowCurrency;
+
+    fn column_mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
+        TableColumnMapping {
+            id: 1,
+            ordinal: 1,
+            physical_name: physical_name.to_owned(),
+            display_name: display_name.to_owned(),
+            field_type: FieldType::Text,
+            rounding: MoneyRounding::None,
+            currency: None,
+            row_currency: RowCurrency::None,
+            generated_from_physical_column: None,
+            generated_role: None,
+        }
+    }
+
+    #[test]
+    fn read_qr_input_config_handles_default_and_invalid_json() {
+        let default = read_qr_input_config(serde_json::json!({})).unwrap();
+        assert_eq!(default, TableQrInputConfig::default());
+        let err = read_qr_input_config(serde_json::json!({ "unexpected": true })).unwrap_err();
+        assert_eq!(err.code(), Code::Internal);
+    }
+
+    #[test]
+    fn to_public_aliases_translates_renames_drops_removed_and_normalizes_order() {
+        let physical = TableQrInputConfig {
+            enabled: true,
+            field_mappings: vec![
+                QrFieldMapping {
+                    qr_field: QrFieldKind::Note,
+                    column_name: "c_note".to_owned(),
+                },
+                QrFieldMapping {
+                    qr_field: QrFieldKind::Amount,
+                    column_name: "c_amount".to_owned(),
+                },
+                QrFieldMapping {
+                    qr_field: QrFieldKind::Iban,
+                    column_name: "c_removed".to_owned(),
+                },
+            ],
+        };
+        let columns = vec![
+            column_mapping("c_amount", "Total"),
+            column_mapping("c_note", "Remarks"),
+        ];
+        let public = to_public_aliases(physical, &columns);
+        assert!(public.enabled);
+        assert_eq!(
+            public.field_mappings,
+            vec![
+                QrFieldMapping {
+                    qr_field: QrFieldKind::Amount,
+                    column_name: "Total".to_owned(),
+                },
+                QrFieldMapping {
+                    qr_field: QrFieldKind::Note,
+                    column_name: "Remarks".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn proto_boundary_rejects_invalid_and_round_trips_valid() {
+        let bad = proto::TableQrInputConfig {
+            enabled: true,
+            field_mappings: vec![proto::TableQrFieldMapping {
+                qr_field: proto::QrFieldKind::Unspecified as i32,
+                column_name: "Total".to_owned(),
+            }],
+        };
+        let err = qr_input_config_from_proto(Some(bad)).unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+
+        let good = TableQrInputConfig {
+            enabled: true,
+            field_mappings: vec![QrFieldMapping {
+                qr_field: QrFieldKind::Iban,
+                column_name: "Bank IBAN".to_owned(),
+            }],
+        };
+        let round_tripped =
+            qr_input_config_from_proto(Some(qr_input_config_to_proto(&good))).unwrap();
+        assert_eq!(round_tripped, good);
+    }
 }

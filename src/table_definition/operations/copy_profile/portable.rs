@@ -312,6 +312,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         table
             .scripts
             .sort_by_key(|script| canonical_alias(&script.column));
+        table.qr_input_config = table.qr_input_config.normalized();
     }
     validate_contract(&blueprint)?;
     Ok(blueprint)
@@ -1351,6 +1352,7 @@ fn declare_from_recipe(
         })?;
         mapping.column_name = column.display_name.clone();
     }
+    qr_input_config = qr_input_config.normalized();
     let mut table = TableDeclaration {
         name: contract.name.clone(),
         global: contract.global,
@@ -3982,5 +3984,64 @@ mod tests {
         assert_eq!(columns[1].field_type, FieldType::PhoneExtension);
         assert!(columns[1].required);
         assert_eq!(columns[1].currency, None);
+    }
+
+    #[test]
+    fn qr_input_config_blueprint_validation_and_order_insensitive_reuse() {
+        let expected = declaration(serde_json::json!({
+            "name": "invoices",
+            "columns": [
+                { "name": "Total", "field_type": "money" },
+                { "name": "Note", "field_type": "text" },
+            ],
+            "qr_input_config": {
+                "enabled": true,
+                "field_mappings": [
+                    { "qr_field": "note", "column_name": "Note" },
+                    { "qr_field": "amount", "column_name": "Total" },
+                ],
+            },
+        }));
+        assert!(parse(&blueprint(vec![expected.clone()])).is_ok());
+
+        let reordered = declaration(serde_json::json!({
+            "name": "invoices",
+            "columns": [
+                { "name": "Total", "field_type": "money" },
+                { "name": "Note", "field_type": "text" },
+            ],
+            "qr_input_config": {
+                "enabled": true,
+                "field_mappings": [
+                    { "qr_field": "amount", "column_name": "Total" },
+                    { "qr_field": "note", "column_name": "Note" },
+                ],
+            },
+        }));
+        assert!(reuse_completion(&expected, &reordered).is_some());
+
+        let mut disabled = reordered.clone();
+        disabled.qr_input_config.enabled = false;
+        assert!(reuse_completion(&expected, &disabled).is_none());
+        let diff = table_differences(&expected, &disabled);
+        assert!(diff.other_parts.contains(&(BlueprintTablePart::Settings as i32)));
+        assert!(declaration_difference(&expected, &disabled).contains("QR input configuration differs"));
+
+        let unknown_col = declaration(serde_json::json!({
+            "name": "invoices",
+            "columns": [{ "name": "Note", "field_type": "text" }],
+            "qr_input_config": {
+                "enabled": true,
+                "field_mappings": [{ "qr_field": "note", "column_name": "Missing" }],
+            },
+        }));
+        let mut created = CreatedTables::default();
+        let contract = catalog_table(
+            "invoices",
+            vec![catalog_column(0, "Note", FieldType::Text)],
+            &[],
+        );
+        created.insert(&unknown_col, catalog_columns(&contract).unwrap());
+        assert!(validate_declaration_references(&unknown_col, &[unknown_col.clone()], &created).is_err());
     }
 }
