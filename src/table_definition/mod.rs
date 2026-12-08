@@ -7,6 +7,7 @@ pub mod lifecycle_policy;
 pub(crate) mod managed_table;
 pub mod models;
 pub(crate) mod operations;
+pub mod qr_input_config;
 mod repo;
 pub(crate) mod recipe;
 

@@ -312,6 +312,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         table
             .scripts
             .sort_by_key(|script| canonical_alias(&script.column));
+        table.qr_input_config = table.qr_input_config.normalized();
     }
     validate_contract(&blueprint)?;
     Ok(blueprint)
@@ -667,6 +668,20 @@ fn validate_declaration_references(
                 "server-lifecycle-parent-link",
                 &[("column", parent_link.clone())],
             ));
+        }
+    }
+    if let Err(detail) = table.qr_input_config.validate_invariants() {
+        return Err(Status::invalid_argument(format!(
+            "Table '{}': {detail}",
+            table.name
+        )));
+    }
+    for mapping in &table.qr_input_config.field_mappings {
+        if created.column(table, &mapping.column_name).is_none() {
+            return Err(Status::invalid_argument(format!(
+                "Table '{}': QR mapping references unknown column '{}'",
+                table.name, mapping.column_name
+            )));
         }
     }
     Ok(())
@@ -1327,6 +1342,17 @@ fn declare_from_recipe(
         })?;
         lifecycle_policy.parent_freeze_link_column = Some(column.display_name.clone());
     }
+    let mut qr_input_config = contract.qr_input_config.clone();
+    for mapping in &mut qr_input_config.field_mappings {
+        let column = by_physical.get(mapping.column_name.as_str()).ok_or_else(|| {
+            export_error(
+                &contract.name,
+                format!("unknown QR mapping column {}", mapping.column_name),
+            )
+        })?;
+        mapping.column_name = column.display_name.clone();
+    }
+    qr_input_config = qr_input_config.normalized();
     let mut table = TableDeclaration {
         name: contract.name.clone(),
         global: contract.global,
@@ -1354,6 +1380,7 @@ fn declare_from_recipe(
         scripts: Vec::new(),
         carry: Vec::new(),
         lifecycle_policy,
+        qr_input_config,
     };
 
     let expanded = expand_creation(&table, &table.columns, modules, &|column| {
@@ -1599,6 +1626,9 @@ async fn load_table_contract(
     let lifecycle_policy =
         crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, id)
             .await?;
+    let qr_input_config =
+        crate::table_definition::qr_input_config::load_table_qr_input_config(&mut **tx, id)
+            .await?;
     let settings = crate::capabilities::registry()
         .export_table_blueprint(tx, id)
         .await?;
@@ -1619,6 +1649,7 @@ async fn load_table_contract(
         validations,
         scripts,
         lifecycle_policy,
+        qr_input_config,
         settings,
     })
 }
@@ -2152,7 +2183,8 @@ fn table_differences(
         (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
         (expected.indexes != actual.indexes, BlueprintTablePart::Indexes),
         (
-            expected.lifecycle_policy != actual.lifecycle_policy,
+            expected.lifecycle_policy != actual.lifecycle_policy
+                || expected.qr_input_config != actual.qr_input_config,
             BlueprintTablePart::Settings,
         ),
         (
@@ -2190,6 +2222,8 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "indexes differ"
     } else if expected.lifecycle_policy != actual.lifecycle_policy {
         "lifecycle policy differs"
+    } else if expected.qr_input_config != actual.qr_input_config {
+        "QR input configuration differs"
     } else if expected.root_table != actual.root_table
         || expected.row_display_columns != actual.row_display_columns
         || expected.default_currency != actual.default_currency
@@ -3064,6 +3098,14 @@ async fn restore_declared_settings(
         )
         .await?;
     }
+    if !table.qr_input_config.is_default() {
+        crate::table_definition::qr_input_config::restore_qr_input_config_in_tx(
+            tx,
+            table_id,
+            &table.qr_input_config,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -3397,6 +3439,7 @@ mod tests {
             validations: Vec::new(),
             scripts: Vec::new(),
             lifecycle_policy: Default::default(),
+            qr_input_config: Default::default(),
             settings: Default::default(),
         }
     }
@@ -3941,5 +3984,64 @@ mod tests {
         assert_eq!(columns[1].field_type, FieldType::PhoneExtension);
         assert!(columns[1].required);
         assert_eq!(columns[1].currency, None);
+    }
+
+    #[test]
+    fn qr_input_config_blueprint_validation_and_order_insensitive_reuse() {
+        let expected = declaration(serde_json::json!({
+            "name": "invoices",
+            "columns": [
+                { "name": "Total", "field_type": "money" },
+                { "name": "Note", "field_type": "text" },
+            ],
+            "qr_input_config": {
+                "enabled": true,
+                "field_mappings": [
+                    { "qr_field": "note", "column_name": "Note" },
+                    { "qr_field": "amount", "column_name": "Total" },
+                ],
+            },
+        }));
+        assert!(parse(&blueprint(vec![expected.clone()])).is_ok());
+
+        let reordered = declaration(serde_json::json!({
+            "name": "invoices",
+            "columns": [
+                { "name": "Total", "field_type": "money" },
+                { "name": "Note", "field_type": "text" },
+            ],
+            "qr_input_config": {
+                "enabled": true,
+                "field_mappings": [
+                    { "qr_field": "amount", "column_name": "Total" },
+                    { "qr_field": "note", "column_name": "Note" },
+                ],
+            },
+        }));
+        assert!(reuse_completion(&expected, &reordered).is_some());
+
+        let mut disabled = reordered.clone();
+        disabled.qr_input_config.enabled = false;
+        assert!(reuse_completion(&expected, &disabled).is_none());
+        let diff = table_differences(&expected, &disabled);
+        assert!(diff.other_parts.contains(&(BlueprintTablePart::Settings as i32)));
+        assert!(declaration_difference(&expected, &disabled).contains("QR input configuration differs"));
+
+        let unknown_col = declaration(serde_json::json!({
+            "name": "invoices",
+            "columns": [{ "name": "Note", "field_type": "text" }],
+            "qr_input_config": {
+                "enabled": true,
+                "field_mappings": [{ "qr_field": "note", "column_name": "Missing" }],
+            },
+        }));
+        let mut created = CreatedTables::default();
+        let contract = catalog_table(
+            "invoices",
+            vec![catalog_column(0, "Note", FieldType::Text)],
+            &[],
+        );
+        created.insert(&unknown_col, catalog_columns(&contract).unwrap());
+        assert!(validate_declaration_references(&unknown_col, &[unknown_col.clone()], &created).is_err());
     }
 }

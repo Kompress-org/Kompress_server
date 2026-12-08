@@ -568,6 +568,12 @@ async fn remove_columns(
         &physical_names,
     )
     .await?;
+    crate::table_definition::qr_input_config::prune_removed_columns(
+        tx,
+        table.id,
+        &physical_names,
+    )
+    .await?;
     let incoming = sqlx::query_as::<_, (String, String)>(
         r#"SELECT constraint_meta.conname::text, attribute.attname::text
            FROM pg_constraint constraint_meta

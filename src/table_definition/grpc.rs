@@ -5,6 +5,10 @@ use crate::table_definition::lifecycle_policy::{
     get_table_lifecycle_policy_public, lifecycle_policy_from_proto, lifecycle_policy_to_proto,
     resolve_lifecycle_policy_table, set_table_lifecycle_policy_public,
 };
+use crate::table_definition::qr_input_config::{
+    get_table_qr_input_config_public, qr_input_config_from_proto, qr_input_config_to_proto,
+    resolve_qr_input_table, set_table_qr_input_config_public,
+};
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, create_profile,
@@ -31,6 +35,7 @@ use common::proto::komp_ac::{
         GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetModuleConfigurationRequest,
         GetProfileDetailsRequest, GetProfileDetailsResponse, GetTableCatalogRequest,
         GetTableLifecyclePolicyRequest, GetTableLifecyclePolicyResponse,
+        GetTableQrInputConfigRequest, GetTableQrInputConfigResponse,
         GetTableCatalogResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
         ListColumnTypesResponse, ModuleConfiguration, PlanProfileBlueprintImportRequest,
         PlanProfileBlueprintImportResponse, PostTableDefinitionRequest, ProfileTreeResponse,
@@ -44,6 +49,7 @@ use common::proto::komp_ac::{
         SetModuleConfigurationRequest, SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
         SetTableIndexesRequest, SetTableIndexesResponse, TableDefinitionResponse,
         SetTableLifecyclePolicyRequest, SetTableLifecyclePolicyResponse,
+        SetTableQrInputConfigRequest, SetTableQrInputConfigResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -349,6 +355,50 @@ impl TableDefinition for TableDefinitionService {
         .await?;
         Ok(Response::new(SetTableLifecyclePolicyResponse {
             policy: Some(lifecycle_policy_to_proto(policy)),
+            table_revision,
+        }))
+    }
+
+    async fn get_table_qr_input_config(
+        &self,
+        request: Request<GetTableQrInputConfigRequest>,
+    ) -> Result<Response<GetTableQrInputConfigResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let args = request.into_inner();
+        let table =
+            resolve_qr_input_table(&self.db_pool, &args.profile_name, &args.table_name).await?;
+        if !rbac::may_manage_area(&role, rbac::area::TABLE)?
+            && !rbac::may_see_table_definition(&self.db_pool, &role, table.table_definition_id)
+                .await?
+        {
+            return Err(Status::permission_denied("Table QR input config access denied"));
+        }
+        let (config, table_revision) =
+            get_table_qr_input_config_public(&self.db_pool, &table).await?;
+        Ok(Response::new(GetTableQrInputConfigResponse {
+            config: Some(qr_input_config_to_proto(&config)),
+            table_revision,
+        }))
+    }
+
+    async fn set_table_qr_input_config(
+        &self,
+        request: Request<SetTableQrInputConfigRequest>,
+    ) -> Result<Response<SetTableQrInputConfigResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let args = request.into_inner();
+        let config = qr_input_config_from_proto(args.config)?;
+        let (config, table_revision) = set_table_qr_input_config_public(
+            &self.db_pool,
+            &args.profile_name,
+            &args.table_name,
+            config,
+            args.expected_row_version,
+        )
+        .await?;
+        Ok(Response::new(SetTableQrInputConfigResponse {
+            config: Some(qr_input_config_to_proto(&config)),
             table_revision,
         }))
     }
