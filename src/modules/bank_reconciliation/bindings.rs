@@ -608,7 +608,7 @@ impl SourceColumns {
             }
             return Err(match (&source.currency, currency.as_deref()) {
                 (Some(column), Some("")) => missing_value(column),
-                (None, None) => Status::failed_precondition("The amount's source has no currency"),
+                (None, None) => crate::i18n::status(tonic::Code::FailedPrecondition, "server-fa12667c0346"),
                 _ => Status::invalid_argument(error),
             });
         }

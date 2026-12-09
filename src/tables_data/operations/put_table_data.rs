@@ -282,10 +282,8 @@ async fn enforce_version_impact(
                 .all(|profile| expected_affected_profiles.contains(profile)))
     {
         return Err(super::versioned_update_confirmation_status(
-            crate::i18n::text_args(
-                "server-detail-81237c035382",
-                &[("v0", format!("{}", affected.join(", ")))],
-            ),
+            "server-detail-81237c035382",
+            &[("v0", format!("{}", affected.join(", ")))],
             &affected,
         ));
     }
@@ -685,20 +683,20 @@ async fn put_table_data_attempt_with_transaction(
         _ => return Err(crate::error::internal("Stored row revision is invalid")),
     };
     if current_row_data.get("deleted") == Some(&Cell::Boolean(true)) {
-        return Err(row_stale_status(crate::i18n::text_args(
+        return Err(row_stale_status(
             "server-detail-fcc3736dc10b",
             &[("v0", format!("{}", record_id))],
-        )));
+        ));
     }
     if current_revision != expected_revision {
-        return Err(row_stale_status(crate::i18n::text_args(
+        return Err(row_stale_status(
             "server-detail-f1dcff514235",
             &[
                 ("v0", format!("{}", record_id)),
                 ("v1", format!("{}", expected_revision)),
                 ("v2", format!("{}", current_revision)),
             ],
-        )));
+        ));
     }
 
     let mut row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
@@ -957,14 +955,14 @@ async fn put_table_data_attempt_with_transaction(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
                     &table_name, Some(record_id), &final_context_data, decision, &mut linked_inputs,
                 ).await;
-                return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
+                return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(
                     "server-detail-03b9bf6b9b80",
                     &[
                         ("v0", format!("{}", target_label)),
                         ("v1", format!("{}", script_output)),
                         ("v2", format!("{}", user_value)),
                     ],
-                )),
+                ),
                     &common::proto::komp_ac::tables_data::ImportRowProblem {
                         title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
                         column: target_label.to_owned(),
@@ -1008,7 +1006,7 @@ async fn put_table_data_attempt_with_transaction(
                     &mut tx, script_record.id, &script_record.script, &storage_schema_name,
                     &table_name, Some(record_id), &final_context_data, decision, &mut linked_inputs,
                 ).await;
-                return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
+                return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(
                     "server-detail-75555d3e4e5c",
                     &[
                         ("v0", format!("{}", target_label)),
@@ -1016,7 +1014,7 @@ async fn put_table_data_attempt_with_transaction(
                         ("v2", format!("{}", script_output)),
                         ("v3", format!("{}", target_label)),
                     ],
-                )),
+                ),
                     &common::proto::komp_ac::tables_data::ImportRowProblem {
                         title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
                         column: target_label.to_owned(),

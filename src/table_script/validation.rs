@@ -612,11 +612,7 @@ pub(crate) async fn validate_script_column_references(
                     == common::alias::canonical_table_name(&table_name)
                 {
                     // Validate this specific column reference
-                    if let Err(error_msg) =
-                        validate_referenced_column_type(&table_name, ref_column, &columns)
-                    {
-                        return Err(Status::invalid_argument(error_msg));
-                    }
+                    validate_referenced_column_type(&table_name, ref_column, &columns)?;
                 }
             }
         } else {
@@ -727,12 +723,13 @@ fn validate_referenced_column_type(
     table_name: &str,
     column_name: &str,
     table_columns: &[ColumnDeclaration],
-) -> Result<(), String> {
+) -> Result<(), Status> {
     let columns = table_columns;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if is_prohibited_reference_type(&col_def.field_type) {
-            return Err(crate::i18n::text_args(
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
                 "server-template-778e2516e63c",
                 &[
                     ("v0", format!("{}", column_name)),
@@ -751,7 +748,8 @@ fn validate_referenced_column_type(
             );
         }
     } else {
-        return Err(crate::i18n::text_args(
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
             "server-template-3c6c94f795e7",
             &[
                 ("v0", format!("{}", column_name)),

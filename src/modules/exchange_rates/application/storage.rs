@@ -15,15 +15,15 @@ pub(crate) const SYSTEM_TABLES: &[crate::capabilities::contracts::SystemTablePol
         blocks_deactivation: false,
         name: CONVERSIONS,
         access: crate::capabilities::contracts::SystemAccess::Locked,
-        write_error: Some("Conversions are recorded by the conversion service"),
-        delete_error: Some("Recorded conversions cannot be deleted"),
+        write_error: Some("server-0cb56484b7e9"),
+        delete_error: Some("server-ad07844e1d42"),
     },
     crate::capabilities::contracts::SystemTablePolicy {
         blocks_deactivation: false,
         name: METADATA,
         access: crate::capabilities::contracts::SystemAccess::Locked,
-        write_error: Some("Conversion metadata is recorded by the conversion service"),
-        delete_error: Some("Conversion metadata cannot be deleted"),
+        write_error: Some("server-c9f5435b9cda"),
+        delete_error: Some("server-2ff4fdee7ef3"),
     },
 ];
 

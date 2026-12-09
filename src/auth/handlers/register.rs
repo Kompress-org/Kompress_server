@@ -62,9 +62,7 @@ pub async fn register(
 
     // Validate passwords match
     if payload.password != payload.password_confirmation {
-        return Err(Status::invalid_argument(
-            AuthError::PasswordMismatch.to_string(),
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b6eb82cd3300"));
     }
 
     validate_timezone(&payload.timezone)?;
@@ -159,19 +157,21 @@ pub async fn register(
             // Check for specific constraint violations
             if let Some(constraint) = db_err.constraint() {
                 if constraint.contains("users_username_key") {
-                    return Status::already_exists(
-                        crate::i18n::text("server-extra-fafff666ac86").to_string(),
+                    return crate::i18n::status(
+                        tonic::Code::AlreadyExists,
+                        "server-extra-fafff666ac86",
                     );
                 }
                 if constraint.contains("users_email_key") {
-                    return Status::already_exists(
-                        crate::i18n::text("server-extra-81c3408bb445").to_string(),
+                    return crate::i18n::status(
+                        tonic::Code::AlreadyExists,
+                        "server-extra-81c3408bb445",
                     );
                 }
             }
         }
         if e.to_string().contains("duplicate key") {
-            Status::already_exists(AuthError::UserExists.to_string())
+            crate::i18n::status(tonic::Code::AlreadyExists, "server-final-1f8d96843636")
         } else {
             crate::error::internal(AuthError::DatabaseError(e.to_string()))
         }

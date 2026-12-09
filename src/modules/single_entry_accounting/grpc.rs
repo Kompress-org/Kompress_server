@@ -96,7 +96,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             actor,
             input
                 .comparatives
-                .ok_or_else(|| Status::invalid_argument("Comparative balances are required"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e859f9c97f3c"))?,
         )
         .await?;
         tx.commit().await.map_err(crate::error::internal)?;
@@ -126,7 +126,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             actor,
             input
                 .settings
-                .ok_or_else(|| Status::invalid_argument("Accounting settings are required"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-afadf6d17d60"))?,
         )
         .await?;
         tx.commit().await.map_err(crate::error::internal)?;
@@ -183,7 +183,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             actor,
             input
                 .workflow
-                .ok_or_else(|| Status::invalid_argument("A table workflow is required"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-10c62ceb4b6b"))?,
         )
         .await?;
         tx.commit().await.map_err(crate::error::internal)?;

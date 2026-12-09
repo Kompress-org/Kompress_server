@@ -20,8 +20,8 @@ pub(crate) async fn load(
                 (
                     id,
                     ColumnRestrictions {
-                        remove_error: Some("Accounting transfer settings cannot be removed"),
-                        rename_error: Some("Accounting transfer settings have fixed names"),
+                        remove_error: Some("server-e0e4c43e68d5"),
+                        rename_error: Some("server-82db694b19e0"),
                         required: true,
                         ..Default::default()
                     },

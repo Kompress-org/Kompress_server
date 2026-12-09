@@ -113,7 +113,7 @@ impl UnitConversion {
                     * BigInt::from(10).pow(quantity.scale() + self.numerator.scale());
                 left == right
             })
-            .ok_or_else(|| Status::out_of_range("Converted quantity exceeds Decimal precision"))
+            .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-311e4fdf6930"))
     }
 }
 

@@ -166,20 +166,62 @@ async fn quote(
     }))
 }
 
+/// The message key and arguments of an exchange-rate error the user can act on.
+pub(in crate::modules::exchange_rates) fn message(
+    error: &super::ExchangeRateError,
+) -> Option<(&'static str, Vec<(&'static str, String)>)> {
+    use super::ExchangeRateError;
+    Some(match error {
+        ExchangeRateError::InvalidCurrency(detail) => {
+            ("server-template-096e824e6b1b", vec![("detail0", detail.clone())])
+        }
+        ExchangeRateError::InvalidDateRange { from, through } => (
+            "server-template-d12ce0b8f7f3",
+            vec![("v0", from.to_string()), ("v1", through.to_string())],
+        ),
+        ExchangeRateError::InvalidRateSelection(detail) => {
+            ("server-final-b2a876fbf1eb", vec![("detail0", detail.clone())])
+        }
+        ExchangeRateError::UnknownProfile { profile } => {
+            ("server-template-0193c743366f", vec![("v0", profile.clone())])
+        }
+        ExchangeRateError::ModuleDisabled => ("server-final-879da0eef430", Vec::new()),
+        ExchangeRateError::UnsupportedCurrencyForDate { currency, date } => (
+            "server-final-90088b4cc444",
+            vec![("v0", currency.clone()), ("v1", date.to_string())],
+        ),
+        ExchangeRateError::InvalidCustomRate { currency, date, reason } => (
+            "server-final-b7904611dfaa",
+            vec![
+                ("v0", currency.clone()),
+                ("v1", date.to_string()),
+                ("detail2", reason.clone()),
+            ],
+        ),
+        ExchangeRateError::CustomRateNotEntered { currency, date } => (
+            "server-final-2bbf5537c043",
+            vec![("v0", currency.clone()), ("v1", date.to_string())],
+        ),
+        ExchangeRateError::CustomRateTableMissing { profile } => {
+            ("server-final-df576ddee3a6", vec![("v0", profile.clone())])
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn error(error: super::ExchangeRateError) -> Status {
     use super::ExchangeRateError;
+    if let Some((key, args)) = message(&error) {
+        let code = match error {
+            ExchangeRateError::InvalidCurrency(_)
+            | ExchangeRateError::InvalidDateRange { .. }
+            | ExchangeRateError::InvalidRateSelection(_) => tonic::Code::InvalidArgument,
+            ExchangeRateError::UnknownProfile { .. } => tonic::Code::NotFound,
+            _ => tonic::Code::FailedPrecondition,
+        };
+        return crate::i18n::status_args(code, key, &args);
+    }
     match error {
-        ExchangeRateError::InvalidCurrency(_)
-        | ExchangeRateError::InvalidDateRange { .. }
-        | ExchangeRateError::InvalidRateSelection(_) => Status::invalid_argument(error.to_string()),
-        ExchangeRateError::UnknownProfile { .. } => Status::not_found(error.to_string()),
-        ExchangeRateError::ModuleDisabled
-        | ExchangeRateError::UnsupportedCurrencyForDate { .. }
-        | ExchangeRateError::InvalidCustomRate { .. }
-        | ExchangeRateError::CustomRateNotEntered { .. }
-        | ExchangeRateError::CustomRateTableMissing { .. } => {
-            Status::failed_precondition(error.to_string())
-        }
         ExchangeRateError::Arithmetic(error) => crate::error::money(error),
         ExchangeRateError::Internal(status) => status,
         _ => crate::error::from_error(&error),

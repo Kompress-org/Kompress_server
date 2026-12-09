@@ -975,7 +975,7 @@ fn generate_index_sql(
                 })?;
 
             if column.virtual_value {
-                return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"));
             }
             Ok(format!(
                 r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,

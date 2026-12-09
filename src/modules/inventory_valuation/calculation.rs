@@ -410,7 +410,11 @@ pub(super) async fn load(
     }
     let mut dependencies: Dependencies = serde_json::from_value(row.dependencies)
         .map_err(|error| {
-            Status::data_loss(format!("Invalid retained inventory dependencies: {error}"))
+            crate::i18n::status_args(
+                tonic::Code::DataLoss,
+                "server-template-5c2c38a997e8",
+                &[("detail0", format!("{}", error))],
+            )
         })?;
     dependencies
         .canonicalize()

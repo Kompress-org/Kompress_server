@@ -172,7 +172,7 @@ pub(crate) async fn store_table_indexes(
             )
         })?;
         if virtual_columns.contains(&column.physical_name) {
-            return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"));
         }
         let manual_index = restrictions
             .get(&column.id)

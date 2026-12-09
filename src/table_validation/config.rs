@@ -817,7 +817,7 @@ fn validate_character_constraint(
         | CharacterConstraintKind::CharacterConstraintAlphanumeric => Ok(()),
         CharacterConstraintKind::CharacterConstraintExact => validate_single_character(
             constraint.exact.as_deref(),
-            "Character constraint exact must contain exactly one character",
+            "server-49a5d44dc135",
         ),
         CharacterConstraintKind::CharacterConstraintOneOf => {
             if constraint.one_of.is_empty() {
@@ -830,7 +830,7 @@ fn validate_character_constraint(
             for value in &constraint.one_of {
                 validate_single_character(
                     Some(value),
-                    "Character constraint oneOf values must each contain exactly one character",
+                    "server-0270c002f7a0",
                 )?;
             }
 
@@ -877,7 +877,7 @@ fn validate_mask(
     if let Some(template_char) = mask.template_char.as_deref() {
         validate_single_character(
             Some(template_char),
-            "Display mask template_char must contain exactly one character",
+            "server-0d5ddbbfdf60",
         )?;
     }
 
@@ -903,11 +903,14 @@ fn validate_allowed_values(
     Ok(())
 }
 
-fn validate_single_character(value: Option<&str>, error_message: &str) -> Result<(), Status> {
+fn validate_single_character(
+    value: Option<&str>,
+    error_key: &'static str,
+) -> Result<(), Status> {
     if single_character(value.unwrap_or_default()).is_some() {
         Ok(())
     } else {
-        Err(Status::invalid_argument(error_message))
+        Err(crate::i18n::status(tonic::Code::InvalidArgument, error_key))
     }
 }
 

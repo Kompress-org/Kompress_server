@@ -534,13 +534,15 @@ impl Capability for AccountingCapability {
         if error.code().as_deref() == Some("23505") {
             match error.constraint() {
                 Some("accounting_cash_rounding_accounts_profile") => {
-                    return Some(Status::already_exists(
-                        "This profile already has cash rounding accounts",
+                    return Some(crate::i18n::status(
+                        tonic::Code::AlreadyExists,
+                        "server-b9d4fedb8546",
                     ));
                 }
                 Some("accounting_cash_rounding_rules_table") => {
-                    return Some(Status::already_exists(
-                        "This table already has a cash rounding rule",
+                    return Some(crate::i18n::status(
+                        tonic::Code::AlreadyExists,
+                        "server-be1f9142543a",
                     ));
                 }
                 _ => {}
@@ -549,15 +551,17 @@ impl Capability for AccountingCapability {
         if error.code().as_deref() == Some("23505")
             && error.constraint() == Some("accounting_closing_accounts_unique")
         {
-            return Some(Status::already_exists(
-                "This account is already selected for closing",
+            return Some(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-48b088dd6e55",
             ));
         }
         if error.code().as_deref() == Some("23505")
             && error.constraint() == Some("accounting_transfer_settings_singleton")
         {
-            return Some(Status::already_exists(
-                "This profile already has an accounting transfer policy",
+            return Some(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-ecde14f62025",
             ));
         }
         if error.code().as_deref() == Some("23505")

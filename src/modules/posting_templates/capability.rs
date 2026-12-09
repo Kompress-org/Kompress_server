@@ -93,7 +93,7 @@ impl Capability for PostingTemplatesCapability {
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
         let ids = referenced_columns(connection, table_definition_id).await?;
         Ok(ids.into_iter().map(|id| (id, ColumnRestrictions {
-            remove_error: Some("This column is filled by a posting template; remove it from the template before removing the column"),
+            remove_error: Some("server-21c1e0745d5c"),
             ..Default::default()
         })).collect())
     }

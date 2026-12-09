@@ -65,17 +65,15 @@ pub(crate) fn values_match(
 }
 
 fn invalid_value(source: ComparedValueSource, mapping: &TableColumnMapping, value: &Cell) -> Status {
-    let message = crate::i18n::text_args(
-        "server-detail-b437750f0f4e",
-        &[
-            ("v0", format!("{}", mapping.field_type)),
-            ("v1", format!("{}", mapping.display_name)),
-            ("v2", format!("{}", value)),
-        ],
-    );
+    let key = "server-detail-b437750f0f4e";
+    let args = [
+        ("v0", format!("{}", mapping.field_type)),
+        ("v1", format!("{}", mapping.display_name)),
+        ("v2", format!("{}", value)),
+    ];
     match source {
-        ComparedValueSource::Request => Status::invalid_argument(message),
-        ComparedValueSource::StoredRow => crate::error::internal(message),
+        ComparedValueSource::Request => crate::i18n::status_args(tonic::Code::InvalidArgument, key, &args),
+        ComparedValueSource::StoredRow => crate::error::internal(crate::i18n::text_args(key, &args)),
     }
 }
 

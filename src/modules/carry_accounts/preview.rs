@@ -73,7 +73,7 @@ pub(super) async fn calculate(
     for (id, amount, quantity) in &projection.sources {
         let number = paths
             .get(id)
-            .ok_or_else(|| Status::failed_precondition("P&L account is missing"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-10d4ae9a1f6f"))?
             .to_string();
         pl.push(AccountBalance {
             account_id: *id,

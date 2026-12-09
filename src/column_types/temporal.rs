@@ -86,9 +86,11 @@ impl TryFrom<&FieldType> for TemporalType {
             FieldType::Date => (TemporalKind::Date, 0),
             FieldType::Period => (TemporalKind::Period, 0),
             _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Not a temporal field type: {field_type}"
-                )));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-b15ac2e7b614",
+                    &[("v0", format!("{}", field_type))],
+                ));
             }
         };
         Ok(Self { kind, precision })

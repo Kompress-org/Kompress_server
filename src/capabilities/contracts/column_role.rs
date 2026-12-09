@@ -12,7 +12,7 @@ impl ModuleColumnRole {
     pub(crate) fn new(module_id: &str, name: &str) -> Result<Self, Status> {
         match module_id {
             "accounting" => AccountingColumnRole::parse(name).map(Self::Accounting),
-            _ => Err(Status::invalid_argument("Unknown column role module")),
+            _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-83c2e50ceb40")),
         }
     }
 
@@ -50,7 +50,7 @@ impl TryFrom<String> for ModuleColumnRole {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let (module_id, name) = value.split_once(':').ok_or_else(|| {
-            Status::invalid_argument("A module column role must include its module")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-7040d9c2d1de")
         })?;
         Self::new(module_id, name)
     }

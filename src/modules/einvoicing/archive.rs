@@ -13,11 +13,11 @@ use crate::db::DatabaseContext;
 use crate::modules::legal_archive;
 
 fn delivery_not_found() -> Status {
-    Status::not_found("Delivery not found")
+    crate::i18n::status(tonic::Code::NotFound, "server-66739c16a360")
 }
 
 fn inbox_entry_not_found() -> Status {
-    Status::not_found("Received document not found")
+    crate::i18n::status(tonic::Code::NotFound, "server-90993cf45827")
 }
 
 /// The table of the record a delivery sent, for authorization.
@@ -90,14 +90,16 @@ pub(crate) async fn archive_delivery(
         api::DeliveryStatus::try_from(delivery.status),
         Ok(api::DeliveryStatus::Accepted)
     ) {
-        return Err(Status::failed_precondition(
-            "Only accepted deliveries can be archived",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-ad09c6f4eed5",
         ));
     }
     let xml: String = row.get("xml");
     if xml.is_empty() {
-        return Err(Status::failed_precondition(
-            "This delivery has no stored XML to archive",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-312324e29784",
         ));
     }
     let archive_id = legal_archive::service::store_on(
@@ -172,8 +174,9 @@ pub(crate) async fn archive_inbox_entry(
         });
     }
     if !row.get::<bool, _>("settled") {
-        return Err(Status::failed_precondition(
-            "Only settled inbox entries can be archived",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-13dc91c81ccd",
         ));
     }
     let channel = storage::load_channel(&mut tx, schema_id, row.get("channel")).await?;

@@ -171,15 +171,16 @@ impl ColumnDeclaration {
 
     pub fn from_request(column: ColumnDefinition) -> Result<Self, Status> {
         if column.child_reference.is_some() {
-            return Err(Status::invalid_argument(
-                "Child reference columns are managed by the server",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-298337a3acd9",
             ));
         }
         let field_type = parse_field_type(&column.field_type)?;
         let link_mode = LinkMode::try_from(column.link_mode)
-            .map_err(|_| Status::invalid_argument("Unknown link mode"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6444157fb23a"))?;
         if !matches!(field_type, FieldType::Link(_)) && link_mode != LinkMode::Lookup {
-            return Err(Status::invalid_argument("Only LINK columns may be COPIED"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c876df4bbf38"));
         }
         Ok(Self {
             field_type,

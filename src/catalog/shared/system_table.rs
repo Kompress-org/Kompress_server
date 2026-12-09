@@ -16,7 +16,7 @@ pub fn validate_user_maintained_system_table_write<'a>(
         .system_table_policy(table_name)
         .and_then(|policy| policy.write_error)
     {
-        return Err(Status::failed_precondition(message));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, message));
     }
     Ok(())
 }

@@ -43,8 +43,9 @@ pub async fn store_document(
         find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id).await?
     {
         if existing_sha256 != output_sha256 {
-            return Err(Status::already_exists(
-                "This document revision is already archived with different content",
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-1fe5dd8501d2",
             ));
         }
         let entry = stored(&mut tx, schema_id, &request.profile_name, existing_id).await?;

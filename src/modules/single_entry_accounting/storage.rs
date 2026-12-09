@@ -34,8 +34,9 @@ pub(super) async fn accounting_currency(
         .and_then(crate::catalog::repo::required)
         .map_err(crate::error::internal)?
         .ok_or_else(|| {
-            Status::failed_precondition(
-                "Set the profile accounting currency before using single-entry books",
+            crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-b50abb83394d",
             )
         })
 }
@@ -85,7 +86,7 @@ fn source(
             record_id: record.to_string(),
             revision: revision.to_string(),
         })),
-        _ => Err(Status::data_loss("Incomplete single-entry source record")),
+        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-176fe0b32911")),
     }
 }
 
@@ -113,8 +114,9 @@ pub(super) async fn validate_source(
     crate::auth::rbac::authorize_catalogue_read_on(&mut *connection, role, source.table).await?;
     let table = crate::catalog::shared::table_source::load(&mut *connection, source.table).await?;
     if table.schema_id != schema {
-        return Err(Status::invalid_argument(
-            "The source record must belong to the same profile",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4d9fd2fd0bd6",
         ));
     }
     let revision: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -126,8 +128,9 @@ pub(super) async fn validate_source(
     .await
     .map_err(crate::error::internal)?;
     if revision != Some(source.revision) {
-        return Err(Status::failed_precondition(
-            "The source record has changed; reload it before recording the transaction",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-f9a195d62c39",
         ));
     }
     Ok(Some(source))
@@ -147,7 +150,7 @@ pub(super) async fn period(
     id: i64,
 ) -> Result<Period, Status> {
     let row = sqlx::query!(r#"SELECT starts_on AS "starts_on: jiff_sqlx::Date", ends_on AS "ends_on: jiff_sqlx::Date", state FROM se_periods WHERE schema_id = $1 AND id = $2"#, schema, id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Single-entry period not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-78cf4fcf33a4"))?;
     Ok(Period {
         id,
         starts_on: row.starts_on.to_jiff(),
@@ -163,8 +166,9 @@ pub(super) async fn open_period(
 ) -> Result<Period, Status> {
     let period = period(connection, schema, id).await?;
     if period.state != api::PeriodState::Open {
-        return Err(Status::failed_precondition(
-            "The single-entry period is closed",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-92ffebcbc52d",
         ));
     }
     Ok(period)
@@ -180,7 +184,7 @@ pub(super) async fn require_open_date(
         connection,
         schema,
         id.ok_or_else(|| {
-            Status::failed_precondition("Open an accounting period covering this date")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-aab72da9fa8e")
         })?,
     )
     .await
@@ -215,7 +219,7 @@ pub(super) async fn cash_account(
          WHERE account.schema_id = $1 AND account.id = $2 GROUP BY account.id"#,
         schema, id, as_of.map(|date| date.to_sqlx()) as _,
     ).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Cash or bank account not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-68f29fff2369"))?;
     Ok(api::CashAccount {
         line_id: row.line_id.to_string(),
         overdraft_line_id: row.overdraft_line_id.map(|value| value.to_string()).unwrap_or_default(),
@@ -255,7 +259,7 @@ pub(super) async fn category(
     id: i64,
 ) -> Result<api::Category, Status> {
     let row = sqlx::query_as!(CategoryRow, "SELECT id, name, kind, line_id, archived, row_revision FROM se_categories WHERE schema_id = $1 AND id = $2", schema, id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-68d1cff74358"))?;
     category_from_row(row)
 }
 
@@ -293,7 +297,7 @@ pub(super) async fn book_class(
     id: i64,
 ) -> Result<api::BookClass, Status> {
     let row = sqlx::query_as!(BookClassRow, "SELECT id, name, book, line_id, archived, row_revision FROM se_book_classes WHERE schema_id = $1 AND id = $2", schema, id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Register, receivable or payable class not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-e744f94fbda1"))?;
     book_class_from_row(row)
 }
 
@@ -339,7 +343,7 @@ pub(super) async fn form_lines(
         let line = lines
             .iter_mut()
             .find(|value| value.id == part.line_id.to_string())
-            .ok_or_else(|| Status::data_loss("A statement form total part has no line"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-9badba708806"))?;
         line.parts.push(api::FormLinePart {
             line_id: part.part_id.to_string(),
             subtract: part.subtract,
@@ -357,7 +361,7 @@ pub(super) async fn form_line(
         .await?
         .into_iter()
         .find(|line| line.id == id.to_string())
-        .ok_or_else(|| Status::not_found("Statement form line not found"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-68a233a87580"))
 }
 
 fn revaluation_rule_from_row(row: &PgRow) -> Result<api::RevaluationRule, Status> {
@@ -393,7 +397,7 @@ pub(super) async fn revaluation_rule(
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Revaluation rule not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-267a564d6e5c"))?;
     revaluation_rule_from_row(&row)
 }
 
@@ -455,13 +459,14 @@ pub(super) async fn lines(
                     Target::Category(id, Flow::from_api(kind)?)
                 }
                 _ => {
-                    return Err(Status::data_loss(
-                        "A single-entry posting line has no single target",
+                    return Err(crate::i18n::status(
+                        tonic::Code::DataLoss,
+                        "server-008162d9a59a",
                     ));
                 }
             };
             let accounting = row.accounting_currency.ok_or_else(|| {
-                Status::data_loss("Single-entry books have no accounting currency")
+                crate::i18n::status(tonic::Code::DataLoss, "server-c629833f222c")
             })?;
             let amount = money_from_decimal(row.amount_accounting.0, &accounting)
                 .map_err(crate::error::internal)?;
@@ -532,7 +537,7 @@ pub(super) async fn posting(
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Single-entry posting not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3c3a7a5976b1"))?;
     let lines = lines(connection, schema, id).await?;
     Ok(api::Posting {
         id: id.to_string(),
@@ -591,7 +596,7 @@ pub(super) async fn obligation(
          WHERE obligation.schema_id = $1 AND obligation.id = $2 GROUP BY obligation.id"#,
         schema, id, as_of.map(|date| date.to_sqlx()) as _,
     ).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Receivable or payable not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-0ca97e003ae0"))?;
     Ok(api::Obligation {
         id: id.to_string(),
         revision: row.revision.to_string(),
@@ -627,7 +632,7 @@ pub(super) async fn register_item(
          WHERE item.schema_id = $1 AND item.id = $2 GROUP BY item.id"#,
         schema, id, as_of.map(|date| date.to_sqlx()) as _,
     ).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Auxiliary register item not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4096d80714cb"))?;
     Ok(api::RegisterItem {
         id: id.to_string(),
         class_id: row.class_id.to_string(),
@@ -682,7 +687,7 @@ impl RequestKey {
         Ok(Self {
             key: key
                 .parse()
-                .map_err(|_| Status::invalid_argument("A request key must be a UUID"))?,
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-875fefe03256"))?,
             operation,
             fingerprint: fingerprint(input)?,
             actor,
@@ -702,8 +707,9 @@ impl RequestKey {
             || row.fingerprint != self.fingerprint
             || row.actor_id != self.actor
         {
-            return Err(Status::already_exists(
-                "The request key was already used for another operation",
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-69be8db3fec4",
             ));
         }
         Ok(Some(row.result_id))

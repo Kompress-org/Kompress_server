@@ -58,8 +58,9 @@ impl InventoryResult {
         use rust_decimal::Decimal;
         use std::collections::BTreeMap;
         if before.pool != after.pool {
-            return Err(Status::invalid_argument(
-                "Inventory results must describe the same pool",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-868d2a8c6d40",
             ));
         }
         let mut changes = BTreeMap::new();
@@ -75,7 +76,7 @@ impl InventoryResult {
                 let effect = replay
                     .value_effects
                     .get(&event.id)
-                    .ok_or_else(|| Status::data_loss("Inventory event has no valuation result"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-cd6612bd1d20"))?;
                 let states = finality
                     .entry((event.id, kind, event.order.time))
                     .or_insert((None, None));
@@ -112,7 +113,7 @@ impl InventoryResult {
                 let signed = |value: Decimal| {
                     value
                         .checked_mul(sign)
-                        .ok_or_else(|| Status::out_of_range("Inventory result overflow"))
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-84d328fa581d"))
                 };
                 change.quantity = super::allocation::add(change.quantity, signed(quantity)?)?;
                 let acquisition = if sign.is_sign_negative() {
@@ -198,8 +199,9 @@ impl InventoryResult {
         )
             .execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
         if inserted != 1 {
-            return Err(Status::data_loss(
-                "Inventory result source event is missing",
+            return Err(crate::i18n::status(
+                tonic::Code::DataLoss,
+                "server-3eda06d2c461",
             ));
         }
         Ok(())
@@ -302,8 +304,9 @@ impl InventoryResultBinding {
     ) -> Result<(), Status> {
         let used: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM result_uses WHERE schema_id = $1 AND binding_id = $2) AS \"exists!\"", schema, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
-            return Err(Status::failed_precondition(
-                "An inventory result mapping with recorded uses must be retained",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-24f3a47a975b",
             ));
         }
         Ok(())
@@ -314,8 +317,9 @@ impl InventoryResultBinding {
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<(LinkColumn, BooleanColumn), Status> {
         let invalid_mapping = || {
-            Status::invalid_argument(
-                "Select a link to inventory results and a Boolean posting column",
+            crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-5d523f8c4c56",
             )
         };
         let result = column_repo::by_id(&mut **tx, self.result_column_id)
@@ -336,14 +340,16 @@ impl InventoryResultBinding {
             || self.name.len() > 2048
             || self.name.chars().any(char::is_control)
         {
-            return Err(Status::invalid_argument(
-                "Name the inventory result mapping",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-becb1904fca2",
             ));
         }
         let source = table_source::load(&mut **tx, self.source_table_id).await?;
         if source.schema_id != self.schema_id || source.storage.is_some() {
-            return Err(Status::invalid_argument(
-                "Inventory results must be mapped to a company table in this profile",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6601f1caf161",
             ));
         }
         let (result, posting) = self.columns(tx).await?;
@@ -351,8 +357,9 @@ impl InventoryResultBinding {
             .await
             .map_err(crate::error::internal)?;
         if target_id != Some(result.target_table_id()) {
-            return Err(Status::invalid_argument(
-                "Select a link to inventory results and a Boolean posting column",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-5d523f8c4c56",
             ));
         }
         let duplicate: bool = sqlx::query_scalar!(
@@ -362,8 +369,9 @@ impl InventoryResultBinding {
             self.id,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if duplicate {
-            return Err(Status::already_exists(
-                "This company table already consumes inventory results",
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-75e1602320ee",
             ));
         }
         let target = ResolvedTable::from_source(self.source_table_id, &source);
@@ -377,8 +385,9 @@ impl InventoryResultBinding {
         .await
         .map_err(crate::error::internal)?;
         if posted {
-            return Err(Status::failed_precondition(
-                "Configure inventory result consumption before posting company rows",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-e07d6fbbb5a8",
             ));
         }
         Ok(())
@@ -394,8 +403,9 @@ impl InventoryResultBinding {
         let used: Option<i64> = sqlx::query_scalar!("SELECT result_id FROM result_uses WHERE binding_id = $1 AND table_id = $2 AND record_id = $3", self.id, context.table.table_definition_id, record).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if context.mutation == RowMutation::Delete {
             if used.is_some() {
-                return Err(Status::failed_precondition(
-                    "A consumed inventory result must be corrected through a new result and posting",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-887700c5af86",
                 ));
             }
             return Ok(());
@@ -421,8 +431,9 @@ impl InventoryResultBinding {
         let posted = posting_column.read_from_row(&row, "posted")?;
         if let Some(original) = used {
             if result != Some(original) || posted != Some(true) {
-                return Err(Status::failed_precondition(
-                    "A posted inventory result reference and posting flag must be retained",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-64f4d1760be6",
                 ));
             }
             return Ok(());
@@ -431,7 +442,7 @@ impl InventoryResultBinding {
             return Ok(());
         }
         let result = result
-            .ok_or_else(|| Status::invalid_argument("Select an inventory result before posting"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-d80e94e34dc4"))?;
         let valid: bool = sqlx::query_scalar!(
             "SELECT EXISTS (SELECT 1 FROM stock_results WHERE schema_id = $1 AND id = $2) AS \"exists!\"",
             self.schema_id,
@@ -441,19 +452,21 @@ impl InventoryResultBinding {
         .await
         .map_err(crate::error::internal)?;
         if !valid {
-            return Err(Status::invalid_argument(
-                "Select an inventory result from this profile",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-940ec0b1c8fc",
             ));
         }
         let duplicate: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM result_uses WHERE binding_id = $1 AND result_id = $2) AS \"exists!\"", self.id, result).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if duplicate {
-            return Err(Status::already_exists(
-                "This inventory result was already posted through this mapping",
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-a59cc7bfb8e1",
             ));
         }
         let actor = context
             .actor_id
-            .ok_or_else(|| Status::unauthenticated("An inventory result posting needs an actor"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-1bc9d5b23026"))?;
         let use_id: i64 = sqlx::query_scalar("INSERT INTO result_uses (schema_id, binding_id, result_id, table_id, record_id, source_revision, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
             .bind(self.schema_id).bind(self.id).bind(result).bind(context.table.table_definition_id).bind(record).bind(context.revision).bind(actor)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -489,8 +502,9 @@ pub(super) async fn result_row(
         context.table.table_name,
         super::tables::RESULTS | super::tables::RESULT_USES
     ) {
-        return Err(Status::failed_precondition(
-            "Inventory results and their recorded uses are immutable",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-f65fb52754ec",
         ));
     }
     if context.table.table_name == super::tables::RESULT_BINDINGS {

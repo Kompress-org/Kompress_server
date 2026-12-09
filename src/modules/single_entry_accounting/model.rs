@@ -21,7 +21,11 @@ macro_rules! stored_choice {
             fn from_storage(value: &str) -> Result<Self, Status> {
                 match value {
                     $($value => Ok(Self::$variant),)+
-                    _ => Err(Status::data_loss(concat!("Invalid stored single-entry ", stringify!($name)))),
+                    _ => Err(crate::i18n::status_args(
+                        tonic::Code::DataLoss,
+                        "server-template-77d3f9d5cc36",
+                        &[("v0", stringify!($name).to_owned())],
+                    )),
                 }
             }
         }
@@ -40,20 +44,36 @@ stored_choice!(LineSection { Income => "income", Expense => "expense", Asset => 
 
 pub(super) fn choice<T: TryFrom<i32>>(value: i32, label: &str) -> Result<T, Status> {
     if value == 0 {
-        return Err(Status::invalid_argument(format!("Select {label}")));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-0df24106af34",
+            &[("label0", format!("{}", label))],
+        ));
     }
-    T::try_from(value).map_err(|_| Status::invalid_argument(format!("Invalid {label}")))
+    T::try_from(value).map_err(|_| crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-90961c9deea7",
+        &[("label0", format!("{}", label))],
+    ))
 }
 
 pub(super) fn id(value: &str, label: &str) -> Result<i64, Status> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(Status::invalid_argument(format!("Invalid {label}")));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-90961c9deea7",
+            &[("label0", format!("{}", label))],
+        ));
     }
     value
         .parse::<i64>()
         .ok()
         .filter(|id| *id > 0)
-        .ok_or_else(|| Status::invalid_argument(format!("Invalid {label}")))
+        .ok_or_else(|| crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-90961c9deea7",
+            &[("label0", format!("{}", label))],
+        ))
 }
 
 pub(super) fn optional_id(value: &str, label: &str) -> Result<Option<i64>, Status> {
@@ -67,7 +87,11 @@ pub(super) fn optional_id(value: &str, label: &str) -> Result<Option<i64>, Statu
 pub(super) fn date(value: &str, label: &str) -> Result<Date, Status> {
     value
         .parse()
-        .map_err(|_| Status::invalid_argument(format!("Invalid {label}")))
+        .map_err(|_| crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-90961c9deea7",
+            &[("label0", format!("{}", label))],
+        ))
 }
 
 pub(super) fn text(
@@ -79,18 +103,26 @@ pub(super) fn text(
     let value = value.trim();
     if (required && value.is_empty()) || value.len() > limit || value.chars().any(char::is_control)
     {
-        return Err(Status::invalid_argument(format!("Invalid {label}")));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-90961c9deea7",
+            &[("label0", format!("{}", label))],
+        ));
     }
     Ok(value.into())
 }
 
 pub(super) fn decimal(value: &str, label: &str) -> Result<Decimal, Status> {
-    parse_decimal_exact(value).map_err(|_| Status::invalid_argument(format!("Invalid {label}")))
+    parse_decimal_exact(value).map_err(|_| crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-90961c9deea7",
+        &[("label0", format!("{}", label))],
+    ))
 }
 
 pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
     crate::ledgers::numeric::ledger::exact_quantity_add(left, right)
-        .ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-4096a8a15d94"))
 }
 
 /// The value of an amount in the accounting currency at a rate in
@@ -101,14 +133,16 @@ pub(super) fn converted(
     rate: Decimal,
 ) -> Result<IsoMoney, Status> {
     if rate <= Decimal::ZERO {
-        return Err(Status::invalid_argument(
-            "The exchange rate must be positive",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-009be6f5da44",
         ));
     }
     let converted = if amount.currency().iso_alpha_code == accounting {
         if rate != Decimal::ONE {
-            return Err(Status::invalid_argument(
-                "The exchange rate of the accounting currency is one",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-da352e4b1953",
             ));
         }
         amount

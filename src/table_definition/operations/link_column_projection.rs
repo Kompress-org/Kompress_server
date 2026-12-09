@@ -63,7 +63,7 @@ fn order_projections(mut pending: Vec<ColumnDefinition>) -> Result<Vec<ColumnDef
 
 fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
     let link_mode = common::proto::komp_ac::table_definition::LinkMode::try_from(column.link_mode)
-        .map_err(|_| Status::invalid_argument("Unknown link mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6444157fb23a"))?;
     let LinkedValueDefinition {
         link_column,
         source_column,
@@ -76,7 +76,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         )
     })?;
     let mode = common::proto::komp_ac::table_definition::LinkMode::try_from(mode)
-        .map_err(|_| Status::invalid_argument("Unknown linked value mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-09ca21825eab"))?;
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
@@ -146,7 +146,7 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
         if definition.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
-            return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"));
         }
         if definition
             .columns
@@ -240,7 +240,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
         if request.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
-            return Err(Status::invalid_argument("A linked value lookup cannot have a physical index"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"));
         }
         let item =
             if request.columns.iter().any(|column| {
@@ -475,7 +475,7 @@ async fn resolve_source_column(
     if !matches!(field_type, FieldType::Link(_))
         && projection.link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup
     {
-        return Err(Status::invalid_argument("Only LINK columns may be COPIED"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c876df4bbf38"));
     }
     Ok(ResolvedProjection {
         definition: projection.clone(),

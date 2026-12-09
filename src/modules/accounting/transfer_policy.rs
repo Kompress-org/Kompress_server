@@ -49,7 +49,7 @@ pub(crate) fn class(value: Option<&str>) -> Result<Option<StatementClass>, Statu
     match value {
         None | Some("") => Ok(None),
         Some(value) => StatementClass::parse(value).map(Some).ok_or_else(|| {
-            Status::failed_precondition("An account has an invalid statement classification")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-e085ac98e1b6")
         }),
     }
 }
@@ -90,8 +90,9 @@ pub(crate) async fn copy(
 
 fn require_superadmin(role: Option<&str>) -> Result<(), Status> {
     if role != Some(crate::auth::rbac::SUPERADMIN) {
-        return Err(Status::permission_denied(
-            "Only the superadmin may change the accounting transfer policy",
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-2b58d226c385",
         ));
     }
     Ok(())
@@ -109,8 +110,9 @@ pub(crate) async fn row<O>(
             .map_err(crate::error::internal)?;
         require_superadmin(role.as_deref())?;
         if context.mutation == RowMutation::Delete {
-            return Err(Status::failed_precondition(
-                "Change the accounting transfer policy settings instead of deleting the policy",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-564a74dfe32b",
             ));
         }
         super::periods::lifecycle::lock_schema_periods_exclusive(tx, context.table.schema_id)
@@ -124,8 +126,9 @@ pub(crate) async fn row<O>(
         let closed: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1 AND status = 'closed') AS "exists!""#,
             context.table.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if closed {
-            return Err(Status::failed_precondition(
-                "Reopen the profile's closed periods before changing its accounting transfer policy",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-c6da4884653d",
             ));
         }
     } else {

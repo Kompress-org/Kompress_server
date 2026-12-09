@@ -308,10 +308,10 @@ enum Direction {
 /// same way rather than assuming a form.
 fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Status> {
     let argument = list.args.get(index).ok_or_else(|| {
-        Status::invalid_argument(crate::i18n::text("server-extra-80c6de87ddaa").to_string())
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-80c6de87ddaa")
     })?;
     let written = argument.to_string_literal().ok_or_else(|| {
-        Status::invalid_argument(crate::i18n::text("server-extra-440218e966cb").to_string())
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-440218e966cb")
     })?;
     let ExprKind::Atom(atom) = argument else {
         return Err(crate::error::internal("A string literal is not an atom"));

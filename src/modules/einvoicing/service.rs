@@ -580,8 +580,9 @@ impl Inbox<'_> {
             legal_archive::service::require_enabled(&mut tx, self.profile).await?;
             // Left unsettled for a receive by someone who may archive it.
             if !self.may_archive {
-                return Err(Status::permission_denied(
-                    "the document is to be archived, and you may not insert into the legal archive",
+                return Err(crate::i18n::status(
+                    tonic::Code::PermissionDenied,
+                    "server-76a832c965bf",
                 ));
             }
         }

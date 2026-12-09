@@ -251,14 +251,16 @@ pub async fn import_profile_blueprint(
     crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
     let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
     if !plan.can_import {
-        return Err(Status::failed_precondition(crate::i18n::text(
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
             "server-extra-b3b1ed9d7874",
-        )));
+        ));
     }
     if request.expected_plan_sha256.is_empty() || request.expected_plan_sha256 != plan.hash {
-        return Err(Status::failed_precondition(crate::i18n::text(
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
             "server-extra-cddd5dd58d2d",
-        )));
+        ));
     }
     let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
     verify_applied_tables(&mut tx, &target, &blueprint, &plan).await?;
@@ -283,7 +285,7 @@ pub async fn import_profile_blueprint(
 fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     let mut blueprint = common::blueprint::parse(json).map_err(|error| match error {
         ParseError::TooLarge => {
-            Status::invalid_argument(crate::i18n::text("server-extra-b13f349f3673"))
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-b13f349f3673")
         }
         ParseError::Invalid(detail) => crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -671,17 +673,25 @@ fn validate_declaration_references(
         }
     }
     if let Err(detail) = table.qr_input_config.validate_invariants() {
-        return Err(Status::invalid_argument(format!(
-            "Table '{}': {detail}",
-            table.name
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-4eda860618c3",
+            &[
+                ("v0", format!("{}", table.name)),
+                ("detail1", format!("{}", detail)),
+            ],
+        ));
     }
     for mapping in &table.qr_input_config.field_mappings {
         if created.column(table, &mapping.column_name).is_none() {
-            return Err(Status::invalid_argument(format!(
-                "Table '{}': QR mapping references unknown column '{}'",
-                table.name, mapping.column_name
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-3c409e95a5c4",
+                &[
+                    ("v0", format!("{}", table.name)),
+                    ("v1", format!("{}", mapping.column_name)),
+                ],
+            ));
         }
     }
     Ok(())
@@ -696,9 +706,10 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         if !selected.permits_table_owner(owner)
             || !module_tables.insert((&table.module, &table.table))
         {
-            return Err(Status::invalid_argument(crate::i18n::text(
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
                 "server-extra-c71f14bf7d53",
-            )));
+            ));
         }
         crate::catalog::module_tables::processing::validate_customization(table)?;
     }
@@ -2486,9 +2497,10 @@ async fn apply_blueprint(
                 ids.insert((table.global, canonical_table_name(&table.name)), *id);
             }
             TableImportOperation::Conflict { .. } => {
-                return Err(Status::failed_precondition(crate::i18n::text(
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
                     "server-extra-08960aa58ac6",
-                )));
+                ));
             }
         }
     }
@@ -3326,7 +3338,7 @@ async fn ensure_destination_profile(
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("Failed to create destination profile metadata"))?
-    .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-b9fc838666cc")))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-extra-b9fc838666cc"))?;
     ensure_physical_schema(tx, target).await?;
     Ok((id, true))
 }

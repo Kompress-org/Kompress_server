@@ -397,7 +397,7 @@ async fn generate_index_sql(
                 .find(|column| &column.display_name == display_name)
                 .map(|column| {
                     if column.virtual_value {
-                        Err(Status::invalid_argument("A linked value lookup cannot have a physical index"))
+                        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"))
                     } else {
                         Ok(column.physical_name.as_str())
                     }
@@ -470,7 +470,7 @@ async fn generate_index_sql(
                 crate::error::internal(format!("Unique column '{}' has no column", stored.name))
             })?;
         if column.virtual_value {
-            return Err(Status::invalid_argument("A linked value lookup cannot be unique"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0f801dd624f2"));
         }
         all_indexes.push(active_unique_index_sql(
             &column_unique_index_name(&definition.table_name, &column.physical_name),

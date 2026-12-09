@@ -34,7 +34,7 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         name: super::transfer_policy::TABLE,
         access: SystemAccess::Editable,
         write_error: None,
-        delete_error: Some("Change the accounting transfer policy instead of deleting it"),
+        delete_error: Some("server-454c285d7465"),
     },
     SystemTablePolicy {
         blocks_deactivation: true,
@@ -47,8 +47,8 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         blocks_deactivation: true,
         name: super::LEDGER_ACCOUNTS_TABLE_NAME,
         access: SystemAccess::Locked,
-        write_error: Some("Accounts are generated from saved ACCOUNT table rows"),
-        delete_error: Some("Account rows cannot be deleted"),
+        write_error: Some("server-3b0128e0e4e7"),
+        delete_error: Some("server-f51ac4b3a36d"),
     },
     SystemTablePolicy {
         blocks_deactivation: true,
@@ -206,7 +206,7 @@ mod tests {
                 .system_table_policy("ledger_accounts")
                 .unwrap()
                 .delete_error,
-            Some("Account rows cannot be deleted")
+            Some("server-f51ac4b3a36d")
         );
     }
 

@@ -126,7 +126,7 @@ pub(crate) async fn authorize_table_action<T>(
 
 fn require_positive_row_id(id: i64) -> Result<(), Status> {
     if id <= 0 {
-        return Err(Status::invalid_argument("Row ID must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b89bcb2411b4"));
     }
     Ok(())
 }
@@ -166,7 +166,7 @@ impl From<RowLifecycleOutcome> for RowLifecycleActionResponse {
 
 fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
     let kind = RowAuditEventKind::try_from(value)
-        .map_err(|_| Status::invalid_argument("Unknown audit event kind"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c11f8b5b0c77"))?;
     Ok(Some(match kind {
         RowAuditEventKind::Unspecified => return Ok(None),
         RowAuditEventKind::VersionSaved => AuditKind::VersionSaved,
@@ -919,7 +919,7 @@ impl TablesData for TablesDataService {
         let may_read_accounting_events = may_manage_profile
             || rbac::authorize_journal_for_role(&role, &profile, action::READ).is_ok();
         if !may_read_table_events && !may_read_accounting_events {
-            return Err(Status::permission_denied("Profile audit access denied"));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-903a4357eba5"));
         }
         let kind = audit_kind_filter(args.event_kind)?;
         if let Some(requested_kind) = kind {
@@ -929,7 +929,7 @@ impl TablesData for TablesDataService {
                 may_read_table_events
             };
             if !allowed {
-                return Err(Status::permission_denied("Profile audit access denied"));
+                return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-903a4357eba5"));
             }
         }
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
@@ -1055,7 +1055,7 @@ impl TablesData for TablesDataService {
                 )
                 .await?
             }
-            None => return Err(Status::invalid_argument("A link is required")),
+            None => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a150ba0373a0")),
         };
         let currency = crate::column_types::row_currency::resolve_for_link(
             &self.db_pool,

@@ -12,7 +12,11 @@ macro_rules! choice {
             pub const VALUES: &'static [&'static str] = &[$($value),+];
             pub fn parse(value: &str) -> Result<Self, Status> {
                 match value { $($value => Ok(Self::$variant),)+
-                    _ => Err(Status::invalid_argument(concat!("Invalid inventory ", stringify!($name)))) }
+                    _ => Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-352e48fbdb55",
+                        &[("v0", stringify!($name).to_owned())],
+                    )) }
             }
         }
     };

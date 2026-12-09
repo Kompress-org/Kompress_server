@@ -56,8 +56,9 @@ pub(super) async fn load(
         target.schema_id,
     ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     if rows.len() > 1 {
-        return Err(Status::invalid_argument(
-            "Only one carry setting is allowed per target period",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-01289c25b8da",
         ));
     }
     let Some(row) = rows.into_iter().next() else {
@@ -67,35 +68,39 @@ pub(super) async fn load(
             target.schema_id,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if orphan_rules {
-            return Err(Status::invalid_argument(
-                "Remove carry rules before their settings",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-9ad40e3ccc36",
             ));
         }
         return Ok(None);
     };
     let source = target
         .previous_period_id
-        .ok_or_else(|| Status::invalid_argument("Year carry requires a previous period"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-46ce8a1a8946"))?;
     let previous = load_period_context(tx, source).await?;
     let id: i64 = row.id;
     let period: i64 = row.target_period_id;
     if period != target.id {
-        return Err(Status::invalid_argument(
-            "Carry settings must target this profile's annual period",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-3210536e92d7",
         ));
     }
     let level: i32 = row.root_level;
     if !(1..=32).contains(&level) {
-        return Err(Status::invalid_argument(
-            "Root level must be between 1 and 32",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-4698297a4874",
         ));
     }
     let closing = row.closing_account;
     let opening = row.opening_account;
     let account_number = |map: &BTreeMap<i64, AccountNumber>, id: i64| {
         map.get(&id).map(ToString::to_string).ok_or_else(|| {
-            Status::invalid_argument(
-                "Carry control account must belong to the correct year's profile",
+            crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-8f6c507d1a90",
             )
         })
     };
@@ -117,8 +122,9 @@ pub(super) async fn load(
         .await
         .map_err(crate::error::internal)?;
         if denomination != currency {
-            return Err(Status::invalid_argument(
-                "Carry control accounts must use their year's accounting currency",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-946e5fa2bb4f",
             ));
         }
     }
@@ -132,23 +138,26 @@ pub(super) async fn load(
     let reason: Option<String> = row.conversion_reason;
     if previous.currency == target.currency {
         if rate.is_some() {
-            return Err(Status::invalid_argument(
-                "Same-currency carry needs no conversion rate",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-def76aff2bc3",
             ));
         }
     } else if rate.is_none_or(|r| r <= Decimal::ZERO)
         || reason.as_ref().is_none_or(|r| r.trim().is_empty())
     {
-        return Err(Status::invalid_argument(
-            "Currency change requires a positive conversion rate and reason",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-2fc209bcbfc1",
         ));
     }
     let rows = sqlx::query!("SELECT settings_id, source_root, target_root FROM carry_account_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id", target.schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut rules = BTreeMap::new();
     for rule in rows {
         if rule.settings_id != id {
-            return Err(Status::invalid_argument(
-                "Rule must reference this profile's carry settings",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-887bc9d4e06f",
             ));
         }
         let source = rule.source_root;
@@ -157,13 +166,15 @@ pub(super) async fn load(
             AccountNumber::parse(number).map_err(Status::invalid_argument)?;
         }
         if source.len() < level as usize {
-            return Err(Status::invalid_argument(
-                "A rule must map a root or one of its sub-accounts",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-15793f4ad7bd",
             ));
         }
         if rules.insert(source, target).is_some() {
-            return Err(Status::invalid_argument(
-                "An account may have only one carry rule",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-fdb00e19c820",
             ));
         }
     }
@@ -198,7 +209,7 @@ pub(super) async fn year(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| {
-        Status::failed_precondition("Configure the financial year before carry settings")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-fa17f2798241")
     })?;
     load_period_context(tx, id).await
 }
@@ -220,14 +231,15 @@ pub(super) async fn row(
         lifecycle::lock_schema_periods_exclusive(tx, schema).await?;
         lifecycle::ensure_profile_unapproved(tx, schema, "reconfigured").await?;
         if year(tx, schema).await?.previous_period_id != target.previous_period_id {
-            return Err(Status::aborted(
-                "The predecessor changed; retry the carry settings change",
+            return Err(crate::i18n::status(
+                tonic::Code::Aborted,
+                "server-4f3e2cb0060e",
             ));
         }
         crate::modules::accounting::periods::closing::ensure_openings_mutable(tx, target.id)
             .await?;
         if target.status != PeriodStatus::Open {
-            return Err(Status::failed_precondition("Opening period is closed"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-62811aa6901a"));
         }
         return Ok(());
     }
@@ -242,7 +254,7 @@ pub(super) async fn row(
         if rules.iter().any(|rule| {
             !rule.allow_partial_roots && rule.account_number.as_ref().is_some_and(|number| number.len() > rule.root_level.max(0) as usize)
         }) {
-            return Err(Status::failed_precondition("Remove the sub-account rules first"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0a8d2f5f0779"));
         }
     }
     let settings = load(tx, &target).await?;
@@ -250,7 +262,7 @@ pub(super) async fn row(
         let source = load_period_context(tx, source).await?;
         if source.status == PeriodStatus::Closed {
             let actor = actor
-                .ok_or_else(|| Status::failed_precondition("Carry changes require an actor"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-3ca700aa4e6d"))?;
             super::engine::refresh(tx, &source, &target, settings.as_ref(), actor).await?;
         }
     }

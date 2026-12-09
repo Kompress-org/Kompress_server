@@ -44,8 +44,9 @@ pub(super) async fn validate_deactivation(
         schema_id,
     ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if configured {
-        return Err(Status::failed_precondition(
-            "Remove inventory accounting rules before changing the accounting engine",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-0fad244ce724",
         ));
     }
     Ok(())

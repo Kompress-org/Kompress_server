@@ -178,7 +178,7 @@ fn compile_table(
     visiting: &mut BTreeSet<i64>,
 ) -> Result<TableSource, Status> {
     if let Some(source) = compiled.get(&table_id) { return Ok(source.clone()); }
-    if !visiting.insert(table_id) { return Err(Status::invalid_argument("Linked value dependency cycle")); }
+    if !visiting.insert(table_id) { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f0f3cb4adc29")); }
     let table = catalog.get(&table_id)
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     let mut owner = table.source.clone();
@@ -195,7 +195,7 @@ fn compile_table(
         let ready = pending
             .iter()
             .position(|row| !pending.iter().any(|other| other.output == row.link))
-            .ok_or_else(|| Status::invalid_argument("Linked value dependency cycle"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f0f3cb4adc29"))?;
         let row = pending.remove(ready);
         let output = row.output.clone();
         let output_version = row.output_version.clone();

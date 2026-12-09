@@ -329,7 +329,7 @@ impl ExposedTable {
         let mut stored = stored.to_vec();
         for (projection, column_type) in &self.projections {
             if stored.iter().any(|column| column.name == projection.output_column) {
-                return Err(Status::invalid_argument("A linked value cannot be a stored column"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1175e060ef6e"));
             }
             stored.push(super::storage_contract::StorageColumn {
                 name: projection.output_column.clone(),
@@ -380,7 +380,7 @@ impl ExposedTable {
             });
         }
         if self.hidden_from_forms.iter().any(|name| !columns.iter().any(|column| &column.physical_name == name)) {
-            return Err(Status::invalid_argument("Unknown hidden form column"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8f2a20961545"));
         }
         let mut defaults = columns
             .iter()

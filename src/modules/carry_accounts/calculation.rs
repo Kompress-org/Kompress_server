@@ -28,8 +28,9 @@ pub(super) struct RootBalance {
 pub(super) fn root(account: &str, level: usize) -> Result<String, Status> {
     AccountNumber::parse(account).map_err(Status::invalid_argument)?;
     if level == 0 || level > 32 || account.len() < level {
-        return Err(Status::invalid_argument(
-            "Account is shorter than the configured root level",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d4565958751c",
         ));
     }
     Ok(account[..level].to_owned())
@@ -38,7 +39,7 @@ pub(super) fn root(account: &str, level: usize) -> Result<String, Status> {
 pub(super) fn renumber(account: &str, source: &str, target: &str) -> Result<String, Status> {
     let suffix = account
         .strip_prefix(source)
-        .ok_or_else(|| Status::invalid_argument("Account does not belong to its root"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c47ef8d217d2"))?;
     let number = format!("{target}{suffix}");
     AccountNumber::parse(&number).map_err(Status::invalid_argument)?;
     Ok(number)

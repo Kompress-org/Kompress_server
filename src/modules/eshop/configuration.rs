@@ -10,7 +10,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 const REMAPPED: &str =
-    "A synchronized binding cannot be remapped without reconciling its existing records";
+    "server-a1332e91940c";
 
 pub(super) async fn row<O>(
     tx: &mut Transaction<'_, Postgres>,
@@ -38,7 +38,7 @@ pub(super) async fn row<O>(
     }
     let id = context
         .record_id
-        .ok_or_else(|| Status::internal("Eshop configuration write has no record"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-7597ef0bda76"))?;
     let mut changed = Vec::new();
     if name == tables::BINDINGS {
         if context.mutation == RowMutation::Delete {
@@ -50,7 +50,7 @@ pub(super) async fn row<O>(
         if context.mutation != RowMutation::Delete
             && synchronized_binding(tx, schema, binding_id).await?
         {
-            return Err(Status::failed_precondition(REMAPPED));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, REMAPPED));
         }
         changed.push(binding_id);
         // A row moved to another binding leaves the previous one to check too.
@@ -66,7 +66,7 @@ pub(super) async fn row<O>(
     let current = bindings
         .iter()
         .find(|b| b.id == changed[0])
-        .ok_or_else(|| Status::invalid_argument("Choose an eshop binding of this profile"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5ad1c6fefe86"))?;
     // Disabling always succeeds; enabling checks the whole mapping again.
     if name == tables::BINDINGS && context.mutation == RowMutation::Update && !current.enabled {
         return Ok(());
@@ -78,8 +78,9 @@ pub(super) async fn row<O>(
             .await
             .map_err(crate::error::internal)?
             .ok_or_else(|| {
-                Status::failed_precondition(
-                    "Connect the eshop first; bindings are checked against the shop's resources",
+                crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-e0a9af317194",
                 )
             })?;
     let manifest: Manifest =
@@ -93,11 +94,14 @@ pub(super) async fn row<O>(
             .find(|r| r.name == binding.resource)
             .ok_or_else(|| {
                 let known: Vec<_> = manifest.resources.iter().map(|r| r.name.as_str()).collect();
-                Status::invalid_argument(format!(
-                    "The shop has no resource {}; choose one of: {}",
-                    binding.resource,
-                    known.join(", ")
-                ))
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-982dcdab3a55",
+                    &[
+                        ("v0", format!("{}", binding.resource)),
+                        ("v1", format!("{}", known.join(", "))),
+                    ],
+                )
             })?;
         mapping::check(&mut **tx, schema, currency, resource, binding).await?;
     }
@@ -116,7 +120,7 @@ async fn before_change<O>(
     if name == tables::FIELDS {
         let binding_id = field_binding(tx, schema, id).await?;
         if synchronized_binding(tx, schema, binding_id).await? {
-            return Err(Status::failed_precondition(REMAPPED));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, REMAPPED));
         }
         return Ok(());
     }
@@ -136,7 +140,7 @@ async fn before_change<O>(
                 || id_differs(changes, "table_id", table_id)
         });
     if remapped && synchronized(tx, schema, &resource).await? {
-        return Err(Status::failed_precondition(REMAPPED));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, REMAPPED));
     }
     Ok(())
 }

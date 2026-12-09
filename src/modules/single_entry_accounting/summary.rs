@@ -162,8 +162,9 @@ pub(super) async fn summary(
             (_, _, Some(id), _) => obligations.entry(id).or_insert(new()?),
             (_, _, _, Some(id)) => registers.entry(id).or_insert(new()?),
             _ => {
-                return Err(Status::data_loss(
-                    "A single-entry posting line has no book item",
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-01d45c48c58f",
                 ));
             }
         };
@@ -279,7 +280,7 @@ pub(super) async fn summary(
         .await?
         .into_iter()
         .find(|value| value.id == period_id.to_string())
-        .ok_or_else(|| Status::not_found("Period not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-745cbbb9d2c2"))?;
     Ok(api::BookSummary {
         period: Some(period),
         lines,

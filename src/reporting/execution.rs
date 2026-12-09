@@ -436,9 +436,13 @@ impl ReportingServiceImpl {
         }
         .await;
         result.map_err(|error: Status| {
-            Status::new(
+            crate::i18n::status_args(
                 error.code(),
-                format!("SQL · {}: {}", dataset.title, error.message()),
+                "server-template-a980e814b53d",
+                &[
+                    ("v0", format!("{}", dataset.title)),
+                    ("detail1", error.message().to_owned()),
+                ],
             )
         })
     }
@@ -504,9 +508,13 @@ impl ReportingServiceImpl {
                     self.describe_dataset(actor, profile, dataset)
                         .await
                         .map_err(|error| {
-                            Status::new(
+                            crate::i18n::status_args(
                                 error.code(),
-                                format!("Query '{}': {}", snapshot.dataset_id, error.message()),
+                                "server-template-eb332186ec48",
+                                &[
+                                    ("v0", format!("{}", snapshot.dataset_id)),
+                                    ("detail1", error.message().to_owned()),
+                                ],
                             )
                         })?;
                 }

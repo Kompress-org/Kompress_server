@@ -147,10 +147,18 @@ impl Snapshot {
 
     pub fn decode(inputs: Value, evidence: Value) -> Result<Self, Status> {
         let inputs: Inputs = serde_json::from_value(inputs).map_err(|error| {
-            Status::data_loss(format!("Invalid retained inventory inputs: {error}"))
+            crate::i18n::status_args(
+                tonic::Code::DataLoss,
+                "server-template-d05633c97cc7",
+                &[("detail0", format!("{}", error))],
+            )
         })?;
         let evidence: Evidence = serde_json::from_value(evidence).map_err(|error| {
-            Status::data_loss(format!("Invalid retained inventory result: {error}"))
+            crate::i18n::status_args(
+                tonic::Code::DataLoss,
+                "server-template-ed1e846e7acc",
+                &[("detail0", format!("{}", error))],
+            )
         })?;
         if inputs.format_version != FORMAT_VERSION {
             return Err(crate::i18n::status(

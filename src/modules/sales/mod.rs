@@ -136,7 +136,7 @@ impl Capability for SalesCapability {
                     row.id,
                     ColumnRestrictions {
                         remove_error: Some(
-                            "Remove the column from the Sales setup tables before deleting it",
+                            "server-fc02021afbd4",
                         ),
                         required: row.required,
                         ..Default::default()

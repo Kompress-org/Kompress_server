@@ -31,7 +31,7 @@ impl QuantityAmount {
     fn quantity(self) -> Result<Decimal, Status> {
         match self {
             Self::Quantity(amount) => Ok(amount),
-            Self::Money(_) => Err(Status::invalid_argument("Expected a plain quantity")),
+            Self::Money(_) => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-62fe0390bbd4")),
         }
     }
 
@@ -43,8 +43,9 @@ impl QuantityAmount {
                 Ok(())
             }
             (Self::Quantity(_), QuantityType::Integer | QuantityType::Decimal) => Ok(()),
-            _ => Err(Status::invalid_argument(
-                "Quantity amount type or currency mismatch",
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-1a4a7cc2d178",
             )),
         }
     }
@@ -90,8 +91,9 @@ impl QuantityAmount {
                 .ok_or_else(|| {
                     crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564")
                 }),
-            _ => Err(Status::invalid_argument(
-                "Cannot combine money and a plain quantity",
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-06ef36e91030",
             )),
         }
     }
@@ -105,8 +107,9 @@ impl QuantityAmount {
             (Self::Quantity(left), Self::Quantity(right)) => {
                 Self::Quantity(left).add(Self::Quantity(-right))
             }
-            _ => Err(Status::invalid_argument(
-                "Cannot combine money and a plain quantity",
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-06ef36e91030",
             )),
         }
     }

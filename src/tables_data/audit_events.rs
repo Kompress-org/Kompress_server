@@ -52,7 +52,7 @@ impl RowAuditEventKind {
             "period_closed" => Ok(Self::PeriodClosed),
             "period_reopened" => Ok(Self::PeriodReopened),
             "profile_approved" => Ok(Self::ProfileApproved),
-            _ => Err(Status::data_loss("Unknown row audit event kind")),
+            _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-2ca8aa2c1021")),
         }
     }
 }

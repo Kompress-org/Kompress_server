@@ -27,8 +27,9 @@ impl PaymentMethod {
             "card" => Ok(Self::Card),
             "bank_transfer" => Ok(Self::BankTransfer),
             "other" => Ok(Self::Other),
-            _ => Err(Status::invalid_argument(
-                "Unknown accounting payment method",
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-01d6548557d0",
             )),
         }
     }
@@ -96,7 +97,7 @@ async fn column(
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::invalid_argument("Cash rounding columns must belong to this profile"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b836d8201475"))?;
     Ok(Column {
         table_definition_id: row.table_definition_id,
         physical_name: row.physical_name,
@@ -127,8 +128,9 @@ fn validate_increment(increment: Decimal) -> Result<(), Status> {
             .map_err(crate::error::money)?
         || !money.eq(&rounded).map_err(crate::error::money)?
     {
-        return Err(Status::invalid_argument(
-            "Cash rounding increment must be a positive whole number of cents, at most 1 EUR",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0bfe97ab966d",
         ));
     }
     Ok(())
@@ -155,8 +157,9 @@ async fn bind(
     .await
     .map_err(crate::error::internal)?;
     if !valid {
-        return Err(Status::invalid_argument(
-            "Cash rounding requires an EUR accounting source table in this profile",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-be98fbfe653d",
         ));
     }
     let due = column(tx, schema, rule.amount_due_column_id).await?;
@@ -171,8 +174,9 @@ async fn bind(
             )
                 .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if !valid || link.table_definition_id != rule.table_id {
-                return Err(Status::invalid_argument(
-                    "Amount due must be reached through the selected invoice link",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-efcbae39c8f5",
                 ));
             }
             crate::table_definition::operations::link_column_projection::require_copied_input(
@@ -182,8 +186,9 @@ async fn bind(
         }
         None => {
             if due.table_definition_id != rule.table_id {
-                return Err(Status::invalid_argument(
-                    "Select an invoice link for an amount due in another table",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-efa7e3aa632f",
                 ));
             }
             None
@@ -220,28 +225,32 @@ async fn bind(
         }
     }
     if paid.table_definition_id != rule.table_id || method.table_definition_id != rule.table_id {
-        return Err(Status::invalid_argument(
-            "Amount paid and payment method must be columns of the enabled table",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-72958d55bc92",
         ));
     }
     for money in [&due, &paid] {
         if !money.field_type.is_money()
             || (money.currency.as_deref() != Some("EUR") && !money.row_currency.is_row_money())
         {
-            return Err(Status::invalid_argument(
-                "Cash rounding amount columns must have type MONEY in EUR or per row",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-7d1d3039d00e",
             ));
         }
     }
     if method.field_type != FieldType::Accounting(AccountingField::PaymentMethod)
     {
-        return Err(Status::invalid_argument(
-            "Cash rounding requires an accounting_payment_method column",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-07ac6255bab8",
         ));
     }
     if rule.amount_due_column_id == rule.amount_paid_column_id {
-        return Err(Status::invalid_argument(
-            "Amount due and amount paid must be distinct columns",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-b1b222cc8e2e",
         ));
     }
     Ok(Binding {
@@ -272,11 +281,12 @@ async fn accounts(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(i6
         "SELECT gain_account, loss_account FROM rounding_accounts WHERE schema_id = $1 AND NOT deleted",
         schema,
     ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition("Select the profile's cash rounding gain and loss accounts first"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-a732dd6399dd"))?;
     let (gain, loss) = (accounts.gain_account, accounts.loss_account);
     if gain == loss {
-        return Err(Status::invalid_argument(
-            "Cash rounding gain and loss accounts must differ",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-281e04839a85",
         ));
     }
     for id in [gain, loss] {
@@ -308,8 +318,9 @@ pub(super) async fn row<O>(
             let enabled: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM rounding_rules WHERE schema_id = $1 AND enabled AND NOT deleted) AS "exists!""#, schema)
                 .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if enabled {
-                return Err(Status::failed_precondition(
-                    "Disable cash rounding rules before removing the profile accounts",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-4e266f5c6050",
                 ));
             }
         }
@@ -339,8 +350,9 @@ pub(super) async fn row<O>(
 
 fn require_superadmin(role: Option<&str>) -> Result<(), Status> {
     if role != Some(crate::auth::rbac::SUPERADMIN) {
-        return Err(Status::permission_denied(
-            "Only the superadmin may configure cash rounding table bindings",
+        return Err(crate::i18n::status(
+            tonic::Code::PermissionDenied,
+            "server-6cee2dbe3d4c",
         ));
     }
     Ok(())
@@ -366,8 +378,9 @@ fn difference(
             .eq(&paid.round(2, rusty_money::Round::HalfUp))
             .map_err(crate::error::money)?
     {
-        return Err(Status::invalid_argument(
-            "Cash settlement amounts must be whole cents",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d9ae9fa65da3",
         ));
     }
     let rounded = due
@@ -494,14 +507,14 @@ pub(super) async fn prepare(
     let method = PaymentMethod::parse(
         method
             .as_deref()
-            .ok_or_else(|| Status::invalid_argument("Cash rounding requires a payment method"))?,
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7aea5f587da0"))?,
     )?;
     if method != PaymentMethod::Cash {
         return Ok(None);
     }
     let due = crate::column_types::stored_money::read_optional_money(&row, "due", "EUR")?
         .ok_or_else(|| {
-            Status::invalid_argument("Cash settlement requires an invoice amount due")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-715dba4c6c96")
         })?;
     let Some(delta) = difference(
         due,
@@ -517,14 +530,16 @@ pub(super) async fn prepare(
         .first()
         .ok_or_else(|| crate::error::internal("Missing invoice posting"))?;
     if line.money() != due {
-        return Err(Status::failed_precondition(
-            "Enable cash rounding on the invoice settlement-account row whose posting equals the amount due",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-dc9eac0dd590",
         ));
     }
     let (gain, loss) = accounts(tx, schema).await?;
     if account == gain || account == loss {
-        return Err(Status::invalid_argument(
-            "The invoice settlement account cannot be a rounding gain or loss account",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6ac3762da92c",
         ));
     }
     let (settlement_side, result_side) = adjustment_sides(line.side(), delta);
@@ -573,8 +588,9 @@ pub(super) async fn guard_account_removal(
         account,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if used {
-        return Err(Status::failed_precondition(
-            "The account is configured for cash rounding",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-8ce4d190492f",
         ));
     }
     Ok(())

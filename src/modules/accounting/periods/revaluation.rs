@@ -915,15 +915,13 @@ pub(crate) async fn calculate(
                 crate::currency_conversion::preview(tx, &request).await
             }
             .map_err(|error| {
-                Status::new(
+                crate::i18n::status_args(
                     error.code(),
-                    crate::i18n::text_args(
-                        "server-detail-6ac2619b5c41",
-                        &[
-                            ("v0", format!("{}", valuation.rule.account)),
-                            ("v1", format!("{}", error.message())),
-                        ],
-                    ),
+                    "server-detail-6ac2619b5c41",
+                    &[
+                        ("v0", format!("{}", valuation.rule.account)),
+                        ("v1", format!("{}", error.message())),
+                    ],
                 )
             })?;
             valuation.rate_date = conversion

@@ -135,14 +135,15 @@ fn validate_destination(
     policy: &TransferPolicy,
 ) -> Result<(), Status> {
     let classification = accounts.get(&destination).ok_or_else(|| {
-        Status::failed_precondition("The closing destination must be a registered account")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-20963af8ba7d")
     })?;
     if !policy.allows(
         Operation::Destination,
         transfer_policy::class(classification.as_deref())?,
     ) {
-        return Err(Status::failed_precondition(
-            "The closing destination's account class is disabled by the accounting transfer policy",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-365d3a5b36f1",
         ));
     }
     Ok(())
@@ -183,19 +184,21 @@ fn validate_selected_accounts(
 ) -> Result<(), Status> {
     for account in selected {
         let classification = accounts.get(account).ok_or_else(|| {
-            Status::failed_precondition("An additional closing account must be registered")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-0d92743944d6")
         })?;
         if Some(*account) == destination {
-            return Err(Status::failed_precondition(
-                "The closing destination cannot also be an additional closing source",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-68dd72b1477a",
             ));
         }
         if !policy.allows(
             Operation::Close,
             transfer_policy::class(classification.as_deref())?,
         ) {
-            return Err(Status::failed_precondition(
-                "This closing account requires the superadmin to enable unrestricted accounting transfers",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-4d100d86dd9a",
             ));
         }
     }

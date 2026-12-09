@@ -566,9 +566,10 @@ fn prepare_table_definition_with_scope(
     let mut seen_display_columns = HashSet::new();
     for column in &row_display_columns {
         if column == "id" {
-            return Err(Status::invalid_argument(crate::i18n::text(
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
                 "server-19b5ae27b1bd",
-            )));
+            ));
         }
         if !stored_columns.iter().any(|stored| stored.name == *column) {
             return Err(crate::i18n::status_args(

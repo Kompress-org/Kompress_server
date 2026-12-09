@@ -277,12 +277,12 @@ pub async fn require_on(
     if enrollment && !rule.satisfied(policy.available) && verified.contains(policy.available) {
         return Ok(());
     }
-    Err(Status::failed_precondition(match access {
+    Err(crate::i18n::status(tonic::Code::FailedPrecondition, match access {
         Access::Everyday => {
-            "Complete the required verification or authentication setup in Account Security to access the app"
+            "server-752266415eed"
         }
         Access::Sensitive => {
-            "Verify the required methods in Account Security, then retry within five minutes"
+            "server-eea6164cf004"
         }
     }))
 }

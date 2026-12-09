@@ -694,7 +694,7 @@ async fn insert_source_line(
             r#"SELECT EXISTS (SELECT 1 FROM journal_lines WHERE schema_id = $1 AND id = $2 AND corrects_line_id IS NULL) AS "exists!""#,
             relations.schema_id(), root,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if !valid { return Err(Status::invalid_argument("Correction must reference an original line in the same profile")); }
+        if !valid { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5bb604dd666")); }
     }
     let journal_id = line.journal_book_id;
     let line_id = line.id;

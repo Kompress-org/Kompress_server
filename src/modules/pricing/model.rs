@@ -17,7 +17,11 @@ macro_rules! storage_enum {
             pub(super) fn parse(value: &str) -> Result<Self, Status> {
                 match value {
                     $($value => Ok(Self::$variant),)+
-                    _ => Err(Status::invalid_argument(concat!("Invalid ", stringify!($name)))),
+                    _ => Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-90961c9deea7",
+                        &[("label0", stringify!($name).to_owned())],
+                    )),
                 }
             }
 

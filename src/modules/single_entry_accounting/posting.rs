@@ -35,7 +35,7 @@ impl Flow {
             api::CategoryKind::Income => Ok(Self::Income),
             api::CategoryKind::Expense => Ok(Self::Expense),
             api::CategoryKind::Unspecified => {
-                Err(Status::invalid_argument("Select income or expense"))
+                Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-50666f5376be"))
             }
         }
     }
@@ -74,8 +74,9 @@ impl Line {
     pub(super) fn new(target: Target, amount_accounting: IsoMoney) -> Result<Self, Status> {
         match &target {
             Target::Transit(reference) if reference.trim().is_empty() => {
-                return Err(Status::invalid_argument(
-                    "Money in transit needs a transfer reference",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-8f1e1c7ec290",
                 ));
             }
             _ => {}
@@ -94,8 +95,9 @@ impl Line {
         if !matches!(self.target, Target::Cash(_) | Target::Obligation(_))
             || amount.currency() == self.amount_accounting.currency()
         {
-            return Err(Status::invalid_argument(
-                "Only a foreign cash account or obligation has a currency amount",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d3f2b4a88d45",
             ));
         }
         self.foreign = Some(amount);
@@ -104,8 +106,9 @@ impl Line {
 
     pub(super) fn with_quantity(mut self, quantity: Decimal) -> Result<Self, Status> {
         if !matches!(self.target, Target::Register(_)) {
-            return Err(Status::invalid_argument(
-                "Only a register item has a quantity",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-7cbb29d2d7e9",
             ));
         }
         self.quantity = Some(quantity);
@@ -161,8 +164,9 @@ impl Plan {
 
     pub(super) fn validate(self, kind: Kind) -> Result<Posting, Status> {
         if self.lines.is_empty() {
-            return Err(Status::invalid_argument(
-                "A posting must contain at least one line",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-9d748befddeb",
             ));
         }
         // A zero line is meaningful next to one that moves value, so zero is
@@ -171,8 +175,9 @@ impl Plan {
         if matches!(kind, Kind::Ordinary | Kind::Opening | Kind::Closing)
             && self.lines.iter().all(Line::moves_nothing)
         {
-            return Err(Status::invalid_argument(
-                "A posting must move a nonzero amount or quantity",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d1295a581b49",
             ));
         }
         let accounting = self.lines[0].accounting_currency();
@@ -181,8 +186,9 @@ impl Plan {
             .iter()
             .any(|line| line.accounting_currency() != accounting)
         {
-            return Err(Status::invalid_argument(
-                "Every line of a posting is valued in the profile accounting currency",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-c50f447e935e",
             ));
         }
         let mut categories = BTreeSet::new();
@@ -191,8 +197,9 @@ impl Plan {
         for line in &self.lines {
             if let Target::Category(id, flow) = line.target {
                 if !categories.insert(id) {
-                    return Err(Status::invalid_argument(
-                        "A category may appear only once per posting",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-ef68090bdf21",
                     ));
                 }
                 let effect = match flow {
@@ -215,15 +222,17 @@ impl Plan {
             Kind::Ordinary => {}
             Kind::Opening => {
                 if !categories.is_empty() {
-                    return Err(Status::invalid_argument(
-                        "An opening balance carries no income or expense",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-186fd3f1fac6",
                     ));
                 }
             }
             Kind::Closing => {
                 if items().any(|line| line.target.is_money()) {
-                    return Err(Status::invalid_argument(
-                        "A closing operation does not move cash, bank or money in transit",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-54d4ddc1cd53",
                     ));
                 }
             }
@@ -237,8 +246,9 @@ impl Plan {
                     _ => false,
                 };
                 if !valid {
-                    return Err(Status::invalid_argument(
-                        "A closing-rate valuation changes the accounting value of one foreign cash account or obligation",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-d6ab16b8a2dc",
                     ));
                 }
             }
@@ -250,8 +260,9 @@ impl Plan {
         if matches!(kind, Kind::Ordinary | Kind::Revaluation)
             && !money.eq(&result).map_err(crate::error::money)?
         {
-            return Err(Status::invalid_argument(
-                "The change in cash, bank and money in transit must equal the income less expense of the categories",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e6808a4c53f1",
             ));
         }
         Ok(Posting { lines: self.lines })
@@ -280,7 +291,7 @@ impl Kind {
             api::PostingKind::Revaluation => Self::Revaluation,
             api::PostingKind::Reversal => Self::Reversal,
             api::PostingKind::Unspecified => {
-                return Err(Status::invalid_argument("Select a posting kind"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b0e175f9170b"));
             }
         })
     }
@@ -313,8 +324,9 @@ impl Kind {
             "revaluation" => Self::Revaluation,
             "reversal" => Self::Reversal,
             _ => {
-                return Err(Status::data_loss(
-                    "Invalid stored single-entry posting kind",
+                return Err(crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-c5c2d69c5f42",
                 ));
             }
         })

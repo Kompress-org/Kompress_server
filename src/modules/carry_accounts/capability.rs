@@ -125,7 +125,7 @@ impl Capability for CarryAccountsCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument("Year carry requires a profile"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1198f9b7219a"));
         }
         Ok(())
     }

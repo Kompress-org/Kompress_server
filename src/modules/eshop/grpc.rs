@@ -56,9 +56,11 @@ pub(super) async fn starter_tables(
         let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM active_table_definitions WHERE schema_id = $1 AND table_name = $2)")
                 .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
         if exists {
-            return Err(Status::already_exists(format!(
-                "{table_name} already exists; bind it explicitly"
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::AlreadyExists,
+                "server-template-0d7cef707413",
+                &[("v0", format!("{}", table_name))],
+            ));
         }
         let mut conversions = std::collections::HashMap::new();
         let mut columns = Vec::new();
@@ -81,7 +83,11 @@ pub(super) async fn starter_tables(
                     .iter()
                     .find(|b| &b.resource == target)
                     .ok_or_else(|| {
-                        Status::failed_precondition(format!("Create or bind {target} first"))
+                        crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-template-d5a53d1cff35",
+                            &[("v0", format!("{}", target))],
+                        )
                     })?;
                 let target_name = crate::catalog::shared::table_source::load(db, binding.table_id)
                     .await?
@@ -144,7 +150,7 @@ pub(super) async fn starter_tables(
                     column_id: columns
                         .iter()
                         .find(|c| c.display_name == format!("shop_{}", field.name))
-                        .ok_or_else(|| Status::data_loss("Created table is missing a column"))?
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-d201e2d31f69"))?
                         .id,
                     conversion: conversions[&field.name],
                 })
@@ -459,8 +465,9 @@ impl Eshop for EshopService {
             || manifest.instance_id.is_empty()
             || manifest.resources.len() > 100
         {
-            return Err(Status::failed_precondition(
-                "Unsupported shop protocol; update the shop",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-109344d51d1a",
             ));
         }
         let mut shop_lock = self.db_pool.begin().await.map_err(crate::error::internal)?;
@@ -472,8 +479,9 @@ impl Eshop for EshopService {
         let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shops WHERE instance_id = $1 AND schema_id <> $2)")
             .bind(&manifest.instance_id).bind(schema).fetch_one(&mut *shop_lock).await.map_err(crate::error::internal)?;
         if linked {
-            return Err(Status::failed_precondition(
-                "This shop is already managed by another ERP profile",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-3e08c4b0c5d3",
             ));
         }
         let current = sqlx::query(
@@ -490,15 +498,16 @@ impl Eshop for EshopService {
                 .map_err(crate::error::internal)?
                 != expected
             {
-                return Err(Status::aborted("Connection changed; reload"));
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-3a56786ef056"));
             }
             if current
                 .try_get::<String, _>("instance_id")
                 .map_err(crate::error::internal)?
                 != manifest.instance_id
             {
-                return Err(Status::failed_precondition(
-                    "This profile is already linked to a different shop database",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-9a95f691fd59",
                 ));
             }
             sqlx::query("UPDATE shops SET endpoint = $2, token = $3, manifest = $4, currency = $5, row_revision = row_revision + 1 WHERE schema_id = $1")
@@ -506,7 +515,7 @@ impl Eshop for EshopService {
                 .execute(&self.db_pool).await.map_err(crate::error::internal)?;
         } else {
             if expected != 0 {
-                return Err(Status::aborted("Connection changed; reload"));
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-3a56786ef056"));
             }
             sqlx::query("INSERT INTO shops (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, $6)")
                 .bind(schema).bind(&input.endpoint).bind(&input.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
@@ -632,19 +641,19 @@ impl Eshop for EshopService {
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let resolution = api::Resolution::try_from(input.resolution)
-            .map_err(|_| Status::invalid_argument("Unknown resolution"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-dde085486348"))?;
         let connection = storage::connection(&self.db_pool, &input.profile_name).await?;
         let _lock = sync::lock(&self.db_pool, connection.schema).await?;
         let event = model::number(&input.conflict_id)?;
         let row = sqlx::query("SELECT payload, shop_revision FROM eshop_inbox WHERE schema_id = $1 AND id = $2 AND state <> 'applied'")
             .bind(connection.schema).bind(event).fetch_optional(&self.db_pool).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("Pending shop change not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-dfa3dcc6ba12"))?;
         if row
             .try_get::<i64, _>("shop_revision")
             .map_err(crate::error::internal)?
             != model::number(&input.expected_shop_revision)?
         {
-            return Err(Status::aborted("Pending change is stale"));
+            return Err(crate::i18n::status(tonic::Code::Aborted, "server-db000fe1c253"));
         }
         let change: model::Change =
             serde_json::from_value(row.try_get("payload").map_err(crate::error::internal)?)
@@ -668,15 +677,16 @@ impl Eshop for EshopService {
             let mut take_shop = Vec::new();
             for choice in &input.fields {
                 match api::Resolution::try_from(choice.resolution)
-                    .map_err(|_| Status::invalid_argument("Unknown resolution"))?
+                    .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-dde085486348"))?
                 {
                     api::Resolution::UseShop => take_shop.push(choice.name.clone()),
                     api::Resolution::UseErp => {}
                     api::Resolution::Unspecified => {
-                        return Err(Status::invalid_argument(format!(
-                            "Choose a value for {}",
-                            choice.name
-                        )));
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::InvalidArgument,
+                            "server-template-579c2c518c5d",
+                            &[("v0", format!("{}", choice.name))],
+                        ));
                     }
                 }
             }
@@ -743,7 +753,7 @@ impl Eshop for EshopService {
                     tx.commit().await.map_err(crate::error::internal)?;
                 }
                 api::Resolution::Unspecified => {
-                    return Err(Status::invalid_argument("Choose a resolution"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6fb055c11fce"));
                 }
             }
         }
@@ -780,11 +790,11 @@ impl Eshop for EshopService {
         Ok(Response::new(api::UploadImageResponse {
             filename: response["filename"]
                 .as_str()
-                .ok_or_else(|| Status::data_loss("Shop omitted image filename"))?
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-f2302f338ef3"))?
                 .into(),
             url: response["url"]
                 .as_str()
-                .ok_or_else(|| Status::data_loss("Shop omitted image URL"))?
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-36c9aaa37d4c"))?
                 .into(),
         }))
     }
@@ -812,7 +822,7 @@ impl Eshop for EshopService {
         .await?;
         drop(permissions);
         let operation = match api::OrderOperation::try_from(input.operation)
-            .map_err(|_| Status::invalid_argument("Unknown order operation"))?
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-98047e915612"))?
         {
             api::OrderOperation::MarkPaid => "paid",
             api::OrderOperation::MarkShipped => "shipped",
@@ -820,7 +830,7 @@ impl Eshop for EshopService {
             api::OrderOperation::Cancel => "cancelled",
             api::OrderOperation::Dispatch => "dispatch",
             api::OrderOperation::Unspecified => {
-                return Err(Status::invalid_argument("Choose an order operation"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c6635ebfe575"));
             }
         };
         let _lock = sync::lock(&self.db_pool, connection.schema).await?;
@@ -833,8 +843,9 @@ impl Eshop for EshopService {
                 .map_err(crate::error::internal)?
                 != operation
             {
-                return Err(Status::failed_precondition(
-                    "Retry the pending order action before choosing another action",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-9937f53def31",
                 ));
             }
             (
@@ -850,7 +861,7 @@ impl Eshop for EshopService {
             )
         } else {
             let key = Uuid::parse_str(&input.request_id)
-                .map_err(|_| Status::invalid_argument("Invalid order request ID"))?;
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-db27dac20611"))?;
             let version = model::number(&input.expected_revision)?;
             let id: i64 = sqlx::query_scalar("INSERT INTO eshop_actions (schema_id, shop_key, request_id, operation, expected_version) VALUES ($1, $2, $3, $4, $5) RETURNING id")
                 .bind(connection.schema).bind(&input.shop_key).bind(key).bind(operation).bind(version)
@@ -883,8 +894,9 @@ impl Eshop for EshopService {
         match outcome {
             Ok(Reply::Done(_)) => {}
             Ok(Reply::Stale(_)) => {
-                return Err(Status::aborted(
-                    "The order changed in the shop; receive its changes before retrying",
+                return Err(crate::i18n::status(
+                    tonic::Code::Aborted,
+                    "server-40e6a2c00757",
                 ));
             }
             Err(error) => return Err(error),

@@ -155,21 +155,21 @@ async fn delete_table_data_attempt_with_transaction(
     })?;
 
     if deleted {
-        return Err(row_stale_status(crate::i18n::text_args(
+        return Err(row_stale_status(
             "server-detail-eebc3813efa8",
             &[("v0", format!("{}", request.record_id))],
-        )));
+        ));
     }
 
     if current_revision != expected_revision {
-        return Err(row_stale_status(crate::i18n::text_args(
+        return Err(row_stale_status(
             "server-detail-d4e05dc6f19d",
             &[
                 ("v0", format!("{}", request.record_id)),
                 ("v1", format!("{}", expected_revision)),
                 ("v2", format!("{}", current_revision)),
             ],
-        )));
+        ));
     }
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,

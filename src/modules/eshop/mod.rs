@@ -68,13 +68,13 @@ impl Capability for EshopCapability {
             return None;
         }
         let message = match error.constraint()? {
-            "eshop_binding_resource" => "This shop resource is already bound",
-            "eshop_binding_table" => "This ERP table is already bound to a shop resource",
-            "eshop_binding_field_name" => "This shop field is already mapped in the binding",
-            "eshop_binding_field_column" => "This ERP column is already mapped in the binding",
+            "eshop_binding_resource" => "server-5df8e364f61d",
+            "eshop_binding_table" => "server-09a1cdbd035d",
+            "eshop_binding_field_name" => "server-149e974fa0d6",
+            "eshop_binding_field_column" => "server-d298c06122fb",
             _ => return None,
         };
-        Some(Status::already_exists(message))
+        Some(crate::i18n::status(tonic::Code::AlreadyExists, message))
     }
     async fn activate(
         &self,
@@ -82,8 +82,9 @@ impl Capability for EshopCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument(
-                "Eshop connections belong to a profile",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-79b3d0267801",
             ));
         }
         Ok(())
@@ -177,7 +178,7 @@ impl Capability for EshopCapability {
                 (
                     column,
                     ColumnRestrictions {
-                        remove_error: Some("This column is used by an eshop binding"),
+                        remove_error: Some("server-4e5d3761ce0e"),
                         ..Default::default()
                     },
                 )

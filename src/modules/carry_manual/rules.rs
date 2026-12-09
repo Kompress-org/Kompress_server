@@ -541,10 +541,15 @@ fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
 fn typed_money(line_id: i64, amount: Decimal, currency: &str) -> Result<IsoMoney, Status> {
     let money = money_from_decimal(amount, currency).map_err(invalid)?;
     if round_money(money, MoneyRounding::HalfUp) != money {
-        return Err(invalid(format!(
-            "Carry-forward line {line_id}: {} has more decimal places than {currency} allows",
-            format_decimal(&amount)
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-196329b704e9",
+            &[
+                ("v0", format!("{}", line_id)),
+                ("v1", format!("{}", format_decimal(&amount))),
+                ("v2", format!("{}", currency)),
+            ],
+        ));
     }
     Ok(money)
 }
@@ -569,9 +574,16 @@ fn parse_choice<T: Copy>(
                 .map(|(name, _)| *name)
                 .collect::<Vec<_>>()
                 .join(", ");
-            invalid(format!(
-                "Carry-forward line {id}: unknown {column} '{value}'; use {names}"
-            ))
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-54765ceb60d2",
+                &[
+                    ("v0", format!("{}", id)),
+                    ("v1", format!("{}", column)),
+                    ("v2", format!("{}", value)),
+                    ("v3", format!("{}", names)),
+                ],
+            )
         })
 }
 
@@ -581,7 +593,14 @@ fn parse_take(
     amount: Option<Decimal>,
     currency: &str,
 ) -> Result<Take, Status> {
-    let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
+    let refuse = |what: &str| crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-8a7acabc0f46",
+        &[
+            ("v0", format!("{}", id)),
+            ("detail1", format!("{}", what)),
+        ],
+    );
     match (take, amount) {
         ("all", None) => Ok(Take::All),
         ("rest", None) => Ok(Take::Rest),
@@ -610,7 +629,14 @@ fn parse_condition(
     operator: &str,
     value: &str,
 ) -> Result<Condition, Status> {
-    let refuse = |what: &str| invalid(format!("Carry-forward condition {id}: {what}"));
+    let refuse = |what: &str| crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-4f7d7d4c903f",
+        &[
+            ("v0", format!("{}", id)),
+            ("detail1", format!("{}", what)),
+        ],
+    );
     let operator = match operator {
         "is" => Operator::Is,
         "under" => Operator::Under,
@@ -674,9 +700,14 @@ fn validate_counter(
 ) -> Result<(), Status> {
     if let Some(denomination) = counter.and_then(|account| denominations.get(account)) {
         if denomination != currency {
-            return Err(invalid(format!(
-                "Carry-forward line {id}: the counter account must be kept in the accounting currency {currency}"
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-07063c26d62e",
+                &[
+                    ("v0", format!("{}", id)),
+                    ("v1", format!("{}", currency)),
+                ],
+            ));
         }
     }
     Ok(())
@@ -690,7 +721,14 @@ fn parse_line(
 ) -> Result<Line, Status> {
     let id = row.id;
     validate_counter(id, row.counter_account.as_ref(), currency, denominations)?;
-    let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
+    let refuse = |what: &str| crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-8a7acabc0f46",
+        &[
+            ("v0", format!("{}", id)),
+            ("detail1", format!("{}", what)),
+        ],
+    );
     let kind = parse_choice(
         id,
         "kind",
@@ -870,15 +908,25 @@ async fn load_transfers(
         let id = row.id;
         let target_account = match row.target_account {
             Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
-                invalid(format!(
-                    "The target account of carry-forward line {id} no longer exists"
-                ))
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-7d5c20117ef2",
+                    &[
+                        ("v0", format!("{}", id)),
+                    ],
+                )
             })?),
             None => None,
         };
         let counter_account = match row.counter_account {
             Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
-                invalid(format!("The counter account of carry-forward line {id} no longer exists"))
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-23b476273cc3",
+                    &[
+                        ("v0", format!("{}", id)),
+                    ],
+                )
             })?),
             None => None,
         };
@@ -905,9 +953,13 @@ async fn load_transfers(
         lines.entry(transfer_id).or_default().push(line);
     }
     if let Some(orphan) = conditions.keys().next() {
-        return Err(invalid(format!(
-            "Carry-forward line {orphan} is deleted but still has conditions; delete them too"
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-67d66d860365",
+            &[
+                ("v0", format!("{}", orphan)),
+            ],
+        ));
     }
 
     let mut transfers = Vec::with_capacity(transfer_rows.len());
@@ -922,10 +974,13 @@ async fn load_transfers(
         });
     }
     if let Some(orphan) = lines.values().flatten().next() {
-        return Err(invalid(format!(
-            "Carry-forward line {} belongs to a deleted transfer; delete its lines first",
-            orphan.id
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-93fba73c2d5a",
+            &[
+                ("v0", format!("{}", orphan.id)),
+            ],
+        ));
     }
     Ok(transfers)
 }
@@ -961,7 +1016,14 @@ fn typed_quantity(
     currency: &str,
     denominations: &BTreeMap<AccountNumber, String>,
 ) -> Result<Option<IsoMoney>, Status> {
-    let refuse = |what: String| invalid(format!("Carry-forward line {line_id}: {what}"));
+    let refuse = |what: String| crate::i18n::status_args(
+        tonic::Code::InvalidArgument,
+        "server-template-8a7acabc0f46",
+        &[
+            ("v0", format!("{}", line_id)),
+            ("detail1", format!("{}", what)),
+        ],
+    );
     let denomination = denominations
         .get(target)
         .ok_or_else(|| missing_target(target))?;
@@ -987,7 +1049,14 @@ async fn validate(
     let mut sources = BTreeSet::new();
     for transfer in transfers {
         let refuse =
-            |what: &str| invalid(format!("Carry-forward transfer {}: {what}", transfer.id));
+            |what: &str| crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-b70ce4c031e5",
+                &[
+                    ("v0", format!("{}", transfer.id)),
+                    ("detail1", format!("{}", what)),
+                ],
+            );
         let Some(source_id) = transfer.source_period_id else {
             if transfer
                 .lines
@@ -1078,7 +1147,7 @@ async fn load_classes(
             continue;
         };
         let class = StatementClass::parse(&class).ok_or_else(|| {
-            Status::failed_precondition("An account has an invalid statement classification")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-e085ac98e1b6")
         })?;
         if let Some(path) = paths.get(&account) {
             classes.insert(path.clone(), class);
@@ -2140,10 +2209,11 @@ async fn stored_allocations(
 }
 
 pub(crate) fn missing_target(target: &AccountNumber) -> Status {
-    Status::failed_precondition(format!(
-        "Carry-forward target account {} no longer exists in this profile; change the line that uses it",
-        target.to_string()
-    ))
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-template-e40054b91b77",
+        &[("v0", format!("{}", target.to_string()))],
+    )
 }
 
 /// Openings of the financial year `period` belongs to, from its carry-forward
@@ -2291,7 +2361,7 @@ fn posting_difference(allocations: &[Allocation], currency: &str) -> Result<IsoM
 }
 
 fn posting_actor(actor: Option<Uuid>) -> Result<Uuid, Status> {
-    actor.ok_or_else(|| Status::unauthenticated("An acting user is required to post carry-forward journals"))
+    actor.ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-7df93c1edf89"))
 }
 
 async fn post_allocations(
@@ -2444,7 +2514,7 @@ pub(crate) async fn ensure_not_generated(
         r#"SELECT EXISTS (SELECT 1 FROM carryover_postings WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2)) AS "exists!""#, schema, journal,
     ).fetch_one(&mut **tx).await.map_err(read_error)?;
     if generated {
-        return Err(Status::failed_precondition("Generated carry-forward journals cannot be changed by hand"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f0299536e098"));
     }
     Ok(())
 }
@@ -2542,8 +2612,9 @@ async fn guard_change(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Res
     crate::modules::accounting::periods::lifecycle::lock_schema_periods_shared(tx, schema_id).await?;
     crate::modules::accounting::periods::lifecycle::ensure_profile_unapproved(tx, schema_id, "changed").await?;
     let year = profile_year(tx, schema_id).await?.ok_or_else(|| {
-        Status::failed_precondition(
-            "Configure this profile's financial year before its carry-forward",
+        crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-07c006fa5a0c",
         )
     })?;
     lock_carry_forward_rules(tx, year.id).await?;
