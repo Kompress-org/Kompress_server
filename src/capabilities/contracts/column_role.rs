@@ -1,5 +1,5 @@
 use crate::modules::accounting::AccountingColumnRole;
-use common::proto::komp_ac::table_definition::ModuleColumnRole as ProtoRole;
+use common::proto::kompress::table_definition::ModuleColumnRole as ProtoRole;
 use tonic::Status;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]

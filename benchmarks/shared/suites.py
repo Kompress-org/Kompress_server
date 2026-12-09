@@ -68,7 +68,7 @@ def cases(size, seed, table_ids, journal_id):
     result = {}
 
     def add(name, service, method, data, sample=None, **options):
-        result[name] = Case(name, f"komp_ac.{service}/{method}", data,
+        result[name] = Case(name, f"kompress.{service}/{method}", data,
                             data if sample is None else sample, **options)
 
     def row(table, identity):

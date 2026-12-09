@@ -2,8 +2,8 @@ use server::db::DatabaseContext;
 // tests/table_script/prohibited_types_test.rs
 
 use crate::common::{setup_isolated_db, test_profile_name};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::table_script::PostTableScriptRequest;
 use server::table_script::post_table_script;
 
 /// Helper function to create a test table with specified columns

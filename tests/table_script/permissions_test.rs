@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::table_script::table_script_server::TableScript;
-use common::proto::komp_ac::table_script::{
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::table_script::table_script_server::TableScript;
+use common::proto::kompress::table_script::{
     GetTableScriptsRequest, HydrateScriptDependenciesRequest,
 };
 use server::auth::jwt::Claims;

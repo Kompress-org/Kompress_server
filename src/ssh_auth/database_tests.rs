@@ -4,7 +4,7 @@ use crate::{
     connection_management::sessions,
 };
 use common::{
-    proto::komp_ac::{
+    proto::kompress::{
         connection_management::{ClientInfo, ClientKind, SessionCredentials},
         ssh_auth::*,
     },
@@ -23,7 +23,7 @@ use uuid::Uuid;
 const PASSWORD: &str = "test-only-current-password";
 #[tokio::test]
 async fn ssh_verification_satisfies_combined_policy_in_the_same_session() {
-    use common::proto::komp_ac::auth::ChangePasswordRequest;
+    use common::proto::kompress::auth::ChangePasswordRequest;
     let f = Fixture::new().await;
     f.register().await;
     sqlx::query("UPDATE auth_security_policy SET sensitive_groups = '[[1,2]]'")
@@ -97,7 +97,7 @@ async fn removing_the_last_key_required_by_policy_is_rejected() {
 
 #[tokio::test]
 async fn first_password_requires_recent_ssh_login_when_key_is_configured() {
-    use common::proto::komp_ac::auth::ChangePasswordRequest;
+    use common::proto::kompress::auth::ChangePasswordRequest;
     let f = Fixture::new().await;
     f.register().await;
     sqlx::query("UPDATE auth_security_policy SET sensitive_groups = '[[2]]'")
@@ -615,7 +615,7 @@ async fn removal_requires_password_and_cannot_delete_another_accounts_key() {
 
 #[tokio::test]
 async fn ssh_login_requires_second_factor_and_preserves_key_session_binding() {
-    use common::proto::komp_ac::auth::{
+    use common::proto::kompress::auth::{
         CompleteSecondFactorRequest, SecondFactorProof, second_factor_proof::Value,
         two_factor_auth_server::TwoFactorAuth,
     };

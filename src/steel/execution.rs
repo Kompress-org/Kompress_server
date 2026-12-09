@@ -211,7 +211,7 @@ pub(crate) async fn execute_script_with_reused_engine(
 fn process_results(
     results: Vec<SteelVal>,
     target_money_currency: Option<&str>,
-    target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding,
+    target_money_rounding: common::proto::kompress::table_definition::MoneyRounding,
     ledger_effects: ScriptLedgerEffects,
 ) -> Result<Value, ExecutionError> {
     let mut values = Vec::new();
@@ -360,7 +360,7 @@ mod tests {
         let result = process_results(
             vec![decimal.into_steelval().unwrap(), SteelVal::StringV("2".into()), SteelVal::BoolV(true)],
             None,
-            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            common::proto::kompress::table_definition::MoneyRounding::None,
             ScriptLedgerEffects::default(),
         ).unwrap();
         assert_eq!(texts(result.values), vec!["3.50", "2", "true"]);
@@ -371,7 +371,7 @@ mod tests {
         let error = process_results(
             vec![SteelVal::NumV(0.1_f64 + 0.2_f64)],
             None,
-            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            common::proto::kompress::table_definition::MoneyRounding::None,
             ScriptLedgerEffects::default(),
         )
         .expect_err("native floating-point results must never reach storage");
@@ -392,7 +392,7 @@ mod tests {
         let result = process_results(
             results,
             Some("EUR"),
-            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            common::proto::kompress::table_definition::MoneyRounding::None,
             ScriptLedgerEffects::default(),
         )
         .unwrap();
@@ -814,7 +814,7 @@ mod regression_tests {
 
     #[test]
     fn money_script_rounding_is_selected_at_the_target_boundary() {
-        use common::proto::komp_ac::table_definition::MoneyRounding;
+        use common::proto::kompress::table_definition::MoneyRounding;
         let mut vm = get_fresh_engine().unwrap();
         let script = r#"(money-div (money-new "EUR" (decimal "0.03")) (decimal "2.0000000000000000000000000001"))"#;
         let results = vm.compile_and_run_raw_program(script.to_string()).unwrap();
@@ -861,7 +861,7 @@ mod regression_tests {
     fn derived_presence_empty_money_result_reaches_final_validation() {
         let result = process_results(
             vec![SteelVal::Void], Some("EUR"),
-            common::proto::komp_ac::table_definition::MoneyRounding::None,
+            common::proto::kompress::table_definition::MoneyRounding::None,
             ScriptLedgerEffects::default(),
         ).unwrap();
         assert!(matches!(result.values.as_slice(), [ScriptValue::Empty]));

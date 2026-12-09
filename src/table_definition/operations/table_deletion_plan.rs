@@ -1,6 +1,6 @@
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::db::DatabaseContext;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     GetTableDeletionPlanRequest, TableDeletionBlocker, TableDeletionBlockerKind as BlockerKind,
     TableDeletionPlan, TableDeletionRemoval, TableDeletionRemovalKind as RemovalKind,
 };

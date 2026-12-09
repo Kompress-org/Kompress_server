@@ -2,7 +2,7 @@ use common::blueprint::{BlueprintSettings, OptionAliasContract, ScriptEnforcemen
 use common::field_type::FieldType;
 use common::lifecycle_policy::TableLifecyclePolicy;
 use common::money::MoneyRounding;
-use common::proto::komp_ac::table_definition::LinkMode;
+use common::proto::kompress::table_definition::LinkMode;
 use common::qr_input_config::TableQrInputConfig;
 use common::row_currency::RowCurrency;
 use serde::Serialize;

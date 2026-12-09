@@ -1,13 +1,13 @@
 use server::db::DatabaseContext;
 use std::collections::HashMap;
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::table_script::PostTableScriptRequest;
+use common::proto::kompress::tables_data::PostTableDataRequest;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;

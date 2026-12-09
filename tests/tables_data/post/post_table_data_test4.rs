@@ -20,7 +20,7 @@ fn proto_number(n: i64) -> Value {
 // Helper to create a protobuf Null Value
 fn proto_null() -> Value {
     Value {
-        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+        kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
     }
 }
 

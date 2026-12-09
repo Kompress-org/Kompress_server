@@ -234,12 +234,12 @@ mod tests {
 mod server_computed_tests {
     use std::collections::HashMap;
 
-    use common::proto::komp_ac::{
+    use common::proto::kompress::{
         table_definition::{ColumnDefinition, PostTableDefinitionRequest},
         table_script::PostTableScriptRequest,
         tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest},
     };
-    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+    use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 
     fn integer(value: i64) -> Value {
         Value {

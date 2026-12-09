@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use common::proto::komp_ac::eshop as api;
+use common::proto::kompress::eshop as api;
 use sqlx::postgres::PgListener;
 use tokio::{
     sync::{broadcast, mpsc},

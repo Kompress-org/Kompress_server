@@ -1,6 +1,6 @@
 //! A format and the checks it makes on a document.
 
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
 use tonic::Status;
 

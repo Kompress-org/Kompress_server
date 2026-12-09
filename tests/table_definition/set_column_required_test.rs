@@ -1,9 +1,9 @@
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
     SetColumnRequiredRequest,
 };
-use common::proto::komp_ac::table_validation::FieldValidation;
+use common::proto::kompress::table_validation::FieldValidation;
 use server::db::DatabaseContext;
 use server::table_definition::{get_profile_details, post_table_definition, set_column_required};
 use tonic::Code;

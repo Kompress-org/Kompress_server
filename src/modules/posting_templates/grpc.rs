@@ -1,4 +1,4 @@
-use common::proto::komp_ac::posting_templates::{posting_templates_server::PostingTemplates, *};
+use common::proto::kompress::posting_templates::{posting_templates_server::PostingTemplates, *};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 

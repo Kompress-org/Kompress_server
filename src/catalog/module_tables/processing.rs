@@ -261,7 +261,7 @@ mod configuration_tests {
     #[test]
     fn configuration_rejects_alias_conflicts_and_unknown_physical_labels() {
         let spec = declaration();
-        for alias in ["", "id", "\u{1}KOMP_AC_PRESENTATION_1"] {
+        for alias in ["", "id", "\u{1}KOMPRESS_PRESENTATION_1"] {
             let saved_columns = vec![ColumnSettings {
                 physical_name: "title".into(),
                 display_name: alias.into(),
@@ -294,7 +294,7 @@ mod configuration_tests {
             assert_eq!(configured.columns[0].display_name, alias);
             assert_eq!(configured.row_display_columns, [alias]);
         }
-        for alias in ["", "id", "\u{1}KOMP_AC_PRESENTATION_1", "TITLE🙂"] {
+        for alias in ["", "id", "\u{1}KOMPRESS_PRESENTATION_1", "TITLE🙂"] {
             let mut spec = declaration();
             spec.defaults.columns[0].display_name = alias.into();
             assert!(spec.validate().is_err());
@@ -694,7 +694,7 @@ pub(super) async fn register(
         table_id,
     ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
         .into_iter().map(|row| {
-            if crate::table_definition::models::parse_link_mode(row.mode)? != common::proto::komp_ac::table_definition::LinkMode::Copied {
+            if crate::table_definition::models::parse_link_mode(row.mode)? != common::proto::kompress::table_definition::LinkMode::Copied {
                 return Err(crate::error::internal("Module table links must be COPIED"));
             }
             Ok((row.column_id, row.linked_table_id, row.version_column_name))
@@ -798,7 +798,7 @@ pub(super) async fn register(
                  VALUES ($1, $2, $3, $4, $5) ON CONFLICT (column_id) DO UPDATE
                  SET linked_table_id = EXCLUDED.linked_table_id, version_column_name = EXCLUDED.version_column_name, mode = EXCLUDED.mode",
                 *column, table_id, *target, version,
-                common::proto::komp_ac::table_definition::LinkMode::Copied as i16,
+                common::proto::kompress::table_definition::LinkMode::Copied as i16,
             ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         let desired_columns = desired_links
@@ -812,7 +812,7 @@ pub(super) async fn register(
             // Module links are COPIED, so their linked values are too.
             sqlx::query!("INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id, mode) VALUES ($1, $2, $3, $4)",
                 *output, *link, *source,
-                common::proto::komp_ac::table_definition::LinkMode::Copied as i16,
+                common::proto::kompress::table_definition::LinkMode::Copied as i16,
             ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
     }
@@ -981,7 +981,7 @@ pub(crate) async fn export_customizations(
         let features = crate::catalog::shared::features::load(&mut **tx, table_id).await?;
         let mut validations = Vec::new();
         let mut scripts = Vec::new();
-        if features.supports(common::proto::komp_ac::table_definition::CatalogFeature::Validation) {
+        if features.supports(common::proto::kompress::table_definition::CatalogFeature::Validation) {
             let rows = sqlx::query!(
                 "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
                 table_id,
@@ -1066,7 +1066,7 @@ pub(crate) async fn apply_customization(
         set_column_form_visibility, set_column_option_aliases, set_column_presentation,
         set_column_required, set_row_display_columns,
     };
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnPresentation, OptionValueAlias, SetColumnFormVisibilityRequest,
         SetColumnOptionAliasesRequest, SetColumnRequiredRequest,
     };
@@ -1149,7 +1149,7 @@ pub(crate) async fn apply_customization(
         crate::catalog::shared::features::require(
             &mut **tx,
             table_id,
-            common::proto::komp_ac::table_definition::CatalogFeature::RowDisplayColumns,
+            common::proto::kompress::table_definition::CatalogFeature::RowDisplayColumns,
         )
         .await?;
         set_row_display_columns::store_row_display_columns(tx, table_id, display.clone(), false)

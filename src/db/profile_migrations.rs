@@ -63,8 +63,8 @@ pub(crate) async fn migrate_profile_module(
 
         let previous = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
             "SELECT current_setting('search_path'),
-                    current_setting('komp_ac.migration_profile_id', true),
-                    current_setting('komp_ac.migration_control_schema', true)",
+                    current_setting('kompress.migration_profile_id', true),
+                    current_setting('kompress.migration_control_schema', true)",
         )
         .fetch_one(&mut *migration_tx)
         .await
@@ -73,8 +73,8 @@ pub(crate) async fn migrate_profile_module(
         let search_path = format!("{schema}, pg_temp");
         sqlx::query(
             "SELECT set_config('search_path', $1, true),
-                    set_config('komp_ac.migration_profile_id', $2, true),
-                    set_config('komp_ac.migration_control_schema', $3, true)",
+                    set_config('kompress.migration_profile_id', $2, true),
+                    set_config('kompress.migration_control_schema', $3, true)",
         )
         .bind(search_path)
         .bind(context.schema_id.to_string())
@@ -97,8 +97,8 @@ pub(crate) async fn migrate_profile_module(
 
         sqlx::query(
             "SELECT set_config('search_path', $1, true),
-                    set_config('komp_ac.migration_profile_id', $2, true),
-                    set_config('komp_ac.migration_control_schema', $3, true)",
+                    set_config('kompress.migration_profile_id', $2, true),
+                    set_config('kompress.migration_control_schema', $3, true)",
         )
         .bind(previous.0)
         .bind(previous.1.unwrap_or_default())
@@ -136,8 +136,8 @@ mod tests {
         control_schema TEXT NOT NULL
     );
     INSERT INTO records (profile_id, control_schema)
-    VALUES (current_setting('komp_ac.migration_profile_id')::BIGINT,
-            current_setting('komp_ac.migration_control_schema'));";
+    VALUES (current_setting('kompress.migration_profile_id')::BIGINT,
+            current_setting('kompress.migration_control_schema'));";
 
     fn migration(version: i64, sql: &'static str) -> Migration {
         Migration::new(
@@ -435,8 +435,8 @@ mod tests {
         let previous = quote_identifier(control);
         sqlx::query(
             "SELECT set_config('search_path', $1, true),
-                    set_config('komp_ac.migration_profile_id', 'previous-profile', true),
-                    set_config('komp_ac.migration_control_schema', 'previous-control', true)",
+                    set_config('kompress.migration_profile_id', 'previous-profile', true),
+                    set_config('kompress.migration_control_schema', 'previous-control', true)",
         )
         .bind(&previous)
         .execute(&mut *tx)
@@ -454,7 +454,7 @@ mod tests {
                 "DO $$ BEGIN
                 EXECUTE format(
                     'ALTER TABLE records ADD FOREIGN KEY (profile_id) REFERENCES %I.schemas(id)',
-                    current_setting('komp_ac.migration_control_schema')
+                    current_setting('kompress.migration_control_schema')
                 );
             END $$",
             ),
@@ -476,8 +476,8 @@ mod tests {
         ).fetch_one(&mut *tx).await.unwrap();
         assert_eq!(linked_control, control);
         let restored: (String, String, String) = sqlx::query_as(
-            "SELECT current_setting('search_path'), current_setting('komp_ac.migration_profile_id'),
-                    current_setting('komp_ac.migration_control_schema')",
+            "SELECT current_setting('search_path'), current_setting('kompress.migration_profile_id'),
+                    current_setting('kompress.migration_control_schema')",
         ).fetch_one(&mut *tx).await.unwrap();
         assert_eq!(
             restored,

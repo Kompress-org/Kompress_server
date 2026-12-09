@@ -1,7 +1,7 @@
 use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use common::alias::canonical_alias;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
 };
 use std::collections::{HashMap, HashSet};
@@ -72,7 +72,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     crate::catalog::shared::features::require(
         &mut **tx,
         resolved.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases,
+        common::proto::kompress::table_definition::CatalogFeature::ColumnOptionAliases,
     )
     .await?;
     if row_version != request.expected_row_version {

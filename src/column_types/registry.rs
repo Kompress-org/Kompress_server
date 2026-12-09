@@ -238,7 +238,7 @@ mod tests {
         validate_ledger_configuration, validate_unique_configuration,
     };
     use common::field_type::FieldType;
-    use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
+    use common::proto::kompress::table_definition::BooleanLedgerOperator;
 
     #[test]
     fn every_catalogued_type_has_a_sql_mapping() {

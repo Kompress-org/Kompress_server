@@ -15,8 +15,8 @@ pub(crate) struct AccountDefinitionNumber(String);
 
 pub(super) fn posting_reference(
     record_id: i64,
-) -> common::proto::komp_ac::common::ModuleRecordReference {
-    common::proto::komp_ac::common::ModuleRecordReference {
+) -> common::proto::kompress::common::ModuleRecordReference {
+    common::proto::kompress::common::ModuleRecordReference {
         module_id: "accounting".into(),
         table_name: super::JOURNAL_BOOKS_TABLE_NAME.into(),
         record_id,
@@ -69,8 +69,8 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
-    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
-        &[common::proto::komp_ac::table_definition::ModuleRole::AccountingEngine]
+    fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
+        &[common::proto::kompress::table_definition::ModuleRole::AccountingEngine]
     }
 
     fn exposed_data(&self) -> &'static [crate::capabilities::contracts::DataExport] {
@@ -723,7 +723,7 @@ impl Capability for AccountingCapability {
 
 #[cfg(test)]
 mod tests {
-    use common::proto::komp_ac::tables_data::{PostTableDataResponse, PutTableDataResponse};
+    use common::proto::kompress::tables_data::{PostTableDataResponse, PutTableDataResponse};
 
     use super::*;
 

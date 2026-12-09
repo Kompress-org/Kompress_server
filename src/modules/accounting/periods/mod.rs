@@ -35,7 +35,7 @@ impl std::fmt::Display for PeriodStatus {
     }
 }
 
-impl From<PeriodStatus> for common::proto::komp_ac::accounting::AccountingPeriodStatus {
+impl From<PeriodStatus> for common::proto::kompress::accounting::AccountingPeriodStatus {
     fn from(status: PeriodStatus) -> Self {
         match status {
             PeriodStatus::Open => Self::Open,

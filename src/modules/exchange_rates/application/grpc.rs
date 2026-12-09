@@ -1,6 +1,6 @@
-use common::proto::komp_ac::common::Empty;
-use common::proto::komp_ac::exchange_rates::exchange_rate_service_server::ExchangeRateService;
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::common::Empty;
+use common::proto::kompress::exchange_rates::exchange_rate_service_server::ExchangeRateService;
+use common::proto::kompress::exchange_rates::{
     GetProfileExchangeRateSettingsRequest, ListConversionEvidenceRequest,
     ListConversionEvidenceResponse, ListRateSourcesResponse, PreviewDirectConversionRequest,
     PreviewDirectConversionResponse, ProfileExchangeRateSettings, RateSourceProvider,
@@ -19,8 +19,8 @@ pub struct ExchangeRateServiceImpl {
 impl ExchangeRateService for ExchangeRateServiceImpl {
     async fn list_waiting_conversions(
         &self,
-        request: Request<common::proto::komp_ac::exchange_rates::WaitingConversionsRequest>,
-    ) -> Result<Response<common::proto::komp_ac::exchange_rates::ListWaitingConversionsResponse>, Status> {
+        request: Request<common::proto::kompress::exchange_rates::WaitingConversionsRequest>,
+    ) -> Result<Response<common::proto::kompress::exchange_rates::ListWaitingConversionsResponse>, Status> {
         Ok(Response::new(super::waiting::list(&self.db_pool, request).await?))
     }
 

@@ -1,4 +1,4 @@
-use common::proto::komp_ac::auth::SecuritySettings;
+use common::proto::kompress::auth::SecuritySettings;
 use sqlx::PgConnection;
 use tonic::Status;
 

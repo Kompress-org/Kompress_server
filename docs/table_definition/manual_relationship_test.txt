@@ -21,7 +21,7 @@ grpcurl -plaintext -d '{
     {"name": "task_total", "field_type": "numeric"}
   ],
   "indexes": ["name"]
-}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 kompress.table_definition.TableDefinition/PostTableDefinition
 
 grpcurl -plaintext -d '{
   "table_name": "project",
@@ -33,7 +33,7 @@ grpcurl -plaintext -d '{
     {"name": "budget", "field_type": "numeric"}
   ],
   "indexes": ["name"]
-}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 kompress.table_definition.TableDefinition/PostTableDefinition
 
 grpcurl -plaintext -d '{
   "table_name": "task",
@@ -46,16 +46,16 @@ grpcurl -plaintext -d '{
     {"name": "done", "field_type": "boolean"}
   ],
   "indexes": ["title", "done"]
-}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 kompress.table_definition.TableDefinition/PostTableDefinition
 
 2. Confirm the tree and find the department definition id
 ----------------------------------------------------------
 
-grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
+grpcurl -plaintext -d '{}' localhost:50051 kompress.table_definition.TableDefinition/GetProfileTree
 
 grpcurl -plaintext -d '{
   "profile_name": "relationship_manual_test"
-}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileDetails
+}' localhost:50051 kompress.table_definition.TableDefinition/GetProfileDetails
 
 Copy the numeric `id` of `department` from the second response and replace
 DEPARTMENT_ID below.
@@ -71,7 +71,7 @@ grpcurl -plaintext -d '{
   "target_column": "task_total",
   "script": "(+ (steel_related_aggregate \"sum\" \"task\" \"estimated_cost\" \"project\") \"0\")",
   "description": "Sum task estimates through projects"
-}' localhost:50051 komp_ac.table_script.TableScript/PostTableScript
+}' localhost:50051 kompress.table_script.TableScript/PostTableScript
 
 4. Insert sample data
 ---------------------
@@ -87,7 +87,7 @@ grpcurl -plaintext -d '{
     "yearly_goal": "150000.00",
     "task_total": "0.00"
   }
-}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+}' localhost:50051 kompress.tables_data.TablesData/PostTableData
 
 grpcurl -plaintext -d '{
   "profile_name": "relationship_manual_test",
@@ -97,7 +97,7 @@ grpcurl -plaintext -d '{
     "name": "Mobile App",
     "budget": "50000.00"
   }
-}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+}' localhost:50051 kompress.tables_data.TablesData/PostTableData
 
 grpcurl -plaintext -d '{
   "profile_name": "relationship_manual_test",
@@ -108,7 +108,7 @@ grpcurl -plaintext -d '{
     "estimated_cost": "1200.50",
     "done": false
   }
-}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+}' localhost:50051 kompress.tables_data.TablesData/PostTableData
 
 grpcurl -plaintext -d '{
   "profile_name": "relationship_manual_test",
@@ -119,7 +119,7 @@ grpcurl -plaintext -d '{
     "estimated_cost": "800.25",
     "done": false
   }
-}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+}' localhost:50051 kompress.tables_data.TablesData/PostTableData
 
 5. Verify the result
 ---------------------
@@ -128,7 +128,7 @@ grpcurl -plaintext -d '{
   "profile_name": "relationship_manual_test",
   "table_name": "department",
   "position": 1
-}' localhost:50051 komp_ac.tables_data.TablesData/GetTableDataByPosition
+}' localhost:50051 kompress.tables_data.TablesData/GetTableDataByPosition
 
 The department row should show `task_total` equal to `2000.75`. Add another
 task and fetch the department again; the value should increase automatically.

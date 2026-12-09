@@ -1,8 +1,8 @@
 //! Analytics implementation used when the `datafusion` feature is disabled.
 
-use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
-pub use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
-use common::proto::komp_ac::analytics::{
+use common::proto::kompress::analytics::analytics_service_server::AnalyticsService;
+pub use common::proto::kompress::analytics::analytics_service_server::AnalyticsServiceServer;
+use common::proto::kompress::analytics::{
     AnalyticsResultBatch, ExecuteAnalyticsQueryRequest, GetAnalyticsCatalogRequest,
     GetAnalyticsCatalogResponse,
 };

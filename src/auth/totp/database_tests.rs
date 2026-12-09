@@ -3,7 +3,7 @@ use crate::{
     auth::{jwt, middleware::authenticate_for_setup as authenticate},
     connection_management::sessions,
 };
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *,
 };
 use jiff_sqlx::ToSqlx;
@@ -743,8 +743,8 @@ async fn changed_epoch_and_expiry_reject_pending_primary_authentication() {
     service.pool.close().await;
 }
 
-fn personal_device() -> common::proto::komp_ac::connection_management::ClientInfo {
-    use common::proto::komp_ac::connection_management::{ClientInfo, ClientKind};
+fn personal_device() -> common::proto::kompress::connection_management::ClientInfo {
+    use common::proto::kompress::connection_management::{ClientInfo, ClientKind};
     ClientInfo {
         installation_id: Uuid::new_v4().to_string(),
         device_label: "Personal terminal".into(),

@@ -26,16 +26,16 @@ invoice_items=$((180 + (SEED + 13 * 7919) % 121))
 
 template_version_id="$(grpcurl -plaintext -H "authorization: $BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
-  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledDocumentTemplates \
+  "$SERVER" kompress.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -er --arg name "$TEMPLATE_NAME" '.templates[] | select(.templateName == $name) | .id')"
 table_definition_id="$(grpcurl -plaintext -H "authorization: $BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
-  "$SERVER" komp_ac.table_definition.TableDefinition/GetProfileDetails \
+  "$SERVER" kompress.table_definition.TableDefinition/GetProfileDetails \
   | jq -er '.tables[] | select(.name == "sales_invoices") | .id')"
 
 existing_documents="$(grpcurl -plaintext -H "authorization: $BEARER" \
   -d "{\"profile_name\":\"$PROFILE\",\"limit\":1000,\"template_name\":\"$TEMPLATE_NAME\",\"source_profile_name\":\"$PROFILE\",\"source_table_name\":\"sales_invoices\"}" \
-  "$SERVER" komp_ac.document_data.DocumentDataService/GetDocuments \
+  "$SERVER" kompress.document_data.DocumentDataService/GetDocuments \
   | jq -er '.documents | length')"
 if (( existing_documents > invoices )); then
   printf "Found %s simulation2 invoice documents, but seed '%s' expects %s. Use a fresh profile.\n" \
@@ -78,7 +78,7 @@ for ((invoice_id = existing_documents + 1; invoice_id <= invoices; invoice_id++)
     '{profile_name:$profile,source_records:[{profile_name:$profile,table_name:$table,table_def_id:$table_def_id,record_id:$record_id}],
       template_name:$template,data_json:$data,expected_template_version_id:$version}' \
     | grpcurl -plaintext -H "authorization: $BEARER" -d @ \
-        "$SERVER" komp_ac.document_data.DocumentDataService/SaveDocument >/dev/null
+        "$SERVER" kompress.document_data.DocumentDataService/SaveDocument >/dev/null
   if (( invoice_id % 25 == 0 || invoice_id == invoices )); then
     printf 'Saved invoice document snapshots: %s/%s\n' "$invoice_id" "$invoices"
   fi

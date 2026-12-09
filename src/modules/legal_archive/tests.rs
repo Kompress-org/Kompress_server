@@ -1,6 +1,6 @@
-use common::proto::komp_ac::legal_archive as api;
-use common::proto::komp_ac::table_definition::DeleteProfileRequest;
-use common::proto::komp_ac::xml as xml_api;
+use common::proto::kompress::legal_archive as api;
+use common::proto::kompress::table_definition::DeleteProfileRequest;
+use common::proto::kompress::xml as xml_api;
 
 use super::{EntryKind, chain, service, storage, text};
 use crate::modules::xml::tests::database::{PROFILE, create_table, insert, setup};

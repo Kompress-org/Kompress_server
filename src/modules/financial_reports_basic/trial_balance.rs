@@ -4,7 +4,7 @@
 use crate::column_types::money::{
     IsoMoney, money_from_decimal, money_to_proto,
 };
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
 };
 use rust_decimal::Decimal;
@@ -143,11 +143,11 @@ mod tests {
     use super::*;
     use crate::modules::accounting::AccountNumber;
     use crate::modules::accounting::reports::AccountBalance;
-    use common::proto::komp_ac::accounting::{
+    use common::proto::kompress::accounting::{
         AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType,
     };
 
-    fn text(value: &Option<common::proto::komp_ac::common::Money>) -> &str {
+    fn text(value: &Option<common::proto::kompress::common::Money>) -> &str {
         &value.as_ref().unwrap().amount
     }
 

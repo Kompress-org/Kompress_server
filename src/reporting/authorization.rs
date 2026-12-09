@@ -1,6 +1,6 @@
 use super::{ReportingServiceImpl, store};
 use crate::auth::rbac;
-use common::proto::komp_ac::analytics::*;
+use common::proto::kompress::analytics::*;
 use tonic::{Request, Status};
 use uuid::Uuid;
 

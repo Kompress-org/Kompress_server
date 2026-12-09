@@ -10,14 +10,14 @@ ADMIN_BEARER="$(<"$ERP_TOKEN_DIR/admin.bearer")"
 
 post_table() {
   grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-    "$SERVER" komp_ac.table_definition.TableDefinition/PostTableDefinition >/dev/null
+    "$SERVER" kompress.table_definition.TableDefinition/PostTableDefinition >/dev/null
 }
 
 table_exists() {
   local table_name="$1"
   grpcurl -plaintext -H "authorization: $ADMIN_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\"}" \
-    "$SERVER" komp_ac.table_definition.TableDefinition/GetProfileDetails 2>/dev/null \
+    "$SERVER" kompress.table_definition.TableDefinition/GetProfileDetails 2>/dev/null \
     | jq -e --arg table_name "$table_name" 'any(.tables[]?; .name == $table_name)' >/dev/null
 }
 

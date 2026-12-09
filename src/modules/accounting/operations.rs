@@ -1,4 +1,4 @@
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     CloseJournalRequest, GetJournalRequest, Journal, ReopenJournalRequest,
 };
 use serde::Deserialize;

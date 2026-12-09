@@ -1,6 +1,6 @@
 use super::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use crate::db::DatabaseContext;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
 };
 use tonic::Status;

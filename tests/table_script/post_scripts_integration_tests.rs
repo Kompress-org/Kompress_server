@@ -2,8 +2,8 @@ use server::db::DatabaseContext;
 // tests/table_script/post_scripts_integration_tests.rs
 
 use crate::common::{setup_isolated_db, test_profile_name};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::table_script::{PostTableScriptRequest, TableScriptResponse};
 use server::table_script::post_table_script;
 
 /// Test utilities for table script integration testing - moved to top level for shared access

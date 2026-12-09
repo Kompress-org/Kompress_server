@@ -1,7 +1,7 @@
 #[path = "common/mod.rs"]
 mod test_support;
 
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     search2, table_definition as td, table_structure, tables_data as data,
 };
 use data::tables_data_server::TablesData;
@@ -179,9 +179,9 @@ async fn attach_exposed(db: &DatabaseContext, profile: &str, table: &ExposedTabl
     id
 }
 
-fn text(value: &str) -> common::proto::komp_ac::common::CellValue {
-    common::proto::komp_ac::common::CellValue {
-        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(value.into())),
+fn text(value: &str) -> common::proto::kompress::common::CellValue {
+    common::proto::kompress::common::CellValue {
+        kind: Some(common::proto::kompress::common::cell_value::Kind::Text(value.into())),
     }
 }
 
@@ -555,7 +555,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         .fetch_one(&pool).await.unwrap();
     server::table_script::post_table_script(
         &pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: links_id,
             target_column: "Copied label".into(),
             script: r#"(steel_get_column "reference" "Document label")"#.into(),
@@ -859,7 +859,7 @@ async fn registration_column_removal_cleans_validation_and_preserves_physical_id
 async fn registration_column_nullability_reconciles_validation_without_losing_custom_rules(
     pool: PgPool,
 ) {
-    use common::proto::komp_ac::table_validation::AllowedValues;
+    use common::proto::kompress::table_validation::AllowedValues;
     use server::table_validation::config::{default_field_validation, serialize_field_validation};
 
     let (db, _admin) = setup(&pool).await;
@@ -2067,7 +2067,7 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
     for (column_id, alias, code) in [
         (
             source_id,
-            "\u{1}KOMP_AC_PRESENTATION_1",
+            "\u{1}KOMPRESS_PRESENTATION_1",
             Code::InvalidArgument,
         ),
         (source_id, "ACCOUNT🙂", Code::AlreadyExists),
@@ -3268,7 +3268,7 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
     );
 }
 
-fn managed_row(result: &str, reference: i64) -> HashMap<String, common::proto::komp_ac::common::CellValue> {
+fn managed_row(result: &str, reference: i64) -> HashMap<String, common::proto::kompress::common::CellValue> {
     HashMap::from([
         ("computed".into(), text("Input")),
         ("Result".into(), text(result)),
@@ -3307,7 +3307,7 @@ async fn assert_required_configuration(
 async fn module_configuration_validation_apis_keep_requirements_and_overrides_in_sync(
     pool: PgPool,
 ) {
-    use common::proto::komp_ac::table_validation::{
+    use common::proto::kompress::table_validation::{
         self as validation, table_validation_service_server::TableValidationService,
     };
     let (db, admin) = setup(&pool).await;
@@ -3490,7 +3490,7 @@ async fn module_configuration_validation_apis_keep_requirements_and_overrides_in
 async fn module_configuration_requirement_changes_validate_profile_rows_and_roll_back(
     pool: PgPool,
 ) {
-    use common::proto::komp_ac::table_validation::{
+    use common::proto::kompress::table_validation::{
         self as validation, table_validation_service_server::TableValidationService,
     };
     let (db, admin) = setup(&pool).await;
@@ -3766,7 +3766,7 @@ async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool:
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgPool) {
-    use common::proto::komp_ac::table_validation::{
+    use common::proto::kompress::table_validation::{
         FieldValidation, UpdateFieldValidationRequest,
         table_validation_service_server::TableValidationService,
     };
@@ -3802,7 +3802,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     ] {
         server::table_script::post_table_script(
             &pool,
-            common::proto::komp_ac::table_script::PostTableScriptRequest {
+            common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: table_id,
                 target_column: "Result".into(),
                 script: format!("(begin \"{profile}\")"),
@@ -4040,8 +4040,8 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 ("Payload".into(), text(r#"{"updated":true}"#)),
                 (
                     "Token".into(),
-                    common::proto::komp_ac::common::CellValue {
-                        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                    common::proto::kompress::common::CellValue {
+                        kind: Some(common::proto::kompress::common::cell_value::Kind::Empty(common::proto::kompress::common::Empty {})),
                     },
                 ),
             ]),
@@ -4205,7 +4205,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     }
     server::table_script::post_table_script(
         &pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: first_table,
             target_column: "Result".into(),
             script: r#"(steel_get_column "Reference" "Target label")"#.into(),
@@ -4229,7 +4229,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             ("Result".into(), text("first")),
             ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
     let invalid_id = rows
@@ -4927,7 +4927,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPool) {
-    use common::proto::komp_ac::accounting::{
+    use common::proto::kompress::accounting::{
         AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest,
         ConfigureAccountingPeriodRequest,
     };
@@ -5348,7 +5348,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: PgPool) {
-    use common::proto::komp_ac::exchange_rates::ListConversionEvidenceRequest;
+    use common::proto::kompress::exchange_rates::ListConversionEvidenceRequest;
     use server::currency_conversion::{
         self, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
         RecordReference,

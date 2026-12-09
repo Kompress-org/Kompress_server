@@ -2,12 +2,12 @@ use common::field_type::{FieldPrecision, FieldType};
 use std::collections::{HashMap, HashSet};
 
 use crate::table_definition::models::ColumnDeclaration;
-use common::proto::komp_ac::table_structure::{
+use common::proto::kompress::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
     ImportFieldDescriptor, ImportLinkDescriptor,
 };
 use common::system_column::is_system_column;
-use common::proto::komp_ac::common::CellKind;
+use common::proto::kompress::common::CellKind;
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -124,7 +124,7 @@ pub async fn get_table_import_descriptor(
             let calculated = mapping.is_some_and(|mapping| script_targets.contains(&mapping.physical_name));
             let required = requirements.contains_key(&column.name);
             let required_by = requirements.get(&column.name).cloned().unwrap_or_default();
-            let (may_omit, accepts_null) = import_presence(writable, required, calculated, column.generated_role == common::proto::komp_ac::table_structure::CompanionRole::RateMode as i32);
+            let (may_omit, accepts_null) = import_presence(writable, required, calculated, column.generated_role == common::proto::kompress::table_structure::CompanionRole::RateMode as i32);
             let accepted_kinds = accepted_kinds(
                 writable,
                 CellKind::try_from(column.cell_kind).map_err(crate::error::internal)?,

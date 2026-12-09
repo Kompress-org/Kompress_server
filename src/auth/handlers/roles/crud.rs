@@ -4,7 +4,7 @@
 
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac::{self, RoleKind};
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     AddRoleRequest, ListRolesRequest, ListRolesResponse, RemoveRoleRequest, Role,
 };
 use sqlx::PgPool;

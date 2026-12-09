@@ -7,7 +7,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use common::proto::komp_ac::document_data::SourceRecord;
+use common::proto::kompress::document_data::SourceRecord;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -17,7 +17,7 @@ pub enum DocumentDataChangeKind {
 }
 
 impl From<DocumentDataChangeKind>
-    for common::proto::komp_ac::document_data::DocumentDataChangeKind
+    for common::proto::kompress::document_data::DocumentDataChangeKind
 {
     fn from(value: DocumentDataChangeKind) -> Self {
         match value {

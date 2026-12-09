@@ -10,11 +10,11 @@ use crate::column_types::temporal::InstantText;
 use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, display_value};
 use crate::table_definition::models::field_type_sql;
 use common::alias::canonical_alias;
-use common::proto::komp_ac::search2::{
+use common::proto::kompress::search2::{
     ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::{Hit, LinkedRow},
     search2_server::Search2,
 };
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::kompress::table_definition::ColumnDefinition;
 use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
@@ -606,7 +606,7 @@ fn json_text(value: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{build_filter_condition, resolve_public_column};
-    use common::proto::komp_ac::search2::{ColumnFilter, FilterType};
+    use common::proto::kompress::search2::{ColumnFilter, FilterType};
     use std::collections::HashMap;
 
     #[test]

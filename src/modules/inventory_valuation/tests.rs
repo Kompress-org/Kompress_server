@@ -976,15 +976,15 @@ fn replay_failure_carries_the_failing_event_identity() {
     assert!(error.status.message().contains("physical shortage"));
     let warning = super::api::visible_warning(
         error.reason.into(),
-        vec![common::proto::komp_ac::inventory_valuation::WarningTarget {
-            role: common::proto::komp_ac::inventory_valuation::WarningTargetRole::FailedDocument
+        vec![common::proto::kompress::inventory_valuation::WarningTarget {
+            role: common::proto::kompress::inventory_valuation::WarningTargetRole::FailedDocument
                 as i32,
             availability:
-                common::proto::komp_ac::inventory_valuation::WarningTargetAvailability::Available
+                common::proto::kompress::inventory_valuation::WarningTargetAvailability::Available
                     as i32,
-            record: Some(common::proto::komp_ac::inventory_valuation::SourceRecord {
+            record: Some(common::proto::kompress::inventory_valuation::SourceRecord {
                 table: Some(
-                    common::proto::komp_ac::inventory_valuation::TableReference {
+                    common::proto::kompress::inventory_valuation::TableReference {
                         id: "30".into(),
                         profile_name: "erp".into(),
                         name: "deliveries".into(),

@@ -1,8 +1,8 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/get_table_data_count_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::GetTableDataCountRequest;
 use rstest::{fixture, rstest};
 use server::catalog::shared::object_naming::MAX_TABLE_NAME_LENGTH;
 use server::table_definition::post_table_definition;

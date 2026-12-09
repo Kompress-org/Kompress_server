@@ -225,7 +225,7 @@ fn schema_fingerprint(migrations_dir: &Path, files: &[PathBuf], custom_eshop: bo
         feed(&content);
         feed(&[0xff]);
     }
-    format!("komp_ac_comptime_schema:{h1:016x}{h2:016x}")
+    format!("kompress_comptime_schema:{h1:016x}{h2:016x}")
 }
 
 fn replace_database_name(url: &str, new_db: &str) -> String {

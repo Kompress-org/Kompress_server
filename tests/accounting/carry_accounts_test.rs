@@ -2,9 +2,9 @@ use crate::common::{
     AccountFixture, close_balance_only_fixture, create_account_fixture, enable_profile_modules,
     money, provision_accounting, setup_isolated_db, test_profile_name,
 };
-use common::proto::komp_ac::accounting::*;
-use common::proto::komp_ac::common::{CellValue, cell_value::Kind};
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
+use common::proto::kompress::accounting::*;
+use common::proto::kompress::common::{CellValue, cell_value::Kind};
+use common::proto::kompress::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use futures::FutureExt;
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
@@ -113,7 +113,7 @@ impl Fixture {
         ]).await
     }
     async fn classify(&self, values: &[(&str, &str)]) {
-        use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+        use common::proto::kompress::table_definition::{AddTableColumnsRequest, ColumnDefinition};
         let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'chart_of_accounts'")
             .bind(&self.old).fetch_one(&self.db).await.unwrap();
         let class: Option<String> = sqlx::query_scalar("SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
@@ -286,7 +286,7 @@ async fn post_closed(db: &DatabaseContext, profile: &str, lines: Vec<JournalLine
 }
 
 async fn enable_reports(db: &DatabaseContext, profile: &str) {
-    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
+    use common::proto::kompress::table_definition::{self as td, table_definition_server::TableDefinition};
     let service = server::table_definition::grpc::TableDefinitionService::new(db.clone());
     let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile.into())) });
     let mut selected = service.get_module_configuration(crate::common::superadmin_request(
@@ -303,7 +303,7 @@ async fn enable_reports(db: &DatabaseContext, profile: &str) {
     })).await.unwrap();
 }
 
-fn amount(value: &Option<common::proto::komp_ac::common::Money>) -> Decimal {
+fn amount(value: &Option<common::proto::kompress::common::Money>) -> Decimal {
     value.as_ref().unwrap().amount.parse().unwrap()
 }
 

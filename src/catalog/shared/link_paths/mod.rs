@@ -38,7 +38,7 @@ struct CatalogProjection {
     source: String,
     target_id: i64,
     field_type: common::field_type::FieldType,
-    mode: common::proto::komp_ac::table_definition::LinkMode,
+    mode: common::proto::kompress::table_definition::LinkMode,
     row_currency: common::row_currency::RowCurrency,
     currency_target_id: Option<i64>,
     currency_version: Option<String>,
@@ -370,6 +370,6 @@ pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str
     )
 }
 
-pub(crate) fn frozen_link(mode: common::proto::komp_ac::table_definition::LinkMode, frozen: bool) -> bool {
-    frozen || mode == common::proto::komp_ac::table_definition::LinkMode::Copied
+pub(crate) fn frozen_link(mode: common::proto::kompress::table_definition::LinkMode, frozen: bool) -> bool {
+    frozen || mode == common::proto::kompress::table_definition::LinkMode::Copied
 }

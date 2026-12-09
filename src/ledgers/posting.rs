@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use common::alias::canonical_alias;
 use common::blueprint::LedgerPostingDirection;
 use common::field_type::FieldType;
-use common::proto::komp_ac::table_definition::LedgerPostingDefinition;
+use common::proto::kompress::table_definition::LedgerPostingDefinition;
 use common::steel::ScriptValue;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};

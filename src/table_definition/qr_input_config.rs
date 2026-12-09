@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub use common::qr_input_config::{QrFieldKind, QrFieldMapping, TableQrInputConfig};
-use common::proto::komp_ac::table_definition as proto;
+use common::proto::kompress::table_definition as proto;
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::{Code, Status};
 

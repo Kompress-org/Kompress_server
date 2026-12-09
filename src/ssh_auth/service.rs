@@ -6,7 +6,7 @@ use crate::{
     },
     connection_management::{SessionId, sessions},
 };
-use common::{proto::komp_ac::ssh_auth::*, ssh_auth};
+use common::{proto::kompress::ssh_auth::*, ssh_auth};
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool};
 use std::sync::{Arc, Mutex};
@@ -408,7 +408,7 @@ impl SshAuth {
                 crate::auth::security_policy::ensure_removal(
                     &mut tx,
                     target,
-                    common::proto::komp_ac::auth::AuthenticationMethod::Ssh,
+                    common::proto::kompress::auth::AuthenticationMethod::Ssh,
                 )
                 .await?;
             }

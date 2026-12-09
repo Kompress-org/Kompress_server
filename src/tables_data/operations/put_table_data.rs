@@ -3,8 +3,8 @@ use common::field_type::FieldType;
 
 use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
 use common::blueprint::ScriptEnforcement;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction};
 
@@ -529,7 +529,7 @@ async fn put_table_data_attempt_with_transaction(
         .row_input(
             &mut **tx,
             &mut crate::capabilities::RowInput {
-                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
+                reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Update,
                 columns: &stored_columns,
@@ -644,7 +644,7 @@ async fn put_table_data_attempt_with_transaction(
         .prepare_write(
             &mut tx,
             &mut crate::capabilities::RowInput {
-                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
+                reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Update,
                 columns: &stored_columns,
@@ -963,7 +963,7 @@ async fn put_table_data_attempt_with_transaction(
                         ("v2", format!("{}", user_value)),
                     ],
                 ),
-                    &common::proto::komp_ac::tables_data::ImportRowProblem {
+                    &common::proto::kompress::tables_data::ImportRowProblem {
                         title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
                         column: target_label.to_owned(),
                         received: Some(user_value.to_string()),
@@ -1015,7 +1015,7 @@ async fn put_table_data_attempt_with_transaction(
                         ("v3", format!("{}", target_label)),
                     ],
                 ),
-                    &common::proto::komp_ac::tables_data::ImportRowProblem {
+                    &common::proto::kompress::tables_data::ImportRowProblem {
                         title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
                         column: target_label.to_owned(),
                         received: Some(current_value.to_string()),

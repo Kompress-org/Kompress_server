@@ -2,17 +2,17 @@ use crate::common::close_balance_only_fixture as close_accounting_period;
 use crate::common::{
     create_account_fixture, money, provision_accounting, setup_isolated_db, test_profile_name,
 };
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriodType, CarryForwardAllocation, CarryForwardIssueKind, CarryForwardSource,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     CorrectJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
     ListCarryForwardRequest, ListCarryForwardResponse, ListPeriodBalancesRequest,
     OpeningBalanceStatus, PostJournalRequest, ReopenAccountingPeriodRequest,
 };
-use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PostTableDataRequest};
+use common::proto::kompress::tables_data::{DeleteTableDataRequest, PostTableDataRequest};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
 use server::modules::accounting::{
@@ -221,7 +221,7 @@ async fn uncarry(pool: &DatabaseContext, profile_name: &str, carried: Carried) {
 
 /// Gives accounts their statement class (A, P, N, V) in the account catalogue.
 async fn classify(pool: &DatabaseContext, profile_name: &str, classes: &[(&str, &str)]) {
-    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+    use common::proto::kompress::table_definition::{AddTableColumnsRequest, ColumnDefinition};
 
     let (table_id, table, account_column) = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT definition.id, definition.table_name, column_definition.physical_name
@@ -549,7 +549,7 @@ async fn post_closed_journal(
     accounting_date: &str,
     lines: Vec<JournalLineInput>,
     accountant_id: Uuid,
-) -> common::proto::komp_ac::accounting::Journal {
+) -> common::proto::kompress::accounting::Journal {
     let journal = post_journal_for_actor(
         pool,
         PostJournalRequest {
@@ -837,10 +837,10 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
 #[tokio::test]
 #[serial_test::serial]
 async fn internal_closing_periods_carry_balances_by_account_path() {
-    use common::proto::komp_ac::accounting::{
+    use common::proto::kompress::accounting::{
         ConfigureClosingPeriodRequest, GetTrialBalanceRequest,
     };
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         self as td, table_definition_server::TableDefinition,
     };
     use server::modules::accounting::configure_closing_period;
@@ -1873,7 +1873,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     assert_eq!(landed(&before, "311"), "100");
 
     let replacement =
-        |line: &common::proto::komp_ac::accounting::JournalLine| JournalLineCorrection {
+        |line: &common::proto::kompress::accounting::JournalLine| JournalLineCorrection {
             journal_line_id: line.id,
             replacement: Some(JournalLineInput {
                 side: line.side,
@@ -2349,7 +2349,7 @@ async fn carry_forward_closed_source_rule_edit_reverses_and_reposts() {
         .bind(rule.line_id).fetch_one(&f.pool).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     server::tables_data::put_table_data_confirmed_for_actor_timezone(&f.pool,
-        common::proto::komp_ac::tables_data::PutTableDataRequest {
+        common::proto::kompress::tables_data::PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: LINES.into(), id: rule.line_id,
             expected_revision: revision,
             data: [("target_account".into(), crate::common::link_cell(target))].into_iter().collect(),
@@ -2395,7 +2395,7 @@ async fn carry_forward_generated_postings_and_reversals_refuse_manual_changes() 
         let line: i64 = sqlx::query_scalar("SELECT id FROM journal_lines WHERE journal_book_id = $1 ORDER BY id LIMIT 1")
             .bind(journal).fetch_one(&f.pool).await.unwrap();
         let error = server::modules::accounting::soft_delete_journal_line(&f.pool,
-            common::proto::komp_ac::accounting::SoftDeleteJournalLineRequest {
+            common::proto::kompress::accounting::SoftDeleteJournalLineRequest {
                 profile_name: f.profile.clone(), journal_id: journal, journal_line_id: line,
             },
         ).await.unwrap_err();

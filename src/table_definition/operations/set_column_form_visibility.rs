@@ -4,7 +4,7 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, SetColumnFormVisibilityRequest, SetColumnFormVisibilityResponse,
 };
 use tonic::Status;
@@ -82,7 +82,7 @@ pub(crate) async fn execute_set_column_form_visibility(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnFormVisibility)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::ColumnFormVisibility)?;
     if table.row_revision != request.expected_row_version {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

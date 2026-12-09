@@ -1,6 +1,6 @@
 use common::alias::canonical_alias;
-use common::proto::komp_ac::table_definition::OptionValueAlias;
-use common::proto::komp_ac::table_validation::FieldValidation;
+use common::proto::kompress::table_definition::OptionValueAlias;
+use common::proto::kompress::table_validation::FieldValidation;
 use std::collections::HashMap;
 use tonic::Status;
 

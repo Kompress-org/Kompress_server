@@ -11,10 +11,10 @@ use crate::column_types::money::{IsoMoney, money};
 use crate::column_types::storage::Storage;
 use crate::column_types::temporal::TemporalKind;
 use crate::db::DatabaseContext;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use common::proto::komp_ac::common::CellValue;
+use common::proto::kompress::common::CellValue;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -480,7 +480,7 @@ pub(super) async fn put_confirming(
     request: PutTableDataRequest,
     actor: uuid::Uuid,
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
-) -> Result<common::proto::komp_ac::tables_data::PutTableDataResponse, Status> {
+) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, Status> {
     use crate::tables_data::operations::put_table_data_server_computed as put;
     match put(db, request.clone(), actor, indexer, false, Vec::new()).await {
         Err(error)
@@ -556,7 +556,7 @@ mod tests {
     #[sqlx::test(migrations = false)]
     async fn binding_survives_alias_changes_and_import_retries(pool: sqlx::PgPool) {
         use super::*;
-        use common::proto::komp_ac::table_definition::{
+        use common::proto::kompress::table_definition::{
             ColumnDefinition, ColumnPresentation, PostTableDefinitionRequest,
             SetColumnPresentationRequest,
         };

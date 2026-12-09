@@ -1,10 +1,10 @@
 use common::carry::CarryTransfer;
-use common::proto::komp_ac::carry_rules::{
+use common::proto::kompress::carry_rules::{
     CarryTransfer as ProtoCarryTransfer, ResetMyCarryRulesRequest, SetCarryRulesRequest,
     SetCarryRulesResponse, SetMyCarryRulesRequest,
 };
-use common::proto::komp_ac::common::Empty;
-use common::proto::komp_ac::table_definition::CatalogFeature;
+use common::proto::kompress::common::Empty;
+use common::proto::kompress::table_definition::CatalogFeature;
 use sqlx::PgConnection;
 use tonic::{Code, Request, Status};
 

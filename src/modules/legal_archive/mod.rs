@@ -14,7 +14,7 @@ pub mod service;
 pub mod storage;
 mod text;
 
-use common::proto::komp_ac::legal_archive as api;
+use common::proto::kompress::legal_archive as api;
 use tonic::Status;
 
 pub(crate) use capability::LegalArchiveCapability;

@@ -45,7 +45,7 @@ The fixture also registers `invoice.typ` and `purchase_invoice.typ` as global,
 immutable Typst templates. It applies administrator-reviewed field mappings to
 separate sales- and purchase-invoice table families, imports linked invoice
 data, and saves one versioned document JSON snapshot per invoice. The GUI
-can render those snapshots through each template's `komp_ac_render(data)`
+can render those snapshots through each template's `kompress_render(data)`
 function.
 
 Useful overrides:

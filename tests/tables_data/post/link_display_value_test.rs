@@ -6,15 +6,15 @@
 //! nothing answers to, and a name two rows answer to.
 
 use crate::common::{setup_isolated_db, unique_profile_name};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::tables_data_server::TablesData;
+use common::proto::kompress::tables_data::{
     AbortTableDataImportRequest, BeginTableDataImportRequest, CommitTableDataImportRequest,
     GetTableDataRequest, ImportLinkMatch, PostTableDataRequest, StageTableDataImportRequest, TableDataImportRow,
     import_link_match::By,
 };
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::tables_data::grpc::TablesDataService;
@@ -374,7 +374,7 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
 #[tokio::test]
 #[parallel(db)]
 async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
-    use common::proto::komp_ac::tables_data::{
+    use common::proto::kompress::tables_data::{
         GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
         GetTableDataCountRequest, GetTableDataVersionRequest, RowIdDirection, RowNavigationMode,
     };
@@ -439,7 +439,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                 }
             };
         }
-        let check_row = |mut row: common::proto::komp_ac::tables_data::GetTableDataResponse| {
+        let check_row = |mut row: common::proto::kompress::tables_data::GetTableDataResponse| {
             if let Some(navigation) = row.navigation.take() {
                 assert_eq!(navigation.current, 1);
                 assert_eq!(navigation.total, 1);
@@ -481,7 +481,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                     navigation_mode: RowNavigationMode::Position as i32,
                 }))
                 .await,
-            |response: common::proto::komp_ac::tables_data::GetLastTableDataResponse| {
+            |response: common::proto::kompress::tables_data::GetLastTableDataResponse| {
                 assert_eq!(response.last_id, read.id);
                 check_row(response.row.unwrap());
             }
@@ -496,7 +496,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                     ..Default::default()
                 }))
                 .await,
-            |response: common::proto::komp_ac::tables_data::GetAdjacentTableDataResponse| {
+            |response: common::proto::kompress::tables_data::GetAdjacentTableDataResponse| {
                 check_row(response.row.unwrap());
             }
         );
@@ -507,7 +507,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                     table_name: read.table_name.clone(),
                 }))
                 .await,
-            |response: common::proto::komp_ac::common::CountResponse| {
+            |response: common::proto::kompress::common::CountResponse| {
                 assert_eq!(response.count, 1);
             }
         );
@@ -515,7 +515,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
 
     let archived = server::tables_data::save_row_version(
         &context.pool,
-        common::proto::komp_ac::tables_data::SaveRowVersionRequest {
+        common::proto::kompress::tables_data::SaveRowVersionRequest {
             profile_name: read.profile_name.clone(),
             table_name: read.table_name.clone(),
             id: read.id,
@@ -527,7 +527,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     .unwrap();
     server::tables_data::put_table_data(
         &context.pool,
-        common::proto::komp_ac::tables_data::PutTableDataRequest {
+        common::proto::kompress::tables_data::PutTableDataRequest {
             profile_name: read.profile_name.clone(),
             table_name: read.table_name.clone(),
             id: read.id,
@@ -564,7 +564,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
 #[tokio::test]
 #[parallel(db)]
 async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
-    use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
+    use common::proto::kompress::tables_data::GetTableDataCountRequest;
 
     let context = tables_displayed_by_name().await;
     let _ = server::auth::rbac::init_rbac(&context.pool).await;
@@ -674,7 +674,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         data.insert(LINK_ALIAS.to_string(), text(link));
         TableDataImportRow {
             data,
-            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+            reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
             link_matches: Vec::new(),
         }
     };
@@ -682,7 +682,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         let mut row = row(label, link);
         row.link_matches.push(ImportLinkMatch {
             link_column: LINK_ALIAS.to_string(),
-            by: Some(By::DisplayValue(common::proto::komp_ac::common::Empty {})),
+            by: Some(By::DisplayValue(common::proto::kompress::common::Empty {})),
         });
         row
     };
@@ -909,7 +909,7 @@ async fn staged_import_matches_a_link_by_a_target_column() {
                             link_column: LINK_ALIAS.to_string(),
                             by: Some(By::TargetColumn(target_column.to_string())),
                         }],
-                        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                     }],
                     expected_table_revision,
                 },
@@ -972,7 +972,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
             ("label".to_string(), text("one")),
             (LINK_ALIAS.to_string(), text("aaa")),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
 
@@ -1080,7 +1080,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
         .unwrap();
     let descriptor = server::table_structure::get_table_import_descriptor(
         &context.pool,
-        common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+        common::proto::kompress::table_structure::GetTableImportDescriptorRequest {
             profile_name: context.profile_name.clone(),
             table_name: CHILD_TABLE.into(),
         },
@@ -1115,7 +1115,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
         for value in [
             None,
             Some(Value {
-                kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
             }),
         ] {
             let mut data = HashMap::from([(
@@ -1130,12 +1130,12 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
                 link_matches: if display {
                     vec![ImportLinkMatch {
                         link_column: LINK_ALIAS.into(),
-                        by: Some(By::DisplayValue(common::proto::komp_ac::common::Empty {})),
+                        by: Some(By::DisplayValue(common::proto::kompress::common::Empty {})),
                     }]
                 } else {
                     Vec::new()
                 },
-                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key
+                reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key
                     as i32,
             });
         }
@@ -1179,7 +1179,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
             column("label", "text"),
             column("order", "link(orders)"),
             ColumnDefinition {
-                linked_value: Some(common::proto::komp_ac::table_definition::LinkedValueDefinition {
+                linked_value: Some(common::proto::kompress::table_definition::LinkedValueDefinition {
                     link_column: "order".to_string(),
                     source_column: "customer".to_string(),
                     ..Default::default()
@@ -1208,7 +1208,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         data: HashMap::from([
             ("number".to_string(), text("1003")),
             ("customer".to_string(), Value {
-                kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: company_id, version: None })),
+                kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: company_id, version: None })),
             }),
         ]),
     }, &indexer_tx).await.expect("order must be insertable").inserted_id;
@@ -1245,7 +1245,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
                         link_column: "order".to_string(),
                         by: Some(By::TargetColumn("number".to_string())),
                     }],
-                    reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                    reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                 }],
                 expected_table_revision,
             }))
@@ -1275,8 +1275,8 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
 #[tokio::test]
 #[parallel(db)]
 async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching() {
-    use common::proto::komp_ac::table_definition::LinkMode;
-    use common::proto::komp_ac::tables_data::{SaveRowVersionRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::{SaveRowVersionRequest, GetTableDataByPositionRequest, PutTableDataRequest, RowNavigationMode};
     let pool = setup_isolated_db().await;
     let profile = unique_profile_name();
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1330,7 +1330,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue {
+        data: HashMap::from([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
             id: leaf.inserted_id, version: Some(2),
         })) })]),
     }, &indexer_tx).await.unwrap();
@@ -1354,7 +1354,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
         rows: vec![TableDataImportRow {
             data: HashMap::from([("chain".into(), text(&label))]),
             link_matches: vec![ImportLinkMatch { link_column: "chain".into(), by: Some(By::DisplayValue(Default::default())) }],
-            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+            reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         }],
     })).await.unwrap();
     let result = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest { import_id })).await.unwrap().into_inner();
@@ -1409,7 +1409,7 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
             rows: vec![TableDataImportRow {
                 data: HashMap::from([("label".into(), text("one column")), (LINK_ALIAS.into(), text(value))]),
                 link_matches: vec![ImportLinkMatch { link_column: LINK_ALIAS.into(), by: Some(By::TargetColumn(column.into())) }],
-                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
             }],
         })).await.unwrap();
         let result = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest { import_id })).await;

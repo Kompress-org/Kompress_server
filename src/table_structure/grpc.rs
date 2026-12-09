@@ -1,8 +1,8 @@
 // src/table_structure/grpc.rs
 use crate::auth::rbac;
 use crate::table_structure::{get_table_import_descriptor, get_table_structure_seen_by};
-use common::proto::komp_ac::table_structure::table_structure_service_server::TableStructureService;
-use common::proto::komp_ac::table_structure::{
+use common::proto::kompress::table_structure::table_structure_service_server::TableStructureService;
+use common::proto::kompress::table_structure::{
     GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
     GetTableStructureResponse,
 };

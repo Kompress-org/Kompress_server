@@ -1,4 +1,4 @@
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     CatalogFeature, SetColumnLedgerPostingsRequest, SetColumnLedgerPostingsResponse,
 };
 use tonic::{Code, Status};

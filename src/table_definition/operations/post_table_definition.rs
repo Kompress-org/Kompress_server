@@ -14,8 +14,8 @@ use crate::table_definition::models::{
     validate_unique_configuration,
 };
 use common::alias::{canonical_alias, canonical_table_name};
-use common::proto::komp_ac::table_definition::MoneyRounding;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::system_column::{is_system_column, system_column_name_list, system_column_names};
@@ -43,8 +43,8 @@ pub(crate) struct PreparedTableDefinition {
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     table_kind: ManagedTableKind,
-    pub(super) recipe_columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition>,
-    recipe_aliases: Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>,
+    pub(super) recipe_columns: Vec<common::proto::kompress::table_definition::ColumnDefinition>,
+    recipe_aliases: Vec<common::proto::kompress::table_definition::GeneratedColumnAlias>,
 }
 
 impl PreparedTableDefinition {
@@ -969,7 +969,7 @@ mod tests {
     use crate::modules::accounting::schema::*;
     use crate::modules::accounting::table_definition::AccountingDefinition;
     use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-    use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
+    use common::proto::kompress::table_definition::GeneratedColumnAlias;
     use common::search::JOURNAL_TABLE_NAME;
     use common::system_column::ACCOUNT_API_COLUMN;
 
@@ -1019,7 +1019,7 @@ mod tests {
             table_name: "invoice".into(),
             row_display_columns: Vec::new(),
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "total".into(),
                 field_type: FieldType::Money,
                 rounding: MoneyRounding::None.into(),
@@ -1055,7 +1055,7 @@ mod tests {
     fn money_definition_uses_unconstrained_numeric_and_currency() {
         let prepared = prepare_table_definition(TableDefinitionRequest {
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "total".into(),
                 field_type: FieldType::Money,
                 rounding: MoneyRounding::HalfUp.into(),
@@ -1108,7 +1108,7 @@ mod tests {
         let request = TableDefinitionRequest {
             profile_name: "source_test".into(), table_name: "parties".into(),
             columns: vec![ColumnDeclaration::new("Company", FieldType::Link("company_directory".into()))],
-            generated_aliases: vec![common::proto::komp_ac::table_definition::GeneratedColumnAlias {
+            generated_aliases: vec![common::proto::kompress::table_definition::GeneratedColumnAlias {
                 generated_name: "Company source".into(), alias: "Search in".into(),
             }],
             ..Default::default()
@@ -1223,7 +1223,7 @@ mod tests {
             profile_name: "default".into(),
             table_name: "invoice".into(),
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "customer".into(),
                 field_type: FieldType::Link("customer".into()),
                 rounding: MoneyRounding::None.into(),
@@ -1251,7 +1251,7 @@ mod tests {
             profile_name: "default".into(),
             table_name: "chart".into(),
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "c_uctu".into(),
                 field_type: FieldType::Accounting(AccountingField::Account),
                 rounding: MoneyRounding::None.into(),
@@ -1490,7 +1490,7 @@ mod tests {
         let prepared = prepare_table_definition(TableDefinitionRequest {
             accounting_currency: "EUR".into(),
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "label".into(),
                 field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
@@ -1558,7 +1558,7 @@ mod tests {
             // has to follow that column to its new name.
             row_display_columns: vec!["accounting".into()],
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "accounting".into(),
                 field_type: FieldType::Accounting(AccountingField::Accounting),
                 rounding: MoneyRounding::None.into(),
@@ -1642,7 +1642,7 @@ mod tests {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "accounting".into(),
                 field_type: FieldType::Accounting(AccountingField::Accounting),
                 rounding: MoneyRounding::None.into(),
@@ -1679,7 +1679,7 @@ mod tests {
             table_name: "journal_rows".into(),
             row_display_columns: vec!["name".into()],
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "accounting".into(),
                 field_type: FieldType::Accounting(AccountingField::Accounting),
                 rounding: MoneyRounding::None.into(),
@@ -1733,7 +1733,7 @@ mod tests {
                 profile_name: "default".into(),
                 table_name: "journal_rows".into(),
                 columns: vec![ColumnDeclaration {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                     name: definition_name.into(),
                     field_type: FieldType::Accounting(AccountingField::Accounting),
                     rounding: MoneyRounding::None.into(),
@@ -1767,7 +1767,7 @@ mod tests {
             row_display_columns: vec!["name".into()],
             columns: vec![
                 ColumnDeclaration {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                     name: "accounting".into(),
                     field_type: FieldType::Accounting(AccountingField::Accounting),
                     rounding: MoneyRounding::None.into(),
@@ -1782,7 +1782,7 @@ mod tests {
                     ledger_postings: Vec::new(),
                 },
                 ColumnDeclaration {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                     name: "ucet".into(),
                     field_type: FieldType::Link("ledger_accounts".into()),
                     rounding: MoneyRounding::None.into(),
@@ -1814,7 +1814,7 @@ mod tests {
             table_name: "customer".into(),
             row_display_columns: vec!["name".into()],
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "name".into(),
                 field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
@@ -1843,7 +1843,7 @@ mod tests {
             row_display_columns: vec!["name".into(), "ico".into()],
             columns: vec![
                 ColumnDeclaration {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                     name: "ico".into(),
                     field_type: FieldType::Text,
                     rounding: MoneyRounding::None.into(),
@@ -1858,7 +1858,7 @@ mod tests {
                     ledger_postings: Vec::new(),
                 },
                 ColumnDeclaration {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                     name: "name".into(),
                     field_type: FieldType::Text,
                     rounding: MoneyRounding::None.into(),
@@ -1888,7 +1888,7 @@ mod tests {
             table_name: "customer".into(),
             row_display_columns: vec!["id".into()],
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "name".into(),
                 field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
@@ -1916,7 +1916,7 @@ mod tests {
             table_name: "customer".into(),
             row_display_columns: vec!["name".into(), "name".into()],
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "name".into(),
                 field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
@@ -1947,7 +1947,7 @@ mod tests {
             table_name: "invoice".into(),
             row_display_columns: Vec::new(),
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "journal_id".into(),
                 field_type: FieldType::BigInt,
                 rounding: MoneyRounding::None.into(),
@@ -1989,7 +1989,7 @@ mod tests {
             table_name: "customer".into(),
             row_display_columns: vec!["missing".into()],
             columns: vec![ColumnDeclaration {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                 name: "name".into(),
                 field_type: FieldType::Text,
                 rounding: MoneyRounding::None.into(),
@@ -2015,7 +2015,7 @@ mod tests {
 
     fn link_column(name: &str, linked_table: &str) -> ColumnDeclaration {
         ColumnDeclaration {
-            link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+            link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
             name: name.into(),
             field_type: FieldType::Link(linked_table.to_string()),
             rounding: MoneyRounding::None.into(),

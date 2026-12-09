@@ -1,7 +1,7 @@
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     ListWaitingConversionsResponse, WaitingConversion, WaitingConversionsRequest,
 };
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::kompress::table_definition::ColumnDefinition;
 use sqlx::{PgPool};
 use tonic::{Request, Status};
 

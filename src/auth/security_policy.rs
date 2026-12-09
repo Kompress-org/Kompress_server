@@ -2,7 +2,7 @@ use crate::{
     connection_management::sessions,
     ssh_auth::{flows::Binding, service::binding},
 };
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     AuthenticationGroup, AuthenticationMethod as Method, AuthenticationPolicy, SecuritySettings,
 };
 use jiff_sqlx::ToSqlx;
@@ -375,7 +375,7 @@ pub async fn settings_on(
     can_edit: bool,
 ) -> Result<SecuritySettings, Status> {
     let global = crate::connection_management::policy::Policy::load(connection).await?;
-    let limits = common::proto::komp_ac::auth::SessionLimits {
+    let limits = common::proto::kompress::auth::SessionLimits {
         allow_persistent_sign_in: global.allow_persistent,
         idle_timeout_seconds: global.idle,
         reauthenticate_after_seconds: global.reauthenticate,

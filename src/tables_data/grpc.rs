@@ -33,10 +33,10 @@ use crate::tables_data::operations::{
 };
 use crate::tables_data::row_locks::FreezeState;
 use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row};
-use common::proto::komp_ac::common::CountResponse;
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::common::CountResponse;
+use common::proto::kompress::tables_data::tables_data_server::TablesData;
+use common::proto::kompress::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
+use common::proto::kompress::tables_data::{
     AbortTableDataImportRequest, AbortTableDataImportResponse, BeginTableDataImportRequest,
     BeginTableDataImportResponse, SaveRowVersionRequest, SaveRowVersionResponse,
     CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
@@ -1109,7 +1109,7 @@ impl TablesData for TablesDataService {
             readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
         let preferences =
             load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        common::proto::komp_ac::tables_data::RowNavigationMode::try_from(
+        common::proto::kompress::tables_data::RowNavigationMode::try_from(
             request.get_ref().navigation_mode,
         )
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;

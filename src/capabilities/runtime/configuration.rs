@@ -1,4 +1,4 @@
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     GetModuleConfigurationRequest, ModuleConfiguration, ModuleScope as ProtoScope,
     SetModuleConfigurationRequest, module_scope,
 };
@@ -41,7 +41,7 @@ impl ModuleScope {
         ProtoScope {
             target: Some(match self {
                 Self::Defaults => {
-                    module_scope::Target::Defaults(common::proto::komp_ac::common::Empty {})
+                    module_scope::Target::Defaults(common::proto::kompress::common::Empty {})
                 }
                 Self::Profile(name) => module_scope::Target::ProfileName(name.clone()),
             }),
@@ -85,7 +85,7 @@ async fn configuration(
             .entries
             .iter()
             .map(
-                |module| common::proto::komp_ac::table_definition::ModuleDescriptor {
+                |module| common::proto::kompress::table_definition::ModuleDescriptor {
                     id: module.id().into(),
                     exclusive_roles: module
                         .exclusive_roles()
@@ -96,7 +96,7 @@ async fn configuration(
                         .column_roles()
                         .iter()
                         .map(|role| {
-                            common::proto::komp_ac::table_definition::ModuleColumnRoleDescriptor {
+                            common::proto::kompress::table_definition::ModuleColumnRoleDescriptor {
                                 name: role.role.name().into(),
                                 field_type: role.field_type.to_string(),
                             }
@@ -106,7 +106,7 @@ async fn configuration(
                         .column_types()
                         .iter()
                         .map(
-                            |column| common::proto::komp_ac::table_definition::ModuleFieldType {
+                            |column| common::proto::kompress::table_definition::ModuleFieldType {
                                 name: column.kind.name().into(),
                                 required_modules: column
                                     .required_modules

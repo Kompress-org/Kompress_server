@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::table_definition::{
     ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
     PutTableDataRequest,
 };

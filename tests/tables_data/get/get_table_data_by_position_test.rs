@@ -1,8 +1,8 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
 use crate::common::{resolve_db_column_name, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::{
     GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
     RowIdDirection, RowNavigationMode,
 };

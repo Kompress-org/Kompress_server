@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use common::proto::komp_ac::table_script::{
+use common::proto::kompress::table_script::{
     GetTableScriptsRequest, GetTableScriptsResponse, ScriptDependency, StoredTableScript,
 };
 
@@ -73,8 +73,8 @@ pub async fn get_table_scripts(
                     name_in_script,
                 } => (
                     naming.column_to_alias(&target_table, &column)?,
-                    Some(common::proto::komp_ac::table_script::script_dependency::Operation::LedgerOperation(
-                        common::proto::komp_ac::table_script::LedgerEffectOperation::from(operation).into(),
+                    Some(common::proto::kompress::table_script::script_dependency::Operation::LedgerOperation(
+                        common::proto::kompress::table_script::LedgerEffectOperation::from(operation).into(),
                     )),
                     String::new(),
                     naming.anchor_to_alias(&name_in_script)?,
@@ -90,15 +90,15 @@ pub async fn get_table_scripts(
                         Some(column) => naming.column_to_alias(&target_table, &column)?,
                         None => String::new(),
                     };
-                    (column, Some(common::proto::komp_ac::table_script::script_dependency::Operation::AggregateOperation(
-                        common::proto::komp_ac::table_script::AggregateOperation::from(operation).into(),
+                    (column, Some(common::proto::kompress::table_script::script_dependency::Operation::AggregateOperation(
+                        common::proto::kompress::table_script::AggregateOperation::from(operation).into(),
                     )), via_table, target_table.clone())
                 }
             };
 
             response_dependencies.push(ScriptDependency {
                 target_table: dependency.target_table_name,
-                dependency_type: common::proto::komp_ac::table_script::ScriptDependencyKind::from(
+                dependency_type: common::proto::kompress::table_script::ScriptDependencyKind::from(
                     dependency.dependency_type,
                 )
                 .into(),

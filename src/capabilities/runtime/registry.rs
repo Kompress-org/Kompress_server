@@ -154,7 +154,7 @@ impl CapabilityRegistry {
         let mut roles = HashSet::new();
         for module in &self.entries {
             for role in module.exclusive_roles() {
-                if *role == common::proto::komp_ac::table_definition::ModuleRole::Unspecified
+                if *role == common::proto::kompress::table_definition::ModuleRole::Unspecified
                     || !roles.insert(*role)
                 {
                     return Err(Status::failed_precondition(
@@ -175,7 +175,7 @@ impl CapabilityRegistry {
     }
 
     pub(crate) fn inventory_accounting_provider(&self) -> Result<Option<&super::Module>, Status> {
-        use common::proto::komp_ac::table_definition::ModuleRole;
+        use common::proto::kompress::table_definition::ModuleRole;
         self.validate_exclusive_roles()?;
         Ok(self
             .entries

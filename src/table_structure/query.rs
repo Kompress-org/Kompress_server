@@ -7,8 +7,8 @@ use crate::catalog::shared::features::CatalogFeatures;
 use crate::table_definition::models::column_semantics;
 use crate::table_definition::models::ColumnDeclaration;
 use common::field_type::FieldType;
-use common::proto::komp_ac::common::{CellKind, CurrencyFill};
-use common::proto::komp_ac::table_structure::{
+use common::proto::kompress::common::{CellKind, CurrencyFill};
+use common::proto::kompress::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
 use common::system_column::{is_internal_column, is_system_column};
@@ -252,7 +252,7 @@ pub async fn get_table_structure_seen_by(
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut row_currency_by_table = HashMap::<String, HashMap<String, ColumnRowCurrency>>::new();
     let mut roles_by_table = HashMap::new();
-    let mut link_modes_by_table = HashMap::<String, HashMap<String, common::proto::komp_ac::table_definition::LinkMode>>::new();
+    let mut link_modes_by_table = HashMap::<String, HashMap<String, common::proto::kompress::table_definition::LinkMode>>::new();
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
     let mut column_order_by_table = HashMap::<String, HashMap<String, (bool, i32)>>::new();
     let mut table_names_by_id = HashMap::<i64, String>::new();
@@ -276,7 +276,7 @@ pub async fn get_table_structure_seen_by(
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
         if !CatalogFeatures::new(table_kind, &table_name, declared_storage.get(&table_name))
-            .supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows)
+            .supports(common::proto::kompress::table_definition::CatalogFeature::WriteRows)
         {
             system_tables.insert(table_name.clone());
         }
@@ -647,9 +647,9 @@ pub async fn get_table_structure_seen_by(
                 generated_role: roles_by_table.get(&table_name)
                     .and_then(|roles| roles.get(&display_name))
                     .and_then(|role| role.as_deref())
-                    .and_then(|role| common::proto::komp_ac::table_structure::CompanionRole::from_str_name(
+                    .and_then(|role| common::proto::kompress::table_structure::CompanionRole::from_str_name(
                         &format!("COMPANION_ROLE_{}", role.to_ascii_uppercase())))
-                    .unwrap_or(common::proto::komp_ac::table_structure::CompanionRole::Unspecified) as i32,
+                    .unwrap_or(common::proto::kompress::table_structure::CompanionRole::Unspecified) as i32,
                 generated_from: behavior
                     .map(|behavior| behavior.generated_from.clone())
                     .unwrap_or_default(),

@@ -12,7 +12,7 @@ pub use common::lifecycle_policy::{
     FreezeMode, ProfileApprovalPolicy, RetirementPolicy, TableLifecyclePolicy,
     TableLifecyclePreset, UnfreezePolicy, VersioningMode,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     self as proto, TableFreezeMode, TableProfileApprovalPolicy, TableRetirementPolicy,
     TableUnfreezePolicy, TableVersioningMode,
 };
@@ -218,7 +218,7 @@ pub(crate) async fn validate_lifecycle_policy_in_tx(
         crate::catalog::shared::features::require(
             &mut **tx,
             table_definition_id,
-            common::proto::komp_ac::table_definition::CatalogFeature::SaveRowVersions,
+            common::proto::kompress::table_definition::CatalogFeature::SaveRowVersions,
         )
         .await?;
     }

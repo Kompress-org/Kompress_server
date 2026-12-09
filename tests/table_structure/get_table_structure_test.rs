@@ -1,8 +1,8 @@
 use crate::common::{
     SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
 };
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::table_structure::{
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::table_structure::{
     GetTableImportDescriptorRequest, GetTableStructureRequest,
 };
 use server::db::DatabaseContext;
@@ -10,7 +10,7 @@ use server::modules::accounting::JOURNAL_BOOKS_TABLE_NAME;
 use server::table_definition::post_table_definition;
 use server::table_structure::{get_table_import_descriptor, get_table_structure};
 use tonic::Code;
-use common::proto::komp_ac::common::CellKind;
+use common::proto::kompress::common::CellKind;
 
 fn unique_profile_name(prefix: &str) -> String {
     format!("{}_{}", prefix, jiff::Timestamp::now().as_nanosecond())

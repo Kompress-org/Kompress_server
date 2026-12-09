@@ -2,7 +2,7 @@ use crate::column_types::money as amounts;
 use jiff_sqlx::ToSqlx;
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
@@ -686,7 +686,7 @@ mod tests {
         index
             .consume(
                 &api::Entry {
-                    amount: Some(common::proto::komp_ac::common::Money { amount: "0".into(), currency: "EUR".into() }),
+                    amount: Some(common::proto::kompress::common::Money { amount: "0".into(), currency: "EUR".into() }),
                     ..Default::default()
                 },
                 &api::Match {

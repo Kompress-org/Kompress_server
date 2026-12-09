@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     CorrectJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
     PostJournalRequest, SoftDeleteJournalLineRequest,
 };
-use common::proto::komp_ac::common::{CellValue, cell_value::Kind};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::common::{CellValue, cell_value::Kind};
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     PutTableDataResponse,
 };
@@ -465,7 +465,7 @@ async fn source_delete_appends_a_storno_correcting_the_root() {
 #[tokio::test]
 #[serial]
 async fn chart_fields_depending_on_postings_are_locked() {
-    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
 
     let f = Fixture::new("EUR").await;
     server::table_definition::add_table_columns(
@@ -523,7 +523,7 @@ async fn chart_fields_depending_on_postings_are_locked() {
         let error = update(id, revision, column, value).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert_eq!(
-            error.metadata().get("komp-ac-message-key").unwrap(),
+            error.metadata().get("kompress-message-key").unwrap(),
             "server-7f934dab6021"
         );
     }

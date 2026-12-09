@@ -2,8 +2,8 @@ use server::db::DatabaseContext;
 // tests/table_script/mathematical_operations_tests.rs
 
 use crate::common::{setup_isolated_db, test_profile_name};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::table_script::PostTableScriptRequest;
 use rstest::*;
 use server::table_script::post_table_script; // Fixed import
 

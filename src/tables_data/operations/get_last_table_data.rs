@@ -1,5 +1,5 @@
 use crate::db::DatabaseContext;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     GetAdjacentTableDataRequest, GetAdjacentTableDataResponse, GetLastTableDataRequest,
     GetLastTableDataResponse, RowIdDirection, RowNavigation, RowNavigationMode,
 };

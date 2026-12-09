@@ -63,9 +63,9 @@ pub(crate) async fn stage_column_presentation(
     sqlx::query!(
         r#"UPDATE table_definition_columns
            SET display_name = CASE WHEN child_link_column_id IS NULL
-                   THEN CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text ELSE display_name END,
+                   THEN CHR(1) || 'KOMPRESS_PRESENTATION_' || id::text ELSE display_name END,
                canonical_display_name = CASE WHEN child_link_column_id IS NULL
-                   THEN CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text ELSE canonical_display_name END,
+                   THEN CHR(1) || 'KOMPRESS_PRESENTATION_' || id::text ELSE canonical_display_name END,
                ordinal = -ordinal
            WHERE table_definition_id = $1"#,
         table_id,

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use common::proto::komp_ac::einvoicing::{einvoicing_server::Einvoicing, *};
+use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};

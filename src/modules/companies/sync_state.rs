@@ -25,8 +25,8 @@ pub(crate) fn state(
     now: jiff::Timestamp,
     today: jiff::civil::Date,
     max_age: jiff::Span,
-) -> common::proto::komp_ac::backup::CompanySyncState {
-    use common::proto::komp_ac::backup::CompanySyncState;
+) -> common::proto::kompress::backup::CompanySyncState {
+    use common::proto::kompress::backup::CompanySyncState;
     if let Some(activity) = feeds.iter().filter_map(|feed| feed.activity).max() {
         return if now.duration_since(activity) > STUCK_AFTER {
             CompanySyncState::Stuck
@@ -59,7 +59,7 @@ mod tests {
     use super::*;
     #[test]
     fn company_sync_state() {
-        use common::proto::komp_ac::backup::CompanySyncState as S;
+        use common::proto::kompress::backup::CompanySyncState as S;
         let today = jiff::civil::date(2026, 11, 10);
         let now: jiff::Timestamp = "2026-11-10T12:00:00Z".parse().unwrap();
         let at = |time: &str| Some(format!("2026-11-10T{time}:00Z").parse().unwrap());

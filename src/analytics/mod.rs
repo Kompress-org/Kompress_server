@@ -13,7 +13,7 @@ mod postgres_provider;
 pub mod runtime;
 
 pub use catalog::{AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata};
-pub use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
+pub use common::proto::kompress::analytics::analytics_service_server::AnalyticsServiceServer;
 pub use engine::{AnalyticsEngine, PreparedAnalyticsQuery};
 pub use error::AnalyticsError;
 pub use grpc::AnalyticsServiceImpl;

@@ -1,12 +1,12 @@
 
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, PreviewDirectConversionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use jiff::civil::Date;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use server::db::DatabaseContext;
 use server::modules::exchange_rates::{
     CurrencyCode, DirectConversionContext, DirectRateRequest, DirectRateSource, ExchangeRateError,
@@ -283,7 +283,7 @@ async fn non_default_source_override_requires_an_audited_reason() {
         PreviewDirectConversionRequest {
             target_currency: None,
             profile_name,
-            original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+            original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-08-20".to_string(),
             exchange_rate_selection: Some(ExchangeRateSelection {
                 date_rule: ExchangeRateDateRule::PreviousPublication as i32,

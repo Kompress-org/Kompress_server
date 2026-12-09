@@ -4,7 +4,7 @@ This is how we can push script into the database, now its stored after a push in
   "target_column": "fax",
   "script": "(set! fax telefon)",
   "description": "Copy telefon value to fax column"
-}' localhost:50051 komp_ac.table_script.TableScript/PostTableScript
+}' localhost:50051 kompress.table_script.TableScript/PostTableScript
 {
   "id": "2"
 }

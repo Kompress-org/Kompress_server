@@ -1,4 +1,4 @@
-use common::proto::komp_ac::table_definition::CatalogFeature;
+use common::proto::kompress::table_definition::CatalogFeature;
 use sqlx::PgExecutor;
 use tonic::Status;
 
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn every_public_feature_has_a_policy_and_matches_enforcement() {
         let descriptor =
-            prost_types::FileDescriptorSet::decode(common::proto::komp_ac::FILE_DESCRIPTOR_SET)
+            prost_types::FileDescriptorSet::decode(common::proto::kompress::FILE_DESCRIPTOR_SET)
                 .unwrap();
         let declared = descriptor
             .file

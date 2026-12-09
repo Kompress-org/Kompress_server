@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{Atom, List, Quote};
 use steel::parser::parser::Parser;

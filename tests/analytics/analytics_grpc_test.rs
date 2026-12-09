@@ -1,13 +1,13 @@
 #![cfg(feature = "datafusion")]
 
 use crate::common::{load_display_to_physical_map, setup_isolated_db, test_profile_name};
-use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
-use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
-use common::proto::komp_ac::analytics::analytics_value::Kind;
-use common::proto::komp_ac::analytics::{
+use common::proto::kompress::analytics::analytics_service_client::AnalyticsServiceClient;
+use common::proto::kompress::analytics::analytics_service_server::AnalyticsServiceServer;
+use common::proto::kompress::analytics::analytics_value::Kind;
+use common::proto::kompress::analytics::{
     AnalyticsResultBatch, ExecuteAnalyticsQueryRequest, GetAnalyticsCatalogRequest,
 };
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use jiff::civil::date;
 use jiff_sqlx::ToSqlx;
 use rand::distr::Alphanumeric;
@@ -608,20 +608,20 @@ fn test_database_config(database_name: String) -> DatabaseConfig {
     }
 }
 
-fn string_value(value: &common::proto::komp_ac::analytics::AnalyticsValue) -> &str {
+fn string_value(value: &common::proto::kompress::analytics::AnalyticsValue) -> &str {
     match value.kind.as_ref() {
         Some(Kind::StringValue(value)) => value,
         other => panic!("Expected an analytics string value, got {other:?}"),
     }
 }
 
-fn int64_value(value: &common::proto::komp_ac::analytics::AnalyticsValue) -> i64 {
+fn int64_value(value: &common::proto::kompress::analytics::AnalyticsValue) -> i64 {
     match value.kind.as_ref() {
         Some(Kind::Int64Value(value)) => *value,
         other => panic!("Expected an analytics int64 value, got {other:?}"),
     }
 }
 
-fn decimal_value(value: &common::proto::komp_ac::analytics::AnalyticsValue) -> Decimal {
+fn decimal_value(value: &common::proto::kompress::analytics::AnalyticsValue) -> Decimal {
     Decimal::from_str(string_value(value)).expect("Analytics decimal string must parse exactly")
 }

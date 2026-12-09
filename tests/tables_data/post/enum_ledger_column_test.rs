@@ -1,8 +1,8 @@
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::table_script::PostTableScriptRequest;
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest,
 };

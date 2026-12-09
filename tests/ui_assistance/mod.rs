@@ -1,8 +1,8 @@
 //! Every UiAssistance RPC against a real database and real Casbin roles, with hostile
 //! strings planted everywhere a guide must not read from.
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::table_validation::{AllowedValues, DisplayMask};
-use common::proto::komp_ac::ui_assistance::{
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::table_validation::{AllowedValues, DisplayMask};
+use common::proto::kompress::ui_assistance::{
     self as p, ui_assistance_server::UiAssistance,
 };
 use server::auth::jwt::Claims;

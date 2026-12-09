@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::{accounting as book, table_definition as td, tables_data as data};
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::{accounting as book, table_definition as td, tables_data as data};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -250,7 +250,7 @@ fn authenticated<T>(fixture: &Fixture, value: T) -> tonic::Request<T> {
 async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_corrections(
     pool: PgPool,
 ) {
-    use common::proto::komp_ac::single_entry_accounting::{
+    use common::proto::kompress::single_entry_accounting::{
         self as single, single_entry_accounting_server::SingleEntryAccounting,
     };
     let fixture = super::operation_tests::setup(&pool).await;
@@ -516,7 +516,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         profile_name: "inventory_first".into(),
         table_name: "stock_recognition".into(),
         data: HashMap::from([
-            ("Valuation result".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id, version: None })) }),
+            ("Valuation result".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, version: None })) }),
             (
                 "Post".into(),
                 Value {

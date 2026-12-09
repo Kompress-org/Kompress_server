@@ -28,7 +28,7 @@ fn proto_bool(b: bool) -> Value {
 }
 
 fn proto_null() -> Value {
-    Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }
+    Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }
 }
 
 // ========================================================================

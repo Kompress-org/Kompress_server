@@ -329,7 +329,7 @@ struct IndexedColumn {
 struct IndexedLink {
     target: i64,
     version: String,
-    mode: common::proto::komp_ac::table_definition::LinkMode,
+    mode: common::proto::kompress::table_definition::LinkMode,
 }
 
 /// One row as the index stores it. Each value is already the search spelling

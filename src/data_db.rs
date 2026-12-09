@@ -13,9 +13,9 @@ use crate::db::DatabaseConfig;
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations/data");
 
-const DEFAULT_NAME: &str = "komp_ac_data";
+const DEFAULT_NAME: &str = "kompress_data";
 
-/// The data database name: `RUST_DATA_DB_NAME`, or `komp_ac_data`. One data database serves
+/// The data database name: `RUST_DATA_DB_NAME`, or `kompress_data`. One data database serves
 /// every accounting database on the server, so switching between them keeps the data.
 pub fn name() -> String {
     std::env::var("RUST_DATA_DB_NAME").unwrap_or_else(|_| DEFAULT_NAME.to_string())

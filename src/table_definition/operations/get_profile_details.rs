@@ -2,7 +2,7 @@
 use crate::script_support::naming::ScriptNaming;
 use crate::table_definition::managed_table::ManagedTableKind;
 use common::carry::CarryRules;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnBehavior, GetProfileDetailsRequest, GetProfileDetailsResponse,
     LinkMode, LinkedValueDefinition, ScriptInfo, TableDetail,
 };
@@ -404,7 +404,7 @@ pub async fn get_profile_details(
     for row in conversion_rows {
         conversions_by_column.insert(
             (row.table_definition_id, row.amount),
-            common::proto::komp_ac::table_definition::ConversionDefinition {
+            common::proto::kompress::table_definition::ConversionDefinition {
                 column: row.converted,
                 target_currency: row.currency.unwrap_or_default(),
                 date_column: row.date_column,
@@ -529,7 +529,7 @@ pub async fn get_profile_details(
                     .map_err(crate::error::internal)?;
             let features = CatalogFeatures::new(rec.table_kind, &table_name, storage.as_ref());
             if !features
-                .supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows)
+                .supports(common::proto::kompress::table_definition::CatalogFeature::WriteRows)
             {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
@@ -645,7 +645,7 @@ pub async fn get_profile_details(
                 scripts,
                 row_display_columns,
                 column_behaviors,
-                table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(
+                table_kind: common::proto::kompress::table_definition::ManagedTableKind::from(
                     rec.table_kind,
                 )
                 .into(),

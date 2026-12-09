@@ -1,5 +1,5 @@
 use super::*;
-use common::proto::komp_ac::companies::{companies_server::Companies, *};
+use common::proto::kompress::companies::{companies_server::Companies, *};
 use server::modules::companies::grpc::CompaniesService;
 
 #[sqlx::test(migrations = false)]
@@ -420,8 +420,8 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
             table_name: "orders".into(),
             data: HashMap::from([(
                 "Company".into(),
-                common::proto::komp_ac::common::CellValue {
-                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                common::proto::kompress::common::CellValue {
+                    kind: Some(common::proto::kompress::common::cell_value::Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
         },

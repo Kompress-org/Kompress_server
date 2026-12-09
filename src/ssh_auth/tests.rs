@@ -1,5 +1,5 @@
 use super::flows::{Binding, Flow, Flows, Intent};
-use common::{proto::komp_ac::connection_management::ClientInfo, ssh_auth};
+use common::{proto::kompress::connection_management::ClientInfo, ssh_auth};
 use ssh_key::{PrivateKey, private::Ed25519Keypair};
 use std::time::{Duration, Instant};
 use uuid::Uuid;

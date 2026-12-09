@@ -1,5 +1,5 @@
 use super::{ReportingServiceImpl, authorization::Actor, parameters, store};
-use common::proto::komp_ac::analytics::*;
+use common::proto::kompress::analytics::*;
 use common::reporting::{self, enum_value};
 use sqlx::types::Json;
 use tonic::Status;

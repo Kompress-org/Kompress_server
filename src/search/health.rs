@@ -3,9 +3,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use common::proto::komp_ac::common::Empty;
-use common::proto::komp_ac::search::search_health_server::{SearchHealth, SearchHealthServer};
-use common::proto::komp_ac::search::{SearchHealthResponse, SearchIndexError};
+use common::proto::kompress::common::Empty;
+use common::proto::kompress::search::search_health_server::{SearchHealth, SearchHealthServer};
+use common::proto::kompress::search::{SearchHealthResponse, SearchIndexError};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -74,7 +74,7 @@ impl SearchHealth for SearchHealthService {
             profile_name: error.profile_name,
             table_name: error.table_name,
             row_id: error.row_id,
-            operation: common::proto::komp_ac::search::SearchIndexOperation::from(error.operation)
+            operation: common::proto::kompress::search::SearchIndexOperation::from(error.operation)
                 .into(),
             attempts: error.attempts,
             last_error: error.last_error.unwrap_or_default(),

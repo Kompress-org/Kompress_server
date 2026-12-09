@@ -1,5 +1,5 @@
-use common::proto::komp_ac::document_data::document_data_service_server::DocumentDataService;
-use common::proto::komp_ac::document_data::*;
+use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
+use common::proto::kompress::document_data::*;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};

@@ -1,7 +1,7 @@
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::carry::{CarryDestination, CarryRule, CarryRules, CarryTransfer};
-use common::proto::komp_ac::carry_rules::SetCarryRulesRequest;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::carry_rules::SetCarryRulesRequest;
+use common::proto::kompress::table_definition::{
     ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
     ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
 };
@@ -603,7 +603,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     .expect("source table");
     server::table_script::post_table_script(
         &source_pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: source_table_id,
             target_column: "note".into(),
             script: "(begin \"imported\")".into(),

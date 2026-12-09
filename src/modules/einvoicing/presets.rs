@@ -1,7 +1,7 @@
 //! Bundled setups. Each is an ordinary profile blueprint, so customers import
 //! it like any other and can change everything afterwards.
 
-use common::proto::komp_ac::einvoicing::Preset;
+use common::proto::kompress::einvoicing::Preset;
 
 pub(crate) const SK_EFAKTURA: &str = include_str!("presets/sk_efaktura_peppol_bis3.json");
 

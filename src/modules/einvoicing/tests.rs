@@ -1,4 +1,4 @@
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 use jiff::civil::date;
 
 use super::format::{Format, Severity};
@@ -117,10 +117,10 @@ mod database {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Mutex};
 
-    use common::proto::komp_ac::einvoicing as api;
-    use common::proto::komp_ac::table_definition as td;
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use common::proto::komp_ac::xml as xml_api;
+    use common::proto::kompress::einvoicing as api;
+    use common::proto::kompress::table_definition as td;
+    use common::proto::kompress::tables_data::PostTableDataRequest;
+    use common::proto::kompress::xml as xml_api;
     use jiff::civil::date;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{mpsc, oneshot};
@@ -1691,7 +1691,7 @@ mod database {
         assert!(credit_note.archive_id.is_none());
         let record = crate::tables_data::get_table_data(
             &db,
-            common::proto::komp_ac::tables_data::GetTableDataRequest {
+            common::proto::kompress::tables_data::GetTableDataRequest {
                 profile_name: PROFILE.into(),
                 table_name: "inbox_invoices".into(),
                 id: credit_note.record_id.unwrap(),
@@ -1804,7 +1804,7 @@ mod database {
         );
         let record = crate::tables_data::get_table_data(
             &db,
-            common::proto::komp_ac::tables_data::GetTableDataRequest {
+            common::proto::kompress::tables_data::GetTableDataRequest {
                 profile_name: PROFILE.into(),
                 table_name: "inbox_invoices".into(),
                 id: invoice_in.record_id.unwrap(),
@@ -2356,7 +2356,7 @@ mod database {
             async move {
                 crate::tables_data::get_table_data(
                     db,
-                    common::proto::komp_ac::tables_data::GetTableDataRequest {
+                    common::proto::kompress::tables_data::GetTableDataRequest {
                         profile_name: PROFILE.into(),
                         table_name: table.into(),
                         id,

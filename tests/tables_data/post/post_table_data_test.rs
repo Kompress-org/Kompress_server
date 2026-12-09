@@ -1,12 +1,12 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/post_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
@@ -799,10 +799,10 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
     data.insert(
         "telefon".into(),
         Value {
-            kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+            kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
         },
     ); // Explicit null
-    data.insert("ulica".into(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }); // Another way to represent null
+    data.insert("ulica".into(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }); // Another way to represent null
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),

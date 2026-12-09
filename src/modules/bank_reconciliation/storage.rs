@@ -1,4 +1,4 @@
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use prost::Message;
 use sqlx::error::BoxDynError;
 use sqlx::postgres::{PgTypeInfo, PgValueRef};

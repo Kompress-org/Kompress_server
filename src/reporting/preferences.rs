@@ -1,5 +1,5 @@
 use super::{ReportingServiceImpl, authorization::Actor, parameters, store};
-use common::proto::komp_ac::analytics::*;
+use common::proto::kompress::analytics::*;
 use sqlx::types::Json;
 use std::collections::HashSet;
 use tonic::Status;

@@ -2,7 +2,7 @@ use super::runtime::configuration::*;
 use super::runtime::selection::*;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ModuleScope as ProtoScope, SetModuleConfigurationRequest, module_scope,
 };
 
@@ -35,7 +35,7 @@ async fn setup(pool: &sqlx::PgPool) {
 async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool) {
     use super::runtime::{Module, data_access};
     use crate::modules::accounting::data_exports::PERIOD_BALANCES;
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ModuleDataAccessDecision, ModuleDataAccessUpdate,
     };
     setup(&pool).await;
@@ -170,7 +170,7 @@ async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool
 
 #[test]
 fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ModuleDataAccessDecision, ModuleDataAccessUpdate,
     };
     let selected = super::registry()
@@ -201,7 +201,7 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
         },
         ModuleDataAccessUpdate {
             export_id: Some(
-                common::proto::komp_ac::table_definition::ModuleDataExportId {
+                common::proto::kompress::table_definition::ModuleDataExportId {
                     version: 0,
                     ..valid.export_id.clone().unwrap()
                 },
@@ -210,7 +210,7 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
         },
         ModuleDataAccessUpdate {
             export_id: Some(
-                common::proto::komp_ac::table_definition::ModuleDataExportId {
+                common::proto::kompress::table_definition::ModuleDataExportId {
                     version: 2,
                     ..valid.export_id.clone().unwrap()
                 },
@@ -219,7 +219,7 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
         },
         ModuleDataAccessUpdate {
             export_id: Some(
-                common::proto::komp_ac::table_definition::ModuleDataExportId {
+                common::proto::kompress::table_definition::ModuleDataExportId {
                     providing_module: "exchange_rates".into(),
                     ..valid.export_id.clone().unwrap()
                 },
@@ -228,7 +228,7 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
         },
         ModuleDataAccessUpdate {
             export_id: Some(
-                common::proto::komp_ac::table_definition::ModuleDataExportId {
+                common::proto::kompress::table_definition::ModuleDataExportId {
                     name: "unregistered".into(),
                     ..valid.export_id.clone().unwrap()
                 },
@@ -375,7 +375,7 @@ async fn defaults_do_not_enable_existing_profiles_or_override_local_selection(po
     );
     let preview = get_configuration(
         &db,
-        common::proto::komp_ac::table_definition::GetModuleConfigurationRequest {
+        common::proto::kompress::table_definition::GetModuleConfigurationRequest {
             scope: scope("future_profile"),
         },
     )
@@ -431,10 +431,10 @@ async fn invalid_or_in_use_selection_changes_leave_configuration_unchanged(pool:
     );
     crate::table_definition::post_table_definition(
         &db,
-        common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+        common::proto::kompress::table_definition::PostTableDefinitionRequest {
             profile_name: "first".into(),
             table_name: "accounts".into(),
-            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
                 name: "account".into(),
                 field_type: "ACCOUNT".into(),
                 ..Default::default()
@@ -679,10 +679,10 @@ async fn default_accounting_requires_currency_only_when_a_definition_provisions_
             .await
             .unwrap();
     assert_eq!(count, 0);
-    let mut table = common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+    let mut table = common::proto::kompress::table_definition::PostTableDefinitionRequest {
         profile_name: "future".into(),
         table_name: "notes".into(),
-        columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+        columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
             name: "text".into(),
             field_type: "TEXT".into(),
             ..Default::default()
@@ -785,8 +785,8 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
 
 #[sqlx::test(migrations = false)]
 async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool: sqlx::PgPool) {
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
     use std::collections::HashMap;
 
     async fn currency_column(pool: &sqlx::PgPool, profile: &str) -> Option<(i64, String)> {
@@ -850,8 +850,8 @@ async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool
             table_name: "accounts".into(),
             data: HashMap::from([(
                 "code".into(),
-                common::proto::komp_ac::common::CellValue {
-                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text("311".into())),
+                common::proto::kompress::common::CellValue {
+                    kind: Some(common::proto::kompress::common::cell_value::Kind::Text("311".into())),
                 },
             )]),
         },
@@ -905,19 +905,19 @@ async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool
 async fn conversion_columns_follow_module_selection_without_changing_stored_rows(
     pool: sqlx::PgPool,
 ) {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest,
     };
-    use common::proto::komp_ac::table_structure::{
+    use common::proto::kompress::table_structure::{
         GetTableImportDescriptorRequest, GetTableStructureRequest,
     };
-    use common::proto::komp_ac::tables_data::{
+    use common::proto::kompress::tables_data::{
         SaveRowVersionRequest, GetTableDataRequest, GetTableDataVersionRequest,
         PostTableDataRequest, PutTableDataRequest,
     };
     use std::collections::HashMap;
-    let text = |value: &str| common::proto::komp_ac::common::CellValue {
-        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(value.into())),
+    let text = |value: &str| common::proto::kompress::common::CellValue {
+        kind: Some(common::proto::kompress::common::cell_value::Kind::Text(value.into())),
     };
     setup(&pool).await;
     sqlx::query("INSERT INTO schemas (name, accounting_currency) VALUES ('books', 'EUR')")
@@ -969,7 +969,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             columns: vec![ColumnDefinition {
                 name: "entry".into(),
                 field_type: "LINK(accounts)".into(),
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32,
                 ..Default::default()
             }],
             row_display_columns: vec!["entry".into()],
@@ -1307,7 +1307,7 @@ async fn single_entry_accounting_requires_the_profile_currency(pool: sqlx::PgPoo
 async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaults(
     pool: sqlx::PgPool,
 ) {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnDefinition, CopyProfileRequest, ExportProfileBlueprintRequest,
         ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest,
         PostTableDefinitionRequest,
@@ -1382,7 +1382,7 @@ async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaul
 
 #[sqlx::test(migrations = false)]
 async fn failed_profile_creation_does_not_leave_default_selections(pool: sqlx::PgPool) {
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
     setup(&pool).await;
     crate::db::migrate(&pool).await.unwrap();
     let db = DatabaseContext::uncached(pool.clone());
@@ -1441,10 +1441,10 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
     );
     crate::table_definition::post_table_definition(
         &db,
-        common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+        common::proto::kompress::table_definition::PostTableDefinitionRequest {
             global: true,
             table_name: "global_notes".into(),
-            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
                 name: "note".into(),
                 field_type: "text".into(),
                 ..Default::default()
@@ -1469,7 +1469,7 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
     assert!(for_profile(&pool, "future").await.unwrap().ids().is_empty());
     let defaults = get_configuration(
         &db,
-        common::proto::komp_ac::table_definition::GetModuleConfigurationRequest {
+        common::proto::kompress::table_definition::GetModuleConfigurationRequest {
             scope: scope("global"),
         },
     )
@@ -1489,7 +1489,7 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
 
 #[sqlx::test(migrations = false)]
 async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: sqlx::PgPool) {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
     };
@@ -1704,7 +1704,7 @@ async fn profile_deletion_assert_setup_removed(db: &DatabaseContext, pool: &sqlx
     let count_sql = format!("SELECT COUNT(*) FROM {table} WHERE schema_id = $1");
     assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
         .bind(schema_id).fetch_one(pool).await.unwrap(), 1);
-    crate::table_definition::delete_profile(db, common::proto::komp_ac::table_definition::DeleteProfileRequest {
+    crate::table_definition::delete_profile(db, common::proto::kompress::table_definition::DeleteProfileRequest {
         profile_name: "first".into(),
     }).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
@@ -1755,7 +1755,7 @@ async fn profile_deletion_rejects_price_lists_records(pool: sqlx::PgPool) {
     let source_id = profile_deletion_pricing_source(&pool, schema_id).await;
     sqlx::query("INSERT INTO price_lists (schema_id, name, source_id) VALUES ($1, 'list', $2)")
         .bind(schema_id).bind(source_id).execute(&pool).await.unwrap();
-    let error = crate::table_definition::delete_profile(&db, common::proto::komp_ac::table_definition::DeleteProfileRequest {
+    let error = crate::table_definition::delete_profile(&db, common::proto::kompress::table_definition::DeleteProfileRequest {
         profile_name: "first".into(),
     }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
@@ -1766,16 +1766,16 @@ async fn profile_deletion_rejects_price_lists_records(pool: sqlx::PgPool) {
 async fn profile_deletion_rejects_user_table_records(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::uncached(pool.clone());
-    crate::table_definition::post_table_definition(&db, common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+    crate::table_definition::post_table_definition(&db, common::proto::kompress::table_definition::PostTableDefinitionRequest {
         profile_name: "first".into(),
         table_name: "notes".into(),
-        columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+        columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
             name: "text".into(), field_type: "TEXT".into(), ..Default::default()
         }],
         ..Default::default()
     }).await.unwrap();
     sqlx::query("INSERT INTO first.notes DEFAULT VALUES").execute(&pool).await.unwrap();
-    let error = crate::table_definition::delete_profile(&db, common::proto::komp_ac::table_definition::DeleteProfileRequest {
+    let error = crate::table_definition::delete_profile(&db, common::proto::kompress::table_definition::DeleteProfileRequest {
         profile_name: "first".into(),
     }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);

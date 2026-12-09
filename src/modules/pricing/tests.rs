@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Code;
@@ -673,7 +673,7 @@ fn pricing_choices_have_stable_fingerprints_and_reject_conflicting_choices() {
 #[test]
 fn public_pricing_choices_reject_unknown_and_contradictory_operations() {
     use super::options::{PriceChoice, SaveOptions};
-    use common::proto::komp_ac::pricing::{PricingChoice, PricingChoiceKind};
+    use common::proto::kompress::pricing::{PricingChoice, PricingChoiceKind};
 
     let input = PricingChoice {
         binding_id: 1,
@@ -726,8 +726,8 @@ fn public_pricing_choices_reject_unknown_and_contradictory_operations() {
 
 #[test]
 fn pricing_transport_preserves_exact_amounts_and_typed_outcomes() {
-    use common::proto::komp_ac::common::Money;
-    use common::proto::komp_ac::pricing::{PricePreview, PricingOutcome};
+    use common::proto::kompress::common::Money;
+    use common::proto::kompress::pricing::{PricePreview, PricingOutcome};
     use prost::Message;
 
     let preview = PricePreview {

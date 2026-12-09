@@ -1,7 +1,7 @@
 use super::{download, progress, Feed, SyncStep};
 use anyhow::{Context, Result, bail};
 use common::company_registry::RecordError;
-use common::proto::komp_ac::companies::CompanyDetails;
+use common::proto::kompress::companies::CompanyDetails;
 use flate2::read::GzDecoder;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;

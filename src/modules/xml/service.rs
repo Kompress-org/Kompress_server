@@ -3,7 +3,7 @@
 
 use common::field_type::FieldType;
 use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
-use common::proto::komp_ac::xml as api;
+use common::proto::kompress::xml as api;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::table_definition::ModuleDataExportId;
+use common::proto::kompress::table_definition::ModuleDataExportId;
 use tonic::Status;
 
 use super::CapabilityRegistry;

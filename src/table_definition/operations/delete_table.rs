@@ -5,7 +5,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
-use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
+use common::proto::kompress::table_definition::{DeleteTableRequest, DeleteTableResponse};
 use tonic::Status;
 
 pub async fn delete_table(
@@ -65,7 +65,7 @@ pub async fn delete_table(
                 &source.relation,
                 source.storage.as_ref(),
             )
-            .require(common::proto::komp_ac::table_definition::CatalogFeature::DeleteTable)?;
+            .require(common::proto::kompress::table_definition::CatalogFeature::DeleteTable)?;
             t.id
         }
         None => {

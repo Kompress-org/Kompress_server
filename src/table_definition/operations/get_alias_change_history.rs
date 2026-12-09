@@ -1,5 +1,5 @@
 use crate::catalog::shared::alias_history::AliasKind;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AliasChangeHistoryEntry, AliasChangeKind, GetAliasChangeHistoryRequest,
     GetAliasChangeHistoryResponse,
 };

@@ -18,7 +18,7 @@ pub(crate) async fn convert_official_on_connection(
         return Ok(DirectConversion {
             original_money,
             converted_money: original_money,
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
             selection_reason: String::new(),
@@ -52,7 +52,7 @@ pub(crate) async fn convert_official_on_connection(
     Ok(DirectConversion {
         original_money,
         converted_money,
-        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
         context,
         rate: ConversionRate::Official(official),
         selection_reason: String::new(),

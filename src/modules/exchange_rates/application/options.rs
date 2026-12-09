@@ -1,7 +1,7 @@
 use crate::currency_conversion::{
     ClosingRatePolicy, ConversionPurpose, ConversionRequest, CurrencyConversionOptions,
 };
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use jiff::civil::Date;
@@ -139,7 +139,7 @@ mod tests {
             ),
             target_currency: rusty_money::iso::EUR,
             basis_date: jiff::civil::date(2026, 12, 31),
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::HalfUp,
             purpose: ConversionPurpose::Posting,
             options: None,
         };

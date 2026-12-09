@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use common::proto::komp_ac::xml as xml_api;
+use common::proto::kompress::xml as xml_api;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 

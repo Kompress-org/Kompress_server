@@ -1,6 +1,6 @@
 use super::{SshAuth, flows::Binding, service::binding};
 use crate::auth::{identity::rate_limit, middleware::authenticate_for_setup as authenticate};
-use common::proto::komp_ac::ssh_auth::{ssh_auth_server::SshAuth as Rpc, *};
+use common::proto::kompress::ssh_auth::{ssh_auth_server::SshAuth as Rpc, *};
 use std::sync::Arc;
 use tonic::{Request, Response, Status};
 pub struct SshAuthService(pub Arc<SshAuth>);

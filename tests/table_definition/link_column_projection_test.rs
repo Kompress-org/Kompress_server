@@ -1,13 +1,13 @@
 use crate::common::{resolve_db_column_name, setup_isolated_db, test_profile_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
     MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest, LinkMode, CopyProfileRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
     ResolvedTableLinkStatus,
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rstest::{fixture, rstest};
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
@@ -74,7 +74,7 @@ fn linked_value_as(name: &str, link: &str, source: &str, mode: LinkMode) -> Colu
 
 fn row_id(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id, version: None })),
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, version: None })),
     }
 }
 
@@ -202,7 +202,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
     let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
     let unique_error = server::table_definition::set_column_unique(
         &pool,
-        common::proto::komp_ac::table_definition::SetColumnUniqueRequest {
+        common::proto::kompress::table_definition::SetColumnUniqueRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             column_id: orders.column_behaviors["customer_name"].column_id,
@@ -214,7 +214,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
     assert!(unique_error.message().contains("cannot be unique"));
     let index_error = server::table_definition::set_table_indexes(
         &pool,
-        common::proto::komp_ac::table_definition::SetTableIndexesRequest {
+        common::proto::kompress::table_definition::SetTableIndexesRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             indexes: vec!["customer_name".into()],
@@ -489,7 +489,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             data: HashMap::from([(
                 "secondary.link".into(),
                 Value {
-                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                    kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
         },
@@ -623,7 +623,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             data: HashMap::from([(
                 "primary.link".into(),
                 Value {
-                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                    kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
             ..request
@@ -735,7 +735,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     assert!(orders.column_behaviors["Warehouse address"].renameable);
     let structure = server::table_structure::get_table_structure(
         &pool,
-        common::proto::komp_ac::table_structure::GetTableStructureRequest {
+        common::proto::kompress::table_structure::GetTableStructureRequest {
             profile_name: profile.clone(),
             table_names: vec!["orders".into()],
         },
@@ -780,7 +780,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         .unwrap();
     server::table_definition::put_table_definition(
         &pool,
-        common::proto::komp_ac::table_definition::PutTableDefinitionRequest {
+        common::proto::kompress::table_definition::PutTableDefinitionRequest {
             profile_name: profile.clone(),
             table_name: "empty_orders".into(),
             new_table_name: "empty_orders".into(),
@@ -826,7 +826,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     ).await.unwrap();
     let archived_owner = server::tables_data::get_table_data_version_for_timezone(
         &pool,
-        common::proto::komp_ac::tables_data::GetTableDataVersionRequest {
+        common::proto::kompress::tables_data::GetTableDataVersionRequest {
             profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id, version: 1,
         },
         "UTC",
@@ -838,7 +838,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     assert!(!archived_lookup);
     server::table_definition::put_table_definition(
         &pool,
-        common::proto::komp_ac::table_definition::PutTableDefinitionRequest {
+        common::proto::kompress::table_definition::PutTableDefinitionRequest {
             profile_name: profile.clone(), table_name: "orders".into(), new_table_name: "orders".into(),
             expected_row_version: orders.row_version,
             remove_column_ids: vec![orders.column_behaviors["lookup_address"].column_id],
@@ -994,7 +994,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         .unwrap();
     let replace_writer = server::table_script::post_table_script(
         &pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: copies.id,
             target_column: "stock".into(),
             script: "1".into(),
@@ -1008,7 +1008,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     assert_eq!(replace_writer.code(), tonic::Code::InvalidArgument);
     server::table_script::post_table_script(
         &pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: copies.id,
             target_column: "calculated".into(),
             script: r#"(decimal-add (steel_get_column "copies" "stock") 1)"#.into(),
@@ -1273,7 +1273,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             data: HashMap::from([(
                 "source".into(),
                 Value {
-                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                    kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
         },
@@ -1309,7 +1309,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
 
 fn selection(id: i64, version: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue {
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
             id,
             version: Some(version),
         })),
@@ -1738,7 +1738,7 @@ async fn deletion_checks_lookup_references_at_any_version(
         profile_name: profile.clone(), table_name: "owners".into(),
         data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
     }, &indexer).await.unwrap();
-    let delete = |revision| common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+    let delete = |revision| common::proto::kompress::tables_data::DeleteTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(),
         record_id: target.inserted_id, expected_revision: revision,
     };
@@ -1750,7 +1750,7 @@ async fn deletion_checks_lookup_references_at_any_version(
         expected_revision: target.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
     let impact = server::tables_data::table_update_impact(&pool,
-        common::proto::komp_ac::tables_data::TableUpdateImpactRequest {
+        common::proto::kompress::tables_data::TableUpdateImpactRequest {
             profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
         },
     ).await.unwrap();
@@ -1762,7 +1762,7 @@ async fn deletion_checks_lookup_references_at_any_version(
         LinkMode::Lookup => {
             let error = deleted.unwrap_err();
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-row-has-lookup-references");
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-has-lookup-references");
         }
         LinkMode::Copied => assert!(deleted.is_ok()),
     }
@@ -1797,7 +1797,7 @@ async fn script_inputs_require_copied_links(
     })).await.unwrap().into_inner();
     let owner = details.tables.iter().find(|table| table.name == "owners").unwrap();
     let result = server::table_script::post_table_script(&pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: owner.id, target_column: "result".into(),
             script: if forward { r#"(steel_get_column "target" "name")"# } else {
                 r#"(steel_get_column "owners" "target_name")"#
@@ -1884,7 +1884,7 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
 #[rstest]
 #[tokio::test]
 async fn linked_values_create_no_database_views_or_functions(#[future] pool: DatabaseContext) {
-    use common::proto::komp_ac::table_definition::{DeleteTableRequest, GetTableDeletionPlanRequest, PutTableDefinitionRequest};
+    use common::proto::kompress::table_definition::{DeleteTableRequest, GetTableDeletionPlanRequest, PutTableDefinitionRequest};
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     for (table, columns) in [
@@ -1942,8 +1942,8 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     #[case] mode: LinkMode,
     #[case] source_currency: bool,
 ) {
-    use common::proto::komp_ac::table_definition::{GeneratedColumnAlias, RowCurrencyDefinition};
-    use common::proto::komp_ac::tables_data::{GetTableDataByPositionRequest, RowNavigationMode};
+    use common::proto::kompress::table_definition::{GeneratedColumnAlias, RowCurrencyDefinition};
+    use common::proto::kompress::tables_data::{GetTableDataByPositionRequest, RowNavigationMode};
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
@@ -1951,7 +1951,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     if source_currency {
         let mut amount = column("amount", "money");
         amount.row_currency = Some(RowCurrencyDefinition {
-            fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32, ..Default::default()
+            fill: common::proto::kompress::common::CurrencyFill::Manual as i32, ..Default::default()
         });
         post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: "currencies".into(), columns: vec![amount],
@@ -1967,11 +1967,11 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     let mut price = column("price", "money");
     price.row_currency = Some(if source_currency {
         RowCurrencyDefinition {
-            column: "denomination".into(), fill: common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32,
+            column: "denomination".into(), fill: common::proto::kompress::common::CurrencyFill::LockedToSource as i32,
             source_link_column: "account".into(), source_column: "currency".into(),
         }
     } else { RowCurrencyDefinition {
-        column: "denomination".into(), fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
+        column: "denomination".into(), fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
         ..Default::default()
     } });
     let mut product_columns = vec![price];
@@ -2072,7 +2072,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
             ..Default::default()
         }).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
         assert!(error.message().contains("stock"));
     }
     post_table_definition(&pool, PostTableDefinitionRequest {
@@ -2084,7 +2084,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         profile_name: profile.clone(),
     })).await.unwrap().into_inner();
     let delivery = details.tables.iter().find(|table| table.name == "delivery").unwrap();
-    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+    server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
         table_definition_id: delivery.id, target_column: "processed".into(),
         script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#.into(),
         description: String::new(),
@@ -2149,7 +2149,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         profile_name: profile.clone(),
     })).await.unwrap().into_inner();
     let targets = details.tables.iter().find(|table| table.name == "targets").unwrap();
-    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+    server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
         table_definition_id: targets.id, target_column: "note".into(),
         script: r#"(steel_get_column "targets" "ledger_value")"#.into(), description: String::new(),
         enforcement: Default::default(),
@@ -2165,7 +2165,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         }).await;
         if mode == LinkMode::Copied {
             let error = definition.unwrap_err();
-            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
             continue;
         }
         definition.unwrap();
@@ -2174,13 +2174,13 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         })).await.unwrap().into_inner();
         let owner = details.tables.iter().find(|table| table.name == "lookup_owners").unwrap();
         for script in [r#"(steel_get_column "lookup_owners" "value")"#, r#"(steel_get_column "target" "ledger_value")"#] {
-            let error = server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+            let error = server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: owner.id, target_column: "result".into(), script: script.into(),
                 description: String::new(),
                 enforcement: Default::default(),
                 display_equation: String::new(),
             }).await.unwrap_err();
-            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-ledger-column");
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
         }
     }
 }
@@ -2246,7 +2246,7 @@ async fn saved_records_decide_by_what_they_show(
         }
         _ => {
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-a8f87ed39a56");
         }
     }
 }
@@ -2286,11 +2286,11 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
         ..Default::default()
     }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-copied-link-lookup-value");
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-link-lookup-value");
 
     // Only the pinned value may feed a script.
     let script = |input: &str| server::table_script::post_table_script(&pool,
-        common::proto::komp_ac::table_script::PostTableScriptRequest {
+        common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: items.id, target_column: "result".into(),
             script: format!(r#"(steel_get_column "items" "{input}")"#), description: String::new(),
             enforcement: Default::default(),
@@ -2319,7 +2319,7 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
     let renamed = put_table_data(&pool, put(card.row_revision, "name", "New name"), &indexer).await.unwrap();
     let error = put_table_data(&pool, put(renamed.row_revision, "price", "20"), &indexer).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-a8f87ed39a56");
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-a8f87ed39a56");
 
     let archived = save_row_version(&pool, SaveRowVersionRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,

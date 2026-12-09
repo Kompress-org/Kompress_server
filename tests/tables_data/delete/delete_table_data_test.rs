@@ -2,7 +2,7 @@ use server::db::DatabaseContext;
 // tests/tables_data/handlers/delete_table_data_test.rs
 
 use futures::future::join_all;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
@@ -13,10 +13,10 @@ use tokio::sync::{Mutex, mpsc}; // Corrected import
 
 // Common imports from other modules
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest,
     PutTableDataRequest,
 };
@@ -272,7 +272,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         table_name: product_table.clone(),
         columns: vec![
             TableColumnDefinition {
-                link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
+                link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32,
                 linked_value: None,
                 child_reference: None,
                 row_currency: None,

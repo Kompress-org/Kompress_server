@@ -16,8 +16,8 @@ The agent owns private-key storage and approval prompts. The application never g
 - `common/src/ssh_auth`: public-key policy, canonical signed message, SSHSIG verification, signature tests.
 - `server/src/ssh_auth`: challenge lifecycle, registration/login, authorization, transactional key removal, RPC handlers, tests.
 - `server/migrations/20261017213500_create_ssh_auth.sql`: registered public keys and key-to-session associations.
-- `komp-app/src/ssh_auth`: shared external-agent adapter and client protocol for both applications.
-- `komp-app/src/connection_management/runtime.rs`: both login methods converge on the same managed session activation, renewal and secure storage.
+- `kompress-app/src/ssh_auth`: shared external-agent adapter and client protocol for both applications.
+- `kompress-app/src/connection_management/runtime.rs`: both login methods converge on the same managed session activation, renewal and secure storage.
 - `client/src/ssh_auth`: tui-pages SSH sign-in/key-management screens, field suggestions and asynchronous actions.
 - `client-gui2/src-tauri/src/ssh_auth`: native desktop commands.
 - `client-gui2/src/features/ssh_auth`: desktop key selection and account controls.
@@ -51,7 +51,7 @@ There is no browser login, local HTTP listener or SSH server port. Authenticatio
 
 ## Server invariants
 
-- SSHSIG namespace `komp-erp-ssh-auth-v1` separates ERP signatures from SSH transport authentication and other signing uses.
+- SSHSIG namespace `kompress-erp-ssh-auth-v1` separates ERP signatures from SSH transport authentication and other signing uses.
 - The signed protobuf message includes challenge ID, server identity, account ID, key fingerprint, purpose, nonce and lifetime. Clients check the selected server, key and operation; enrollment also checks the signed-in account.
 - Challenges expire after 180 seconds and are consumed before signature verification. No automatic signing/finish retry. Restart discards outstanding challenges.
 - Enrollment is bound to the initiating session and account epoch. Revoked sessions, changed account epochs, changed server identities and corrupted stored keys fail closed.
@@ -67,7 +67,7 @@ Using the normal workspace/toolchain and approved cached feature selection, run 
 
 ```text
 cargo test -p common --lib ssh_auth::
-cargo test -p komp-app --lib ssh_auth::
+cargo test -p kompress-app --lib ssh_auth::
 cargo test -p server --lib ssh_auth::tests::
 cargo test -p client --lib ssh_auth::tests::
 cargo test -p server --lib ssh_auth::database_tests::

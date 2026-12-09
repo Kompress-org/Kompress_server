@@ -1,5 +1,5 @@
 use super::*;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     self as td, table_definition_server::TableDefinition,
 };
 use uuid::Uuid;
@@ -143,14 +143,14 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let rows = crate::tables_data::grpc::TablesDataService {
         db_pool: db.clone(), indexer_tx: indexer,
     };
-    use common::proto::komp_ac::tables_data::{self as data, tables_data_server::TablesData};
+    use common::proto::kompress::tables_data::{self as data, tables_data_server::TablesData};
     let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
         .bind(response.id).fetch_one(&pool).await.unwrap();
     assert_eq!(rows.put_table_data(authenticated(actor, data::PutTableDataRequest {
         profile_name: "company_test".into(), table_name: "company_directory".into(),
         id: response.id, expected_revision: revision,
-        data: std::collections::HashMap::from([("name".into(), common::proto::komp_ac::common::CellValue {
-            kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text("Edited snapshot".into())),
+        data: std::collections::HashMap::from([("name".into(), common::proto::kompress::common::CellValue {
+            kind: Some(common::proto::kompress::common::cell_value::Kind::Text("Edited snapshot".into())),
         })]),
     })).await.unwrap_err().code(), tonic::Code::PermissionDenied);
     assert_eq!(rows.delete_table_data(authenticated(actor, data::DeleteTableDataRequest {

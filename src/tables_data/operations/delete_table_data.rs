@@ -4,7 +4,7 @@ use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
+use common::proto::kompress::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::post_table_data::TransactionScope;

@@ -74,7 +74,7 @@ pub(crate) fn spawn(accounting: PgPool, data: PgPool) -> tokio::task::JoinHandle
         let client = match Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(120))
-            .user_agent("komp-ac company sync")
+            .user_agent("kompress company sync")
             .build()
         {
             Ok(client) => client,

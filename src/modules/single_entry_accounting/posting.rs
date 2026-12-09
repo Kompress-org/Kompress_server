@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use rust_decimal::Decimal;
 use tonic::Status;
 

@@ -5,7 +5,7 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use std::collections::{BTreeSet, HashMap};
 
-use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
+use common::proto::kompress::table_definition::BooleanLedgerOperator;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 

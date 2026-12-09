@@ -1,11 +1,11 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/put_table_data_test.rs
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition as TableColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::tables_data::{PostTableDataRequest, PutTableDataRequest};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
 use sqlx::Row;

@@ -10,7 +10,7 @@ use crate::{
     connection_management::sessions,
     ssh_auth::{flows::Binding, service::binding},
 };
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     auth::{second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *},
     connection_management::ClientInfo,
 };

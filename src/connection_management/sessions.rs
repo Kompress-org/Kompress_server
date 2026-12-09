@@ -1,4 +1,4 @@
-use common::proto::komp_ac::connection_management::{ClientInfo, ClientKind, SessionCredentials};
+use common::proto::kompress::connection_management::{ClientInfo, ClientKind, SessionCredentials};
 use jiff_sqlx::ToSqlx;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;

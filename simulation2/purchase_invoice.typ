@@ -1,4 +1,4 @@
-#let komp_ac_fields = (
+#let kompress_fields = (
   "invoice.number",
   "invoice.received_at",
   "invoice.due_at",
@@ -19,7 +19,7 @@
 
 #let value(data, key) = data.at(key, default: "")
 
-#let komp_ac_render(data) = {
+#let kompress_render(data) = {
   let invoice = data.at("invoice", default: (:))
   let supplier = data.at("supplier", default: (:))
   let items = data.at("items", default: ())

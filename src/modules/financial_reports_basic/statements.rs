@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::komp_ac::accounting::*;
+use common::proto::kompress::accounting::*;
 use rust_decimal::Decimal;
 use tonic::Status;
 

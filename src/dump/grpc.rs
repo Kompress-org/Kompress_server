@@ -3,7 +3,7 @@ use crate::db::{DatabaseConfig, DatabaseMode};
 use crate::dump::pgbackrest::{PgBackRestConfig, Settings};
 use crate::dump::process::{self, ProcessOutput};
 use crate::dump::{self, DumpConfig};
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, CreateDatabaseRequest,
         DatabaseDumpInfo, DatabaseInfo, DatabaseRequest, GetOperationStatusRequest,
@@ -125,7 +125,7 @@ async fn inspect_dump_directory(configured_path: &Path) -> DumpDirectoryDiagnost
         }
     };
     let readable = tokio::fs::read_dir(&path).await.is_ok();
-    let probe_path = path.join(format!(".komp-ac-write-check-{}", Uuid::new_v4()));
+    let probe_path = path.join(format!(".kompress-write-check-{}", Uuid::new_v4()));
     let writable = match tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

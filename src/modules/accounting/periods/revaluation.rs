@@ -4,7 +4,7 @@ use super::PeriodStatus;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -828,7 +828,7 @@ pub(crate) async fn calculate(
             rule.period == RevaluationPeriod::Period
                 || (financial_year_id.is_none()
                     && period_type
-                        == common::proto::komp_ac::accounting::AccountingPeriodType::Year)
+                        == common::proto::kompress::accounting::AccountingPeriodType::Year)
         })
         .collect::<Vec<_>>();
     if rules.is_empty() {

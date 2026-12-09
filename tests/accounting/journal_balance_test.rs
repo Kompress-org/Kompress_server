@@ -2,26 +2,26 @@ use crate::common::{
     SingleColumnAliasChange, create_account_fixture, money, provision_accounting, set_single_column_alias,
     setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
 };
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest, GetJournalRequest,
     JournalLineCorrection, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
     PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     PutTableDataResponse,
 };
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
@@ -560,7 +560,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
                 (
                     "account".to_string(),
                     Value {
-                        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                        kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                     },
                 ),
                 ("debit".to_string(), money_value("1")),
@@ -611,7 +611,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             data: std::collections::HashMap::from([(
                 "account".to_string(),
                 Value {
-                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                    kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
             expected_revision: inserted.row_revision,
@@ -2899,7 +2899,7 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
 #[tokio::test]
 #[serial]
 async fn source_dates_resolve_to_journal_period_without_requiring_identical_dates() {
-    use common::proto::komp_ac::accounting::{
+    use common::proto::kompress::accounting::{
         AccountingPeriodType, ConfigureAccountingPeriodRequest, ConfigureClosingPeriodRequest,
     };
     use server::modules::accounting::{configure_accounting_period, configure_closing_period};

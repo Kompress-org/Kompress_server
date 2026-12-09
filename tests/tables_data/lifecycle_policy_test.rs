@@ -1,9 +1,9 @@
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::table_definition::{
     ColumnDefinition, CopyProfileRequest, LedgerPostingDefinition, LedgerPostingDirection,
     LinkMode, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
     PutTableDataRequest, ResolvedTableLinkStatus,
 };
@@ -703,7 +703,7 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
     ] {
         server::table_script::post_table_script(
             &fixture.pool,
-            common::proto::komp_ac::table_script::PostTableScriptRequest {
+            common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: invoice_table_id,
                 target_column: target.to_string(),
                 script,

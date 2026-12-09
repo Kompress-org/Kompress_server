@@ -7,4 +7,4 @@ pub use indexer::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult, indexer_task,
     initialize_search_indexes, notify_indexer, synchronize_search_index,
 };
-pub use common::proto::komp_ac::search::searcher_server::SearcherServer;
+pub use common::proto::kompress::search::searcher_server::SearcherServer;

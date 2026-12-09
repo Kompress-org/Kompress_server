@@ -132,7 +132,7 @@ pub fn provisioning(
 ) -> Result<(String, String, String), Status> {
     let totp = authenticator(secret)
         .with_account_name(user.replace(':', " - "))
-        .with_issuer(Some(format!("komp_ac {}", &server.to_string()[..8])))
+        .with_issuer(Some(format!("kompress {}", &server.to_string()[..8])))
         .build()
         .map_err(crate::error::internal)?;
     Ok((
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(parsed.digits(), 6);
         assert_eq!(parsed.step(), 30);
         assert_eq!(parsed.account_name(), user);
-        let issuer = format!("komp_ac {}", &server.to_string()[..8]);
+        let issuer = format!("kompress {}", &server.to_string()[..8]);
         assert_eq!(parsed.issuer(), Some(issuer.as_str()));
         assert!(
             data_encoding::BASE64

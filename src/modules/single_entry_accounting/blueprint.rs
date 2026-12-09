@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;

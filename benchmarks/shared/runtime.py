@@ -264,7 +264,7 @@ class Runtime:
             if self.server.poll() is not None or self.postgres.poll() is not None:
                 raise RuntimeError("Benchmark server/PostgreSQL exited during startup")
             try:
-                self.rpc("komp_ac.auth.AuthService/GetServerIdentity", {})
+                self.rpc("kompress.auth.AuthService/GetServerIdentity", {})
                 return True
             except RuntimeError:
                 return False

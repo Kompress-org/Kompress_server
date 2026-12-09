@@ -1,5 +1,5 @@
-use common::proto::komp_ac::pricing::{pricing_server::Pricing, *};
-use common::proto::komp_ac::tables_data::{PostTableDataResponse, PutTableDataResponse};
+use common::proto::kompress::pricing::{pricing_server::Pricing, *};
+use common::proto::kompress::tables_data::{PostTableDataResponse, PutTableDataResponse};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 

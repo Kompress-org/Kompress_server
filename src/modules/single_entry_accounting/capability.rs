@@ -101,8 +101,8 @@ impl Capability for SingleEntryAccountingCapability {
         super::ID
     }
 
-    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
-        &[common::proto::komp_ac::table_definition::ModuleRole::AccountingEngine]
+    fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
+        &[common::proto::kompress::table_definition::ModuleRole::AccountingEngine]
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
@@ -364,7 +364,7 @@ impl Capability for SingleEntryAccountingCapability {
         .await
         .map_err(crate::error::internal)?;
         if let Some(workflow) = workflow {
-            let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow =
+            let workflow: common::proto::kompress::single_entry_accounting::TableWorkflow =
                 serde_json::from_value(workflow).map_err(crate::error::internal)?;
             let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
                 &mut **tx,

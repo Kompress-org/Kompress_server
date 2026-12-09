@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use common::proto::komp_ac::tables_data::ScriptOverrideWarning;
+use common::proto::kompress::tables_data::ScriptOverrideWarning;
 use sqlx::PgExecutor;
 use tonic::Status;
 

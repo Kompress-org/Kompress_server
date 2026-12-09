@@ -1,6 +1,6 @@
 use super::process::ProcessOutput;
 use crate::db::DatabaseConfig;
-use common::proto::komp_ac::backup::PgBackRestSettings;
+use common::proto::kompress::backup::PgBackRestSettings;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::os::unix::fs::PermissionsExt;
@@ -89,7 +89,7 @@ impl PgBackRestConfig {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings {
                 enabled: false,
                 repository_path: directory.join("repository").display().to_string(),
-                stanza: "komp_ac".into(),
+                stanza: "kompress".into(),
                 retention_full: 2,
             },
             Err(error) => return Err(error.into()),
@@ -452,8 +452,8 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             enabled: false,
-            repository_path: "/backups/komp_ac".into(),
-            stanza: "komp_ac".into(),
+            repository_path: "/backups/kompress".into(),
+            stanza: "kompress".into(),
             retention_full: 2,
         }
     }

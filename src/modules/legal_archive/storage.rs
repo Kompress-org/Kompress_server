@@ -1,4 +1,4 @@
-use common::proto::komp_ac::legal_archive as api;
+use common::proto::kompress::legal_archive as api;
 use jiff_sqlx::ToSqlx;
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, Row};

@@ -8,8 +8,8 @@ use crate::catalog::shared::column_mapping::{load_table_column_mappings, ordered
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
-use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkMode};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
+use common::proto::kompress::tables_data::{
     GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest, ResolvedTableLink,
     ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
 };
@@ -1060,7 +1060,7 @@ fn changed_link_fields(
 #[cfg(test)]
 mod tests {
     use super::{quote_identifier, restricted_link_version, unavailable_link};
-    use common::proto::komp_ac::tables_data::{GetTableDataResponse, ResolvedTableLinkStatus};
+    use common::proto::kompress::tables_data::{GetTableDataResponse, ResolvedTableLinkStatus};
     use std::collections::HashMap;
 
     #[test]

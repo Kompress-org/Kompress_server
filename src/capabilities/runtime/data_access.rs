@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ModuleDataAccessDecision, ModuleDataAccessRequest, ModuleDataAccessUpdate,
 };
 use sqlx::{PgConnection, Postgres, Transaction};

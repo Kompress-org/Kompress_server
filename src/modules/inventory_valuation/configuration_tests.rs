@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use common::field_type::{FieldType, InventoryField};
-use common::proto::komp_ac::{table_definition as td, tables_data as data};
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::{table_definition as td, tables_data as data};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;

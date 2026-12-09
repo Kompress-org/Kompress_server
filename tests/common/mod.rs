@@ -27,9 +27,9 @@ pub struct SingleColumnAliasChange {
 pub async fn set_single_column_alias(
     pool: &DatabaseContext,
     request: SingleColumnAliasChange,
-) -> Result<common::proto::komp_ac::table_definition::SetColumnPresentationResponse, tonic::Status>
+) -> Result<common::proto::kompress::table_definition::SetColumnPresentationResponse, tonic::Status>
 {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnPresentation, SetColumnPresentationRequest,
     };
 
@@ -182,7 +182,7 @@ pub async fn close_isolated_db_and_wait(pool: &DatabaseContext) {
         .fetch_one(pool)
         .await
         .expect("Read the isolated test database name");
-    assert!(database_name.starts_with(&format!("komp_ac_test_{}_", std::process::id())));
+    assert!(database_name.starts_with(&format!("kompress_test_{}_", std::process::id())));
     pool.close().await;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut connection = get_root_connection().await;
@@ -210,7 +210,7 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> Dat
     let mut root_conn = get_root_connection().await;
 
     let database_name = format!(
-        "komp_ac_test_{}_{}_{}",
+        "kompress_test_{}_{}_{}",
         std::process::id(),
         jiff::Timestamp::now().as_nanosecond(),
         rand::rng()
@@ -430,7 +430,7 @@ pub async fn resolve_db_column_names(
 }
 
 pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, modules: &[&str]) {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         GetModuleConfigurationRequest, ModuleScope, SetModuleConfigurationRequest, module_scope,
         table_definition_server::TableDefinition,
     };
@@ -510,7 +510,7 @@ pub async fn configure_accounting_dates_fixture(
     period_start: &str,
     period_end: &str,
 ) {
-    use common::proto::komp_ac::accounting::{
+    use common::proto::kompress::accounting::{
         AccountingPeriodType, ConfigureAccountingPeriodRequest,
     };
 
@@ -531,8 +531,8 @@ pub async fn configure_accounting_dates_fixture(
 /// Writes currency sources through the ordinary record API, skipping ones the
 /// profile already uses as its default.
 pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name: &str) {
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
+    use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     for currency in ["CZK", "USD"] {
@@ -578,7 +578,7 @@ pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name
 
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 
     enable_profile_modules(pool, profile_name, &["accounting", "exchange_rates"]).await;
 
@@ -642,7 +642,7 @@ pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
         .expect("dynamic account catalogue must provision accounting");
     }
 
-    use common::proto::komp_ac::table_definition::CreateCustomExchangeRatesTableRequest;
+    use common::proto::kompress::table_definition::CreateCustomExchangeRatesTableRequest;
     let has_custom_rates = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
@@ -685,8 +685,8 @@ pub async fn create_account_fixture(
     pool: &DatabaseContext,
     request: AccountFixture,
 ) -> Result<TestAccount, tonic::Status> {
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
+    use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
     use server::search::IndexCommand;
 
     let profile_currency = sqlx::query_scalar::<_, Option<String>>(
@@ -767,12 +767,12 @@ async fn load_test_account(
 /// lifecycle/carry-forward fixtures that do not exercise income accounting.
 pub async fn close_balance_only_fixture(
     pool: &DatabaseContext,
-    request: common::proto::komp_ac::accounting::CloseAccountingPeriodRequest,
+    request: common::proto::kompress::accounting::CloseAccountingPeriodRequest,
     actor: uuid::Uuid,
-) -> Result<common::proto::komp_ac::accounting::AccountingPeriod, tonic::Status> {
-    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+) -> Result<common::proto::kompress::accounting::AccountingPeriod, tonic::Status> {
+    use common::proto::kompress::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
+    use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
     let metadata: Option<(String, i64, String, String, String)> = sqlx::query_as(
         "SELECT profile.name, definition.id, definition.table_name, column_definition.physical_name, column_definition.display_name
          FROM periods period JOIN schemas profile ON profile.id = period.schema_id
@@ -854,8 +854,8 @@ pub async fn close_balance_only_fixture(
 
 /// A money amount as a request carries it.
 /// The official rate of the publication before the transaction date, named explicitly.
-pub fn official_rate_options() -> common::proto::komp_ac::common::CurrencyConversionOptions {
-    use common::proto::komp_ac::exchange_rates::{
+pub fn official_rate_options() -> common::proto::kompress::common::CurrencyConversionOptions {
+    use common::proto::kompress::exchange_rates::{
         ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
     };
     server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
@@ -870,43 +870,43 @@ pub fn official_rate_options() -> common::proto::komp_ac::common::CurrencyConver
     .unwrap()
 }
 
-pub fn money(amount: &str, currency: &str) -> Option<::common::proto::komp_ac::common::Money> {
-    Some(::common::proto::komp_ac::common::Money {
+pub fn money(amount: &str, currency: &str) -> Option<::common::proto::kompress::common::Money> {
+    Some(::common::proto::kompress::common::Money {
         amount: amount.to_string(),
         currency: currency.to_string(),
     })
 }
 
-pub fn decimal_cell(value: impl ToString) -> ::common::proto::komp_ac::common::CellValue {
-    ::common::proto::komp_ac::common::CellValue {
-        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Decimal(value.to_string())),
+pub fn decimal_cell(value: impl ToString) -> ::common::proto::kompress::common::CellValue {
+    ::common::proto::kompress::common::CellValue {
+        kind: Some(::common::proto::kompress::common::cell_value::Kind::Decimal(value.to_string())),
     }
 }
 
-pub fn temporal_cell(value: impl ToString) -> ::common::proto::komp_ac::common::CellValue {
-    ::common::proto::komp_ac::common::CellValue {
-        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Temporal(value.to_string())),
+pub fn temporal_cell(value: impl ToString) -> ::common::proto::kompress::common::CellValue {
+    ::common::proto::kompress::common::CellValue {
+        kind: Some(::common::proto::kompress::common::cell_value::Kind::Temporal(value.to_string())),
     }
 }
 
-pub fn integer_cell(value: i64) -> ::common::proto::komp_ac::common::CellValue {
-    ::common::proto::komp_ac::common::CellValue {
-        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Integer(value)),
+pub fn integer_cell(value: i64) -> ::common::proto::kompress::common::CellValue {
+    ::common::proto::kompress::common::CellValue {
+        kind: Some(::common::proto::kompress::common::cell_value::Kind::Integer(value)),
     }
 }
 
-pub fn link_cell(id: i64) -> ::common::proto::komp_ac::common::CellValue {
-    ::common::proto::komp_ac::common::CellValue {
-        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Link(
-            ::common::proto::komp_ac::common::LinkValue { id, version: None },
+pub fn link_cell(id: i64) -> ::common::proto::kompress::common::CellValue {
+    ::common::proto::kompress::common::CellValue {
+        kind: Some(::common::proto::kompress::common::cell_value::Kind::Link(
+            ::common::proto::kompress::common::LinkValue { id, version: None },
         )),
     }
 }
 
-pub fn money_cell(amount: &str, currency: &str) -> ::common::proto::komp_ac::common::CellValue {
-    ::common::proto::komp_ac::common::CellValue {
-        kind: Some(::common::proto::komp_ac::common::cell_value::Kind::Money(
-            ::common::proto::komp_ac::common::Money {
+pub fn money_cell(amount: &str, currency: &str) -> ::common::proto::kompress::common::CellValue {
+    ::common::proto::kompress::common::CellValue {
+        kind: Some(::common::proto::kompress::common::cell_value::Kind::Money(
+            ::common::proto::kompress::common::Money {
                 amount: amount.into(),
                 currency: currency.into(),
             },
@@ -916,11 +916,11 @@ pub fn money_cell(amount: &str, currency: &str) -> ::common::proto::komp_ac::com
 
 /// A persisted quote for row-driven and direct conversion fixtures.
 pub async fn saved_rate_fixture(pool: &DatabaseContext, profile: &str, date: &str, currency: &str, units: &str) -> i64 {
-    use common::proto::komp_ac::common::{CellValue, cell_value::Kind};
+    use common::proto::kompress::common::{CellValue, cell_value::Kind};
     let decimal = |value: &str| CellValue { kind: Some(Kind::Decimal(value.into())) };
     let text = |value: &str| CellValue { kind: Some(Kind::Text(value.into())) };
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    server::tables_data::post_table_data(pool, common::proto::komp_ac::tables_data::PostTableDataRequest {
+    server::tables_data::post_table_data(pool, common::proto::kompress::tables_data::PostTableDataRequest {
         profile_name: profile.into(), table_name: "custom_rates".into(),
         data: std::collections::HashMap::from([
             ("rate_date".into(), temporal_cell(date)),

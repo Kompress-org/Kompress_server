@@ -347,7 +347,7 @@ impl Module {
 
     pub(crate) fn exclusive_roles(
         &self,
-    ) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
+    ) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
         match self {
             Self::Accounting(module) => module.exclusive_roles(),
             Self::ExchangeRates(module) => module.exclusive_roles(),

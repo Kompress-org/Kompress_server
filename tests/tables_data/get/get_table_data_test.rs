@@ -1,14 +1,14 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/get_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::GetTableDataRequest;
-use common::proto::komp_ac::tables_data::PostTableDataRequest;
+use common::proto::kompress::tables_data::GetTableDataRequest;
+use common::proto::kompress::tables_data::PostTableDataRequest;
 use futures::future::join_all;
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};

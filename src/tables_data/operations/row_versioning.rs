@@ -3,7 +3,7 @@ use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeSet;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, TableUpdateImpactRequest,
     TableUpdateImpactResponse,
 };
@@ -62,7 +62,7 @@ pub async fn save_row_version(
     crate::catalog::shared::features::require(
         &mut *tx,
         target.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::SaveRowVersions,
+        common::proto::kompress::table_definition::CatalogFeature::SaveRowVersions,
     )
     .await?;
     let loaded = load_row_snapshot(&mut tx, &target, &source, request.id).await?;
@@ -460,7 +460,7 @@ pub async fn row_has_lookup_references(
     let links: Vec<_> = load_incoming_links(tx, target.table_definition_id)
         .await?
         .into_iter()
-        .filter(|link| link.mode == common::proto::komp_ac::table_definition::LinkMode::Lookup)
+        .filter(|link| link.mode == common::proto::kompress::table_definition::LinkMode::Lookup)
         .collect();
     if links.is_empty() {
         return Ok(false);
@@ -493,7 +493,7 @@ pub(crate) async fn version_has_copied_references(
     let links = load_incoming_links(tx, table_definition_id)
         .await?
         .into_iter()
-        .filter(|link| link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied)
+        .filter(|link| link.mode == common::proto::kompress::table_definition::LinkMode::Copied)
         .collect();
     Ok(!profiles_using_incoming_links(tx, links, row_id, version)
         .await?
@@ -518,7 +518,7 @@ struct IncomingLink {
     column_id: i64,
     link_column: String,
     version_column: String,
-    mode: common::proto::komp_ac::table_definition::LinkMode,
+    mode: common::proto::kompress::table_definition::LinkMode,
 }
 
 /// What editing a row version in place does to saved records, which read it
@@ -609,7 +609,7 @@ fn walk_impact<'a, 'c: 'a>(
             if referencing.is_empty() {
                 continue;
             }
-            let copied = link.mode == common::proto::komp_ac::table_definition::LinkMode::Copied;
+            let copied = link.mode == common::proto::kompress::table_definition::LinkMode::Copied;
             if copied || !copied_values.is_empty() {
                 if link.source_is_global {
                     impact.profiles.extend(
@@ -702,8 +702,8 @@ async fn profiles_using_incoming_links(
     let mut next_parameter = if has_global_source { 4 } else { 3 };
     for link in links {
         let version_condition = match link.mode {
-            common::proto::komp_ac::table_definition::LinkMode::Lookup => String::new(),
-            common::proto::komp_ac::table_definition::LinkMode::Copied => {
+            common::proto::kompress::table_definition::LinkMode::Lookup => String::new(),
+            common::proto::kompress::table_definition::LinkMode::Copied => {
                 format!(" AND {} = $2", quote(&link.version_column))
             }
         };

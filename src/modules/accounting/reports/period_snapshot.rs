@@ -4,7 +4,7 @@ use crate::modules::accounting::AccountNumber;
 use crate::column_types::money::IsoMoney;
 use crate::column_types::money::money_from_decimal;
 use crate::column_types::stored_decimal::StoredDecimal;
-use common::proto::komp_ac::accounting::{AccountingPeriod, AccountingPeriodStatus};
+use common::proto::kompress::accounting::{AccountingPeriod, AccountingPeriodStatus};
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -371,7 +371,7 @@ fn merge_period_snapshots(
     result.period.previous_period_id = predecessor;
     if periods.len() > 1 {
         result.period.period_type =
-            common::proto::komp_ac::accounting::AccountingPeriodType::Partial.into();
+            common::proto::kompress::accounting::AccountingPeriodType::Partial.into();
     }
     if !all_closed {
         result.period.status = AccountingPeriodStatus::Open.into();
@@ -386,7 +386,7 @@ fn merge_period_snapshots(
 mod tests {
     use super::*;
     use crate::column_types::money::money_from_decimal;
-    use common::proto::komp_ac::accounting::AccountingPeriodType;
+    use common::proto::kompress::accounting::AccountingPeriodType;
     use rust_decimal::Decimal;
 
     fn month(index: i32) -> PeriodSnapshot {

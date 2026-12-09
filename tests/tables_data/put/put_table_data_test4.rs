@@ -565,9 +565,9 @@ async fn test_update_concurrent_mixed_integer_updates(
             // Alternate between null and values for nullable columns
             if i % 2 == 0 {
                 update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::Integer(i64::try_from(i * 42).unwrap())) });
-                update_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
+                update_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) });
             } else {
-                update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
+                update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) });
                 update_data.insert("nullable_bigint".to_string(), bigint_to_proto_value(i as i64 * 9999999999));
             }
             let request = PutTableDataRequest {
@@ -845,19 +845,19 @@ async fn test_update_complex_mixed_data_type_combinations(
                 ("big_int".to_string(), bigint_to_proto_value(9223372036854774784)),
                 ("another_int".to_string(), Value { kind: Some(Kind::Integer(-2147483648)) }),
                 ("another_bigint".to_string(), bigint_to_proto_value(-9223372036854774784)),
-                ("nullable_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
-                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
+                ("nullable_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
+                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
             ])
         ),
         (
             "Mixed nulls and values",
             HashMap::from([
                 ("small_int".to_string(), Value { kind: Some(Kind::Integer(42)) }),
-                ("big_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
-                ("another_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
+                ("big_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
+                ("another_int".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
                 ("another_bigint".to_string(), Value { kind: Some(Kind::Integer(1000000000000)) }),
                 ("nullable_int".to_string(), Value { kind: Some(Kind::Integer(123)) }),
-                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }),
+                ("nullable_bigint".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
             ])
         ),
         (

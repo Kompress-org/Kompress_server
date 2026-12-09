@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     inventory_valuation as wire, table_definition as td, tables_data as data,
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use sqlx::PgPool;
 use tonic::Status;
 use uuid::Uuid;
@@ -777,8 +777,8 @@ async fn line(
     cost: &str,
 ) -> Result<i64, Status> {
     let mut fields = HashMap::from([
-        ("document".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: document, version: None })) }),
-        ("item".into(), Value { kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: item.parse().unwrap(), version: None })) }),
+        ("document".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: document, version: None })) }),
+        ("item".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: item.parse().unwrap(), version: None })) }),
         ("quantity".into(), decimal(quantity)),
         ("note".into(), text("line")),
     ]);

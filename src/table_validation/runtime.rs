@@ -8,7 +8,7 @@
 use crate::table_validation::config::deserialize_field_validation;
 use crate::table_validation::config::has_meaningful_validation;
 use crate::table_validation::repo;
-use common::proto::komp_ac::table_validation::{
+use common::proto::kompress::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
 use crate::catalog::shared::cell::Cell;
@@ -238,7 +238,7 @@ fn length_rule(key: &str, column: &str, limit: u32, mode: i32) -> String {
 }
 
 pub(crate) fn validation_problem(status: Status, title: &str, column: &str, received: Option<String>, database: String) -> Status {
-    common::grpc_error::with_import_row_problem(status, &common::proto::komp_ac::tables_data::ImportRowProblem {
+    common::grpc_error::with_import_row_problem(status, &common::proto::kompress::tables_data::ImportRowProblem {
         title: crate::i18n::text_args(title, &[]),
         column: column.to_owned(),
         received,
@@ -262,7 +262,7 @@ fn count_text(text: &str, count_mode: i32) -> Result<usize, Status> {
 }
 
 fn compile_mask(
-    mask: &common::proto::komp_ac::table_validation::DisplayMask,
+    mask: &common::proto::kompress::table_validation::DisplayMask,
 ) -> Result<CompiledMask, Status> {
     let input_char = single_character(&mask.input_char).ok_or_else(|| {
         crate::error::internal("Stored validation mask has invalid input_char".to_string())
@@ -354,7 +354,7 @@ fn validate_masked_value(
 fn validate_pattern_rules(
     field_name: &str,
     raw_value: &str,
-    pattern_rules: &common::proto::komp_ac::table_validation::PatternRules,
+    pattern_rules: &common::proto::kompress::table_validation::PatternRules,
 ) -> Result<(), Status> {
     for rule in &pattern_rules.rules {
         let Some(position) = &rule.position else {
@@ -395,7 +395,7 @@ fn validate_pattern_rules(
 
 fn position_matches(
     index: usize,
-    position: &common::proto::komp_ac::table_validation::PatternPosition,
+    position: &common::proto::kompress::table_validation::PatternPosition,
 ) -> Result<bool, Status> {
     Ok(
         match PatternPositionKind::try_from(position.kind).map_err(|_| {
@@ -420,7 +420,7 @@ fn position_matches(
 
 fn constraint_accepts(
     ch: char,
-    constraint: &common::proto::komp_ac::table_validation::CharacterConstraint,
+    constraint: &common::proto::kompress::table_validation::CharacterConstraint,
     compiled_regex: &mut Option<Regex>,
 ) -> Result<bool, Status> {
     Ok(
@@ -493,14 +493,14 @@ fn single_character(value: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::proto::komp_ac::table_validation::DisplayMask;
+    use common::proto::kompress::table_validation::DisplayMask;
 
     fn regex_rule(
         start: u32,
         end: u32,
         regex: &str,
-    ) -> common::proto::komp_ac::table_validation::PatternRule {
-        use common::proto::komp_ac::table_validation::{
+    ) -> common::proto::kompress::table_validation::PatternRule {
+        use common::proto::kompress::table_validation::{
             CharacterConstraint, PatternPosition, PatternRule,
         };
 
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn regex_rules_keep_separate_patterns_and_unicode_positions() {
-        let rules = common::proto::komp_ac::table_validation::PatternRules {
+        let rules = common::proto::kompress::table_validation::PatternRules {
             rules: vec![regex_rule(0, 1, "^\\p{L}$"), regex_rule(2, 3, "^[0-9]$")],
             ..Default::default()
         };
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn regex_constraints_are_only_compiled_for_selected_characters() {
-        let rules = common::proto::komp_ac::table_validation::PatternRules {
+        let rules = common::proto::kompress::table_validation::PatternRules {
             rules: vec![regex_rule(2, 3, "[")],
             ..Default::default()
         };
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn regex_constraints_match_four_byte_characters() {
-        let rules = common::proto::komp_ac::table_validation::PatternRules {
+        let rules = common::proto::kompress::table_validation::PatternRules {
             rules: vec![regex_rule(0, 1, "^😀$")],
             ..Default::default()
         };

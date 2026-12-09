@@ -1,7 +1,7 @@
 use common::field_type::FieldType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use common::proto::komp_ac::single_entry_accounting::{
+use common::proto::kompress::single_entry_accounting::{
     self as api, WorkflowField as Field, accounting_command::Operation,
     accounting_result::Result as Output,
 };
@@ -976,7 +976,7 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn foreign_amounts_take_the_currency_of_their_item(pool: sqlx::PgPool) {
-        use common::proto::komp_ac::common::Money;
+        use common::proto::kompress::common::Money;
 
         crate::db::migrate(&pool).await.unwrap();
         let schema: i64 =

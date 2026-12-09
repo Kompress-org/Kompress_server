@@ -9,7 +9,7 @@ nothing.
 ❯ grpcurl -plaintext -d '{
   "identifier": "superadmin",
   "password": ""
-}' localhost:50051 komp_ac.auth.AuthService/Login
+}' localhost:50051 kompress.auth.AuthService/Login
 {
   "access_token": "...",
   "username": "superadmin",
@@ -26,7 +26,7 @@ nothing.
   "password_confirmation": "password",
   "timezone": "Europe/Bratislava",
   "phone_country": "SK"
-}' localhost:50051 komp_ac.auth.AuthService/Register
+}' localhost:50051 kompress.auth.AuthService/Register
 {
   "id": "...",
   "username": "jana",
@@ -39,13 +39,13 @@ nothing.
 
 ❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
   "name": "invoice_clerk"
-}' localhost:50051 komp_ac.auth.AuthService/AddRole
+}' localhost:50051 kompress.auth.AuthService/AddRole
 
 ❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
   "role": "invoice_clerk",
   "object": "data:acme/invoices",
   "action": "insert"
-}' localhost:50051 komp_ac.auth.AuthService/GrantPermission
+}' localhost:50051 kompress.auth.AuthService/GrantPermission
 
 The object covers the whole template family: granting `data:acme/invoices`
 also covers `acme/invoices_items` and anything generated under it later.
@@ -56,7 +56,7 @@ Widen it with `data:acme/*` for every table in a profile, present and future.
 ❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
   "username": "jana",
   "role": "invoice_clerk"
-}' localhost:50051 komp_ac.auth.AuthService/AssignUserRole
+}' localhost:50051 kompress.auth.AuthService/AssignUserRole
 
 Every one of these calls bumps the policy version, so tokens issued before the
 change stop working and their holders sign in again. That is what makes a
@@ -75,7 +75,7 @@ structural account, the current password is empty.
   "current_password": "",
   "new_password": "new secret",
   "new_password_confirmation": "new secret"
-}' localhost:50051 komp_ac.auth.AuthService/ChangePassword
+}' localhost:50051 kompress.auth.AuthService/ChangePassword
 
 An administrator can reset the password of a user whose role is strictly below
 the administrator's own role.
@@ -84,4 +84,4 @@ the administrator's own role.
   "username": "jana",
   "new_password": "replacement secret",
   "new_password_confirmation": "replacement secret"
-}' localhost:50051 komp_ac.auth.AuthService/ResetUserPassword
+}' localhost:50051 kompress.auth.AuthService/ResetUserPassword

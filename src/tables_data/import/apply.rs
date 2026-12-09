@@ -1,5 +1,5 @@
-use common::proto::komp_ac::tables_data::CommitTableDataImportResponse;
-use common::proto::komp_ac::tables_data::{PostTableDataResponse, TableDataImportRow};
+use common::proto::kompress::tables_data::CommitTableDataImportResponse;
+use common::proto::kompress::tables_data::{PostTableDataResponse, TableDataImportRow};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
@@ -288,7 +288,7 @@ async fn apply_rows_in_transaction(
     let mut link_display_cache = LinkDisplayCache::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(
+        let reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::try_from(
             row.reference_match,
         )
         .map_err(|_| {
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn row_failure_preserves_message_and_identifies_the_failed_row() {
-        let problem = common::proto::komp_ac::tables_data::ImportRowProblem {
+        let problem = common::proto::kompress::tables_data::ImportRowProblem {
             title: "example".into(),
             ..Default::default()
         };

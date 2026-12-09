@@ -4,9 +4,9 @@ use crate::analytics::error::AnalyticsError;
 use crate::analytics::runtime::AnalyticsRuntime;
 use crate::auth::rbac;
 use common::field_type::{FieldPrecision, FieldType};
-use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
-use common::proto::komp_ac::analytics::analytics_value::Kind;
-use common::proto::komp_ac::analytics::{
+use common::proto::kompress::analytics::analytics_service_server::AnalyticsService;
+use common::proto::kompress::analytics::analytics_value::Kind;
+use common::proto::kompress::analytics::{
     AnalyticsCatalogColumn, AnalyticsResultBatch, AnalyticsResultColumn, AnalyticsResultRow,
     AnalyticsTable, AnalyticsTableLink, AnalyticsValue, ExecuteAnalyticsQueryRequest,
     GetAnalyticsCatalogRequest, GetAnalyticsCatalogResponse,

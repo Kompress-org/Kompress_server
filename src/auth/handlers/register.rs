@@ -5,7 +5,7 @@ use crate::auth::identity::hash_password;
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::db::PgPool;
-use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
+use common::proto::kompress::auth::{AuthResponse, RegisterRequest};
 use email_address::EmailAddress;
 use tonic::{Response, Status};
 

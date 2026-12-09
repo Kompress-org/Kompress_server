@@ -1,7 +1,7 @@
 use crate::column_types::money as amounts;
 use std::collections::BTreeMap;
 
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use sqlx::PgConnection;
 use tonic::Status;
 
@@ -416,11 +416,11 @@ mod tests {
         .amount()
     }
 
-    fn eur(value: &str) -> Option<common::proto::komp_ac::common::Money> {
+    fn eur(value: &str) -> Option<common::proto::kompress::common::Money> {
         Some(money_to_proto(&amounts::money(value, "EUR").unwrap()))
     }
 
-    fn text(value: &Option<common::proto::komp_ac::common::Money>) -> &str {
+    fn text(value: &Option<common::proto::kompress::common::Money>) -> &str {
         &value.as_ref().unwrap().amount
     }
 

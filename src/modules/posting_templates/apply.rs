@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::posting_templates as api;
+use common::proto::kompress::posting_templates as api;
 use prost::Message;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};

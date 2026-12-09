@@ -3,7 +3,7 @@ use super::{configuration, model, storage};
 use crate::capabilities::contracts::*;
 use crate::capabilities::TableContract;
 use common::blueprint::{BlueprintSettings, TableDeclaration};
-use common::proto::komp_ac::sales as api;
+use common::proto::kompress::sales as api;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;

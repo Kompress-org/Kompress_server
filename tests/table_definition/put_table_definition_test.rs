@@ -1,6 +1,6 @@
 use server::db::DatabaseContext;
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, EmptyTableColumn, EmptyTableDefinition, PostTableDefinitionRequest,
     PutTableDefinitionRequest, empty_table_column::Column,
 };
@@ -864,7 +864,7 @@ async fn replacement_validates_ids_aliases_stale_versions_and_physical_rows() {
 #[tokio::test]
 #[parallel(db)]
 async fn replacement_keeps_renamed_and_physical_looking_aliases_separate_from_ids() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnPresentation, SetColumnPresentationRequest,
     };
     let pool = setup_isolated_db().await;

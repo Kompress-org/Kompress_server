@@ -3,8 +3,8 @@
 
 use crate::modules::legal_archive::{self, EntryKind};
 use serde_json::json;
-use common::proto::komp_ac::accounting::financial_reports_server::FinancialReports;
-use common::proto::komp_ac::accounting::*;
+use common::proto::kompress::accounting::financial_reports_server::FinancialReports;
+use common::proto::kompress::accounting::*;
 use prost::Message;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};

@@ -1,4 +1,4 @@
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Row, postgres::PgRow};
@@ -60,7 +60,7 @@ where
 pub(super) fn money_field(
     amount: StoredDecimal,
     currency: &str,
-) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+) -> Result<Option<common::proto::kompress::common::Money>, Status> {
     money_from_decimal(amount.0, currency)
         .map(|money| Some(money_to_proto(&money)))
         .map_err(crate::error::internal)

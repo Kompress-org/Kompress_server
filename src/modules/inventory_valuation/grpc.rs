@@ -1,4 +1,4 @@
-use common::proto::komp_ac::inventory_valuation::{
+use common::proto::kompress::inventory_valuation::{
     self as api, inventory_valuation_server::InventoryValuation,
 };
 use sqlx::PgPool;

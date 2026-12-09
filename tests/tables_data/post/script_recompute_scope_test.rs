@@ -1,12 +1,12 @@
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_script::PostTableScriptRequest;
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
@@ -107,7 +107,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             table_name: "invoice_line".to_string(),
             columns: vec![
                 ColumnDefinition {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

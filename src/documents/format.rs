@@ -62,7 +62,7 @@ impl TryFrom<i32> for DocumentFormat {
     type Error = Status;
 
     fn try_from(value: i32) -> Result<Self, Self::Error> {
-        use common::proto::komp_ac::document_data::DocumentFormat as ProtoFormat;
+        use common::proto::kompress::document_data::DocumentFormat as ProtoFormat;
         match ProtoFormat::try_from(value) {
             Ok(ProtoFormat::Typst) => Ok(Self::Typst),
             Ok(ProtoFormat::PlainText) => Ok(Self::PlainText),
@@ -74,7 +74,7 @@ impl TryFrom<i32> for DocumentFormat {
     }
 }
 
-impl From<DocumentFormat> for common::proto::komp_ac::document_data::DocumentFormat {
+impl From<DocumentFormat> for common::proto::kompress::document_data::DocumentFormat {
     fn from(value: DocumentFormat) -> Self {
         match value {
             DocumentFormat::Typst => Self::Typst,

@@ -1,7 +1,7 @@
 use common::field_type::{AccountingField, FieldType};
 use common::alias::canonical_alias;
-use common::proto::komp_ac::common::CurrencyFill;
-use common::proto::komp_ac::table_definition::{MoneyRounding, RowCurrencyDefinition};
+use common::proto::kompress::common::CurrencyFill;
+use common::proto::kompress::table_definition::{MoneyRounding, RowCurrencyDefinition};
 use common::system_column::ACCOUNT_API_COLUMN;
 use tonic::Status;
 
@@ -191,7 +191,7 @@ pub(crate) fn expand_column(
                 name,
                 FieldType::Link(crate::column_types::conversion::CONVERSIONS_TABLE.into()),
             );
-            conversion.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+            conversion.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
             expanded.push(ExpandedColumn {
                 definition: conversion,
                 generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
@@ -209,7 +209,7 @@ pub(crate) fn expand_column(
                 }
                 let mut definition = ColumnDeclaration::new(name, field_type);
                 if matches!(definition.field_type, FieldType::Link(_)) {
-                    definition.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+                    definition.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
                 }
                 definition.required = role == companion_role::RATE_MODE;
                 expanded.push(ExpandedColumn {

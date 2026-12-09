@@ -7,14 +7,14 @@ fn money(value: i64) -> IsoMoney {
     money_from_decimal(Decimal::from(value), "EUR").unwrap()
 }
 
-fn eur(amount: &str) -> Option<common::proto::komp_ac::common::Money> {
-    Some(common::proto::komp_ac::common::Money {
+fn eur(amount: &str) -> Option<common::proto::kompress::common::Money> {
+    Some(common::proto::kompress::common::Money {
         amount: amount.into(),
         currency: "EUR".into(),
     })
 }
 
-fn padded(value: IsoMoney) -> Option<common::proto::komp_ac::common::Money> {
+fn padded(value: IsoMoney) -> Option<common::proto::kompress::common::Money> {
     Some(money_to_proto(&value))
 }
 

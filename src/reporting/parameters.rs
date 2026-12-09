@@ -1,5 +1,5 @@
 use common::decimal::parse_decimal_exact;
-use common::proto::komp_ac::analytics::*;
+use common::proto::kompress::analytics::*;
 use common::reporting::enum_value;
 use jiff::{Timestamp, civil::Date};
 use rust_decimal::Decimal;

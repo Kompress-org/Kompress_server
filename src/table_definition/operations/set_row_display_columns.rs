@@ -6,7 +6,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
 };
 use tonic::Status;
@@ -93,7 +93,7 @@ pub async fn set_row_display_columns(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::RowDisplayColumns)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::RowDisplayColumns)?;
     if table.row_revision != request.expected_row_version {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

@@ -2,7 +2,7 @@ use crate::capabilities::contracts::{
     Capability, ModuleContext, RowContext, RowInput, RowMutation, RowPhase, SystemAccess, SystemTablePolicy,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
-use common::proto::komp_ac::table_definition::ModuleRole;
+use common::proto::kompress::table_definition::ModuleRole;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 

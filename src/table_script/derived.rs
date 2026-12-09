@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use common::proto::komp_ac::table_validation::FieldValidation;
+use common::proto::kompress::table_validation::FieldValidation;
 use common::steel::presence::{DerivationDecision, derivation_decision};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;

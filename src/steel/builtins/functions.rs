@@ -179,7 +179,7 @@ pub struct SteelContext {
     aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
-    target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding,
+    target_money_rounding: common::proto::kompress::table_definition::MoneyRounding,
     ledger_effects: Arc<Mutex<ScriptLedgerEffects>>,
 }
 
@@ -256,7 +256,7 @@ impl SteelContext {
             aggregate_values,
             present_variables,
             target_money_currency,
-            target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            target_money_rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             ledger_effects: Arc::new(Mutex::new(ScriptLedgerEffects::default())),
         }
     }
@@ -286,13 +286,13 @@ impl SteelContext {
 
     pub fn with_money_rounding(
         mut self,
-        rounding: common::proto::komp_ac::table_definition::MoneyRounding,
+        rounding: common::proto::kompress::table_definition::MoneyRounding,
     ) -> Self {
         self.target_money_rounding = rounding;
         self
     }
 
-    pub fn target_money_rounding(&self) -> common::proto::komp_ac::table_definition::MoneyRounding {
+    pub fn target_money_rounding(&self) -> common::proto::kompress::table_definition::MoneyRounding {
         self.target_money_rounding
     }
 

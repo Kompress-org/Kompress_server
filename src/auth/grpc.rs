@@ -19,7 +19,7 @@ use crate::auth::handlers::{
 use crate::auth::identity::rate_limit;
 use crate::auth::middleware::authenticate;
 use crate::diagnostics::grpc::{get_internal_error, list_internal_errors};
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
     ChangePasswordRequest, GetAuthorizationRequest, GetInternalErrorRequest,
     GetServerIdentityRequest, GrantPermissionRequest, InternalError, ListGrantableObjectsRequest,

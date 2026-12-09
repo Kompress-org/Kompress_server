@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
@@ -506,7 +506,7 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
 mod tests {
     use super::*;
 
-    fn amount(value: &Option<common::proto::komp_ac::common::Money>) -> &str {
+    fn amount(value: &Option<common::proto::kompress::common::Money>) -> &str {
         &value.as_ref().unwrap().amount
     }
     use rust_decimal::Decimal;

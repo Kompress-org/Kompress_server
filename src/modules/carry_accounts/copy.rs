@@ -4,7 +4,7 @@ use crate::tables_data::operations::{
     post_table_data::{IncomingRow, TransactionalInsert},
     row_batch::RowBatch,
 };
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     accounting::{CopyCarryAccountsClosingRulesRequest, CopyCarryAccountsClosingRulesResponse},
     common::{CellValue, cell_value::Kind},
     tables_data::PutTableDataRequest,

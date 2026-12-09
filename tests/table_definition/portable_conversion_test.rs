@@ -1,11 +1,11 @@
 //! Conversion metadata survives profile blueprints and copies.
 
-use common::proto::komp_ac::common::{CellValue, cell_value::Kind};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::{CellValue, cell_value::Kind};
+use common::proto::kompress::table_definition::{
     ColumnDefinition, ConversionDefinition, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::tables_data_server::TablesData;
+use common::proto::kompress::tables_data::{
     GetTableDataRequest, PostTableDataRequest,
 };
 use server::db::DatabaseContext;
@@ -189,7 +189,7 @@ fn quote_row(price: &str) -> Vec<(&'static str, CellValue)> {
 #[tokio::test]
 #[serial(db)]
 async fn portable_conversion_round_trip_and_copy() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         PlanProfileBlueprintImportRequest,
     };

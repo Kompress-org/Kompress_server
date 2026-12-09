@@ -3,23 +3,23 @@ use std::collections::HashMap;
 use crate::common::{
     enable_profile_modules, setup_isolated_db, superadmin_request, unique_profile_name,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, CopyProfileRequest,
     ExportProfileBlueprintRequest, GetProfileDetailsRequest, ImportProfileBlueprintRequest,
     MoneyRounding, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
     SetColumnPresentationRequest,
 };
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use common::proto::komp_ac::table_structure::{
+use common::proto::kompress::table_script::PostTableScriptRequest;
+use common::proto::kompress::table_structure::{
     GetTableImportDescriptorRequest, GetTableStructureRequest,
 };
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::tables_data_server::TablesData;
+use common::proto::kompress::tables_data::{
     AbortTableDataImportRequest, BeginTableDataImportRequest, CommitTableDataImportRequest,
     GetTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     StageTableDataImportRequest, TableDataImportRow,
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
@@ -481,7 +481,7 @@ impl MoneyFixture {
                         .map(|data| TableDataImportRow {
                             data,
                             reference_match:
-                                common::proto::komp_ac::tables_data::ImportReferenceMatch::Key
+                                common::proto::kompress::tables_data::ImportReferenceMatch::Key
                                     as i32,
                             link_matches: Vec::new(),
                         })

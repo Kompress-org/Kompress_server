@@ -231,10 +231,10 @@ async fn refresh_slides_unused_expiry_without_resetting_user_idle_time() {
         .execute(&pool)
         .await
         .unwrap();
-    let device = common::proto::komp_ac::connection_management::ClientInfo {
+    let device = common::proto::kompress::connection_management::ClientInfo {
         installation_id: Uuid::new_v4().to_string(),
         device_label: "Remembered terminal".into(),
-        kind: common::proto::komp_ac::connection_management::ClientKind::Tui as i32,
+        kind: common::proto::kompress::connection_management::ClientKind::Tui as i32,
         remember: true,
         ..Default::default()
     };

@@ -3,7 +3,7 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use common::company_registry::{DIRECTORY_MODULE, DIRECTORY_TABLE};
-use common::proto::komp_ac::companies::{CompanyDirectory, CompanySource, CompanyStatus};
+use common::proto::kompress::companies::{CompanyDirectory, CompanySource, CompanyStatus};
 use common::field_type::FieldType;
 use tonic::Status;
 
@@ -203,14 +203,14 @@ fn source_error(key: &'static str) -> Status {
 
 pub(crate) fn source_options(
     aliases: Option<&std::collections::HashMap<String, String>>,
-) -> Vec<common::proto::komp_ac::table_definition::CompanySourceOption> {
+) -> Vec<common::proto::kompress::table_definition::CompanySourceOption> {
     [
         (CompanyDirectory::Sk, "sk"),
         (CompanyDirectory::Cz, "cz"),
         (CompanyDirectory::International, "international"),
         (CompanyDirectory::Manual, "manual"),
     ].into_iter().map(|(directory, value)| {
-        common::proto::komp_ac::table_definition::CompanySourceOption {
+        common::proto::kompress::table_definition::CompanySourceOption {
             directory: directory.into(),
             value: aliases.and_then(|aliases| aliases.get(value)).cloned()
                 .unwrap_or_else(|| value.into()),

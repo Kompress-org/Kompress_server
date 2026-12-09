@@ -1,6 +1,6 @@
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, MoneyRounding,
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
@@ -31,9 +31,9 @@ struct ProjectionDefinition {
     link_column: String,
     source_column: String,
     required: bool,
-    link_mode: common::proto::komp_ac::table_definition::LinkMode,
+    link_mode: common::proto::kompress::table_definition::LinkMode,
     /// COPIED reads the value at the version its link saved.
-    mode: common::proto::komp_ac::table_definition::LinkMode,
+    mode: common::proto::kompress::table_definition::LinkMode,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -62,7 +62,7 @@ fn order_projections(mut pending: Vec<ColumnDefinition>) -> Result<Vec<ColumnDef
 }
 
 fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
-    let link_mode = common::proto::komp_ac::table_definition::LinkMode::try_from(column.link_mode)
+    let link_mode = common::proto::kompress::table_definition::LinkMode::try_from(column.link_mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6444157fb23a"))?;
     let LinkedValueDefinition {
         link_column,
@@ -75,7 +75,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
             &[("v0", format!("{}", column.name))],
         )
     })?;
-    let mode = common::proto::komp_ac::table_definition::LinkMode::try_from(mode)
+    let mode = common::proto::kompress::table_definition::LinkMode::try_from(mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-09ca21825eab"))?;
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
@@ -473,7 +473,7 @@ async fn resolve_source_column(
     )
     .map_err(row_error)?;
     if !matches!(field_type, FieldType::Link(_))
-        && projection.link_mode != common::proto::komp_ac::table_definition::LinkMode::Lookup
+        && projection.link_mode != common::proto::kompress::table_definition::LinkMode::Lookup
     {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c876df4bbf38"));
     }
@@ -502,10 +502,10 @@ async fn resolve_source_column(
                 mode: projection.mode as i32,
             }),
             row_currency: row_currency.is_row_money().then(|| {
-                common::proto::komp_ac::table_definition::RowCurrencyDefinition {
+                common::proto::kompress::table_definition::RowCurrencyDefinition {
                     column: format!("{}_currency", projection.name),
                     // The companion is read through the link like the amount; it is never filled.
-                    fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
+                    fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
                     ..Default::default()
                 }
             }),
@@ -698,13 +698,13 @@ pub(crate) async fn validate_ledger_input(
         }
         if let Some(mode) = dependency.mode
             && crate::table_definition::models::parse_link_mode(mode)?
-                == common::proto::komp_ac::table_definition::LinkMode::Copied
+                == common::proto::kompress::table_definition::LinkMode::Copied
         {
             copied = true;
         }
         if let Some(mode) = dependency.projection_mode
             && crate::table_definition::models::parse_link_mode(mode)?
-                == common::proto::komp_ac::table_definition::LinkMode::Copied
+                == common::proto::kompress::table_definition::LinkMode::Copied
         {
             copied = true;
         }
@@ -741,7 +741,7 @@ pub(crate) async fn require_copied_input(
     .map_err(crate::error::internal)?;
     for link in links {
         if crate::table_definition::models::parse_link_mode(link.mode)?
-            != common::proto::komp_ac::table_definition::LinkMode::Copied
+            != common::proto::kompress::table_definition::LinkMode::Copied
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -756,7 +756,7 @@ pub(crate) async fn require_copied_input(
 #[cfg(test)]
 mod tests {
     use super::{is_projection_source_type, order_projections, projection_from_column};
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkedValueDefinition};
+    use common::proto::kompress::table_definition::{ColumnDefinition, LinkedValueDefinition};
     use common::field_type::FieldType;
 
     #[test]

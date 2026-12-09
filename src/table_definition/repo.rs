@@ -1,5 +1,5 @@
 // src/table_definition/repo.rs
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::kompress::table_definition::ColumnDefinition;
 use sqlx::PgPool;
 
 pub struct TableDefRow {

@@ -1,7 +1,7 @@
 use crate::common::{setup_isolated_db, superadmin_request, test_profile_name};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
-use common::proto::komp_ac::table_validation::{
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
+use common::proto::kompress::table_validation::{
     AllowedValues, ApplyValidationSetRequest, CharacterConstraint, CharacterConstraintKind,
     CharacterLimits, FieldValidation, GetTableValidationRequest, ListValidationRulesRequest,
     ListValidationSetsRequest, PatternPosition, PatternPositionKind, PatternRule, PatternRules,

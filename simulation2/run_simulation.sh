@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export ERP_PROFILE="${ERP_PROFILE:-slovakia_production_demo}"
-export ERP_TOKEN_DIR="${ERP_TOKEN_DIR:-${TMPDIR:-/tmp}/komp_ac-simulation2-tokens}"
+export ERP_TOKEN_DIR="${ERP_TOKEN_DIR:-${TMPDIR:-/tmp}/kompress-simulation2-tokens}"
 
 printf 'Bootstrapping simulation2 ERP profile %s...\n' "$ERP_PROFILE"
 bash "$SCRIPT_DIR/bootstrap_erp.sh"

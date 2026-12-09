@@ -15,7 +15,7 @@ use crate::modules::accounting::{
     },
     relations::resolve_accounting_relations_for_schema_id,
 };
-use common::proto::komp_ac::accounting::*;
+use common::proto::kompress::accounting::*;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -86,7 +86,7 @@ fn converted(value: IsoMoney, currency: &str, rate: Option<Decimal>) -> Result<I
             .map_err(crate::error::money)?;
     Ok(round_money(
         converted,
-        common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+        common::proto::kompress::table_definition::MoneyRounding::HalfUp,
     ))
 }
 

@@ -46,9 +46,9 @@ pub(crate) struct SaveOptions {
 
 impl SaveOptions {
     pub(super) fn from_proto(
-        choices: Vec<common::proto::komp_ac::pricing::PricingChoice>,
+        choices: Vec<common::proto::kompress::pricing::PricingChoice>,
     ) -> Result<Self, Status> {
-        use common::proto::komp_ac::pricing::PricingChoiceKind;
+        use common::proto::kompress::pricing::PricingChoiceKind;
         let choices = choices
             .into_iter()
             .map(|input| {

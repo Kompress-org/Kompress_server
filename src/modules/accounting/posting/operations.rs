@@ -915,9 +915,9 @@ async fn row_conversion_options(
     // A row's explicit automatic mode is also a ledger rate choice.
     Ok(Some(match options {
         Some(options) => options,
-        None => crate::modules::exchange_rates::conversion_options(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
-            date_rule: common::proto::komp_ac::exchange_rates::ExchangeRateDateRule::PreviousPublication as i32,
-            source: common::proto::komp_ac::exchange_rates::ExchangeRateSource::Official as i32,
+        None => crate::modules::exchange_rates::conversion_options(common::proto::kompress::exchange_rates::ExchangeRateSelection {
+            date_rule: common::proto::kompress::exchange_rates::ExchangeRateDateRule::PreviousPublication as i32,
+            source: common::proto::kompress::exchange_rates::ExchangeRateSource::Official as i32,
             ..Default::default()
         })?,
     }))

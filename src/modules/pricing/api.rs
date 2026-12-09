@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::pricing as api;
+use common::proto::kompress::pricing as api;
 use sqlx::PgConnection;
 use tonic::Status;
 
@@ -402,7 +402,7 @@ pub(super) async fn preview(
     Ok(api::PreviewPricingResponse { prices })
 }
 
-fn suggested_money(quote: &QuoteEvidence) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+fn suggested_money(quote: &QuoteEvidence) -> Result<Option<common::proto::kompress::common::Money>, Status> {
     quote
         .suggested_amount
         .as_ref()

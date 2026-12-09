@@ -1,7 +1,7 @@
 use crate::common::{
     provision_accounting, setup_isolated_db, test_profile_name, unique_profile_name,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, CopyProfileRequest, MoneyRounding, PostTableDefinitionRequest,
 };
 use server::table_definition::{copy_profile, post_table_definition};

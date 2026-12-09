@@ -213,10 +213,10 @@ mod tests {
         let db = crate::db::DatabaseContext::uncached(pool.clone());
         crate::table_definition::post_table_definition(
             &db,
-            common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+            common::proto::kompress::table_definition::PostTableDefinitionRequest {
                 profile_name: "ordinary".into(),
                 table_name: "notes".into(),
-                columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+                columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
                     name: "text".into(),
                     field_type: "TEXT".into(),
                     ..Default::default()
@@ -230,13 +230,13 @@ mod tests {
         let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
         crate::tables_data::post_table_data(
             &db,
-            common::proto::komp_ac::tables_data::PostTableDataRequest {
+            common::proto::kompress::tables_data::PostTableDataRequest {
                 profile_name: "ordinary".into(),
                 table_name: "notes".into(),
                 data: std::collections::HashMap::from([(
                     "text".into(),
-                    common::proto::komp_ac::common::CellValue {
-                        kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
+                    common::proto::kompress::common::CellValue {
+                        kind: Some(common::proto::kompress::common::cell_value::Kind::Text(
                             "No accounting required".into(),
                         )),
                     },

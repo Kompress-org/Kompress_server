@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
 use sqlx::PgConnection;
 use tokio::sync::mpsc;

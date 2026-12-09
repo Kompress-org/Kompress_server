@@ -1,5 +1,5 @@
 use super::ReportingServiceImpl;
-use common::proto::komp_ac::analytics::{reporting_service_server::ReportingService, *};
+use common::proto::kompress::analytics::{reporting_service_server::ReportingService, *};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 

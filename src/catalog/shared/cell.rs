@@ -7,7 +7,7 @@ use std::fmt;
 use common::cell_input::ImportedLinks;
 use common::field_type::FieldType;
 use common::iso_money::IsoMoney;
-use common::proto::komp_ac::common::{CellKind, CellValue, Empty, LinkValue, cell_value::Kind};
+use common::proto::kompress::common::{CellKind, CellValue, Empty, LinkValue, cell_value::Kind};
 use common::steel::ScriptValue;
 use rust_decimal::Decimal;
 use sqlx::postgres::PgRow;
@@ -318,7 +318,7 @@ mod tests {
             request(Kind::Decimal("12.50".into())).unwrap(),
             Cell::Decimal(Decimal::new(1250, 2))
         );
-        let Cell::Money(money) = request(Kind::Money(common::proto::komp_ac::common::Money {
+        let Cell::Money(money) = request(Kind::Money(common::proto::kompress::common::Money {
             amount: "10.5".into(),
             currency: "EUR".into(),
         }))
@@ -344,7 +344,7 @@ mod tests {
         assert!(Cell::from_request(CellValue { kind: None }, "amount").is_err());
         assert!(request(Kind::Decimal("1e2".into())).is_err());
         assert!(
-            request(Kind::Money(common::proto::komp_ac::common::Money {
+            request(Kind::Money(common::proto::kompress::common::Money {
                 amount: "1".into(),
                 currency: "eur".into(),
             }))

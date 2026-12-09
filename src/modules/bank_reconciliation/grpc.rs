@@ -1,4 +1,4 @@
-use common::proto::komp_ac::bank_reconciliation::{
+use common::proto::kompress::bank_reconciliation::{
     self as api, bank_reconciliation_server::BankReconciliation,
 };
 use sqlx::{PgPool, Postgres, Transaction};

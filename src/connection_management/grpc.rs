@@ -4,7 +4,7 @@ use crate::auth::{
     middleware::authenticate,
     rbac,
 };
-use common::proto::komp_ac::connection_management::{
+use common::proto::kompress::connection_management::{
     connection_management_server::ConnectionManagement, *,
 };
 use jiff_sqlx::ToSqlx;

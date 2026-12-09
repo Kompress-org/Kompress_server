@@ -39,7 +39,7 @@ fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
         assert_eq!(selected.ids(), [engine]);
         assert_eq!(
             selected.entries[0].exclusive_roles(),
-            &[common::proto::komp_ac::table_definition::ModuleRole::AccountingEngine]
+            &[common::proto::kompress::table_definition::ModuleRole::AccountingEngine]
         );
     }
     assert_eq!(
@@ -569,7 +569,7 @@ fn narrowing_row_options_preserves_physical_data_and_mutations() {
     )
     .unwrap();
     let mut input: super::RowInput<'_> = super::RowInput {
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
         table: super::TableContext {
             schema_id: 1,
             profile_name: "books",

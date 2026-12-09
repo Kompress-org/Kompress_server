@@ -2,7 +2,7 @@ use super::{storage, tables};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use common::field_type::FieldType;
-use common::proto::komp_ac::sales::{self as api, sales_server::Sales};
+use common::proto::kompress::sales::{self as api, sales_server::Sales};
 use tonic::{Request, Response, Status};
 
 pub struct SalesService {

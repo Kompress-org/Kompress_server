@@ -4,22 +4,22 @@
 
 use crate::common::close_balance_only_fixture as close_accounting_period;
 use crate::common::{money, setup_isolated_db};
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest,
     CloseJournalRequest, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
     ListPeriodBalancesRequest, PostJournalRequest,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::tables_data_server::TablesData;
+use common::proto::kompress::tables_data::{
     BeginTableDataImportRequest, CommitTableDataImportRequest, GetTableDataByPositionRequest,
     GetTableDataCountRequest, PostTableDataRequest, RowNavigationMode, StageTableDataImportRequest,
     TableDataImportRow,
 };
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use rust_decimal::Decimal;
 use server::db::DatabaseContext;
 use server::modules::accounting::{
@@ -147,7 +147,7 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
 #[tokio::test]
 #[serial]
 async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
-    use common::proto::komp_ac::tables_data::PutTableDataRequest;
+    use common::proto::kompress::tables_data::PutTableDataRequest;
     use server::tables_data::put_table_data_confirmed_for_timezone;
 
     let (pool, profile_name) = setup_accounting_db(&["221", "311"]).await;
@@ -186,7 +186,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
             data: std::collections::HashMap::from([(
                 "Mena".into(),
                 Value {
-                    kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                    kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
         },
@@ -232,7 +232,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
         (text_value("USD"), Code::FailedPrecondition),
         (
             Value {
-                kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
             },
             Code::InvalidArgument,
         ),
@@ -306,7 +306,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
     let table = format!(
@@ -917,7 +917,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             ("debit".to_string(), money_value(debit)),
             ("credit".to_string(), money_value(credit)),
         ]),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1074,7 +1074,7 @@ async fn a_closed_period_freezes_negative_activity_totals() {
 #[tokio::test]
 #[serial]
 async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
-    use common::proto::komp_ac::tables_data::{AbortTableDataImportRequest, ImportReferenceMatch};
+    use common::proto::kompress::tables_data::{AbortTableDataImportRequest, ImportReferenceMatch};
     use server::modules::accounting::resolve_external_account_id;
 
     async fn import_one(
@@ -1203,7 +1203,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
     .unwrap();
     let descriptor = server::table_structure::get_table_import_descriptor(
         &pool,
-        common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+        common::proto::kompress::table_structure::GetTableImportDescriptorRequest {
             profile_name: profile.clone(),
             table_name: "account_imports".into(),
         },
@@ -1319,7 +1319,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
 #[tokio::test]
 #[serial]
 async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
-    use common::proto::komp_ac::tables_data::{
+    use common::proto::kompress::tables_data::{
         DeleteTableDataRequest, GetTableDataRequest, PutTableDataRequest,
     };
     use server::tables_data::{get_table_data, put_table_data};
@@ -1367,7 +1367,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
                 ColumnDefinition {
                     name: "Invoice".into(),
                     field_type: "link(invoices)".into(),
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32,
                     ..Default::default()
                 },
                 money("Paid"),
@@ -1454,7 +1454,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         ]),
     };
     sqlx::query("UPDATE table_definition_links SET mode = $2 WHERE column_id = $1")
-        .bind(columns["Invoice"]).bind(common::proto::komp_ac::table_definition::LinkMode::Lookup as i16)
+        .bind(columns["Invoice"]).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
         .execute(&pool).await.unwrap();
     let live_error = server::tables_data::post_table_data_idempotent_for_timezone(
         &pool, settings.clone(), admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
@@ -1462,7 +1462,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     assert_eq!(live_error.code(), Code::InvalidArgument);
     assert!(live_error.message().contains("COPIED"));
     sqlx::query("UPDATE table_definition_links SET mode = $2 WHERE column_id = $1")
-        .bind(columns["Invoice"]).bind(common::proto::komp_ac::table_definition::LinkMode::Copied as i16)
+        .bind(columns["Invoice"]).bind(common::proto::kompress::table_definition::LinkMode::Copied as i16)
         .execute(&pool).await.unwrap();
     let denied = server::tables_data::post_table_data_idempotent_for_timezone(
         &pool,
@@ -1489,7 +1489,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         (
             "amount_due_link_column_id",
             Value {
-                kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
             },
         ),
     ] {
@@ -1764,7 +1764,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
                 (
                     "amount_due_link_column_id".into(),
                     Value {
-                        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                        kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                     },
                 ),
             ]),

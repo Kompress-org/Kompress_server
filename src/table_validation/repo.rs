@@ -31,7 +31,7 @@ pub(crate) async fn lock_table(
     crate::catalog::shared::features::require(
         &mut **tx,
         table_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::Validation,
+        common::proto::kompress::table_definition::CatalogFeature::Validation,
     )
     .await
 }
@@ -40,7 +40,7 @@ pub(crate) async fn store_field_validation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_id: i64,
     physical: &str,
-    mut validation: common::proto::komp_ac::table_validation::FieldValidation,
+    mut validation: common::proto::kompress::table_validation::FieldValidation,
     origin: RequiredSettingSource,
     declared_storage: Option<&crate::catalog::module_tables::table_spec::StorageSpec>,
 ) -> Result<i64, tonic::Status> {
@@ -270,7 +270,7 @@ pub(crate) async fn restore_field_validation(
     crate::catalog::shared::features::require(
         &mut **tx,
         table_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::Validation,
+        common::proto::kompress::table_definition::CatalogFeature::Validation,
     )
     .await?;
     let mut validation = super::config::deserialize_field_validation(physical.to_owned(), config)

@@ -125,7 +125,7 @@ nesting to 32 sections, and rendering to one million node/item steps.
 
 ## Typst
 
-Register `DOCUMENT_FORMAT_TYPST` with the existing `komp_ac_fields` contract and
+Register `DOCUMENT_FORMAT_TYPST` with the existing `kompress_fields` contract and
 a pinned compiler version. Rendering remains caller-side.
 `LegalArchive.StoreDocument` accepts PDF bytes (up to 32 MiB) and requires that
 pinned renderer-version string. The server checks the PDF signature and version

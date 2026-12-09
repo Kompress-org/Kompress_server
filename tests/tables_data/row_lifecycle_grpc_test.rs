@@ -1,9 +1,9 @@
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     GetTableLifecyclePolicyRequest, PostTableDefinitionRequest, SetTableLifecyclePolicyRequest,
     TableFreezeMode, TableLifecyclePolicy, TableProfileApprovalPolicy, TableRetirementPolicy,
     TableUnfreezePolicy, TableVersioningMode, table_definition_server::TableDefinition,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, PostTableDataRequest,
     RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest, RowLifecycleActionResponse,
     tables_data_server::TablesData,

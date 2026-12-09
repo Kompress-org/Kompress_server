@@ -7,7 +7,7 @@ use super::{
 };
 use crate::analytics::{PreparedAnalyticsQuery, grpc::analytics_status};
 use crate::auth::rbac;
-use common::proto::komp_ac::analytics::*;
+use common::proto::kompress::analytics::*;
 use common::reporting::{self, enum_value};
 use datafusion::arrow::array::Array;
 use datafusion::arrow::datatypes::DataType;

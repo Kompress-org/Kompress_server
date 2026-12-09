@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use common::proto::komp_ac::bank_reconciliation as api;
-use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
-use common::proto::komp_ac::common::CellValue;
+use common::proto::kompress::bank_reconciliation as api;
+use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
+use common::proto::kompress::common::CellValue;
 use prost::Message;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -440,7 +440,7 @@ async fn public_record<const N: usize>(
     .await
     .and_then(crate::catalog::repo::required)
     .map_err(crate::error::internal)?;
-    let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
+    let columns: Vec<common::proto::kompress::table_definition::ColumnDefinition> =
         serde_json::from_value(columns).map_err(crate::error::internal)?;
     let mappings = load_table_column_mappings(pool, resolved.table_definition_id, &columns)
         .await

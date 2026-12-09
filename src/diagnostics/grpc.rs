@@ -1,4 +1,4 @@
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     GetInternalErrorRequest, InternalError, InternalErrorSort, ListInternalErrorsRequest,
     ListInternalErrorsResponse,
 };

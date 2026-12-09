@@ -219,7 +219,7 @@ pub(crate) async fn import_script_details(
     row_data: &PhysicalRow<Cell>,
     decision: common::steel::presence::DerivationDecision,
     linked: &mut LinkedInputs,
-) -> (String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>) {
+) -> (String, Vec<common::proto::kompress::tables_data::ImportScriptInput>) {
     explain_script_reads(tx, script_id, script, schema_name, current_table, current_row_id, row_data, decision, linked)
         .await
         .unwrap_or_else(|error| {
@@ -238,8 +238,8 @@ async fn explain_script_reads(
     row_data: &PhysicalRow<Cell>,
     decision: common::steel::presence::DerivationDecision,
     linked: &mut LinkedInputs,
-) -> Result<(String, Vec<common::proto::komp_ac::tables_data::ImportScriptInput>), Status> {
-    use common::proto::komp_ac::tables_data::ImportScriptInput;
+) -> Result<(String, Vec<common::proto::kompress::tables_data::ImportScriptInput>), Status> {
+    use common::proto::kompress::tables_data::ImportScriptInput;
 
     let owner = sqlx::query!(
         r#"SELECT owner.id, owner.schema_id
@@ -387,7 +387,7 @@ pub(crate) async fn saved_link_version(
     .await
     .map_err(crate::error::internal)?;
     if crate::table_definition::models::parse_link_mode(link.mode)?
-        != common::proto::komp_ac::table_definition::LinkMode::Copied
+        != common::proto::kompress::table_definition::LinkMode::Copied
     {
         return Ok(None);
     }
@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(target.physical_name, "13");
         assert_eq!(
             target.rounding,
-            common::proto::komp_ac::table_definition::MoneyRounding::HalfUp
+            common::proto::kompress::table_definition::MoneyRounding::HalfUp
         );
 
         for invalid in ["", "NONE", "half-up", "unknown"] {

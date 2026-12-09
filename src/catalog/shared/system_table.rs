@@ -33,7 +33,7 @@ pub async fn reject_system_table_rows_by_name(
     super::features::require(
         connection,
         table_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::WriteRows,
+        common::proto::kompress::table_definition::CatalogFeature::WriteRows,
     )
     .await
 }
@@ -45,7 +45,7 @@ pub async fn reject_system_table_rows_by_id(
     super::features::require(
         executor,
         table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::DeleteRows,
+        common::proto::kompress::table_definition::CatalogFeature::DeleteRows,
     )
     .await
 }

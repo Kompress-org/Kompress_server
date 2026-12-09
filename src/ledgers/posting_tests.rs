@@ -1,11 +1,11 @@
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
+use common::proto::kompress::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection,
     MoneyRounding, PostTableDefinitionRequest, SetColumnLedgerPostingsRequest,
 };
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_script::PostTableScriptRequest;
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest,
 };
@@ -48,7 +48,7 @@ fn posting(name: &str, field_type: &str, target: &str, date: &str) -> ColumnDefi
 
 fn link(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id, version: None })),
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, version: None })),
     }
 }
 
@@ -711,7 +711,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
         kind: Some(Kind::Decimal(value.to_string())),
     };
     let eur = |amount: &str| Value {
-        kind: Some(Kind::Money(common::proto::komp_ac::common::Money {
+        kind: Some(Kind::Money(common::proto::kompress::common::Money {
             amount: amount.to_string(),
             currency: "EUR".to_string(),
         })),
@@ -842,7 +842,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
 
 #[sqlx::test(migrations = false)]
 async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sqlx::PgPool) {
-    use common::proto::komp_ac::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
 
     crate::db::migrate(&pool).await.unwrap();
     let raw_pool = pool.clone();

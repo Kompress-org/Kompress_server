@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use common::alias::canonical_alias;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, EmptyTableDefinition, empty_table_column::Column,
 };
 use sqlx::{Postgres, Transaction};

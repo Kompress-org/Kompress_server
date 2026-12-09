@@ -2,7 +2,7 @@
 //! protocol's error on 2026-10-13; only the public test service was used
 //! further.
 
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 
 use super::protocol::Protocol;
 

@@ -1,4 +1,4 @@
-use common::proto::komp_ac::table_definition::{ModuleDataExport, ModuleDataExportId};
+use common::proto::kompress::table_definition::{ModuleDataExport, ModuleDataExportId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DataExportId {

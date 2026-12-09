@@ -9,7 +9,7 @@ use crate::modules::accounting::{
     periods::{balance_carry_forward::PeriodContext, profit_loss},
     transfer_policy,
 };
-use common::proto::komp_ac::accounting::*;
+use common::proto::kompress::accounting::*;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};

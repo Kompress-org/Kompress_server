@@ -1,5 +1,5 @@
 use common::iso_money::parse_decimal_exact;
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;

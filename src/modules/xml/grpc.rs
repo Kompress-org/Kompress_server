@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use common::proto::komp_ac::xml::{xml_server::Xml, *};
+use common::proto::kompress::xml::{xml_server::Xml, *};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;

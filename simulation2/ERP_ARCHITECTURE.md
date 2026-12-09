@@ -23,10 +23,10 @@ pairs, keeping every generated journal balanced.
 The invoice path exercises three separate capabilities. First,
 `RegisterDocumentTemplate` stores an immutable global template version. Second,
 `ApplyInvoiceTemplateTable` creates explicitly typed root/child tables and
-persists every `komp_ac_fields` binding. Finally, `SaveDocument` stores nested
+persists every `kompress_fields` binding. Finally, `SaveDocument` stores nested
 invoice JSON with source-row provenance and the exact template version. PDF
 rendering remains a client action; the Typst source exports the GUI-required
-`komp_ac_render(data)` entry point.
+`kompress_render(data)` entry point.
 
 Isolation is profile-based. The compact fixture owns `slovakia_demo`; this one
 owns `slovakia_production_demo`. Dynamic table names may therefore be natural

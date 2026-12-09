@@ -8,4 +8,4 @@ Reproduce: on a server with no modules enabled, import a blueprint whose global 
 
 Related: the import's table lookup never includes global module tables (`portable.rs:1882–1909` adds only the target profile's module tables), so a global table linking to `company_directory` fails even when the module is already on for global.
 
-Reproduced at runtime on `a4e8ec22` with `profile_export1/rok_2017_prod/rok_2017_prod1.komp-ac-profile.json`.
+Reproduced at runtime on `a4e8ec22` with `profile_export1/rok_2017_prod/rok_2017_prod1.kompress-profile.json`.

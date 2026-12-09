@@ -7,15 +7,15 @@
 //! nothing like its real column name, so an alias standing in for either would
 //! fail rather than pass by coincidence.
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_script::PostTableScriptRequest;
+use common::proto::kompress::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
@@ -324,7 +324,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
     let mut revision = report.row_revision;
     let hydrated = server::table_script::hydrate_script_dependencies(
         &pool,
-        common::proto::komp_ac::table_script::HydrateScriptDependenciesRequest {
+        common::proto::kompress::table_script::HydrateScriptDependenciesRequest {
             profile_name: PROFILE.to_string(),
             table_name: "report".to_string(),
             row_id: report.inserted_id,
@@ -404,7 +404,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 (
                     "customer.invoice".to_string(),
                     Value {
-                        kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})),
+                        kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                     },
                 ),
                 ("total".to_string(), text_value("")),

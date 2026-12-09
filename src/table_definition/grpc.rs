@@ -20,7 +20,7 @@ use crate::table_definition::operations::{
     set_column_option_aliases_for_actor, set_column_presentation_for_actor, set_column_required, set_column_unique,
     set_my_carry_rules, set_row_display_columns, set_table_indexes,
 };
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     carry_rules::{
         ResetMyCarryRulesRequest, SetCarryRulesRequest, SetCarryRulesResponse, SetMyCarryRulesRequest,
     },
@@ -453,8 +453,8 @@ impl TableDefinition for TableDefinitionService {
 
     async fn get_table_deletion_plan(
         &self,
-        request: Request<common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest>,
-    ) -> Result<Response<common::proto::komp_ac::table_definition::TableDeletionPlan>, Status> {
+        request: Request<common::proto::kompress::table_definition::GetTableDeletionPlanRequest>,
+    ) -> Result<Response<common::proto::kompress::table_definition::TableDeletionPlan>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = super::operations::get_table_deletion_plan(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))

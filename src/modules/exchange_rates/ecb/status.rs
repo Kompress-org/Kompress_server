@@ -31,7 +31,7 @@ pub enum ImportBatchStatus {
     Failed,
 }
 
-impl From<ImportBatchStatus> for common::proto::komp_ac::ecb::ImportBatchStatus {
+impl From<ImportBatchStatus> for common::proto::kompress::ecb::ImportBatchStatus {
     fn from(status: ImportBatchStatus) -> Self {
         match status {
             ImportBatchStatus::Running => Self::Running,
@@ -48,7 +48,7 @@ pub(crate) enum CurrencyCoverageStatus {
     Complete,
 }
 
-impl From<CurrencyCoverageStatus> for common::proto::komp_ac::ecb::CurrencyCoverageStatus {
+impl From<CurrencyCoverageStatus> for common::proto::kompress::ecb::CurrencyCoverageStatus {
     fn from(status: CurrencyCoverageStatus) -> Self {
         match status {
             CurrencyCoverageStatus::Pending => Self::Pending,

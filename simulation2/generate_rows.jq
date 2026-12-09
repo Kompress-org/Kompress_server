@@ -55,7 +55,7 @@ elif $table == "employees" then
   [range(1; $n + 1) as $i |
     {data:{employee_number:("E-" + (1000 + $i | tostring)),first_name:first_name($i),last_name:last_name($i),
       department:pick(["Sales", "Purchasing", "Finance", "Warehouse", "Production", "Management", "IT"]; $i; 16),
-      email:((first_name($i) | ascii_downcase) + "." + (last_name($i) | ascii_downcase) + ($i | tostring) + "@komp-demo.example"),
+      email:((first_name($i) | ascii_downcase) + "." + (last_name($i) | ascii_downcase) + ($i | tostring) + "@kompress-demo.example"),
       hired_on:date_for($i; 17),monthly_salary:money(125000 + (($i * 8317) % 395000)),active:($i % 23 != 0)}}]
 elif $table == "sales_orders" then
   [range(1; $n + 1) as $i |

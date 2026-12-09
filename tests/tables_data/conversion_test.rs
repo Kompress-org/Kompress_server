@@ -3,15 +3,15 @@
 
 use std::collections::HashMap;
 
-use common::proto::komp_ac::common::{
+use common::proto::kompress::common::{
     CellValue, CurrencyFill, cell_value::Kind,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, ConversionDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
     RowCurrencyDefinition,
 };
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::tables_data_server::TablesData;
+use common::proto::kompress::tables_data::{
     BeginTableDataImportRequest, CommitTableDataImportRequest, GetTableDataRequest,
     ImportReferenceMatch, StageTableDataImportRequest, TableDataImportRow,
     PostTableDataRequest,
@@ -216,7 +216,7 @@ impl Fixture {
 fn message_key(status: &tonic::Status) -> &str {
     status
         .metadata()
-        .get("komp-ac-message-key")
+        .get("kompress-message-key")
         .and_then(|key| key.to_str().ok())
         .unwrap_or_default()
 }
@@ -506,7 +506,7 @@ async fn the_columns_of_a_conversion_cannot_be_removed_from_under_it() {
 #[tokio::test]
 #[serial(db)]
 async fn a_conversion_needs_the_exchange_rates_module_and_keeps_it_on() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         GetModuleConfigurationRequest, ModuleScope, SetModuleConfigurationRequest, module_scope,
         table_definition_server::TableDefinition,
     };
@@ -641,7 +641,7 @@ async fn an_imported_row_converts_like_a_saved_one() {
 #[tokio::test]
 #[serial(db)]
 async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
-    use common::proto::komp_ac::exchange_rates::{
+    use common::proto::kompress::exchange_rates::{
         exchange_rate_service_server::ExchangeRateService, WaitingConversionsRequest,
     };
     use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
@@ -722,8 +722,8 @@ async fn written_row_currency_is_final() {
 #[tokio::test]
 #[serial(db)]
 async fn rate_companions_keep_their_roles_under_public_aliases() {
-    use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
-    use common::proto::komp_ac::table_structure::{CompanionRole, GetTableStructureRequest};
+    use common::proto::kompress::table_definition::GeneratedColumnAlias;
+    use common::proto::kompress::table_structure::{CompanionRole, GetTableStructureRequest};
     let f = Fixture::new().await;
     post_table_definition(&f.pool, PostTableDefinitionRequest {
         profile_name: f.profile.clone(), table_name: "quotes".into(),
@@ -799,8 +799,8 @@ async fn nobody_writes_the_generated_value_or_proof() {
 #[tokio::test]
 #[serial(db)]
 async fn empty_save_settlement_requires_confirmation_when_copied_link_shows_converted_value() {
-    use common::proto::komp_ac::table_definition::LinkMode;
-    use common::proto::komp_ac::tables_data::PutTableDataConfirmedRequest;
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::PutTableDataConfirmedRequest;
 
     let f = Fixture::new().await;
     post_table_definition(

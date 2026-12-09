@@ -4,7 +4,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
-use common::proto::komp_ac::table_definition::{DeleteProfileRequest, DeleteProfileResponse};
+use common::proto::kompress::table_definition::{DeleteProfileRequest, DeleteProfileResponse};
 use tonic::Status;
 
 struct ProfileTable {

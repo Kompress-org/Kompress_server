@@ -1,4 +1,4 @@
-use common::proto::komp_ac::sales::{DocumentKind, SaleState};
+use common::proto::kompress::sales::{DocumentKind, SaleState};
 use tonic::Status;
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {

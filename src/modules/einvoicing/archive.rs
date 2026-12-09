@@ -2,7 +2,7 @@
 //! receive did not ask for it. The archive gets the exact document that was
 //! kept, described as a send or a receive asking for the archive describes it.
 
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 use sqlx::Row;
 use tonic::Status;
 use uuid::Uuid;

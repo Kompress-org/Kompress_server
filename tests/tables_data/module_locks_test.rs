@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest, CloseJournalRequest,
     ConfigureAccountingPeriodRequest, ReopenAccountingPeriodRequest,
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
 };
 use server::db::DatabaseContext;

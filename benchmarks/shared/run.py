@@ -276,8 +276,8 @@ def launch_locked(args):
     write_status(args.output, state="starting", output=str(args.output), trial=0, trials=len(jobs(args)), started_at=time.time(),
                  phase="Launching resource scope", phase_started_at=time.time())
     json_write(HERE.parent / "benchmark-results/latest.json", {"output": str(args.output)})
-    work = Path(tempfile.mkdtemp(prefix="komp-capacity-", dir="/tmp")).resolve()
-    unit = "komp-benchmark-" + uuid.uuid4().hex + ".scope"
+    work = Path(tempfile.mkdtemp(prefix="kompress-capacity-", dir="/tmp")).resolve()
+    unit = "kompress-benchmark-" + uuid.uuid4().hex + ".scope"
     try:
         original = sys.argv[1:]
         # Append absolute paths so worker cwd cannot change their interpretation.
@@ -322,7 +322,7 @@ def launch_locked(args):
                                 capture_output=True, text=True, timeout=10)
         if status.returncode not in (3, 4) or status.stdout.strip() not in ("inactive", "failed", "unknown"):
             raise RuntimeError(f"Cannot verify scope {unit} stopped; temporary data retained at {work}")
-        if work.parent != Path("/tmp") or not work.name.startswith("komp-capacity-"):
+        if work.parent != Path("/tmp") or not work.name.startswith("kompress-capacity-"):
             raise RuntimeError("Refusing unexpected temporary cleanup path")
         shutil.rmtree(work)
 

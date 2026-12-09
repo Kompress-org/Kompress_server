@@ -3,7 +3,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::kompress::table_definition::ColumnDefinition;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;

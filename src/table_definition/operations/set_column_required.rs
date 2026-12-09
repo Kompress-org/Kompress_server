@@ -6,7 +6,7 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_validation::config::deserialize_field_validation;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     SetColumnRequiredRequest, SetColumnRequiredResponse,
 };
 use tonic::Status;
@@ -101,7 +101,7 @@ pub(crate) async fn execute_set_column_required(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnRequired)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::ColumnRequired)?;
     if table.row_revision != request.expected_row_version {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

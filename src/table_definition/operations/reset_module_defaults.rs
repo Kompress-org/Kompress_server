@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     CatalogFeature, ColumnPresentation, ResetModuleDefaultsRequest, ResetModuleDefaultsResponse,
     SetColumnRequiredRequest,
 };

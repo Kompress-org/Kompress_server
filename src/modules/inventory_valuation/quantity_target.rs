@@ -76,7 +76,7 @@ impl Projection {
             identity.row.table_id,
         ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-87ca3cf0ca3a"))?;
-        let columns = serde_json::from_value::<Vec<common::proto::komp_ac::table_definition::ColumnDefinition>>(
+        let columns = serde_json::from_value::<Vec<common::proto::kompress::table_definition::ColumnDefinition>>(
             row.columns,
         )
         .map_err(crate::error::internal)?

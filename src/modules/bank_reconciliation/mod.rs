@@ -22,7 +22,7 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;

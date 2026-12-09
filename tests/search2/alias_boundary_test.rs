@@ -1,11 +1,11 @@
 use crate::common::{setup_isolated_db, superadmin_request};
-use common::proto::komp_ac::search::{
+use common::proto::kompress::search::{
     SearchOrder, SearchOrderDirection, SearchRequest, searcher_server::Searcher,
 };
-use common::proto::komp_ac::search2::{
+use common::proto::kompress::search2::{
     ColumnFilter, FilterType, Search2Request, search2_server::Search2,
 };
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use rust_decimal::Decimal;
 #[cfg(feature = "tantivy")]
 use server::search::fulltext::grpc::AuthorizedSearchService;
@@ -747,8 +747,8 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
 #[parallel(db)]
 #[cfg(feature = "tantivy")]
 async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
-    use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
-    use common::proto::komp_ac::tables_data::RowNavigationMode;
+    use common::proto::kompress::search::{ColumnConstraint, MatchMode};
+    use common::proto::kompress::tables_data::RowNavigationMode;
 
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -862,7 +862,7 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     assert_eq!(navigation.mode, RowNavigationMode::Position as i32);
     assert_eq!((navigation.current, navigation.total), (2, 2));
 
-    use common::proto::komp_ac::search::{BatchCountRequest, batch_count_result::Outcome};
+    use common::proto::kompress::search::{BatchCountRequest, batch_count_result::Outcome};
     let mut zero = query.clone();
     zero.must[0].query = "absent".into();
     let mut invalid = query.clone();
@@ -922,7 +922,7 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
         Code::NotFound
     );
     let mut saved_version_query = query.clone();
-    saved_version_query.version_scope = common::proto::komp_ac::search::SearchVersionScope::SavedVersions as i32;
+    saved_version_query.version_scope = common::proto::kompress::search::SearchVersionScope::SavedVersions as i32;
     assert_eq!(
         service
             .get_filtered_row(superadmin_request(saved_version_query))
@@ -945,9 +945,9 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
 #[parallel(db)]
 #[cfg(feature = "tantivy")]
 async fn account_number_search_uses_catalog_column_and_current_alias() {
-    use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+    use common::proto::kompress::search::{ColumnConstraint, MatchMode};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
+    use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -1086,10 +1086,10 @@ async fn account_number_search_uses_catalog_column_and_current_alias() {
 #[cfg(feature = "tantivy")]
 mod linked_index {
     use super::*;
-    use common::proto::komp_ac::common::{CellValue, LinkValue, cell_value::Kind};
-    use common::proto::komp_ac::search::{ColumnConstraint, LinkedConstraint, MatchMode};
-    use common::proto::komp_ac::table_definition::{LinkMode, LinkedValueDefinition};
-    use common::proto::komp_ac::tables_data::{
+    use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
+    use common::proto::kompress::search::{ColumnConstraint, LinkedConstraint, MatchMode};
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::kompress::tables_data::{
         SaveRowVersionRequest, PostTableDataRequest, PutTableDataRequest,
     };
     use server::db::DatabaseContext;
@@ -1221,7 +1221,7 @@ mod linked_index {
         sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1").bind(&profile).execute(&pool).await.unwrap();
         let lookup_invoice = owners.iter().find(|(name, _)| name == "lookup_invoices").unwrap().1;
         let invoice_row = server::tables_data::get_table_data(&pool,
-            common::proto::komp_ac::tables_data::GetTableDataRequest {
+            common::proto::kompress::tables_data::GetTableDataRequest {
                 profile_name: profile.clone(), table_name: "lookup_invoices".into(), id: lookup_invoice,
             }).await.unwrap();
         save_row_version(&pool, SaveRowVersionRequest {
@@ -1252,7 +1252,7 @@ mod linked_index {
         for (column, query) in [("customer", customer_id.as_str()), ("customer_ico", "ICOalpha"), ("customer_amount", "123.45"), ("customer_date", "2026-11-15")] {
             let saved_version = AuthorizedSearchService::new(pool.pool().clone()).search(superadmin_request(SearchRequest {
                 profile_name: profile.clone(), table_name: Some("lookup_invoices".into()),
-                version_scope: common::proto::komp_ac::search::SearchVersionScope::SavedVersions as i32,
+                version_scope: common::proto::kompress::search::SearchVersionScope::SavedVersions as i32,
                 must: vec![ColumnConstraint { column: column.into(), query: query.into(), mode: MatchMode::Exact as i32 }],
                 ..Default::default()
             })).await.unwrap().into_inner();
@@ -1322,7 +1322,7 @@ mod linked_index {
              WHERE owner.name = $1 AND definition.table_name = 'countries'",
         ).bind(&profile).fetch_one(&pool).await.unwrap();
         server::table_definition::set_row_display_columns(&pool,
-            common::proto::komp_ac::table_definition::SetRowDisplayColumnsRequest {
+            common::proto::kompress::table_definition::SetRowDisplayColumnsRequest {
                 profile_name: profile.clone(), table_name: "countries".into(),
                 row_display_columns: vec!["code".into()], expected_row_version: table_revision,
             }).await.unwrap();
@@ -1334,7 +1334,7 @@ mod linked_index {
     #[tokio::test]
     #[parallel(db)]
     async fn saved_version_hits_show_the_labels_they_were_saved_with() {
-        use common::proto::komp_ac::search::SearchVersionScope;
+        use common::proto::kompress::search::SearchVersionScope;
         let pool = setup_isolated_db().await;
         let _ = server::auth::rbac::init_rbac(&pool).await;
         let profile = unique_profile_name();

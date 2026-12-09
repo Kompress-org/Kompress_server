@@ -1,5 +1,5 @@
 use crate::db::{self, DatabaseConfig, DatabaseMode, MIGRATOR};
-use common::proto::komp_ac::backup::{DatabaseInfo, ListDatabasesResponse};
+use common::proto::kompress::backup::{DatabaseInfo, ListDatabasesResponse};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -302,7 +302,7 @@ async fn inspect_database(
     let status = if unmanaged_objects {
         "Contains unmanaged objects; migrations are disabled"
     } else if incomplete_application_schema {
-        "Required Komp tables are missing"
+        "Required Kompress tables are missing"
     } else if migration_history_dirty {
         "Migration history is inconsistent"
     } else if !has_objects {

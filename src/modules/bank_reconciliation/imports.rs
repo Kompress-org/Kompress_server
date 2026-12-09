@@ -2,7 +2,7 @@ use crate::column_types::money as amounts;
 use jiff_sqlx::ToSqlx;
 use std::collections::HashMap;
 
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use prost::Message;
 use sqlx::PgConnection;
 use tonic::Status;
@@ -585,7 +585,7 @@ mod tests {
     fn duplicate_identity_ignores_amount_scale_and_local_review_state() {
         let mut entry = api::Entry {
             booking_date: "2026-09-27".into(),
-            amount: Some(common::proto::komp_ac::common::Money { amount: "12.50".into(), currency: "EUR".into() }),
+            amount: Some(common::proto::kompress::common::Money { amount: "12.50".into(), currency: "EUR".into() }),
             reference: "000123".into(),
             bank_reference: "BANK-1".into(),
             ..Default::default()

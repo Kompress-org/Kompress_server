@@ -1,6 +1,6 @@
 use common::field_type::{AccountingField, FieldType};
 use crate::column_types::money as amounts;
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use common::row_currency::{CurrencySource, FillRule, RowCurrency};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;

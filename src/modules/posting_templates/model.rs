@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use common::field_type::FieldType;
-use common::proto::komp_ac::posting_templates as api;
+use common::proto::kompress::posting_templates as api;
 use rust_decimal::Decimal;
 use tonic::{Code, Status};
 

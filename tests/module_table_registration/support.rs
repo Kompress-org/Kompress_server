@@ -43,7 +43,7 @@ pub(super) async fn configuration(
 pub(super) fn module_scope(profile: &str) -> Option<td::ModuleScope> {
     Some(td::ModuleScope {
         target: Some(if profile == "global" {
-            td::module_scope::Target::Defaults(common::proto::komp_ac::common::Empty {})
+            td::module_scope::Target::Defaults(common::proto::kompress::common::Empty {})
         } else {
             td::module_scope::Target::ProfileName(profile.into())
         }),
@@ -144,7 +144,7 @@ impl Fixture {
         &self,
         profile: &str,
         table: &str,
-        values: HashMap<String, common::proto::komp_ac::common::CellValue>,
+        values: HashMap<String, common::proto::kompress::common::CellValue>,
     ) -> Result<data::PostTableDataResponse, tonic::Status> {
         server::tables_data::post_table_data(
             &self.db,

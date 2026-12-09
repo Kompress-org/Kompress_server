@@ -1,7 +1,7 @@
 //! The application conversion contract. Providers own rate rules and storage;
 //! this service selects a module and records committed uses in the caller's transaction.
 
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rusty_money::iso;
@@ -10,7 +10,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::IsoMoney;
-pub use common::proto::komp_ac::common::CurrencyConversionOptions;
+pub use common::proto::kompress::common::CurrencyConversionOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

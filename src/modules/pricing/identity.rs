@@ -1,5 +1,5 @@
 use common::company_registry::{DIRECTORY_TABLE, registry_table};
-use common::proto::komp_ac::companies::CompanySource;
+use common::proto::kompress::companies::CompanySource;
 use sqlx::PgConnection;
 use tonic::Status;
 

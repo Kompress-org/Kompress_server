@@ -9,7 +9,7 @@ use crate::table_definition::models::ColumnDeclaration;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
-use common::proto::komp_ac::table_definition::{SetTableIndexesRequest, SetTableIndexesResponse};
+use common::proto::kompress::table_definition::{SetTableIndexesRequest, SetTableIndexesResponse};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -128,7 +128,7 @@ pub(crate) async fn store_table_indexes(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::Indexes)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::Indexes)?;
 
     let stored_indexes = serde_json::from_value::<Vec<String>>(table.indexes).map_err(|error| {
         crate::error::internal(format!("Failed to parse table indexes: {error}"))

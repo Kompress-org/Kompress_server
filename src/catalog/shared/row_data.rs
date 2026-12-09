@@ -3,7 +3,7 @@ use std::ops::{Deref, DerefMut};
 
 use common::alias::canonical_alias;
 use common::field_type::FieldType;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::kompress::table_definition::ColumnDefinition;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 

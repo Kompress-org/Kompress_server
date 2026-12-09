@@ -6,7 +6,7 @@ use common::company_registry::{
     DIRECTORY_MODULE, DIRECTORY_TABLE, RegistryClient, RegistryRecord, merge_suggestions,
     registry_table, validate_key,
 };
-use common::proto::komp_ac::companies::{companies_server::Companies, *};
+use common::proto::kompress::companies::{companies_server::Companies, *};
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, QueryBuilder, Row};
 

@@ -62,7 +62,7 @@ pub struct DirectConversion {
     pub(in crate::modules::exchange_rates) original_money: IsoMoney,
     pub(in crate::modules::exchange_rates) converted_money: IsoMoney,
     pub(in crate::modules::exchange_rates) rounding:
-        common::proto::komp_ac::table_definition::MoneyRounding,
+        common::proto::kompress::table_definition::MoneyRounding,
     pub(in crate::modules::exchange_rates) context: DirectConversionContext,
     pub(in crate::modules::exchange_rates) rate: ConversionRate,
     pub(in crate::modules::exchange_rates) selection_reason: String,
@@ -81,12 +81,12 @@ impl DirectConversion {
     }
     pub fn rounded(
         mut self,
-        rounding: common::proto::komp_ac::table_definition::MoneyRounding,
+        rounding: common::proto::kompress::table_definition::MoneyRounding,
     ) -> Self {
         self.rounding = rounding;
         self
     }
-    pub(crate) fn rounding(&self) -> common::proto::komp_ac::table_definition::MoneyRounding {
+    pub(crate) fn rounding(&self) -> common::proto::kompress::table_definition::MoneyRounding {
         self.rounding
     }
     pub fn converted_currency(&self) -> CurrencyCode {

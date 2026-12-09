@@ -1,7 +1,7 @@
 use crate::column_types::money as amounts;
 use std::collections::HashMap;
 
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::ResolveResult};
 use tonic::Status;
 

@@ -2,9 +2,9 @@
 
 use crate::table_definition::models::is_ledger_backed;
 use common::blueprint::ScriptEnforcement;
-use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use common::proto::kompress::common::cell_value::Kind;
+use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Postgres, Transaction};
@@ -300,13 +300,13 @@ fn post_request_hash(
 
 pub(crate) enum IncomingRow<'a> {
     /// A client request keyed by public column names.
-    Public(HashMap<String, common::proto::komp_ac::common::CellValue>),
+    Public(HashMap<String, common::proto::kompress::common::CellValue>),
     /// A staged import row, whose matched link columns are looked up in the
     /// linked records.
     Import {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
     },
     /// A row a server-side module built, already keyed by physical column.
     Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
@@ -537,7 +537,7 @@ async fn post_table_data_attempt(
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut import_links = None;
-    let mut reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::Key;
+    let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
         IncomingRow::Import {
             data,
@@ -980,7 +980,7 @@ async fn post_table_data_attempt(
                     ("v1", format!("{}", expected_value)),
                     ("v2", format!("{}", user_value)),
                 ],
-            ), &common::proto::komp_ac::tables_data::ImportRowProblem {
+            ), &common::proto::kompress::tables_data::ImportRowProblem {
                 title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
                 column: target_label.to_owned(),
                 received: Some(user_value.to_string()),
@@ -1437,7 +1437,7 @@ mod capability_tests {
 
     #[test]
     fn idempotency_includes_domain_options_and_ignores_input_map_order() {
-        let value = |text: &str| common::proto::komp_ac::common::CellValue {
+        let value = |text: &str| common::proto::kompress::common::CellValue {
             kind: Some(Kind::Text(text.to_string())),
         };
         let mut request = PostTableDataRequest {
@@ -1456,7 +1456,7 @@ mod capability_tests {
         // The same digits as a number are a different request.
         request.data.insert(
             "a".to_string(),
-            common::proto::komp_ac::common::CellValue {
+            common::proto::kompress::common::CellValue {
                 kind: Some(Kind::Integer(1)),
             },
         );

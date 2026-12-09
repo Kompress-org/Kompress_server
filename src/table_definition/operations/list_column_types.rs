@@ -1,5 +1,5 @@
 // src/table_definition/operations/list_column_types.rs
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     common::Empty,
     table_definition::{
         ColumnTypeSpelling, ListColumnTypesResponse,
@@ -120,7 +120,7 @@ mod tests {
     use super::list_column_types;
     use common::field_type::FieldType;
     use crate::column_types::registry::column_type_catalog;
-    use common::proto::komp_ac::{
+    use common::proto::kompress::{
         common::Empty,
         table_definition::{ColumnTypeSpelling, list_column_types_response::ColumnType},
     };

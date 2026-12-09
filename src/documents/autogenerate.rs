@@ -4,7 +4,7 @@ use std::pin::Pin;
 
 use anyhow::{Result, bail, ensure};
 use common::field_type::FieldType;
-use common::proto::komp_ac::document_data::SourceRecord;
+use common::proto::kompress::document_data::SourceRecord;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
 use tonic::Status;

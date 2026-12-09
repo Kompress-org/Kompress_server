@@ -125,10 +125,10 @@ identity after sorting, null policy, duplicate categories, signed-value handling
 incomplete gauge results, exact filter/action identities, timezone defaults, obsolete
 request suppression and CSV handling. They do not cover mounted React UI or server behavior.
 
-Rust tests were added in `komp-app/src/analytics.rs` and `server/src/reporting/`.
+Rust tests were added in `kompress-app/src/analytics.rs` and `server/src/reporting/`.
 They have not been run: repository instructions prohibit builds and pre-existing
 checks, and cache reuse for these targets/features has not been established.
-The relevant test filters are `analytics::tests` for package `komp-app` and
+The relevant test filters are `analytics::tests` for package `kompress-app` and
 `reporting::` for package `server`; execution/parameter binding tests require the
 existing DataFusion-enabled configuration. Use the project's existing cached
 feature, profile and target selections when running them.

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use common::proto::komp_ac::xml as api;
+use common::proto::kompress::xml as api;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;

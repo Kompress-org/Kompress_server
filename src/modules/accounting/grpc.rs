@@ -1,5 +1,5 @@
-use common::proto::komp_ac::accounting::accounting_server::Accounting;
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::accounting_server::Accounting;
+use common::proto::kompress::accounting::{
     AccountingPeriod, AccountingStatus, ApproveProfileRequest, ArchiveProfileApprovalRequest,
     ArchiveProfileApprovalResponse,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
@@ -500,8 +500,8 @@ impl Accounting for AccountingServiceImpl {
 
     async fn copy_carry_accounts_closing_rules(
         &self,
-        request: Request<common::proto::komp_ac::accounting::CopyCarryAccountsClosingRulesRequest>,
-    ) -> Result<Response<common::proto::komp_ac::accounting::CopyCarryAccountsClosingRulesResponse>, Status> {
+        request: Request<common::proto::kompress::accounting::CopyCarryAccountsClosingRulesRequest>,
+    ) -> Result<Response<common::proto::kompress::accounting::CopyCarryAccountsClosingRulesResponse>, Status> {
         let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
         authorize_period(&self.db_pool, &request, request.get_ref().target_period_id, rbac::action::READ).await?;
         let response = crate::modules::carry_accounts::copy_closing_rules(
@@ -512,8 +512,8 @@ impl Accounting for AccountingServiceImpl {
 
     async fn list_carry_accounts(
         &self,
-        request: Request<common::proto::komp_ac::accounting::ListCarryAccountsRequest>,
-    ) -> Result<Response<common::proto::komp_ac::accounting::ListCarryAccountsResponse>, Status> {
+        request: Request<common::proto::kompress::accounting::ListCarryAccountsRequest>,
+    ) -> Result<Response<common::proto::kompress::accounting::ListCarryAccountsResponse>, Status> {
         authorize_period(&self.db_pool, &request, request.get_ref().target_period_id, rbac::action::READ).await?;
         let response = crate::modules::carry_accounts::list_carry_accounts(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
@@ -537,7 +537,7 @@ impl Accounting for AccountingServiceImpl {
 
 #[cfg(test)]
 mod tests {
-    use common::proto::komp_ac::accounting::GetJournalRequest;
+    use common::proto::kompress::accounting::GetJournalRequest;
 
     #[test]
     fn deleted_journal_lines_are_hidden_by_default() {
@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         let error = crate::modules::accounting::get_accounting_period(
             &pool,
-            common::proto::komp_ac::accounting::GetAccountingPeriodRequest { period_id: 1 },
+            common::proto::kompress::accounting::GetAccountingPeriodRequest { period_id: 1 },
         )
         .await
         .unwrap_err();

@@ -114,7 +114,7 @@ impl ScriptFieldTypePolicy for FieldType {
 }
 
 pub(crate) fn read_columns(value: Value) -> Result<Vec<ColumnDeclaration>, Status> {
-    serde_json::from_value::<Vec<common::proto::komp_ac::table_definition::ColumnDefinition>>(value)
+    serde_json::from_value::<Vec<common::proto::kompress::table_definition::ColumnDefinition>>(value)
         .map_err(crate::error::internal)?
         .into_iter()
         .map(crate::table_definition::models::ColumnDeclaration::from_request)

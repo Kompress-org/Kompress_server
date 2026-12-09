@@ -1,7 +1,7 @@
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     inventory_valuation as wire, table_definition as td, tables_data as data,
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -231,7 +231,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
                     previous_revision_id: String::new(),
                     portions: vec![wire::CostPortion {
                         quantity: "10".into(),
-                        total: Some(common::proto::komp_ac::common::Money { amount: "60".into(), currency: "EUR".into() }),
+                        total: Some(common::proto::kompress::common::Money { amount: "60".into(), currency: "EUR".into() }),
                         finality: wire::Finality::Final as i32,
                         ..Default::default()
                     }],

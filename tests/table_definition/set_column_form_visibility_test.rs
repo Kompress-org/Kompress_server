@@ -1,5 +1,5 @@
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
     SetColumnFormVisibilityRequest,
 };

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ERP_AUTH_SERVER="${ERP_AUTH_SERVER:-localhost:50051}"
-ERP_TOKEN_DIR="${ERP_TOKEN_DIR:-${TMPDIR:-/tmp}/komp_ac-simulation2-tokens}"
+ERP_TOKEN_DIR="${ERP_TOKEN_DIR:-${TMPDIR:-/tmp}/kompress-simulation2-tokens}"
 
 authenticate_erp_users() {
   umask 077
@@ -27,7 +27,7 @@ grant_erp_data_permissions() {
     if grpcurl -plaintext \
       -H "authorization: $(<"$ERP_TOKEN_DIR/admin.bearer")" \
       -d '{"role":"accountant"}' "$ERP_AUTH_SERVER" \
-      komp_ac.auth.AuthService/ListRolePermissions \
+      kompress.auth.AuthService/ListRolePermissions \
       | jq -e --arg object "$object" --arg action "$action" \
         'any((.permissions // [])[]?; .object == $object and .action == $action) or
          any((.effectivePermissions // [])[]?; .object == $object and .action == $action)' \
@@ -38,7 +38,7 @@ grant_erp_data_permissions() {
       '{role:$role, object:$object, action:$action}' \
       | grpcurl -plaintext \
           -H "authorization: $(<"$ERP_TOKEN_DIR/admin.bearer")" \
-          -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/GrantPermission \
+          -d @ "$ERP_AUTH_SERVER" kompress.auth.AuthService/GrantPermission \
           >/dev/null
   done
 }
@@ -48,11 +48,11 @@ ensure_accountant() {
   admin_bearer="$(<"$ERP_TOKEN_DIR/admin.bearer")"
   role="$(grpcurl -plaintext \
     -H "authorization: $admin_bearer" \
-    -d '{}' "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/ListUsers \
+    -d '{}' "$ERP_AUTH_SERVER" kompress.auth.AuthService/ListUsers \
     | jq -er '.users[]? | select(.username == "filipko") | .role' 2>/dev/null || true)"
 
   if [[ -z "$role" ]]; then
-    grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/Register <<JSON >/dev/null
+    grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" kompress.auth.AuthService/Register <<JSON >/dev/null
 {"username":"filipko","email":"filipko@example.invalid","password":"","password_confirmation":"","timezone":"Europe/Bratislava","phone_country":"SK"}
 JSON
     role="guest"
@@ -61,13 +61,13 @@ JSON
     grpcurl -plaintext \
       -H "authorization: $admin_bearer" \
       -d '{"username":"filipko","role":"accountant"}' \
-      "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/AssignUserRole >/dev/null
+      "$ERP_AUTH_SERVER" kompress.auth.AuthService/AssignUserRole >/dev/null
   fi
 }
 
 login_and_store() {
   local username="$1" token_file="$2" password="${3-}" response access_token
-  if ! response="$(grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/Login <<JSON
+  if ! response="$(grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" kompress.auth.AuthService/Login <<JSON
 {"identifier":"$username","password":"$password"}
 JSON
   )"; then

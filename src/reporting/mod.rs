@@ -11,7 +11,7 @@ mod store;
 use crate::analytics::AnalyticsServiceImpl;
 use sqlx::PgPool;
 
-pub use common::proto::komp_ac::analytics::reporting_service_server::ReportingServiceServer;
+pub use common::proto::kompress::analytics::reporting_service_server::ReportingServiceServer;
 
 #[derive(Clone)]
 pub struct ReportingServiceImpl {

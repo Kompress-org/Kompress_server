@@ -2,7 +2,7 @@ use super::{model, storage};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::typed_column::{self, ResolvedTable, RowLock, RowVisibility};
-use common::proto::komp_ac::sales::{DocumentKind, SaleState};
+use common::proto::kompress::sales::{DocumentKind, SaleState};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 

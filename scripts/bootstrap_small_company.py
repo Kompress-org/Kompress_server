@@ -398,7 +398,7 @@ class Bootstrap:
 
     def login(self, identifier: str, password: str) -> str:
         response = self.grpc.call(
-            "auth.proto", "komp_ac.auth.AuthService/Login",
+            "auth.proto", "kompress.auth.AuthService/Login",
             {"identifier": identifier, "password": password},
         )
         return str(response["accessToken"])
@@ -418,7 +418,7 @@ class Bootstrap:
         self.accountant_token = self.login(self.args.accountant_user, self.args.accountant_password)
         tree = self.grpc.call(
             "table_definition.proto",
-            "komp_ac.table_definition.TableDefinition/GetProfileTree",
+            "kompress.table_definition.TableDefinition/GetProfileTree",
             {}, self.admin_token,
         )
         profile_exists = any(item.get("name") == self.args.profile for item in tree.get("profiles", []))
@@ -432,7 +432,7 @@ class Bootstrap:
     def create_tables(self) -> None:
         tree = self.grpc.call(
             "table_definition.proto",
-            "komp_ac.table_definition.TableDefinition/GetProfileTree",
+            "kompress.table_definition.TableDefinition/GetProfileTree",
             {}, self.admin_token,
         )
         profile = next(
@@ -457,7 +457,7 @@ class Bootstrap:
             }
             self.grpc.call(
                 "table_definition.proto",
-                "komp_ac.table_definition.TableDefinition/PostTableDefinition",
+                "kompress.table_definition.TableDefinition/PostTableDefinition",
                 request, self.admin_token,
             )
             self.state["tables"][name] = 0
@@ -465,7 +465,7 @@ class Bootstrap:
 
         tree = self.grpc.call(
             "table_definition.proto",
-            "komp_ac.table_definition.TableDefinition/GetProfileTree",
+            "kompress.table_definition.TableDefinition/GetProfileTree",
             {}, self.admin_token,
         )
         profile = next(item for item in tree["profiles"] if item["name"] == self.args.profile)
@@ -483,7 +483,7 @@ class Bootstrap:
                 continue
             response = self.grpc.call(
                 "table_script.proto",
-                "komp_ac.table_script.TableScript/PostTableScript",
+                "kompress.table_script.TableScript/PostTableScript",
                 {
                     "table_definition_id": self.state["tables"][table],
                     "target_column": target,
@@ -500,7 +500,7 @@ class Bootstrap:
         if stored is not None:
             return int(stored)
         response = self.grpc.call(
-            "tables_data.proto", "komp_ac.tables_data.TablesData/PostTableData",
+            "tables_data.proto", "kompress.tables_data.TablesData/PostTableData",
             {"profile_name": self.args.profile, "table_name": table, "data": data},
             self.accountant_token,
         )
@@ -748,7 +748,7 @@ class Bootstrap:
         failures = []
         for (table, row_id), expected in self.expected.items():
             response = self.grpc.call(
-                "tables_data.proto", "komp_ac.tables_data.TablesData/GetTableData",
+                "tables_data.proto", "kompress.tables_data.TablesData/GetTableData",
                 {"profile_name": self.args.profile, "table_name": table, "id": row_id},
                 self.accountant_token,
             )

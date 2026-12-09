@@ -5,7 +5,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, EmptyTableDefinition, PutTableDefinitionRequest,
     PutTableDefinitionResponse,
 };
@@ -206,7 +206,7 @@ async fn execute_put(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::ReplaceDefinition)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::ReplaceDefinition)?;
     if table.row_revision != expected_row_version {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

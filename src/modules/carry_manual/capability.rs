@@ -27,8 +27,8 @@ impl Capability for CarryManualCapability {
     fn id(&self) -> &'static str {
         super::ID
     }
-    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
-        &[common::proto::komp_ac::table_definition::ModuleRole::YearCarry]
+    fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
+        &[common::proto::kompress::table_definition::ModuleRole::YearCarry]
     }
     fn requested_data(&self) -> &'static [crate::capabilities::contracts::DataExportId] {
         REQUESTED_DATA

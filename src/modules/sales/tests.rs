@@ -1,9 +1,9 @@
 use super::{SalesCapability, model, rules};
 use crate::capabilities::contracts::Capability;
 use common::field_type::{FieldType, SalesField};
-use common::proto::komp_ac::sales::{DocumentKind as Kind, SaleState as State};
+use common::proto::kompress::sales::{DocumentKind as Kind, SaleState as State};
 use crate::catalog::shared::cell::Cell;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value as value};
+use common::proto::kompress::common::{CellValue as Value, cell_value as value};
 
 #[test]
 fn agreement_states_are_terminal_and_workflows_do_not_mix() {
@@ -95,7 +95,7 @@ async fn manual_money_totals_support_setup_workflow_copy_and_import(pool: sqlx::
 
 async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool) {
     use super::storage;
-    use common::proto::komp_ac::{
+    use common::proto::kompress::{
         table_definition::{
             ColumnDefinition, ModuleScope, PostTableDefinitionRequest,
             SetModuleConfigurationRequest, module_scope,
@@ -260,7 +260,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         for amount in ["200", "100"] {
             crate::table_script::post_table_script(
                 &pool,
-                common::proto::komp_ac::table_script::PostTableScriptRequest {
+                common::proto::kompress::table_script::PostTableScriptRequest {
                     table_definition_id: *document,
                     target_column: "Total".into(),
                     script: format!("(money-new \"EUR\" (decimal \"{amount}\"))"),
@@ -316,7 +316,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         .unwrap();
     crate::table_definition::set_column_presentation(
         &db,
-        common::proto::komp_ac::table_definition::SetColumnPresentationRequest {
+        common::proto::kompress::table_definition::SetColumnPresentationRequest {
             profile_name: "sales_rules".into(),
             table_name: "quotes".into(),
             expected_row_version: version,
@@ -324,7 +324,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
                 .iter()
                 .filter(|(table, _, _)| table == document)
                 .map(
-                    |(_, id, name)| common::proto::komp_ac::table_definition::ColumnPresentation {
+                    |(_, id, name)| common::proto::kompress::table_definition::ColumnPresentation {
                         column_id: *id,
                         alias: if id == customer_column {
                             "Buyer".into()
@@ -394,7 +394,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let mut invalid_updates = vec![HashMap::from([(
         "Buyer".into(),
         Value {
-            kind: Some(value::Kind::Empty(common::proto::komp_ac::common::Empty {})),
+            kind: Some(value::Kind::Empty(common::proto::kompress::common::Empty {})),
         },
     )])];
     if calculated {
@@ -485,7 +485,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     // Saving a version rewrites the row, which the accepted quote's freeze forbids.
     let snapshot = crate::tables_data::save_row_version(
         &pool,
-        common::proto::komp_ac::tables_data::SaveRowVersionRequest {
+        common::proto::kompress::tables_data::SaveRowVersionRequest {
             profile_name: "sales_rules".into(),
             table_name: "quotes".into(),
             id: inserted.inserted_id,
@@ -556,7 +556,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     tx.commit().await.unwrap();
     let exported = crate::table_definition::export_profile_blueprint(
         &db,
-        common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+        common::proto::kompress::table_definition::ExportProfileBlueprintRequest {
             profile_name: "sales_rules".into(),
             table_names: vec![],
         },
@@ -574,7 +574,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     );
     let plan = crate::table_definition::plan_profile_blueprint_import(
         &db,
-        common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+        common::proto::kompress::table_definition::PlanProfileBlueprintImportRequest {
             keep_existing_tables: vec![],
             target_profile_name: "sales_import".into(),
             blueprint_json: exported.blueprint_json.clone(),
@@ -585,7 +585,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     assert!(plan.can_import, "{:?}", plan.actions);
     crate::table_definition::import_profile_blueprint(
         &db,
-        common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+        common::proto::kompress::table_definition::ImportProfileBlueprintRequest {
             keep_existing_tables: vec![],
             target_profile_name: "sales_import".into(),
             blueprint_json: exported.blueprint_json,
@@ -597,7 +597,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .unwrap();
     crate::table_definition::copy_profile(
         &db,
-        common::proto::komp_ac::table_definition::CopyProfileRequest {
+        common::proto::kompress::table_definition::CopyProfileRequest {
             source_profile_name: "sales_rules".into(),
             target_profile_name: "sales_copy".into(),
             table_names: vec![],

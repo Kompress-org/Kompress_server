@@ -2,7 +2,7 @@ use crate::common::close_balance_only_fixture as close_accounting_period;
 use crate::common::{
     create_account_fixture, money, provision_accounting, setup_isolated_db, test_profile_name,
 };
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     ConfigureClosingPeriodRequest, GetTrialBalanceRequest, JournalLineInput, JournalSide,
@@ -24,7 +24,7 @@ async fn setup_accounting_db() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         self as td, table_definition_server::TableDefinition,
     };
     let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
@@ -98,7 +98,7 @@ fn balanced_lines() -> Vec<JournalLineInput> {
 #[tokio::test]
 #[serial_test::serial]
 async fn trial_balance_data_access_can_be_revoked_without_blocking_accounting_balances() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         self as td, table_definition_server::TableDefinition,
     };
     let (pool, profile) = setup_accounting_db().await;
@@ -1355,7 +1355,7 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
 #[tokio::test]
 #[serial_test::serial]
 async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
-    use common::proto::komp_ac::accounting::ListAccountingPeriodsRequest;
+    use common::proto::kompress::accounting::ListAccountingPeriodsRequest;
     use server::modules::accounting::{list_accounting_periods, list_closing_periods};
     let (pool, profile) = setup_accounting_db().await;
     let actor: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, timezone, phone_country) VALUES ('internal-closer', 'accountant', 'UTC', 'SK') RETURNING id")

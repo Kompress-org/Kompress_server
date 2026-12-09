@@ -1,5 +1,5 @@
 use crate::modules::accounting::{AccountNumber, account_values::StatementClass};
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     CarryAccountsAccountType, CarryAccountsClosingRule, CarryAccountsSelectionAction,
     CarryAccountsSelectionStatus as SelectionStatus, carry_accounts_closing_rule::What,
 };

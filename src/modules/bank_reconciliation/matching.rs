@@ -1,7 +1,7 @@
 use crate::column_types::money as amounts;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use prost::Message;
 use rusty_money::iso::Currency;
 use sqlx::PgConnection;
@@ -1021,7 +1021,7 @@ mod tests {
     fn entry(currency: &str) -> api::Entry {
         api::Entry {
             id: "1".into(),
-            amount: Some(common::proto::komp_ac::common::Money { amount: "60".into(), currency: currency.into() }),
+            amount: Some(common::proto::kompress::common::Money { amount: "60".into(), currency: currency.into() }),
             reference: "FA-001".into(),
             ..Default::default()
         }
@@ -1063,8 +1063,8 @@ mod tests {
         }
     }
 
-    fn proto(amount: &str, currency: &str) -> common::proto::komp_ac::common::Money {
-        common::proto::komp_ac::common::Money {
+    fn proto(amount: &str, currency: &str) -> common::proto::kompress::common::Money {
+        common::proto::kompress::common::Money {
             amount: amount.into(),
             currency: currency.into(),
         }

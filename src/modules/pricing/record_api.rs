@@ -1,4 +1,4 @@
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     PostTableDataRequest, PostTableDataResponse, PutTableDataRequest, PutTableDataResponse,
 };
 use sqlx::PgPool;

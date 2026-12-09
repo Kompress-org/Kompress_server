@@ -1,4 +1,4 @@
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use jiff_sqlx::ToSqlx;
 use sqlx::PgConnection;
 use tonic::Status;

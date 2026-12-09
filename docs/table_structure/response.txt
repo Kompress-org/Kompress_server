@@ -4,7 +4,7 @@ grpcurl -plaintext \
     "table_names": ["2025_customer", "2025_order"]
   }' \
   localhost:50051 \
-  komp_ac.table_structure.TableStructureService/GetTableStructure
+  kompress.table_structure.TableStructureService/GetTableStructure
 {
   "tableStructures": {
     "2025_customer": {

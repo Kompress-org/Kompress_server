@@ -5,10 +5,10 @@
 //! translation back into the caller's own vocabulary.
 
 use crate::common::{resolve_db_column_name, setup_isolated_db, unique_profile_name};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::{PostTableDataRequest, PutTableDataRequest};
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
 use server::db::DatabaseContext;
 use server::table_definition::post_table_definition;
 use server::tables_data::{post_table_data, put_table_data};

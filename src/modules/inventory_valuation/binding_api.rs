@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use common::proto::komp_ac::{inventory_valuation as api, table_definition as td};
+use common::proto::kompress::{inventory_valuation as api, table_definition as td};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 

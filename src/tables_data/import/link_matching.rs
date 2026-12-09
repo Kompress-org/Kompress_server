@@ -5,7 +5,7 @@ use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::link_paths::{
     LabelMatches, LinkTarget, load_link_targets, resolve_label,
 };
-use common::proto::komp_ac::tables_data::TableDataImportRow;
+use common::proto::kompress::tables_data::TableDataImportRow;
 use sqlx::{PgConnection, PgPool};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use tonic::Status;
@@ -30,9 +30,9 @@ impl ImportLinkMatch {
     /// Reads a match from the import contract. The column names stay as the
     /// message carries them: public in a request, physical in a staged row.
     fn from_proto(
-        link_match: &common::proto::komp_ac::tables_data::ImportLinkMatch,
+        link_match: &common::proto::kompress::tables_data::ImportLinkMatch,
     ) -> Result<Self, Status> {
-        use common::proto::komp_ac::tables_data::import_link_match::By;
+        use common::proto::kompress::tables_data::import_link_match::By;
         let by = match &link_match.by {
             Some(By::DisplayValue(_)) => LinkMatchBy::DisplayValue,
             Some(By::TargetColumn(column)) if !column.is_empty() => {
@@ -88,13 +88,13 @@ async fn stage_import_link_match(
     db_pool: &PgPool,
     table_definition_id: i64,
     column_names: &crate::catalog::shared::row_data::ColumnNames,
-    requested: &common::proto::komp_ac::tables_data::ImportLinkMatch,
-) -> Result<common::proto::komp_ac::tables_data::ImportLinkMatch, Status> {
-    use common::proto::komp_ac::tables_data::import_link_match::By;
+    requested: &common::proto::kompress::tables_data::ImportLinkMatch,
+) -> Result<common::proto::kompress::tables_data::ImportLinkMatch, Status> {
+    use common::proto::kompress::tables_data::import_link_match::By;
     let link_match = ImportLinkMatch::from_proto(requested)?;
     let link_column = column_names.physical(&link_match.link_column)?.to_string();
     let by = match link_match.by {
-        LinkMatchBy::DisplayValue => By::DisplayValue(common::proto::komp_ac::common::Empty {}),
+        LinkMatchBy::DisplayValue => By::DisplayValue(common::proto::kompress::common::Empty {}),
         LinkMatchBy::Column(target_column) => {
             let links = load_link_targets(
                 &mut *db_pool.acquire().await.map_err(crate::error::internal)?,
@@ -130,7 +130,7 @@ async fn stage_import_link_match(
             By::TargetColumn(physical)
         }
     };
-    Ok(common::proto::komp_ac::tables_data::ImportLinkMatch {
+    Ok(common::proto::kompress::tables_data::ImportLinkMatch {
         link_column,
         by: Some(by),
     })
@@ -139,8 +139,8 @@ async fn stage_import_link_match(
 /// Public-to-physical rules resolved once per staging chunk.
 pub(super) struct StagedLinkMatches {
     matches: Vec<(
-        common::proto::komp_ac::tables_data::ImportLinkMatch,
-        common::proto::komp_ac::tables_data::ImportLinkMatch,
+        common::proto::kompress::tables_data::ImportLinkMatch,
+        common::proto::kompress::tables_data::ImportLinkMatch,
     )>,
 }
 

@@ -6,7 +6,7 @@
 //! [`settle_row_currencies`], so a stored amount is always paired with the
 //! currency it was written in.
 
-use common::proto::komp_ac::common::CurrencyFill;
+use common::proto::kompress::common::CurrencyFill;
 use common::row_currency::{CurrencyKey, CurrencySource, FillRule, RowCurrency};
 use rusty_money::iso::Currency;
 use sqlx::Row;
@@ -120,7 +120,7 @@ pub(crate) fn stored(row_currency: &RowCurrency) -> StoredRowCurrency<'_> {
 /// What a declaration asks for, still naming columns as the request does.
 pub(crate) fn from_declaration(
     field_type: &common::field_type::FieldType,
-    definition: Option<&common::proto::komp_ac::table_definition::RowCurrencyDefinition>,
+    definition: Option<&common::proto::kompress::table_definition::RowCurrencyDefinition>,
 ) -> Result<RowCurrency, Status> {
     let Some(definition) = definition else {
         // Every currency column has a fill, so every write settles it.
@@ -167,7 +167,7 @@ pub(crate) fn from_declaration(
 }
 
 fn fill_rule_from_definition(
-    definition: &common::proto::komp_ac::table_definition::RowCurrencyDefinition,
+    definition: &common::proto::kompress::table_definition::RowCurrencyDefinition,
 ) -> Result<FillRule, Status> {
     let fill = CurrencyFill::try_from(definition.fill).map_err(|_| {
         crate::i18n::status(Code::InvalidArgument, "server-row-currency-fill")

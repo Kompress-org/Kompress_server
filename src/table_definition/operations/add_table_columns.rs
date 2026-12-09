@@ -17,7 +17,7 @@ use crate::table_definition::operations::post_table_definition::{
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 use common::row_currency::RowCurrency;
 use common::alias::{canonical_alias, canonical_table_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, MoneyRounding, TableDefinitionResponse,
 };
 use sqlx::{Postgres, Transaction};
@@ -35,7 +35,7 @@ struct PreparedColumn {
     virtual_value: bool,
     display_name: String,
     field_type: FieldType,
-    link_mode: common::proto::komp_ac::table_definition::LinkMode,
+    link_mode: common::proto::kompress::table_definition::LinkMode,
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
@@ -56,7 +56,7 @@ struct SqlColumnAddition {
     physical_name: String,
     display_name: String,
     field_type: FieldType,
-    link_mode: common::proto::komp_ac::table_definition::LinkMode,
+    link_mode: common::proto::kompress::table_definition::LinkMode,
     sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
@@ -76,9 +76,9 @@ pub(crate) enum ChildReferenceCreation {
 }
 
 pub(crate) struct PreparedAddColumns {
-    pub(super) recipe_columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition>,
+    pub(super) recipe_columns: Vec<common::proto::kompress::table_definition::ColumnDefinition>,
     pub(super) child_reference_creation: ChildReferenceCreation,
-    recipe_aliases: Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>,
+    recipe_aliases: Vec<common::proto::kompress::table_definition::GeneratedColumnAlias>,
     profile_name: String,
     table_name: String,
     columns: Vec<PreparedColumn>,
@@ -453,7 +453,7 @@ pub(crate) async fn execute_add_columns(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::AddColumns)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::AddColumns)?;
     let mut stored_columns: Vec<ColumnDeclaration> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
@@ -990,7 +990,7 @@ fn generate_index_sql(
 
 #[cfg(test)]
 mod tests {
-    use common::proto::komp_ac::table_definition::ColumnDefinition;
+    use common::proto::kompress::table_definition::ColumnDefinition;
     use super::*;
 
     #[test]
@@ -1001,7 +1001,7 @@ mod tests {
                 name: name.into(), field_type: "link(company_directory)".into(),
                 ..Default::default()
             }).collect(),
-            generated_aliases: vec![common::proto::komp_ac::table_definition::GeneratedColumnAlias {
+            generated_aliases: vec![common::proto::kompress::table_definition::GeneratedColumnAlias {
                 generated_name: "Customer source".into(), alias: "Customer search".into(),
             }],
             ..Default::default()

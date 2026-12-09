@@ -42,7 +42,7 @@ class Fixture:
         self.expected = {**size, "chart": 2, "calculated_lines": 0, "order_lines": 0, "deliveries": 0, "journal_lines": 2}
 
     def rpc(self, service, method, data, role="admin"):
-        return self.runtime.rpc(f"komp_ac.{service}/{method}", data, self.tokens.get(role))
+        return self.runtime.rpc(f"kompress.{service}/{method}", data, self.tokens.get(role))
 
     def prepare(self):
         self.runtime.stage("Creating users, grants, table definitions and scripts")

@@ -5,13 +5,13 @@
 //! stops being unique only while no row holds a value for it.
 
 use crate::common::{setup_isolated_db, unique_profile_name};
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
+use common::proto::kompress::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest, SetColumnUniqueRequest,
     SetColumnUniqueResponse,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use server::db::DatabaseContext;

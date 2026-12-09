@@ -452,7 +452,7 @@ pub(crate) async fn verify_import_assertions(
             let status = crate::i18n::status_args(tonic::Code::InvalidArgument,
                 "server-template-93c20c8fcc07", &[("v0", link_display.clone())]);
             return Err(common::grpc_error::with_import_row_problem(status,
-                &common::proto::komp_ac::tables_data::ImportRowProblem {
+                &common::proto::kompress::tables_data::ImportRowProblem {
                     title: crate::i18n::text_args("server-import-projection-no-link", &[]),
                     column: projection.output_display.clone(),
                     received: Some(supplied.to_string()),
@@ -510,7 +510,7 @@ pub(crate) async fn verify_import_assertions(
             };
             let help = if database_row.is_some() { "server-import-projection-help" } else { "server-import-projection-link-empty-help" };
             return Err(common::grpc_error::with_import_row_problem(status,
-                &common::proto::komp_ac::tables_data::ImportRowProblem {
+                &common::proto::kompress::tables_data::ImportRowProblem {
                     title: crate::i18n::text_args("server-import-projection-mismatch", &[]),
                     column: projection.output_display.clone(),
                     received: Some(supplied.unwrap_or_default()),

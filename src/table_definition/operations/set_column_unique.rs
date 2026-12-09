@@ -7,7 +7,7 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
-use common::proto::komp_ac::table_definition::{SetColumnUniqueRequest, SetColumnUniqueResponse};
+use common::proto::kompress::table_definition::{SetColumnUniqueRequest, SetColumnUniqueResponse};
 use tonic::Status;
 
 struct UniqueTable {
@@ -83,7 +83,7 @@ pub async fn set_column_unique(
         &source.relation,
         source.storage.as_ref(),
     )
-    .require(common::proto::komp_ac::table_definition::CatalogFeature::Indexes)?;
+    .require(common::proto::kompress::table_definition::CatalogFeature::Indexes)?;
     if table.row_revision != request.expected_row_version {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

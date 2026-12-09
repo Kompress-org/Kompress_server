@@ -16,12 +16,12 @@ register_request="$(jq -cn \
   '{template_name:$template_name,input_table_name:$input_table_name,template_source:$typst_source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.13.1"}')"
 template_version_id="$(printf '%s' "$register_request" \
   | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-      "$SERVER" komp_ac.document_data.DocumentDataService/RegisterDocumentTemplate \
+      "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate \
   | jq -er '.templateVersion.id')"
 
 enabled_version_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
-  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledDocumentTemplates \
+  "$SERVER" kompress.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -r --arg name "$TEMPLATE_NAME" '.templates[]? | select(.templateName == $name) | .id' \
   | head -n 1)"
 
@@ -102,7 +102,7 @@ jq -cn \
     ]
   }' \
   | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-      "$SERVER" komp_ac.table_definition.TableDefinition/ApplyInvoiceTemplateTable \
+      "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable \
   | jq -e '.success == true' >/dev/null
 
 printf 'Registered and enabled Typst invoice template version %s for %s.\n' \

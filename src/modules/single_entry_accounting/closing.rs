@@ -1,5 +1,5 @@
 use crate::column_types::money as amounts;
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
@@ -84,7 +84,7 @@ async fn closing_rate(
             target_currency: crate::column_types::money::require_iso_currency_code(accounting)
                 .map_err(Status::invalid_argument)?,
             basis_date: ends_on,
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::HalfUp,
             purpose: ConversionPurpose::ClosingValuation {
                 policy,
                 source_id: (!rule.rate_source.is_empty()).then(|| rule.rate_source.clone()),
@@ -299,8 +299,8 @@ async fn valued(
     ends_on: jiff::civil::Date,
     column: &'static str,
     id: i64,
-    balance: Option<&common::proto::komp_ac::common::Money>,
-    balance_accounting: Option<&common::proto::komp_ac::common::Money>,
+    balance: Option<&common::proto::kompress::common::Money>,
+    balance_accounting: Option<&common::proto::kompress::common::Money>,
     currency: &str,
     accounting: &str,
 ) -> Result<bool, Status> {

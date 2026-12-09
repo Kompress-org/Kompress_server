@@ -5,7 +5,7 @@ use crate::catalog::repo::columns::{self as column_repo, StoredColumn};
 use crate::catalog::shared::typed_column::{
     self, ColumnMismatch, LinkColumn, MoneyColumn, ResolvedTable, RowVisibility, TextColumn,
 };
-use common::proto::komp_ac::sales::DocumentKind;
+use common::proto::kompress::sales::DocumentKind;
 use sqlx::PgConnection;
 use tonic::Status;
 

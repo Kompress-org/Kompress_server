@@ -2,11 +2,11 @@ use crate::common::{
     SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
     superadmin_request,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, DeleteTableRequest,
     PostTableDefinitionRequest, SetColumnPresentationRequest,
 };
-use common::proto::komp_ac::table_structure::GetTableStructureRequest;
+use common::proto::kompress::table_structure::GetTableStructureRequest;
 use server::catalog::shared::object_naming::MAX_TABLE_NAME_LENGTH;
 use server::db::DatabaseContext;
 use server::table_definition::delete_table;
@@ -444,7 +444,7 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "orders".to_string(),
                 },
@@ -524,8 +524,8 @@ async fn set_single_column_alias_does_not_record_history_when_transaction_fails(
 #[tokio::test]
 #[parallel(db)]
 async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
-    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
-    use common::proto::komp_ac::table_validation::{
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
+    use common::proto::kompress::table_validation::{
         FieldValidation, GetTableValidationRequest, LockFieldValidationRequest,
         UpdateFieldValidationRequest, table_validation_service_server::TableValidationService,
     };
@@ -758,11 +758,11 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
 #[tokio::test]
 #[parallel(db)]
 async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() {
-    use common::proto::komp_ac::tables_data::{
+    use common::proto::kompress::tables_data::{
         GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
     };
-    use common::proto::komp_ac::common::CellValue as Value;
-    use common::proto::komp_ac::common::cell_value::Kind;
+    use common::proto::kompress::common::CellValue as Value;
+    use common::proto::kompress::common::cell_value::Kind;
     use server::search::IndexCommand;
     use server::tables_data::get_table_data;
     use server::tables_data::post_table_data;
@@ -1018,7 +1018,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
 #[tokio::test]
 #[parallel(db)]
 async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
-    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
     use server::table_definition::add_table_columns;
 
     let pool = setup_isolated_db().await;
@@ -1158,9 +1158,9 @@ async fn a_column_alias_may_end_in_id() {
 #[tokio::test]
 #[parallel(db)]
 async fn a_link_is_returned_once_and_never_by_its_ordinal() {
-    use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
-    use common::proto::komp_ac::common::CellValue as Value;
-    use common::proto::komp_ac::common::cell_value::Kind;
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PostTableDataRequest};
+    use common::proto::kompress::common::CellValue as Value;
+    use common::proto::kompress::common::cell_value::Kind;
     use server::search::IndexCommand;
     use server::tables_data::get_table_data;
     use server::tables_data::post_table_data;
@@ -1317,7 +1317,7 @@ async fn a_table_name_may_end_in_id() {
 #[tokio::test]
 #[parallel(db)]
 async fn a_late_link_is_validated_before_the_table_is_altered() {
-    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
     use server::table_definition::add_table_columns;
     use tonic::Code;
 
@@ -1392,8 +1392,8 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
 #[tokio::test]
 #[parallel(db)]
 async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
-    use common::proto::komp_ac::table_script::table_script_server::TableScript;
-    use common::proto::komp_ac::table_script::{GetTableScriptsRequest, PostTableScriptRequest};
+    use common::proto::kompress::table_script::table_script_server::TableScript;
+    use common::proto::kompress::table_script::{GetTableScriptsRequest, PostTableScriptRequest};
     use server::table_script::grpc::TableScriptService;
     use server::table_script::post_table_script;
 
@@ -1445,7 +1445,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
-                    link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32,
+                    link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32,
                     linked_value: None,
                     row_currency: None,
                     conversion: None,

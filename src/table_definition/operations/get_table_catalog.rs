@@ -5,7 +5,7 @@ use crate::table_definition::qr_input_config::{
     TableQrInputConfig, load_table_qr_input_configs_public,
 };
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     GetTableCatalogRequest, GetTableCatalogResponse,
     profile_tree_response::{Dependency, Table},
 };
@@ -37,7 +37,7 @@ impl From<CatalogTable> for Table {
             name: table.name,
             depends_on: table.depends_on,
             row_display_columns: table.row_display_columns,
-            table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(
+            table_kind: common::proto::kompress::table_definition::ManagedTableKind::from(
                 table.table_kind,
             )
             .into(),

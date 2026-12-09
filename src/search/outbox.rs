@@ -62,7 +62,7 @@ impl TryFrom<String> for SearchIndexOperation {
     }
 }
 
-impl From<SearchIndexOperation> for common::proto::komp_ac::search::SearchIndexOperation {
+impl From<SearchIndexOperation> for common::proto::kompress::search::SearchIndexOperation {
     fn from(operation: SearchIndexOperation) -> Self {
         match operation {
             SearchIndexOperation::Upsert => Self::Upsert,
@@ -254,7 +254,7 @@ pub(crate) async fn record_indexed_values(
              WHERE link.linked_table_id = $1 AND link.mode = $2
                AND (owner.name = $3 OR definition.is_global)"#,
             table_id,
-            common::proto::komp_ac::table_definition::LinkMode::Lookup as i16,
+            common::proto::kompress::table_definition::LinkMode::Lookup as i16,
             profile,
         ).fetch_all(&mut *connection).await?;
         for link in links {

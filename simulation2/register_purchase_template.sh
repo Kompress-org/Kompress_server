@@ -12,9 +12,9 @@ ADMIN_BEARER="$(<"$ERP_TOKEN_DIR/admin.bearer")"
 request="$(jq -cn --arg name "$TEMPLATE_NAME" --rawfile source "$SCRIPT_DIR/purchase_invoice.typ" \
   '{template_name:$name,input_table_name:"purchase_invoices",template_source:$source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.13.1"}')"
 version_id="$(printf '%s' "$request" | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-  "$SERVER" komp_ac.document_data.DocumentDataService/RegisterDocumentTemplate | jq -er '.templateVersion.id')"
+  "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate | jq -er '.templateVersion.id')"
 enabled_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d "{\"profile_name\":\"$PROFILE\"}" \
-  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledDocumentTemplates \
+  "$SERVER" kompress.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -r --arg name "$TEMPLATE_NAME" '.templates[]? | select(.templateName == $name) | .id' | head -n 1)"
 if [[ -n "$enabled_id" ]]; then
   [[ "$enabled_id" == "$version_id" ]] || { printf 'Purchase template version drift in %s; use a fresh profile.\n' "$PROFILE" >&2; exit 1; }
@@ -56,6 +56,6 @@ jq -cn --arg profile "$PROFILE" --arg template "$TEMPLATE_NAME" --argjson versio
     {field_path:"items[].line_total",collection_path:"items[]",column_name:"line_total"}
   ]
 }' | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-  "$SERVER" komp_ac.table_definition.TableDefinition/ApplyInvoiceTemplateTable | jq -e '.success == true' >/dev/null
+  "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable | jq -e '.success == true' >/dev/null
 
 printf 'Registered and enabled Typst purchase-invoice template version %s for %s.\n' "$version_id" "$PROFILE"

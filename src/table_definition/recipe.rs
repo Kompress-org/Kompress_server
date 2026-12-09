@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use common::alias::{canonical_alias, canonical_table_name};
 use common::blueprint::{ColumnDeclaration, CurrencyFillDeclaration};
 use common::field_type::FieldType;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition, RowCurrencyDefinition,
 };
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ pub(crate) fn typed_linked_value(
         }),
         row_currency: source.row_money.then(|| RowCurrencyDefinition {
             column: format!("{}_currency", column.name),
-            fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
+            fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
             ..Default::default()
         }),
         conversion: None,
@@ -467,7 +467,7 @@ pub(crate) async fn record_unique(
 mod tests {
     use super::*;
     use common::blueprint::{ConversionDeclaration, LedgerPostingDeclaration, LinkedValueDeclaration, RowCurrencyDeclaration};
-    use common::proto::komp_ac::table_definition::LinkMode;
+    use common::proto::kompress::table_definition::LinkMode;
     use common::row_currency::CurrencySource;
 
     fn linked(name: &str, link: &str, source: &str) -> ColumnDeclaration {

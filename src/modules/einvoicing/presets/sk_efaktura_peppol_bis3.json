@@ -1,5 +1,5 @@
 {
-  "format": "komp-ac-profile-blueprint",
+  "format": "kompress-profile-blueprint",
   "module_tables": [],
   "modules": [
     "xml",

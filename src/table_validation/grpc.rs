@@ -7,8 +7,8 @@ use crate::table_validation::config::{
     validate_field_keys_exist,
 };
 use crate::table_validation::repo;
-use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
-use common::proto::komp_ac::table_validation::{
+use common::proto::kompress::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
+use common::proto::kompress::table_validation::{
     ApplyValidationSetRequest, ApplyValidationSetResponse, DeleteValidationRuleRequest,
     DeleteValidationRuleResponse, DeleteValidationSetRequest, DeleteValidationSetResponse,
     FieldValidation, GetTableValidationRequest, ListValidationRulesRequest,

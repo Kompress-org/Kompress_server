@@ -1,7 +1,7 @@
 // src/table_script/operations/post.rs
 
 use common::blueprint::ScriptEnforcement;
-use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
+use common::proto::kompress::table_script::{PostTableScriptRequest, TableScriptResponse};
 use sqlx::{Error as SqlxError, PgPool};
 use steel::parser::parser::Parser as SteelParser;
 use tonic::Status;
@@ -97,7 +97,7 @@ pub(crate) async fn store_table_script(
     crate::catalog::shared::features::require(
         &mut **tx,
         request.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::Scripts,
+        common::proto::kompress::table_definition::CatalogFeature::Scripts,
     )
     .await?;
 

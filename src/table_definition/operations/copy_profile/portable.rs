@@ -21,7 +21,7 @@ use common::blueprint::{
     OptionAliasContract, ParseError, ProfileContract, ScriptDeclaration, TableDeclaration,
     ValidationDeclaration, FORMAT, VERSION,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, BlueprintColumnDifference, BlueprintTableDifferences,
     BlueprintTablePart, BlueprintTableRef, ExportProfileBlueprintRequest,
     ExportProfileBlueprintResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
@@ -383,7 +383,7 @@ fn creation_aliases(
     table: &TableDeclaration,
     made: &[models::ColumnDeclaration],
     modules: &CapabilityRegistry,
-) -> Result<Vec<common::proto::komp_ac::table_definition::GeneratedColumnAlias>, Status> {
+) -> Result<Vec<common::proto::kompress::table_definition::GeneratedColumnAlias>, Status> {
     let mut aliases = table.to_request("").generated_aliases;
     let generated = models::expand_generated_columns_with_modules(
         made.to_vec(),
@@ -2985,7 +2985,7 @@ async fn restore_column_order(
         ordered
             .into_iter()
             .map(|(column_id, alias)| {
-                common::proto::komp_ac::table_definition::ColumnPresentation { column_id, alias }
+                common::proto::kompress::table_definition::ColumnPresentation { column_id, alias }
             })
             .collect(),
         None,
@@ -3222,7 +3222,7 @@ async fn restore_child_presentation(
             stored
                 .into_iter()
                 .map(|(column_id, alias)| {
-                    common::proto::komp_ac::table_definition::ColumnPresentation {
+                    common::proto::kompress::table_definition::ColumnPresentation {
                         column_id,
                         alias: renames.get(&column_id).cloned().unwrap_or(alias),
                     }

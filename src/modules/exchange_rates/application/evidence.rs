@@ -1,4 +1,4 @@
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
 use sqlx::PgPool;

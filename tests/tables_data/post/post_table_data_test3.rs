@@ -22,7 +22,7 @@ fn create_bool_value(b: bool) -> Value {
 }
 
 fn create_null_value() -> Value {
-    Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }
+    Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }
 }
 
 // ========================================================================

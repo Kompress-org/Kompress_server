@@ -28,11 +28,11 @@ def raw_sample():
 
 class TemporaryTest(unittest.TestCase):
     def setUp(self):
-        self.directory = Path(tempfile.mkdtemp(prefix="komp-benchmark-unit-", dir="/tmp")).resolve()
+        self.directory = Path(tempfile.mkdtemp(prefix="kompress-benchmark-unit-", dir="/tmp")).resolve()
 
     def tearDown(self):
         self.assertEqual(self.directory.parent, Path("/tmp"))
-        self.assertTrue(self.directory.name.startswith("komp-benchmark-unit-"))
+        self.assertTrue(self.directory.name.startswith("kompress-benchmark-unit-"))
         shutil.rmtree(self.directory)
 
 
@@ -69,7 +69,7 @@ class WorkloadTests(unittest.TestCase):
         fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message, **kwargs: None), SIZES["small"])
         def load():
             self.assertEqual(fixture.tokens["data"], "data-token")
-            self.assertIn(("komp_ac.auth.AuthService/GrantPermission",
+            self.assertIn(("kompress.auth.AuthService/GrantPermission",
                            {"role": "accountant", "object": "data:bench/*", "action": "import"}, "admin-token"), calls)
         with patch.object(fixture, "load", side_effect=load), patch.object(fixture, "prepare_journal"), patch.object(fixture, "verify"):
             fixture.prepare()

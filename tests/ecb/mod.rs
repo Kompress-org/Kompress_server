@@ -5,7 +5,7 @@ use server::db::DatabaseContext;
 use server::modules::exchange_rates::preview_direct_conversion;
 mod custom_rate_test;
 
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     ListConversionEvidenceRequest, PreviewDirectConversionRequest,
 };
 use jiff::civil::{Date, date};
@@ -629,7 +629,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         PreviewDirectConversionRequest {
             target_currency: None,
             profile_name: profile_name.clone(),
-            original: Some(common::proto::komp_ac::common::Money { amount: "not-a-number".to_string(), currency: "USD".to_string() }),
+            original: Some(common::proto::kompress::common::Money { amount: "not-a-number".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-07-06".to_string(),
             exchange_rate_selection: None,
         },
@@ -643,7 +643,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         PreviewDirectConversionRequest {
             target_currency: None,
             profile_name: profile_name.clone(),
-            original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+            original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-7-6".to_string(),
             exchange_rate_selection: None,
         },
@@ -658,7 +658,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             PreviewDirectConversionRequest {
                 target_currency: None,
                 profile_name: profile_name.clone(),
-                original: Some(common::proto::komp_ac::common::Money { amount: original_amount.to_string(), currency: "USD".to_string() }),
+                original: Some(common::proto::kompress::common::Money { amount: original_amount.to_string(), currency: "USD".to_string() }),
                 conversion_basis_date: "2026-07-06".to_string(),
                 exchange_rate_selection: None,
             },
@@ -674,7 +674,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             PreviewDirectConversionRequest {
                 target_currency: None,
                 profile_name: profile_name.clone(),
-                original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: original_currency.to_string() }),
+                original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: original_currency.to_string() }),
                 conversion_basis_date: "2026-07-06".to_string(),
                 exchange_rate_selection: None,
             },
@@ -690,7 +690,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             PreviewDirectConversionRequest {
                 target_currency: None,
                 profile_name: profile_name.clone(),
-                original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+                original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
                 conversion_basis_date: conversion_basis_date.to_string(),
                 exchange_rate_selection: None,
             },
@@ -715,7 +715,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
         PreviewDirectConversionRequest {
             target_currency: None,
             profile_name: profile_name.clone(),
-            original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+            original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: monday.to_string(),
             exchange_rate_selection: None,
         },
@@ -754,7 +754,7 @@ async fn a_column_preview_rounds_and_targets_like_the_row_save() {
     let request = |target: Option<&str>| PreviewDirectConversionRequest {
         target_currency: target.map(str::to_string),
         profile_name: profile_name.clone(),
-        original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+        original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
         conversion_basis_date: monday.to_string(),
         exchange_rate_selection: None,
     };
@@ -837,7 +837,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
             ),
             target_currency: rusty_money::iso::EUR,
             basis_date: monday,
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             purpose: server::currency_conversion::ConversionPurpose::Posting,
             options: None,
         },
@@ -877,7 +877,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     let stored = server::tables_data::get_table_data(
         &pool,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "conversions".to_string(),
             id: evidence_id,
@@ -892,7 +892,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     ))).bind(evidence_id).fetch_one(&pool).await.unwrap();
     let metadata = server::tables_data::get_table_data(
         &pool,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "rate_evidence".to_string(),
             id: metadata_id,

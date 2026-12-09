@@ -2,7 +2,7 @@
 //! mapping, so nothing a document holds is lost when the tables cannot take
 //! all of it.
 
-use common::proto::komp_ac::xml as api;
+use common::proto::kompress::xml as api;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 use uuid::Uuid;

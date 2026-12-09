@@ -10,7 +10,7 @@ use crate::table_definition::operations::post_table_definition::{
 };
 use crate::table_script::DependencyAnalyzer;
 use common::money::MoneyRounding;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     CopyProfileRequest, CopyProfileResponse,
 };
 use serde_json::Value;
@@ -58,7 +58,7 @@ struct ColumnMapping {
 }
 
 struct Link {
-    mode: common::proto::komp_ac::table_definition::LinkMode,
+    mode: common::proto::kompress::table_definition::LinkMode,
     /// The link column in the source profile.
     column_id: i64,
     source_table_id: i64,
@@ -870,7 +870,7 @@ async fn load_links(
     Ok(rows
         .into_iter()
         .map(|row| Ok(Link {
-            mode: common::proto::komp_ac::table_definition::LinkMode::try_from(i32::from(row.mode))
+            mode: common::proto::kompress::table_definition::LinkMode::try_from(i32::from(row.mode))
                 .map_err(crate::error::internal)?,
             column_id: row.column_id,
             source_table_id: row.source_table_id,

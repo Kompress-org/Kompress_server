@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use common::alias::canonical_alias;
 use common::field_type::{FieldType, ExchangeRatesField, RateMode};
-use common::proto::komp_ac::table_definition::{ConversionDefinition, MoneyRounding};
+use common::proto::kompress::table_definition::{ConversionDefinition, MoneyRounding};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -114,13 +114,13 @@ pub(crate) fn expand(
         generated_name(link_default)?,
         FieldType::Link(CONVERSIONS_TABLE.into()),
     );
-    link.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+    link.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
     let mut mode = ColumnDeclaration::new(generated_name(format!("{default_name} rate mode"))?, ExchangeRatesField::RateMode);
     mode.required = true;
     let rate_date = ColumnDeclaration::new(generated_name(format!("{default_name} rate date"))?, FieldType::Date);
     let mut rate = ColumnDeclaration::new(generated_name(format!("{default_name} rate"))?, FieldType::Link(
         crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()));
-    rate.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied;
+    rate.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
     Ok([
         ExpandedColumn {
             definition: converted,
@@ -856,7 +856,7 @@ pub(crate) async fn row_options(
     original_currency: &str, target_currency: &str,
     mode_alias: &str, date_alias: &str, rate_alias: &str,
 ) -> Result<Option<CurrencyConversionOptions>, Status> {
-    use common::proto::komp_ac::exchange_rates::{ExchangeRateSelection, ExchangeRateDateRule, ExchangeRateSource};
+    use common::proto::kompress::exchange_rates::{ExchangeRateSelection, ExchangeRateDateRule, ExchangeRateSource};
     let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
     let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
     validate_choice_inputs(mode, date, rate, mode_alias, date_alias, rate_alias)?;
@@ -894,7 +894,7 @@ pub(crate) async fn row_options(
 
 pub(crate) struct WaitingRow {
     pub(crate) record_id: i64,
-    pub(crate) amount: common::proto::komp_ac::common::Money,
+    pub(crate) amount: common::proto::kompress::common::Money,
     pub(crate) date: Date,
     pub(crate) amount_column_name: String,
     pub(crate) target_currency: String,
@@ -978,7 +978,7 @@ pub(crate) async fn require_converted_until(
     let mut unconverted = Vec::new();
     for row in tables {
         let (id, table, columns) = (row.id, row.table_name, row.columns);
-        let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
+        let columns: Vec<common::proto::kompress::table_definition::ColumnDefinition> =
             serde_json::from_value(columns).map_err(crate::error::internal)?;
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, id, &columns)
             .await

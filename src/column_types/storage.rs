@@ -2,7 +2,7 @@
 //! row values are read, checked and bound by it, never by an SQL type name.
 
 use common::field_type::FieldType;
-use common::proto::komp_ac::common::CellKind;
+use common::proto::kompress::common::CellKind;
 
 use super::temporal::TemporalType;
 

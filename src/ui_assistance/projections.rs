@@ -52,7 +52,7 @@ pub(super) fn format_hint(value: &FieldType) -> FormatHint {
 }
 pub(super) fn validation(
     column: &str,
-    value: &common::proto::komp_ac::table_validation::FieldValidation,
+    value: &common::proto::kompress::table_validation::FieldValidation,
     locked: bool,
 ) -> Vec<g::ValidationRule> {
     let mut categories = Vec::new();
@@ -120,7 +120,7 @@ mod ui_guide_tests {
     fn validation_literals_never_escape() {
         let mut rule =
             crate::table_validation::config::empty_field_validation("HOSTILE_PHYSICAL".into());
-        rule.allowed_values = Some(common::proto::komp_ac::table_validation::AllowedValues {
+        rule.allowed_values = Some(common::proto::kompress::table_validation::AllowedValues {
             values: vec!["HOSTILE_LITERAL".into()],
             allow_empty: false,
             case_insensitive: false,

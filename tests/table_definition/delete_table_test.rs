@@ -1,9 +1,9 @@
 use crate::common::setup_isolated_db;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, DeleteProfileRequest, DeleteTableRequest, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::tables_data::PostTableDataRequest;
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::{delete_profile, delete_table, post_table_definition};
@@ -62,7 +62,7 @@ async fn deleting_an_empty_account_catalogue_unregisters_it() {
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "chart_of_accounts".to_string(),
                 },
@@ -125,7 +125,7 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "chart_of_accounts".to_string(),
                 },
@@ -172,7 +172,7 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "chart_of_accounts".to_string(),
                 },
@@ -195,7 +195,7 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
             DeleteTableRequest {
                 expected_table_revision: server::table_definition::get_table_deletion_plan(
                     &pool,
-                    common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                    common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                         profile_name: profile_name.clone(),
                         table_name: table_name.to_string(),
                     },
@@ -214,7 +214,7 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "chart_of_accounts".to_string(),
                 },
@@ -480,10 +480,10 @@ async fn profile_deletion_is_rejected_when_an_import_contains_staged_user_data()
     assert!(error.message().contains("import"));
 }
 
-async fn deletion_plan(pool: &DatabaseContext, profile: &str, table: &str) -> common::proto::komp_ac::table_definition::TableDeletionPlan {
+async fn deletion_plan(pool: &DatabaseContext, profile: &str, table: &str) -> common::proto::kompress::table_definition::TableDeletionPlan {
     server::table_definition::get_table_deletion_plan(
         pool,
-        common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+        common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
             profile_name: profile.to_string(),
             table_name: table.to_string(),
         },
@@ -522,7 +522,7 @@ async fn create_deletion_fixture(pool: &DatabaseContext, profile: &str) -> i64 {
 #[tokio::test]
 #[parallel(db)]
 async fn deletion_plan_removes_owned_scripts_and_validation_rules() {
-    use common::proto::komp_ac::table_definition::TableDeletionRemovalKind;
+    use common::proto::kompress::table_definition::TableDeletionRemovalKind;
     let pool = setup_isolated_db().await;
     let profile = format!("delete_plan_{}", Uuid::new_v4().simple());
     let id = create_deletion_fixture(&pool, &profile).await;
@@ -543,7 +543,7 @@ async fn deletion_plan_removes_owned_scripts_and_validation_rules() {
 #[tokio::test]
 #[parallel(db)]
 async fn incoming_link_blocks_deletion_without_removing_owned_logic() {
-    use common::proto::komp_ac::table_definition::TableDeletionBlockerKind;
+    use common::proto::kompress::table_definition::TableDeletionBlockerKind;
     let pool = setup_isolated_db().await;
     let profile = format!("delete_link_{}", Uuid::new_v4().simple());
     let id = create_deletion_fixture(&pool, &profile).await;

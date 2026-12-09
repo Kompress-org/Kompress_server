@@ -3,7 +3,7 @@ use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::verify_password;
 use crate::auth::rbac;
 use crate::db::PgPool;
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
 };
 use tonic::{Response, Status};

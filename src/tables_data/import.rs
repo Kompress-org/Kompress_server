@@ -16,7 +16,7 @@ enum ImportStatus {
     Committed,
 }
 
-fn encode_row(row: &common::proto::komp_ac::tables_data::TableDataImportRow) -> Vec<u8> {
+fn encode_row(row: &common::proto::kompress::tables_data::TableDataImportRow) -> Vec<u8> {
     use prost::Message;
     let mut payload = PHYSICAL_ROW_FORMAT.to_vec();
     payload.extend(row.encode_to_vec());
@@ -25,12 +25,12 @@ fn encode_row(row: &common::proto::komp_ac::tables_data::TableDataImportRow) -> 
 
 fn decode_row(
     payload: &[u8],
-) -> Result<common::proto::komp_ac::tables_data::TableDataImportRow, tonic::Status> {
+) -> Result<common::proto::kompress::tables_data::TableDataImportRow, tonic::Status> {
     use prost::Message;
     let payload = payload.strip_prefix(PHYSICAL_ROW_FORMAT).ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-3029fcc6a724")
     })?;
-    common::proto::komp_ac::tables_data::TableDataImportRow::decode(payload).map_err(|error| {
+    common::proto::kompress::tables_data::TableDataImportRow::decode(payload).map_err(|error| {
         crate::error::internal(format!("Stored import row could not be decoded: {error}"))
     })
 }
@@ -42,7 +42,7 @@ mod tests {
 
     #[test]
     fn staged_rows_preserve_explicit_reference_matching_modes() {
-        use common::proto::komp_ac::tables_data::{ImportReferenceMatch, TableDataImportRow};
+        use common::proto::kompress::tables_data::{ImportReferenceMatch, TableDataImportRow};
         for mode in [ImportReferenceMatch::Key, ImportReferenceMatch::Id] {
             let row = TableDataImportRow {
                 reference_match: mode as i32,
@@ -58,16 +58,16 @@ mod tests {
 
     #[test]
     fn stored_import_rows_require_the_physical_name_format() {
-        let row = common::proto::komp_ac::tables_data::TableDataImportRow {
+        let row = common::proto::kompress::tables_data::TableDataImportRow {
             data: std::collections::HashMap::from([(
                 "1".to_string(),
-                common::proto::komp_ac::common::CellValue {
-                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
+                common::proto::kompress::common::CellValue {
+                    kind: Some(common::proto::kompress::common::cell_value::Kind::Text(
                         "value".to_string(),
                     )),
                 },
             )]),
-            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+            reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
             link_matches: Vec::new(),
         };
         assert_eq!(decode_row(&encode_row(&row)).unwrap(), row);

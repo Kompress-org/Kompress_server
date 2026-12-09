@@ -1,9 +1,9 @@
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
     SetRowDisplayColumnsRequest,
 };
-use common::proto::komp_ac::tables_data::GetTableDataRequest;
+use common::proto::kompress::tables_data::GetTableDataRequest;
 use server::db::DatabaseContext;
 use server::table_definition::{
     get_profile_details, post_table_definition, set_row_display_columns,

@@ -484,7 +484,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
                     vec![data::TableDataImportRow {
                         data: values,
                         reference_match:
-                            common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+                            common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                         link_matches: Vec::new(),
                     }]
                 )
@@ -665,7 +665,7 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
     for &table_id in &fixture.table_ids {
         server::table_script::post_table_script(
             &pool,
-            common::proto::komp_ac::table_script::PostTableScriptRequest {
+            common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: table_id,
                 target_column: "Result".into(),
                 script: r#"(steel_get_column "Reference" "Target label")"#.into(),
@@ -717,11 +717,11 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
             "entries",
             vec![data::TableDataImportRow {
                 data: values(text("Same label")),
-                reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key
+                reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key
                     as i32,
                 link_matches: vec![data::ImportLinkMatch {
                     link_column: "Reference".into(),
-                    by: Some(data::import_link_match::By::DisplayValue(common::proto::komp_ac::common::Empty {})),
+                    by: Some(data::import_link_match::By::DisplayValue(common::proto::kompress::common::Empty {})),
                 }],
             }],
         )
@@ -766,7 +766,7 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     let second_import = fixture.begin_import(fixture.admin, "second").await;
     let imported = |reference| data::TableDataImportRow {
         data: managed_row("Imported", reference),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
     fixture
@@ -852,7 +852,7 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     let admin_import = fixture.begin_import(fixture.admin, "second").await;
     let row = |reference| data::TableDataImportRow {
         data: managed_row("Imported", reference),
-        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32,
+        reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
     fixture
@@ -1263,7 +1263,7 @@ async fn deleting_an_empty_profile_preserves_shared_storage_and_the_populated_pr
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn concurrent_profile_writes_have_independent_revisions_and_validation_rules(pool: PgPool) {
-    use common::proto::komp_ac::table_validation::{
+    use common::proto::kompress::table_validation::{
         self as validation, table_validation_service_server::TableValidationService,
     };
     let fixture = Fixture::new(&pool).await;
@@ -1372,7 +1372,7 @@ async fn analytics_rows(
     profile: &str,
     sql: &str,
 ) -> Vec<Vec<String>> {
-    use common::proto::komp_ac::analytics::{
+    use common::proto::kompress::analytics::{
         ExecuteAnalyticsQueryRequest, analytics_service_server::AnalyticsService,
         analytics_value::Kind,
     };
@@ -1418,7 +1418,7 @@ async fn analytics_rows(
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn analytics_joins_aggregates_and_broad_predicates_keep_profile_rows_private(pool: PgPool) {
-    use common::proto::komp_ac::analytics::{
+    use common::proto::kompress::analytics::{
         ExecuteAnalyticsQueryRequest, GetAnalyticsCatalogRequest,
         analytics_service_server::AnalyticsService,
     };
@@ -1562,7 +1562,7 @@ async fn analytics_joins_aggregates_and_broad_predicates_keep_profile_rows_priva
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_version_and_deletion(pool: PgPool) {
-    use common::proto::komp_ac::search::{self as search_api, searcher_server::Searcher};
+    use common::proto::kompress::search::{self as search_api, searcher_server::Searcher};
     struct IndexCleanup(Vec<std::path::PathBuf>);
     impl Drop for IndexCleanup {
         fn drop(&mut self) {

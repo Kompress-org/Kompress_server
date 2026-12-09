@@ -1,6 +1,6 @@
 //! Czech companies served from the local ČSÚ RES mirror and ARES changes.
 pub(crate) mod sync;
-use common::proto::komp_ac::companies::{CompanyDetails, CompanyKey, CompanySource, CompanyStatus, CompanySuggestion};
+use common::proto::kompress::companies::{CompanyDetails, CompanyKey, CompanySource, CompanyStatus, CompanySuggestion};
 use sqlx::Row;
 use tonic::Status;
 use super::companies::sync_state::{FeedHealth, state};
@@ -65,8 +65,8 @@ pub(crate) async fn status(
     accounting: &sqlx::PgPool,
     data: &sqlx::PgPool,
     show_errors: bool,
-) -> Result<Option<common::proto::komp_ac::backup::CompanySyncStatus>, sqlx::Error> {
-    use common::proto::komp_ac::backup::{CompanySyncState, CompanySyncStatus};
+) -> Result<Option<common::proto::kompress::backup::CompanySyncStatus>, sqlx::Error> {
+    use common::proto::kompress::backup::{CompanySyncState, CompanySyncStatus};
     if !crate::catalog::repo::profile_modules::any_profile_selects(accounting, MODULE)
         .await?
     {
@@ -85,8 +85,8 @@ pub(crate) async fn status(
 async fn feeds_status(
     pool: &sqlx::PgPool,
     show_errors: bool,
-) -> Result<common::proto::komp_ac::backup::CompanySyncStatus, sqlx::Error> {
-    use common::proto::komp_ac::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep};
+) -> Result<common::proto::kompress::backup::CompanySyncStatus, sqlx::Error> {
+    use common::proto::kompress::backup::{CompanyFeed, CompanyFeedProgress, CompanyFeedStatus, CompanySyncStatus, CompanySyncStep};
     let rows = sqlx::query("SELECT feed, applied_through, last_batch, succeeded_at, failed_at, error,
             records, lookup_rows, removed, started_at, progress_at, progress_step, progress_done, progress_total
         FROM cz_sync").fetch_all(pool).await?;

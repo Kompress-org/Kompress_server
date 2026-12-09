@@ -3,7 +3,7 @@ use crate::table_definition::models::TableDefinitionRequest;
 use crate::capabilities::contracts::ModuleColumnRole;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
     CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, InvoiceTemplateFieldBinding,
     InvoiceTemplateTableDefinition,
@@ -456,7 +456,7 @@ fn validate_admin_bundle(
                 if let Some(linked) = definition.columns.iter()
                     .find(|column| canonical_alias(&column.name) == canonical_alias(column_name))
                     .and_then(|column| column.linked_value.as_ref())
-                    .filter(|linked| linked.mode != common::proto::komp_ac::table_definition::LinkMode::Copied as i32)
+                    .filter(|linked| linked.mode != common::proto::kompress::table_definition::LinkMode::Copied as i32)
                 {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -481,7 +481,7 @@ fn validate_admin_bundle(
                             ],
                         ));
                     }
-                    if source_link.is_some_and(|column| column.link_mode != common::proto::komp_ac::table_definition::LinkMode::Copied) {
+                    if source_link.is_some_and(|column| column.link_mode != common::proto::kompress::table_definition::LinkMode::Copied) {
                         return Err(crate::i18n::status_args(
                             tonic::Code::InvalidArgument,
                             "server-input-requires-copied",
@@ -817,7 +817,7 @@ fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
 mod tests {
     use super::{ModuleColumnRole, validate_admin_bundle};
     use common::field_type::{AccountingField, FieldType};
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateFieldBinding,
         InvoiceTemplateTableDefinition, MoneyRounding, PostTableDefinitionRequest,
     };
@@ -895,7 +895,7 @@ mod tests {
             field_path: path.to_string(),
             collection_path: String::new(),
             column_name: String::new(),
-            module_role: Some(common::proto::komp_ac::table_definition::ModuleColumnRole {
+            module_role: Some(common::proto::kompress::table_definition::ModuleColumnRole {
                 module_id: "accounting".into(),
                 name: role.into(),
             }),
@@ -1027,7 +1027,7 @@ mod tests {
         binding.source_table_name = "customers".to_string();
         binding.source_column_name = "name".to_string();
         let mut customer = column("customer", FieldType::Link("customers".to_string()));
-        customer.link_mode = common::proto::komp_ac::table_definition::LinkMode::Copied as i32;
+        customer.link_mode = common::proto::kompress::table_definition::LinkMode::Copied as i32;
         let result = validate_admin_bundle(
             "sales",
             "invoice",

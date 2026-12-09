@@ -31,8 +31,8 @@ SQL may read these transaction-local settings while its migration executes:
 | Setting | Value |
 | --- | --- |
 | `current_schema()` | The profile's physical schema |
-| `current_setting('komp_ac.migration_profile_id')::BIGINT` | The owning `schemas.id` |
-| `current_setting('komp_ac.migration_control_schema')` | The schema containing the platform catalog and shared storage |
+| `current_setting('kompress.migration_profile_id')::BIGINT` | The owning `schemas.id` |
+| `current_setting('kompress.migration_control_schema')` | The schema containing the platform catalog and shared storage |
 
 Use an explicitly qualified name for shared references. When the control schema
 must be resolved dynamically, a migration can use PostgreSQL identifier quoting:
@@ -47,7 +47,7 @@ DO $$
 BEGIN
     EXECUTE format(
         'ALTER TABLE reports ADD FOREIGN KEY (template_id) REFERENCES %I.report_templates(id)',
-        current_setting('komp_ac.migration_control_schema')
+        current_setting('kompress.migration_control_schema')
     );
 END;
 $$;

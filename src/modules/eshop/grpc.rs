@@ -11,7 +11,7 @@ use crate::{
     db::DatabaseContext,
     search::IndexCommand,
 };
-use common::proto::komp_ac::eshop::{self as api, eshop_server::Eshop};
+use common::proto::kompress::eshop::{self as api, eshop_server::Eshop};
 use common::field_type::{FieldPrecision, FieldType};
 use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 use crate::table_definition::operations::post_table_definition::create_table_definition;
@@ -163,7 +163,7 @@ pub(super) async fn starter_tables(
         if resource.name == MOVEMENTS {
             crate::table_script::post_table_script(
                 db,
-                common::proto::komp_ac::table_script::PostTableScriptRequest {
+                common::proto::kompress::table_script::PostTableScriptRequest {
                     table_definition_id: table,
                     target_column: POSTED.into(),
                     script: movement_script(&table_name),

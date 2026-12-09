@@ -7,7 +7,7 @@ use super::PeriodStatus;
 use crate::column_types::money::money_to_proto;
 use crate::column_types::money::money_from_decimal;
 use crate::column_types::stored_decimal::StoredDecimal;
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
     GetProfileApprovalRequest, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse,

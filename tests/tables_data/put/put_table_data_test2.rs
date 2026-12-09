@@ -21,7 +21,7 @@ fn create_bool_value(b: bool) -> Value {
 }
 
 fn create_null_value() -> Value {
-    Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }
+    Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }
 }
 
 // Helper to create a table with various data types for comprehensive testing
@@ -1234,7 +1234,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             "Step 1: Mix of values, nulls, and empty strings",
             HashMap::from([
                 ("ulica".to_string(), string_to_proto_value("Updated Street")),
-                ("telefon".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }), // Explicit NULL
+                ("telefon".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }), // Explicit NULL
                 ("mesto".to_string(), string_to_proto_value("   ")), // Empty string -> NULL
                 ("kz".to_string(), string_to_proto_value("NEW123")), // New value
             ])
@@ -1244,7 +1244,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             HashMap::from([
                 ("telefon".to_string(), string_to_proto_value("999-8888")), // NULL -> value
                 ("mesto".to_string(), string_to_proto_value("New City")), // NULL -> value
-                ("ulica".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }), // value -> NULL
+                ("ulica".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }), // value -> NULL
             ])
         ),
         (
@@ -1253,7 +1253,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
                 ("ulica".to_string(), string_to_proto_value("")), // NULL -> empty string -> NULL
                 ("telefon".to_string(), string_to_proto_value("\t\n ")), // value -> whitespace -> NULL
                 ("mesto".to_string(), string_to_proto_value("Final City")), // value -> value
-                ("kz".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) }), // value -> NULL
+                ("kz".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }), // value -> NULL
             ])
         ),
     ];

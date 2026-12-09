@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to the **komp_ac server** — a gRPC-based accounting and bookkeeping
+All notable changes to the **kompress server** — a gRPC-based accounting and bookkeeping
 backend — are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -1105,9 +1105,9 @@ Over 30 commits from initial project creation through v0.5.10. Key milestones:
 
 ## About This Repository
 
-**komp_ac/server** is a gRPC-based accounting backend server written in Rust. It
+**kompress/server** is a gRPC-based accounting backend server written in Rust. It
 provides data storage, validation, computation, and search services for the
-`komp_ac/client` terminal application.
+`kompress/client` terminal application.
 
 ### Domain Model
 

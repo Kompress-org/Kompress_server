@@ -56,13 +56,13 @@ The default Makefile targets expect:
 
 ```sh
 PGBACKREST_CONFIG=/etc/pgbackrest/pgbackrest.conf
-PGBACKREST_STANZA=komp_ac
+PGBACKREST_STANZA=kompress
 ```
 
 Override them when needed:
 
 ```sh
-make backup-check PGBACKREST_CONFIG=/path/to/pgbackrest.conf PGBACKREST_STANZA=komp_ac
+make backup-check PGBACKREST_CONFIG=/path/to/pgbackrest.conf PGBACKREST_STANZA=kompress
 ```
 
 Configure PostgreSQL WAL archiving using:
@@ -74,7 +74,7 @@ config/postgresql.pgbackrest.conf.example
 The required setting is:
 
 ```conf
-archive_command = 'pgbackrest --config=/etc/pgbackrest/pgbackrest.conf --stanza=komp_ac archive-push %p'
+archive_command = 'pgbackrest --config=/etc/pgbackrest/pgbackrest.conf --stanza=kompress archive-push %p'
 ```
 
 PostgreSQL must be restarted or reloaded according to the changed settings. WAL archiving must work before incremental backups are considered valid for recovery.
@@ -122,7 +122,7 @@ make backup-info
 
 ## Frontend API
 
-The server exposes `komp_ac.backup.BackupService` over gRPC. The service is protected by the same bearer-token authentication interceptor as protected data APIs, and backup operations require the authenticated user to have role `superadmin`.
+The server exposes `kompress.backup.BackupService` over gRPC. The service is protected by the same bearer-token authentication interceptor as protected data APIs, and backup operations require the authenticated user to have role `superadmin`.
 
 Available RPCs:
 

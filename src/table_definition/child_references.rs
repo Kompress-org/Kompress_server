@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use common::alias::{MAX_ALIAS_BYTES, canonical_alias};
 use common::field_type::FieldType;
-use common::proto::komp_ac::table_definition::ChildReferenceDefinition;
+use common::proto::kompress::table_definition::ChildReferenceDefinition;
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::Status;
 

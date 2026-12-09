@@ -163,8 +163,8 @@ pub async fn require_enabled_currency(
 async fn profile_currencies(
     pool: &sqlx::PgPool,
     profile_name: &str,
-) -> Result<Vec<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency>, Status> {
-    use common::proto::komp_ac::exchange_rates::{ProfileCurrencySource, ProfileForeignCurrency};
+) -> Result<Vec<common::proto::kompress::exchange_rates::ProfileForeignCurrency>, Status> {
+    use common::proto::kompress::exchange_rates::{ProfileCurrencySource, ProfileForeignCurrency};
     let rows = sqlx::query!(
         r#"SELECT binding.foreign_currency, binding.source_id, coverage.status AS "status?",
                   coverage.verified_from_date AS "verified_from_date?: CoverageDate",
@@ -217,7 +217,7 @@ async fn profile_currencies(
 pub async fn get_profile_settings(
     pool: &sqlx::PgPool,
     profile_name: &str,
-) -> Result<common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings, Status> {
+) -> Result<common::proto::kompress::exchange_rates::ProfileExchangeRateSettings, Status> {
     crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "exchange_rates")
         .await?;
     let accounting_currency = crate::catalog::repo::profiles::accounting_currency_by_name(
@@ -245,7 +245,7 @@ pub async fn get_profile_settings(
     .map_err(|error| crate::error::internal(error.to_string()))?;
     let foreign_currencies = profile_currencies(pool, profile_name).await?;
     Ok(
-        common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings {
+        common::proto::kompress::exchange_rates::ProfileExchangeRateSettings {
             profile_name: profile_name.to_string(),
             accounting_currency,
             enabled_source_ids,

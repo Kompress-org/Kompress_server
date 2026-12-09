@@ -2,7 +2,7 @@
 
 PGBACKREST ?= pgbackrest
 PGBACKREST_CONFIG ?= /etc/pgbackrest/pgbackrest.conf
-PGBACKREST_STANZA ?= komp_ac
+PGBACKREST_STANZA ?= kompress
 PGBACKREST_ARGS := --config="$(PGBACKREST_CONFIG)" --stanza="$(PGBACKREST_STANZA)"
 TEST_ENV_FILE ?= .env_test
 ACTIVE_ENV_FILE ?= ../.env

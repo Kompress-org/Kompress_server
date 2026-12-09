@@ -5,7 +5,7 @@ use crate::column_types::stored_decimal::StoredDecimal;
 use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 
 use crate::currency_conversion::CurrencyConversionOptions;
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingStatus, CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest,
     GetJournalRequest, Journal, JournalLine, JournalLineInput, JournalSide, JournalStatusFilter,
     JournalSummary,
@@ -13,7 +13,7 @@ use common::proto::komp_ac::accounting::{
     ReopenJournalRequest, SearchJournalsRequest, SearchJournalsResponse,
     SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -1797,7 +1797,7 @@ fn journal_money(
     row: &sqlx::postgres::PgRow,
     column: &str,
     currency: &str,
-) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+) -> Result<Option<common::proto::kompress::common::Money>, Status> {
     read_money(row, column, currency).map(|money| Some(money_to_proto(&money)))
 }
 
@@ -1808,7 +1808,7 @@ fn stored_money(amount: StoredDecimal, currency: &str) -> Result<IsoMoney, Statu
 fn stored_journal_money(
     amount: StoredDecimal,
     currency: &str,
-) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+) -> Result<Option<common::proto::kompress::common::Money>, Status> {
     stored_money(amount, currency).map(|money| Some(money_to_proto(&money)))
 }
 
@@ -1816,7 +1816,7 @@ fn stored_journal_money(
 fn computed_journal_money(
     amount: Option<StoredDecimal>,
     currency: &str,
-) -> Result<Option<common::proto::komp_ac::common::Money>, Status> {
+) -> Result<Option<common::proto::kompress::common::Money>, Status> {
     let amount = amount.ok_or_else(|| crate::error::internal("Computed journal amount is missing"))?;
     stored_journal_money(amount, currency)
 }
@@ -1869,8 +1869,8 @@ fn journal_search_row_error(error: sqlx::Error) -> Status {
 mod tests {
     use super::*;
 
-    fn eur(amount: &str) -> Option<common::proto::komp_ac::common::Money> {
-        Some(common::proto::komp_ac::common::Money {
+    fn eur(amount: &str) -> Option<common::proto::kompress::common::Money> {
+        Some(common::proto::kompress::common::Money {
             amount: amount.into(),
             currency: "EUR".into(),
         })
@@ -1878,13 +1878,13 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn accounting_posts_same_currency_without_exchange_rate_storage(pool: sqlx::PgPool) {
-        use common::proto::komp_ac::exchange_rates::{
+        use common::proto::kompress::exchange_rates::{
             ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
         };
-        use common::proto::komp_ac::table_definition::{
+        use common::proto::kompress::table_definition::{
             ColumnDefinition, PostTableDefinitionRequest,
         };
-        use common::proto::komp_ac::tables_data::PostTableDataRequest;
+        use common::proto::kompress::tables_data::PostTableDataRequest;
         crate::db::MIGRATOR.run(&pool).await.unwrap();
         crate::db::migrate_modules(&pool, &["accounting".into()])
             .await
@@ -1933,8 +1933,8 @@ mod tests {
                     table_name: "accounts".into(),
                     data: std::collections::HashMap::from([(
                         "code".into(),
-                        common::proto::komp_ac::common::CellValue {
-                            kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(code.into())),
+                        common::proto::kompress::common::CellValue {
+                            kind: Some(common::proto::kompress::common::cell_value::Kind::Text(code.into())),
                         },
                     )]),
                 },
@@ -1945,10 +1945,10 @@ mod tests {
         }
         crate::modules::accounting::configure_accounting_period(
             &pool,
-            common::proto::komp_ac::accounting::ConfigureAccountingPeriodRequest {
+            common::proto::kompress::accounting::ConfigureAccountingPeriodRequest {
                 profile_name: "company".into(),
                 period_start: "2026-01-01".into(),
-                period_type: common::proto::komp_ac::accounting::AccountingPeriodType::Year.into(),
+                period_type: common::proto::kompress::accounting::AccountingPeriodType::Year.into(),
                 ..Default::default()
             },
         )
@@ -2011,7 +2011,7 @@ mod tests {
                 lines: lines
                     .into_iter()
                     .map(|line| JournalLineInput {
-                        amount: Some(common::proto::komp_ac::common::Money {
+                        amount: Some(common::proto::kompress::common::Money {
                             amount: "100".into(),
                             currency: "CZK".into(),
                         }),

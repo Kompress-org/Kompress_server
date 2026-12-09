@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use common::proto::komp_ac::xml as api;
+use common::proto::kompress::xml as api;
 use sqlx::PgConnection;
 use tonic::Status;
 

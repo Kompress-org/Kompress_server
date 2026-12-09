@@ -4,7 +4,7 @@
 
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::{rbac, sessions};
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     LogoutRequest, LogoutResponse, RevokeUserSessionsRequest, RevokeUserSessionsResponse,
 };
 use sqlx::PgPool;

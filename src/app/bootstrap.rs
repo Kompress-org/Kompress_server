@@ -31,8 +31,8 @@ use crate::table_structure::grpc::TableStructureHandler;
 use crate::table_validation::grpc::TableValidationSvc;
 use crate::tables_data::grpc::TablesDataService;
 use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
-use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
-use common::proto::komp_ac::{
+use common::proto::kompress::FILE_DESCRIPTOR_SET;
+use common::proto::kompress::{
     accounting::accounting_server::AccountingServer,
     accounting::financial_reports_server::FinancialReportsServer,
     auth::auth_service_server::AuthServiceServer,
@@ -187,7 +187,7 @@ pub async fn run_server(
     };
 
     let server = Server::builder()
-        .add_service(auth_layer.wrap(common::proto::komp_ac::ui_assistance::ui_assistance_server::UiAssistanceServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::ui_assistance::ui_assistance_server::UiAssistanceServer::new(
             crate::ui_assistance::grpc::UiAssistanceService::new(db_pool.clone()))
             .max_decoding_message_size(64 * 1024)))
         .add_service(
@@ -210,13 +210,13 @@ pub async fn run_server(
         // reachable without a token, so its authenticated calls authenticate
         // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
-        .add_service(common::proto::komp_ac::auth::two_factor_auth_server::TwoFactorAuthServer::new(
+        .add_service(common::proto::kompress::auth::two_factor_auth_server::TwoFactorAuthServer::new(
             crate::auth::totp::TwoFactorService { pool: db_pool.clone() },
         ).max_decoding_message_size(16 * 1024))
-        .add_service(common::proto::komp_ac::ssh_auth::ssh_auth_server::SshAuthServer::new(
+        .add_service(common::proto::kompress::ssh_auth::ssh_auth_server::SshAuthServer::new(
             crate::ssh_auth::grpc::SshAuthService(crate::ssh_auth::SshAuth::new(db_pool.clone())),
         ).max_decoding_message_size(16 * 1024))
-        .add_service(common::proto::komp_ac::connection_management::connection_management_server::ConnectionManagementServer::new(
+        .add_service(common::proto::kompress::connection_management::connection_management_server::ConnectionManagementServer::new(
             crate::connection_management::grpc::ConnectionManagementService { pool: db_pool.clone() },
         ))
         .add_service(auth_layer.wrap(BackupServiceServer::new(backup_service)))
@@ -224,38 +224,38 @@ pub async fn run_server(
             .max_decoding_message_size(64 * 1024 * 1024)
             .max_encoding_message_size(64 * 1024 * 1024)))
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::companies::companies_server::CompaniesServer::new(companies_service)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::pricing::pricing_server::PricingServer::new(pricing_service)
+        .add_service(auth_layer.wrap(common::proto::kompress::companies::companies_server::CompaniesServer::new(companies_service)))
+        .add_service(auth_layer.wrap(common::proto::kompress::pricing::pricing_server::PricingServer::new(pricing_service)
             .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::inventory_valuation::inventory_valuation_server::InventoryValuationServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::inventory_valuation::inventory_valuation_server::InventoryValuationServer::new(
             crate::modules::inventory_valuation::grpc::InventoryValuationService { db_pool: db_pool.clone() })
             .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::bank_reconciliation::bank_reconciliation_server::BankReconciliationServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::bank_reconciliation::bank_reconciliation_server::BankReconciliationServer::new(
             crate::modules::bank_reconciliation::grpc::BankReconciliationService { db_pool: db_pool.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(9 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::single_entry_accounting::single_entry_accounting_server::SingleEntryAccountingServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::single_entry_accounting::single_entry_accounting_server::SingleEntryAccountingServer::new(
             crate::modules::single_entry_accounting::grpc::SingleEntryAccountingService { db_pool: db_pool.clone() })
             .max_decoding_message_size(9 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::posting_templates::posting_templates_server::PostingTemplatesServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::posting_templates::posting_templates_server::PostingTemplatesServer::new(
             crate::modules::posting_templates::grpc::PostingTemplatesService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::xml::xml_server::XmlServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::xml::xml_server::XmlServer::new(
             crate::modules::xml::grpc::XmlService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::einvoicing::einvoicing_server::EinvoicingServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::einvoicing::einvoicing_server::EinvoicingServer::new(
             crate::modules::einvoicing::grpc::EinvoicingService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::legal_archive::legal_archive_server::LegalArchiveServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::legal_archive::legal_archive_server::LegalArchiveServer::new(
             crate::modules::legal_archive::grpc::LegalArchiveService { db_pool: database.clone() })
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))
-        .add_service(auth_layer.wrap(common::proto::komp_ac::sales::sales_server::SalesServer::new(
+        .add_service(auth_layer.wrap(common::proto::kompress::sales::sales_server::SalesServer::new(
             crate::modules::sales::grpc::SalesService { db_pool: database.clone() })
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)));
     #[cfg(feature = "custom_eshop")]
     let server = server.add_service(
         auth_layer.wrap(
-            common::proto::komp_ac::eshop::eshop_server::EshopServer::new(
+            common::proto::kompress::eshop::eshop_server::EshopServer::new(
                 crate::modules::eshop::grpc::EshopService {
                     db_pool: database.clone(),
                     indexer_tx: indexer_tx.clone(),

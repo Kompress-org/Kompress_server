@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use crate::table_definition::models::ColumnDeclaration;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;

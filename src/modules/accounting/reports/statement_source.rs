@@ -21,7 +21,7 @@ use crate::modules::accounting::periods::lifecycle::parse_accounting_date;
 use crate::modules::accounting::relations::resolve_accounting_relations_in_transaction;
 
 use super::PeriodSnapshot;
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriod, TechnicalClosingJournal, TechnicalClosingKind,
 };
 
@@ -582,7 +582,7 @@ pub(crate) async fn current_report_period_on(
     requester: Module,
     profile: &str,
     period_id: i64,
-) -> Result<Option<common::proto::komp_ac::accounting::AccountingPeriod>, Status> {
+) -> Result<Option<common::proto::kompress::accounting::AccountingPeriod>, Status> {
     data_access::require_on(
         tx,
         requester,

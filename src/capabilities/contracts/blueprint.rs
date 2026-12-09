@@ -113,7 +113,7 @@ pub(crate) struct BlueprintAction {
     pub action: BlueprintActionKind,
     pub resource: String,
     pub detail: String,
-    pub differences: Option<common::proto::komp_ac::table_definition::BlueprintTableDifferences>,
+    pub differences: Option<common::proto::kompress::table_definition::BlueprintTableDifferences>,
 }
 
 pub(crate) trait BlueprintOperation: Serialize + Sync {

@@ -67,7 +67,7 @@ pub(crate) async fn load(
          CROSS JOIN LATERAL (VALUES (source.physical_name), (source.currency_column), (source.currency_source_link)) read(column_name)
          WHERE projection.link_column_id = $1 AND read.column_name IS NOT NULL"#,
         link_column_id,
-        common::proto::komp_ac::table_definition::LinkMode::Copied as i16,
+        common::proto::kompress::table_definition::LinkMode::Copied as i16,
     )
     .fetch_all(&mut *connection)
     .await?

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ModuleScope, SetModuleConfigurationRequest, module_scope,
 };
 use sqlx::PgPool;

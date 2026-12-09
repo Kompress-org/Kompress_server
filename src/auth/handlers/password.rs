@@ -1,7 +1,7 @@
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::hash_password;
 use crate::auth::rbac;
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     ChangePasswordRequest, PasswordOperationResponse, ResetUserPasswordRequest,
 };
 use jiff_sqlx::ToSqlx;

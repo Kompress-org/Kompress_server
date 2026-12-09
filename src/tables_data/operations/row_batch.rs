@@ -1,4 +1,4 @@
-use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
+use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;

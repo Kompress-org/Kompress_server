@@ -5,7 +5,7 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use common::alias::canonical_alias;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnPresentation, SetColumnPresentationRequest,
     SetColumnPresentationResponse,
 };
@@ -99,7 +99,7 @@ pub(crate) async fn execute_set_column_presentation(
     crate::catalog::shared::features::require(
         &mut **tx,
         resolved.table_definition_id,
-        common::proto::komp_ac::table_definition::CatalogFeature::ColumnPresentation,
+        common::proto::kompress::table_definition::CatalogFeature::ColumnPresentation,
     )
     .await?;
 
@@ -263,8 +263,8 @@ pub(crate) async fn execute_set_column_presentation(
     crate::catalog::shared::aliasing::stage_column_presentation(tx, table.id).await?;
     sqlx::query!(
         r#"UPDATE table_definition_columns
-           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
-               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text
+           SET display_name = CHR(1) || 'KOMPRESS_PRESENTATION_' || id::text,
+               canonical_display_name = CHR(1) || 'KOMPRESS_PRESENTATION_' || id::text
            WHERE table_definition_id = $1 AND child_link_column_id IS NOT NULL
              AND (scope_schema_id IS NULL OR scope_schema_id = $2)"#,
         table.id,

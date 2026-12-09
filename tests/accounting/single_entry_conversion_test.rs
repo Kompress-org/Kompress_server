@@ -1,4 +1,4 @@
-use common::proto::komp_ac::single_entry_accounting::{
+use common::proto::kompress::single_entry_accounting::{
     self as api, single_entry_accounting_server::SingleEntryAccounting,
 };
 use server::modules::single_entry_accounting::grpc::SingleEntryAccountingService;

@@ -91,7 +91,7 @@ class AccountingDemoTests(unittest.TestCase):
                 for key in ("debit_with_descendants", "credit_with_descendants"):
                     self.assertEqual(Decimal(account[key]), sum(Decimal(a[key]) for a in children))
         self.assertEqual(sum(Decimal(a["net_debit_with_descendants"]) for a in totals.values() if a["parent"] is None), 0)
-        with tempfile.TemporaryDirectory(prefix="komp-accounting-demo-test-", dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory(prefix="kompress-accounting-demo-test-", dir="/tmp") as tmp:
             output = Path(tmp).resolve()
             self.assertEqual(output.parent, Path("/tmp").resolve())
             write_files(output, accounts, journals)

@@ -4,7 +4,7 @@
 // administration need: loading one, naming one, and reporting a database
 // failure the same way everywhere.
 
-use common::proto::komp_ac::auth::Role;
+use common::proto::kompress::auth::Role;
 use sqlx::PgPool;
 use tonic::Status;
 

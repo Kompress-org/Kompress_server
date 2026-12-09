@@ -1,14 +1,14 @@
 //! Pricing companions are provisioned after binding commits and follow accepted decisions.
 use std::collections::HashMap;
 
-use common::proto::komp_ac::common::{CellValue, CurrencyConversionOptions, cell_value::Kind};
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::common::{CellValue, CurrencyConversionOptions, cell_value::Kind};
+use common::proto::kompress::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
-use common::proto::komp_ac::pricing::{pricing_server::Pricing, *};
-use common::proto::komp_ac::table_definition::*;
-use common::proto::komp_ac::table_structure::GetTableStructureRequest;
-use common::proto::komp_ac::tables_data::{tables_data_server::TablesData, *};
+use common::proto::kompress::pricing::{pricing_server::Pricing, *};
+use common::proto::kompress::table_definition::*;
+use common::proto::kompress::table_structure::GetTableStructureRequest;
+use common::proto::kompress::tables_data::{tables_data_server::TablesData, *};
 use serial_test::serial;
 use server::db::DatabaseContext;
 use server::modules::pricing::grpc::PricingService;
@@ -504,7 +504,7 @@ async fn binding_provisions_a_read_only_companion_and_invalidates_cached_reads()
         .await
         .unwrap_err();
     assert_eq!(
-        error.metadata().get("komp-ac-message-key").unwrap(),
+        error.metadata().get("kompress-message-key").unwrap(),
         "server-conversion-generated"
     );
 }
@@ -535,7 +535,7 @@ async fn a_generated_name_clash_rolls_back_the_binding_save() {
     let error = f.binding().await.unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
     assert_eq!(
-        error.metadata().get("komp-ac-message-key").unwrap(),
+        error.metadata().get("kompress-message-key").unwrap(),
         "server-template-34c320955266"
     );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM price_links WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)").bind(&f.profile).fetch_one(&f.db).await.unwrap();

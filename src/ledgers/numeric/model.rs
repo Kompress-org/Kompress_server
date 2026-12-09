@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 
 use crate::column_types::money::{IsoMoney, round_money};
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 
 const MAX_QUANTITY_NAME_LENGTH: usize = 128;
 const MAX_QUANTITY_UNIT_LENGTH: usize = 32;

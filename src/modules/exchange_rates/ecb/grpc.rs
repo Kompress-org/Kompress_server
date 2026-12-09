@@ -1,7 +1,7 @@
 use crate::auth::rbac;
 use crate::auth::rbac::objects::{ALL_EXCHANGE_RATES, action};
-use common::proto::komp_ac::ecb::ecb_service_server::EcbService;
-use common::proto::komp_ac::ecb::{
+use common::proto::kompress::ecb::ecb_service_server::EcbService;
+use common::proto::kompress::ecb::{
     EcbCurrencyCoverage, EcbImportBatch, GetEcbPipelineStatusRequest, GetEcbPipelineStatusResponse,
 };
 use sqlx::PgPool;
@@ -41,7 +41,7 @@ impl EcbService for EcbServiceImpl {
             .into_iter()
             .map(|row| EcbCurrencyCoverage {
                 currency: row.currency,
-                status: common::proto::komp_ac::ecb::CurrencyCoverageStatus::from(row.status).into(),
+                status: common::proto::kompress::ecb::CurrencyCoverageStatus::from(row.status).into(),
                 verified_from_date: row.verified_from_date.map(|date| date.to_jiff().to_string()),
                 verified_through_date: row.verified_through_date.map(|date| date.to_jiff().to_string()),
             })
@@ -69,7 +69,7 @@ impl EcbService for EcbServiceImpl {
 fn batch_message(batch: EcbImportBatchRow) -> EcbImportBatch {
     EcbImportBatch {
         batch_id: batch.batch_id,
-        status: common::proto::komp_ac::ecb::ImportBatchStatus::from(batch.status).into(),
+        status: common::proto::kompress::ecb::ImportBatchStatus::from(batch.status).into(),
         requested_from: batch.requested_from.to_string(),
         requested_through: batch.requested_through.to_string(),
         endpoint: batch.endpoint,

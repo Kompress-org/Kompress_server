@@ -1,15 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::search::{
+use common::proto::kompress::search::{
     ColumnConstraint, MatchMode, SearchRequest, SearchVersionScope, searcher_server::Searcher,
 };
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
     GetTableDataRequest, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
     RowNavigationMode, TableUpdateImpactRequest,
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 #[cfg(feature = "tantivy")]
 use search::SearcherService;
 #[cfg(feature = "tantivy")]
@@ -910,7 +910,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
         assert_eq!(resolved.id, account.id);
         assert_eq!(
             resolved.status,
-            common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+            common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
         );
         assert_eq!(
             resolved.saved.as_ref().unwrap().data["account"],
@@ -1010,7 +1010,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
                 },
                 profile_name: profile.clone(),
                 table_name: local_table.to_string(),
-                columns: vec![ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({global_table})")) }],
+                columns: vec![ColumnDefinition { link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({global_table})")) }],
                 accounting_currency: String::new(),
                 ..Default::default()
             },
@@ -1093,7 +1093,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
             rate_source_id: String::new(),
             profile_name: late_profile.clone(),
             table_name: local_table.to_string(),
-            columns: vec![ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({global_table})")) }],
+            columns: vec![ColumnDefinition { link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({global_table})")) }],
             accounting_currency: String::new(),
             ..Default::default()
         },
@@ -1236,7 +1236,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         let company_link = &historical_reference.resolved_links["company"];
         assert_eq!(
             company_link.status,
-            common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Superseded as i32,
+            common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
         assert_eq!(company_link.saved.as_ref().unwrap().version, 1);
         assert_eq!(
@@ -1283,7 +1283,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
     let current_link = &current_reference.resolved_links["company"];
     assert_eq!(
         current_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
     assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
     assert!(current_link.newer.is_none());
@@ -1324,8 +1324,8 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
-                ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("customer", &format!("link({companies})")) },
-                ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("supplier", &format!("link({companies})")) },
+                ColumnDefinition { link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32, ..column("customer", &format!("link({companies})")) },
+                ColumnDefinition { link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32, ..column("supplier", &format!("link({companies})")) },
             ],
             accounting_currency: String::new(),
             ..Default::default()
@@ -1439,7 +1439,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
         let link = &stored_document.resolved_links[link_name];
         assert_eq!(
             link.status,
-            common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Superseded as i32,
+            common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
         let saved = link.saved.as_ref().unwrap();
         let newer = link.newer.as_ref().unwrap();
@@ -1465,7 +1465,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     let restricted_link = &restricted_document.resolved_links["customer"];
     assert_eq!(
         restricted_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Restricted as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Restricted as i32,
     );
     let restricted_saved = restricted_link.saved.as_ref().unwrap();
     assert_eq!(restricted_saved.row_display_columns, ["name", "ico"]);
@@ -1495,7 +1495,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     .unwrap();
     server::table_definition::set_row_display_columns(
         &pool,
-        common::proto::komp_ac::table_definition::SetRowDisplayColumnsRequest {
+        common::proto::kompress::table_definition::SetRowDisplayColumnsRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             row_display_columns: vec!["ico".to_string()],
@@ -1559,7 +1559,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     let current_link = &current_document.resolved_links["customer"];
     assert_eq!(
         current_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
     assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
     assert!(current_link.newer.is_none());
@@ -1621,7 +1621,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     );
     assert_eq!(
         historical_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Deleted as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
     assert!(historical_link.newer.is_none());
 
@@ -1642,7 +1642,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     let deleted_current_link = &current_version_document.resolved_links["customer"];
     assert_eq!(
         deleted_current_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Deleted as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
     let deleted_current_version = deleted_current_link.saved.as_ref().unwrap();
     assert_eq!(deleted_current_version.version, 2);
@@ -1691,7 +1691,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     let unavailable_link = &unavailable_document.resolved_links["customer"];
     assert_eq!(
         unavailable_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Unavailable as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Unavailable as i32,
     );
     assert!(unavailable_link.saved.is_none());
     assert!(unavailable_link.newer.is_none());
@@ -1749,7 +1749,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
-                ColumnDefinition { link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({companies})")) },
+                ColumnDefinition { link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32, ..column("company", &format!("link({companies})")) },
                 column("product", &format!("link({products})")),
             ],
             accounting_currency: String::new(),
@@ -1886,7 +1886,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     let company_link = &by_id.resolved_links["company"];
     assert_eq!(
         company_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Superseded as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
     );
     let saved = company_link.saved.as_ref().unwrap();
     let newer = company_link.newer.as_ref().unwrap();
@@ -1910,7 +1910,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     let product_link = &by_id.resolved_links["product"];
     assert_eq!(
         product_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
     assert_eq!(product_link.saved.as_ref().unwrap().data["sku"], "SKU-1");
     assert!(product_link.newer.is_none());
@@ -1940,6 +1940,6 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     assert!(!nullable.resolved_links.contains_key("product"));
     assert_eq!(
         nullable.resolved_links["company"].status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+        common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
 }

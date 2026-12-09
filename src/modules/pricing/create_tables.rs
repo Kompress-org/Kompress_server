@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::pricing::{CreatePricingTablesRequest, CreatePricingTablesResponse};
+use common::proto::kompress::pricing::{CreatePricingTablesRequest, CreatePricingTablesResponse};
 use common::field_type::FieldType;
 use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest};
 use sqlx::{Postgres, Transaction};

@@ -3,10 +3,10 @@ use crate::common::{
     unique_profile_name,
 };
 use common::carry::{CarryDestination, CarryRule, CarryRules, CarryTransfer};
-use common::proto::komp_ac::carry_rules::{
+use common::proto::kompress::carry_rules::{
     ResetMyCarryRulesRequest, SetCarryRulesRequest, SetMyCarryRulesRequest,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, CopyProfileRequest, GetProfileDetailsRequest, PostTableDefinitionRequest,
     TableDetail,
 };

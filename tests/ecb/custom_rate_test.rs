@@ -2,17 +2,17 @@
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
-use common::proto::komp_ac::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
+use common::proto::kompress::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, ListConversionEvidenceRequest,
     PreviewDirectConversionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
 };
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::currency_conversion::{
@@ -79,7 +79,7 @@ async fn setup_profile_with_custom_rates() -> (DatabaseContext, String) {
 #[tokio::test]
 #[serial_test::serial]
 async fn configured_closing_revaluation_reverses_and_recalculates_after_late_payment() {
-    use common::proto::komp_ac::accounting::{
+    use common::proto::kompress::accounting::{
         AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest,
         CloseJournalRequest, ConfigureAccountingPeriodRequest, ListPeriodBalancesRequest,
         ReopenAccountingPeriodRequest, ReopenJournalRequest,
@@ -126,10 +126,10 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     }
     server::table_definition::add_table_columns(
         &pool,
-        common::proto::komp_ac::table_definition::AddTableColumnsRequest {
+        common::proto::kompress::table_definition::AddTableColumnsRequest {
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".into(),
-            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
                 name: "Statement class".into(),
                 field_type: "account_statement_class".into(),
                 ..Default::default()
@@ -288,7 +288,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     .unwrap();
     let deletion = server::tables_data::delete_table_data(
         &pool,
-        common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+        common::proto::kompress::tables_data::DeleteTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "fx_rules".into(),
             record_id: rule.inserted_id,
@@ -821,7 +821,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
         .unwrap();
     let stored = server::tables_data::get_table_data(
         &pool,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "custom_rates".into(),
             id: rate.inserted_id,
@@ -1521,7 +1521,7 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
     let request = |select_saved_custom: bool| PreviewDirectConversionRequest {
         target_currency: None,
         profile_name: profile_name.clone(),
-        original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+        original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
         conversion_basis_date: date(MONDAY).to_string(),
         exchange_rate_selection: select_saved_custom.then(saved_custom_selection),
     };
@@ -1554,7 +1554,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
         PreviewDirectConversionRequest {
             target_currency: None,
             profile_name,
-            original: Some(common::proto::komp_ac::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
+            original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: date(MONDAY).to_string(),
             exchange_rate_selection: None,
         },
@@ -1617,11 +1617,11 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         original: server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
         target_currency: rusty_money::iso::EUR,
         basis_date: date(MONDAY),
-        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
         purpose: server::currency_conversion::ConversionPurpose::Posting,
-        options: Some(server::modules::exchange_rates::conversion_options(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
-            date_rule: common::proto::komp_ac::exchange_rates::ExchangeRateDateRule::PreviousPublication.into(),
-            source: common::proto::komp_ac::exchange_rates::ExchangeRateSource::SavedCustom.into(),
+        options: Some(server::modules::exchange_rates::conversion_options(common::proto::kompress::exchange_rates::ExchangeRateSelection {
+            date_rule: common::proto::kompress::exchange_rates::ExchangeRateDateRule::PreviousPublication.into(),
+            source: common::proto::kompress::exchange_rates::ExchangeRateSource::SavedCustom.into(),
             ..Default::default()
         }).unwrap()),
     }, ConversionContext {
@@ -1854,8 +1854,8 @@ async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() 
 #[tokio::test]
 #[serial_test::serial]
 async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_book_value() {
-    use common::proto::komp_ac::accounting::*;
-    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+    use common::proto::kompress::accounting::*;
+    use common::proto::kompress::table_definition::{AddTableColumnsRequest, ColumnDefinition};
     use server::modules::accounting::{
         close_accounting_period, close_journal, configure_accounting_period,
         reopen_accounting_period,
@@ -2084,7 +2084,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
         ).bind(profile).fetch_one(&pool).await.unwrap();
         let descriptor = server::table_structure::get_table_import_descriptor(
             &pool,
-            common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+            common::proto::kompress::table_structure::GetTableImportDescriptorRequest {
                 profile_name: profile.clone(),
                 table_name: "fx_rules".into(),
             },

@@ -1,5 +1,5 @@
 use crate::column_types::money::{IsoMoney, read_money_proto_in, subtract, sum};
-use common::proto::komp_ac::bank_reconciliation as api;
+use common::proto::kompress::bank_reconciliation as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;

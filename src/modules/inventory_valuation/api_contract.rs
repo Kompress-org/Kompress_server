@@ -1,4 +1,4 @@
-use common::proto::komp_ac::inventory_valuation as api;
+use common::proto::kompress::inventory_valuation as api;
 use jiff::{Timestamp, civil::Date};
 use rust_decimal::Decimal;
 use tonic::Status;

@@ -1,4 +1,4 @@
-use common::proto::komp_ac::analytics::{
+use common::proto::kompress::analytics::{
     ReportDefinition, ReportQuery, report_definition, report_panel_action,
 };
 use common::blueprint::ReportContract;
@@ -10,7 +10,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 fn dataset_keys(
-    dashboard: &common::proto::komp_ac::analytics::ReportDashboardDefinition,
+    dashboard: &common::proto::kompress::analytics::ReportDashboardDefinition,
 ) -> BTreeSet<&str> {
     reporting::referenced_datasets(dashboard)
         .into_iter()
@@ -141,7 +141,7 @@ pub(crate) async fn export(
 
 fn destination_id(target: &str, source: Uuid) -> Uuid {
     let mut hash = Sha256::new();
-    hash.update(b"komp-ac-blueprint-report\0");
+    hash.update(b"kompress-blueprint-report\0");
     hash.update(target.as_bytes());
     hash.update(source.as_bytes());
     let mut bytes: [u8; 16] = hash.finalize()[..16]
@@ -270,7 +270,7 @@ pub(crate) async fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::proto::komp_ac::analytics::{
+    use common::proto::kompress::analytics::{
         ReportDashboardAction, ReportDashboardDefinition, ReportNullPolicy, ReportOrientation,
         ReportPanel, ReportPanelAction, ReportPanelKind, ReportSortOrder,
     };
@@ -353,7 +353,7 @@ mod tests {
     #[sqlx::test(migrations = false)]
     async fn active_reports_round_trip_as_drafts_with_pinned_datasets(pool: sqlx::PgPool) {
         use crate::capabilities::contracts::BlueprintActionKind;
-        use common::proto::komp_ac::analytics::{ReportDatasetDefinition, ReportDatasetVersionRef};
+        use common::proto::kompress::analytics::{ReportDatasetDefinition, ReportDatasetVersionRef};
         crate::db::MIGRATOR.run(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
         let actor = Uuid::new_v4();

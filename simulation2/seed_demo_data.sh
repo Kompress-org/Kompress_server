@@ -43,14 +43,14 @@ abort_import() {
   import_id=""
   grpcurl -plaintext -max-time 5 -H "authorization: $IMPORTER_BEARER" \
     -d "{\"import_id\":\"$active_import_id\"}" \
-    "$SERVER" komp_ac.tables_data.TablesData/AbortTableDataImport >/dev/null 2>&1 || true
+    "$SERVER" kompress.tables_data.TablesData/AbortTableDataImport >/dev/null 2>&1 || true
 }
 trap abort_import EXIT
 
 count_rows() {
   grpcurl -plaintext -emit-defaults -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\",\"table_name\":\"$1\"}" \
-    "$SERVER" komp_ac.tables_data.TablesData/GetTableDataCount | jq -er '.count'
+    "$SERVER" kompress.tables_data.TablesData/GetTableDataCount | jq -er '.count'
 }
 
 for table_name in "${!counts[@]}"; do
@@ -66,7 +66,7 @@ done
 begin_import() {
   import_id="$(grpcurl -plaintext -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\"}" \
-    "$SERVER" komp_ac.tables_data.TablesData/BeginTableDataImport | jq -er '.importId')"
+    "$SERVER" kompress.tables_data.TablesData/BeginTableDataImport | jq -er '.importId')"
 }
 
 generate_rows() {
@@ -89,14 +89,14 @@ stage_table() {
   local table_name="$1" revision
   revision="$(grpcurl -plaintext -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\",\"table_name\":\"$table_name\"}" \
-    "$SERVER" komp_ac.table_structure.TableStructureService/GetTableImportDescriptor \
+    "$SERVER" kompress.table_structure.TableStructureService/GetTableImportDescriptor \
     | jq -er '.tableRevision')"
   generate_rows "$table_name" \
     | jq -cn --arg import_id "$import_id" --arg table_name "$table_name" \
         --argjson revision "$revision" \
         '{import_id:$import_id,table_name:$table_name,expected_table_revision:$revision,rows:input}' \
     | grpcurl -plaintext -H "authorization: $IMPORTER_BEARER" -d @ \
-        "$SERVER" komp_ac.tables_data.TablesData/StageTableDataImport >/dev/null
+        "$SERVER" kompress.tables_data.TablesData/StageTableDataImport >/dev/null
 }
 
 import_phase() {
@@ -117,7 +117,7 @@ import_phase() {
   done
   inserted="$(grpcurl -plaintext -H "authorization: $IMPORTER_BEARER" \
     -d "{\"import_id\":\"$import_id\"}" \
-    "$SERVER" komp_ac.tables_data.TablesData/CommitTableDataImport | jq -er '.insertedRows')"
+    "$SERVER" kompress.tables_data.TablesData/CommitTableDataImport | jq -er '.insertedRows')"
   if (( inserted != expected_total )); then
     printf 'Import committed %s rows; expected %s.\n' "$inserted" "$expected_total" >&2
     exit 1

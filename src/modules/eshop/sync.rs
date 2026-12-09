@@ -1,6 +1,6 @@
 //! Exchange with the shop. Receiving pulls the shop's change feed into the ERP
 //! tables; sending pushes marked ERP rows to the shop, each guarded by the
-//! version komp_ac last saw. Stock movements are ordinary records: a table
+//! version kompress last saw. Stock movements are ordinary records: a table
 //! script turns them into quantity-ledger entries on the ERP side.
 
 use super::{
@@ -334,7 +334,7 @@ async fn remove_link(
     }
     crate::tables_data::operations::delete_table_data(
         db,
-        common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+        common::proto::kompress::tables_data::DeleteTableDataRequest {
             profile_name: profile.into(),
             table_name: map.table_name.clone(),
             record_id: row_id,
@@ -366,7 +366,7 @@ pub(super) async fn apply_event(
     let record = sqlx::query("SELECT row_id, shop_revision, baseline FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).fetch_optional(db).await.map_err(crate::error::internal)?;
     let version = change.version.as_deref().map(model::number).transpose()?;
-    // A version komp_ac already has (including the echo of its own write) is not news.
+    // A version kompress already has (including the echo of its own write) is not news.
     if let (Some(record), Some(version)) = (&record, version) {
         if !use_shop
             && record
@@ -903,7 +903,7 @@ async fn prepare(
     Ok(Some((key, body, revision)))
 }
 
-/// The shop changed the record since komp_ac's version. Merge its state into
+/// The shop changed the record since kompress's version. Merge its state into
 /// the ERP row; independent edits combine and the next round sends the ERP's
 /// part. The same field changed on both sides waits for review.
 async fn absorb(

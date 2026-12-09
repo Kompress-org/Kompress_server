@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::proto::komp_ac::tables_data::GetTableDataResponse;
+use common::proto::kompress::tables_data::GetTableDataResponse;
 use futures::future::BoxFuture;
 use tonic::Status;
 

@@ -34,7 +34,7 @@ use rusty_money::iso;
 use crate::analytics::error::AnalyticsError;
 
 /// Field metadata key holding the ISO currency of a money column.
-pub(crate) const CURRENCY: &str = "komp_ac.currency";
+pub(crate) const CURRENCY: &str = "kompress.currency";
 
 /// Aggregates whose result is in the currency of their input.
 const CURRENCY_KEEPING_AGGREGATES: [&str; 3] = ["sum", "min", "max"];

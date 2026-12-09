@@ -1,6 +1,6 @@
 # server
 
-gRPC backend for `komp_ac`. Speaks cleartext HTTP/2 on `[::1]:50051` by default (`GRPC_LISTEN_ADDRESS`) — terminate TLS at a reverse proxy for remote access.
+gRPC backend for `kompress`. Speaks cleartext HTTP/2 on `[::1]:50051` by default (`GRPC_LISTEN_ADDRESS`) — terminate TLS at a reverse proxy for remote access.
 
 ## Quick start
 
@@ -38,7 +38,7 @@ Run `server --help` for all subcommands. Core operations:
 - `ERP_TOTP_ENCRYPTION_KEY` — 64-char lowercase hex AES-256-GCM key (required for TOTP 2FA)
 - `RUST_DB_MODE` — `external` (default) or `embedded` (default in embedded builds)
 - `RUST_DB_USER`, `RUST_DB_PASSWORD`, `RUST_DB_HOST`, `RUST_DB_PORT`, `RUST_DB_NAME` — required in `external` mode; defaulted in `embedded` mode
-- `KOMP_AC_POSTGRES_DIR` — embedded PostgreSQL root directory override
+- `KOMPRESS_POSTGRES_DIR` — embedded PostgreSQL root directory override
 - `GRPC_LISTEN_ADDRESS` — gRPC bind address (default `[::1]:50051`)
 
 ## Further docs

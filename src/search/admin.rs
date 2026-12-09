@@ -1,5 +1,5 @@
-use common::proto::komp_ac::search::search_admin_server::{SearchAdmin, SearchAdminServer};
-use common::proto::komp_ac::search::{
+use common::proto::kompress::search::search_admin_server::{SearchAdmin, SearchAdminServer};
+use common::proto::kompress::search::{
     ReindexProfileRequest, ReindexResponse, ReindexTableChunkRequest, ReindexTableRequest,
 };
 use sqlx::PgPool;

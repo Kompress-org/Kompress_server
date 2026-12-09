@@ -6,7 +6,7 @@ use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
     AggregateOperation, DependencyKind, RelationshipHop, ScriptDependencyContext,
 };
-use common::proto::komp_ac::table_script::{
+use common::proto::kompress::table_script::{
     HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, HydratedAggregateValue,
     HydratedColumnValue,
 };
@@ -265,7 +265,7 @@ pub async fn hydrate_script_dependencies(
             .map(|column| naming.column_to_alias(&aggregate.target_table, column))
             .transpose()?;
         aggregates.push(HydratedAggregateValue {
-            operation: common::proto::komp_ac::table_script::AggregateOperation::from(
+            operation: common::proto::kompress::table_script::AggregateOperation::from(
                 aggregate.operation,
             )
             .into(),

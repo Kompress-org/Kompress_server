@@ -12,7 +12,7 @@ static_loader! {
 pub(crate) fn status(code: Code, key: &'static str) -> Status {
     let mut status = Status::new(code, text(key));
     if let Ok(value) = key.parse() {
-        status.metadata_mut().insert("komp-ac-message-key", value);
+        status.metadata_mut().insert("kompress-message-key", value);
     }
     status
 }
@@ -39,9 +39,9 @@ pub(crate) fn status_args(code: Code, key: &'static str, args: &[(&str, String)]
     let values: std::collections::BTreeMap<_, _> =
         args.iter().map(|(name, value)| (*name, value)).collect();
     if let (Ok(key), Ok(values)) = (key.parse(), serde_json::to_vec(&values)) {
-        status.metadata_mut().insert("komp-ac-message-key", key);
+        status.metadata_mut().insert("kompress-message-key", key);
         status.metadata_mut().insert_bin(
-            "komp-ac-message-args-bin",
+            "kompress-message-args-bin",
             tonic::metadata::MetadataValue::from_bytes(&values),
         );
     }

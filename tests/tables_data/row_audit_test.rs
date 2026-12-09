@@ -1,4 +1,4 @@
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest,
     ConfigureAccountingPeriodRequest, GetProfileApprovalRequest, ReopenAccountingPeriodRequest,
 };

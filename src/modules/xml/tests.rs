@@ -608,12 +608,12 @@ fn queries_match_every_sibling_unless_indexed() {
 }
 
 pub(crate) mod database {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnDefinition, ModuleScope, PostTableDefinitionRequest, SetModuleConfigurationRequest,
         module_scope,
     };
-    use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
-    use common::proto::komp_ac::xml as api;
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PostTableDataRequest};
+    use common::proto::kompress::xml as api;
     use std::collections::HashMap;
     use tokio::sync::mpsc;
 
@@ -1018,14 +1018,14 @@ pub(crate) mod database {
         .unwrap();
         crate::table_definition::set_column_presentation(
             db,
-            common::proto::komp_ac::table_definition::SetColumnPresentationRequest {
+            common::proto::kompress::table_definition::SetColumnPresentationRequest {
                 profile_name: PROFILE.into(),
                 table_name: table.into(),
                 expected_row_version: revision,
                 columns: columns
                     .into_iter()
                     .map(|(column_id, alias)| {
-                        common::proto::komp_ac::table_definition::ColumnPresentation {
+                        common::proto::kompress::table_definition::ColumnPresentation {
                             column_id,
                             alias: if alias == from { to.into() } else { alias },
                         }
@@ -1118,7 +1118,7 @@ pub(crate) mod database {
         let saved = service::put_mapping(&db, mapping()).await.unwrap();
         let exported = crate::table_definition::export_profile_blueprint(
             &db,
-            common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+            common::proto::kompress::table_definition::ExportProfileBlueprintRequest {
                 profile_name: PROFILE.into(),
                 table_names: vec![],
             },
@@ -1133,7 +1133,7 @@ pub(crate) mod database {
 
         let plan = crate::table_definition::plan_profile_blueprint_import(
             &db,
-            common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+            common::proto::kompress::table_definition::PlanProfileBlueprintImportRequest {
                 keep_existing_tables: vec![],
                 target_profile_name: "xml_copy".into(),
                 blueprint_json: exported.blueprint_json.clone(),
@@ -1144,7 +1144,7 @@ pub(crate) mod database {
         assert!(plan.can_import, "{:?}", plan.actions);
         crate::table_definition::import_profile_blueprint(
             &db,
-            common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+            common::proto::kompress::table_definition::ImportProfileBlueprintRequest {
                 keep_existing_tables: vec![],
                 target_profile_name: "xml_copy".into(),
                 blueprint_json: exported.blueprint_json,

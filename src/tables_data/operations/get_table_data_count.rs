@@ -1,6 +1,6 @@
 // src/tables_data/operations/get_table_data_count.rs
-use common::proto::komp_ac::common::CountResponse;
-use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
+use common::proto::kompress::common::CountResponse;
+use common::proto::kompress::tables_data::GetTableDataCountRequest;
 use sqlx::PgPool;
 use tonic::Status;
 

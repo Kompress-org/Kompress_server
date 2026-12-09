@@ -299,13 +299,13 @@ fn embedded_settings()
 
     let host = std::env::var("RUST_DB_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port = parse_env("RUST_DB_PORT", Some(5433))?;
-    let database_name = std::env::var("RUST_DB_NAME").unwrap_or_else(|_| "komp_ac".to_string());
+    let database_name = std::env::var("RUST_DB_NAME").unwrap_or_else(|_| "kompress".to_string());
     let settings = SettingsBuilder::new();
     #[cfg(feature = "portable-postgres")]
     let settings = settings
         .installation_dir(
             root.join("installation")
-                .join(env!("KOMP_AC_POSTGRESQL_VERSION")),
+                .join(env!("KOMPRESS_POSTGRESQL_VERSION")),
         )
         .trust_installation_dir(true);
     #[cfg(not(feature = "portable-postgres"))]
@@ -326,16 +326,16 @@ fn embedded_settings()
 
 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 fn embedded_root() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("KOMP_AC_POSTGRES_DIR") {
+    if let Some(path) = std::env::var_os("KOMPRESS_POSTGRES_DIR") {
         return Ok(path.into());
     }
     if let Some(path) = std::env::var_os("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(path).join("komp_ac/postgresql"));
+        return Ok(PathBuf::from(path).join("kompress/postgresql"));
     }
     if let Some(path) = std::env::var_os("HOME") {
-        return Ok(PathBuf::from(path).join(".local/share/komp_ac/postgresql"));
+        return Ok(PathBuf::from(path).join(".local/share/kompress/postgresql"));
     }
-    Err("KOMP_AC_POSTGRES_DIR must be set when no user data directory is available".to_string())
+    Err("KOMPRESS_POSTGRES_DIR must be set when no user data directory is available".to_string())
 }
 
 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
@@ -396,7 +396,7 @@ fn install_portable_postgres(installation_dir: &Path) -> Result<(), Box<dyn std:
 
     let staging = tempfile::tempdir_in(parent)?;
     let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(include_bytes!(env!(
-        "KOMP_AC_POSTGRESQL_ARCHIVE"
+        "KOMPRESS_POSTGRESQL_ARCHIVE"
     ))));
     let mut archive = tar::Archive::new(decoder);
     archive.unpack(staging.path())?;
@@ -429,7 +429,7 @@ mod tests {
             password: "do-not-print-this".to_string(),
             host: "localhost".to_string(),
             port: 5432,
-            database_name: "komp_ac".to_string(),
+            database_name: "kompress".to_string(),
             max_connections: 5,
         };
 

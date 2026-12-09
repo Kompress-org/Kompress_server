@@ -633,7 +633,7 @@ async fn test_update_optional_foreign_key_to_null(
     // Update to set optional foreign key to null
     let mut update_data = HashMap::new();
     update_data.insert("notes".to_string(), string_to_proto_value("Updated order - no category"));
-    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
+    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) });
 
     let update_request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -1043,9 +1043,9 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
     let mut update_data = HashMap::new();
     update_data.insert("my_text".to_string(), string_to_proto_value("Updated with mixed data"));
     update_data.insert("my_bool".to_string(), bool_to_proto_value(true));
-    update_data.insert("my_timestamp".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
+    update_data.insert("my_timestamp".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) });
     update_data.insert("my_bigint".to_string(), Value { kind: Some(Kind::Integer(42)) });
-    update_data.insert("my_money".to_string(), Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) });
+    update_data.insert("my_money".to_string(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) });
     update_data.insert("my_decimal".to_string(), crate::common::decimal_cell("999.99"));
     update_data.insert("my_real_bigint".to_string(), bigint_to_proto_value(9223372036854774784));
 

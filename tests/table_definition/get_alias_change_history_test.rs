@@ -1,5 +1,5 @@
 use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     AliasChangeKind, ColumnDefinition, DeleteTableRequest, GetAliasChangeHistoryRequest,
     PostTableDefinitionRequest,
 };
@@ -192,7 +192,7 @@ async fn get_alias_change_history_returns_rows_after_table_and_profile_are_delet
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "orders".to_string(),
                 },
@@ -240,7 +240,7 @@ async fn deleting_the_final_table_without_superadmin_authority_keeps_the_profile
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "orders".to_string(),
                 },

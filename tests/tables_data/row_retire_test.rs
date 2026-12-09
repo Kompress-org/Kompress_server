@@ -1,7 +1,7 @@
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, LinkMode, LinkedValueDefinition, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     GetAdjacentTableDataRequest, GetTableDataByPositionRequest, GetTableDataCountRequest,
     GetTableDataRequest, ResolvedTableLinkStatus, RowIdDirection, RowNavigationMode,
 };

@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     eshop as api,
     table_definition::{
         ColumnDefinition, ModuleScope, PostTableDefinitionRequest, SetModuleConfigurationRequest,
@@ -24,7 +24,7 @@ use common::proto::komp_ac::{
     table_script::PostTableScriptRequest,
     tables_data::{PostTableDataRequest, PutTableDataRequest},
 };
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use reqwest::Method;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -199,7 +199,7 @@ async fn row_of_resource_key(db: &DatabaseContext, resource: &str, row: i64) -> 
 async fn erp_row_exists(db: &DatabaseContext, table: &str, id: i64) -> bool {
     crate::tables_data::operations::get_table_data(
         db,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: table.into(),
             id,
@@ -212,7 +212,7 @@ async fn erp_row_exists(db: &DatabaseContext, table: &str, id: i64) -> bool {
 async fn erp_row(db: &DatabaseContext, table: &str, id: i64) -> (HashMap<String, String>, i64) {
     let row = crate::tables_data::operations::get_table_data(
         db,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: table.into(),
             id,
@@ -764,7 +764,7 @@ async fn exchange(pool: sqlx::PgPool) {
                 (
                     "Variant".to_string(),
                     Value {
-                        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: variant_row, version: None })),
+                        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: variant_row, version: None })),
                     },
                 ),
                 (
@@ -999,7 +999,7 @@ async fn starter(pool: sqlx::PgPool) {
                 (
                     "shop_variant_id".to_string(),
                     Value {
-                        kind: Some(Kind::Link(common::proto::komp_ac::common::LinkValue { id: variant_row, version: None })),
+                        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: variant_row, version: None })),
                     },
                 ),
                 (

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::bank_reconciliation::bank_reconciliation_server::BankReconciliation;
-use common::proto::komp_ac::{table_definition as td, tables_data as data};
+use common::proto::kompress::bank_reconciliation::bank_reconciliation_server::BankReconciliation;
+use common::proto::kompress::{table_definition as td, tables_data as data};
 use prost::Message;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use sqlx::PgPool;
 use tonic::Request;
 use uuid::Uuid;
@@ -150,7 +150,7 @@ impl Bank {
             iban_column_id: accounts_columns["iban"].to_string(),
             currency_column_id: accounts_columns["currency"].to_string(),
             ledger_start_date: "2026-01-01".into(),
-            ledger_opening_balance: Some(common::proto::komp_ac::common::Money {
+            ledger_opening_balance: Some(common::proto::kompress::common::Money {
                 amount: "0".into(),
                 currency: "EUR".into(),
             }),
@@ -285,7 +285,7 @@ impl Bank {
     async fn entry(&self, amount: &str) -> i64 {
         let entry = api::Entry {
             booking_date: "2026-02-10".into(),
-            amount: Some(common::proto::komp_ac::common::Money { amount: amount.into(), currency: "EUR".into() }),
+            amount: Some(common::proto::kompress::common::Money { amount: amount.into(), currency: "EUR".into() }),
             reference: "FA-1".into(),
             ..Default::default()
         };
@@ -320,7 +320,7 @@ impl Bank {
                     }
                     .reference(revision),
                 ),
-                amount: Some(common::proto::komp_ac::common::Money {
+                amount: Some(common::proto::kompress::common::Money {
                     amount: amount.into(),
                     currency: "EUR".into(),
                 }),

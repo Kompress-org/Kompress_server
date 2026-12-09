@@ -2,13 +2,13 @@
 //! A source's currency is final once a row locked to it has taken it.
 
 use crate::common::{setup_isolated_db, unique_profile_name};
-use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::common::{CellValue as Value, CurrencyFill, LinkValue, Money};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::cell_value::Kind;
+use common::proto::kompress::common::{CellValue as Value, CurrencyFill, LinkValue, Money};
+use common::proto::kompress::table_definition::{
     ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest,
     PutTableDefinitionRequest, RowCurrencyDefinition,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use server::db::DatabaseContext;
@@ -228,7 +228,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
         DeleteTableRequest {
             expected_table_revision: server::table_definition::get_table_deletion_plan(
                 &pool,
-                common::proto::komp_ac::table_definition::GetTableDeletionPlanRequest {
+                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
                     profile_name: profile_name.clone(),
                     table_name: "customers".to_string(),
                 },
@@ -252,7 +252,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
 
 #[tokio::test]
 async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
-    use common::proto::komp_ac::table_script::PostTableScriptRequest;
+    use common::proto::kompress::table_script::PostTableScriptRequest;
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;
     post_table_definition(&pool, PostTableDefinitionRequest {
@@ -283,7 +283,7 @@ async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
 
 #[tokio::test]
 async fn a_source_currency_is_read_only_and_has_no_column() {
-    use common::proto::komp_ac::tables_data::GetTableDataRequest;
+    use common::proto::kompress::tables_data::GetTableDataRequest;
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
@@ -319,7 +319,7 @@ async fn a_source_currency_is_read_only_and_has_no_column() {
 
 #[tokio::test]
 async fn shared_currency_requires_the_same_resolved_source() {
-    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name();
     post_table_definition(&pool, PostTableDefinitionRequest {
@@ -427,7 +427,7 @@ async fn manual_row_currency_needs_no_account_or_source_link() {
             ]),
         }, &indexer_tx).await.unwrap();
         let saved = server::tables_data::get_table_data(&pool,
-            common::proto::komp_ac::tables_data::GetTableDataRequest {
+            common::proto::kompress::tables_data::GetTableDataRequest {
                 profile_name: profile.clone(), table_name: "entries".into(), id: inserted.inserted_id,
             },
         ).await.unwrap();
@@ -438,7 +438,7 @@ async fn manual_row_currency_needs_no_account_or_source_link() {
 
 #[tokio::test]
 async fn archived_amounts_keep_their_source_currency_after_the_live_link_is_cleared() {
-    use common::proto::komp_ac::tables_data::{SaveRowVersionRequest, GetTableDataVersionRequest};
+    use common::proto::kompress::tables_data::{SaveRowVersionRequest, GetTableDataVersionRequest};
     let pool = setup_isolated_db().await;
     let profile = customers_and_invoices(&pool).await;
     let (indexer_tx, _indexer_rx) = mpsc::channel(16);
@@ -516,7 +516,7 @@ async fn one_link_can_supply_two_distinct_currencies() {
         ]),
     }, &indexer_tx).await.unwrap();
     let saved = server::tables_data::get_table_data(&pool,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: profile, table_name: "invoices".into(), id: invoice.inserted_id,
         },
     ).await.unwrap();
@@ -529,8 +529,8 @@ async fn one_link_can_supply_two_distinct_currencies() {
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn resolving_currency_requires_source_table_read_permission() {
-    use common::proto::komp_ac::tables_data::{ResolveRowCurrencyRequest, resolve_row_currency_request};
-    use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
+    use common::proto::kompress::tables_data::{ResolveRowCurrencyRequest, resolve_row_currency_request};
+    use common::proto::kompress::tables_data::tables_data_server::TablesData;
     use server::auth::rbac;
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;
@@ -572,7 +572,7 @@ async fn resolving_currency_requires_source_table_read_permission() {
 
 #[tokio::test]
 async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
-    use common::proto::komp_ac::tables_data::{
+    use common::proto::kompress::tables_data::{
         BeginTableDataImportRequest, CommitTableDataImportRequest, ImportReferenceMatch,
         StageTableDataImportRequest, TableDataImportRow,
         tables_data_server::TablesData,
@@ -656,7 +656,7 @@ async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
         "SELECT id FROM {} WHERE deleted = FALSE", source.physical_relation(),
     ))).fetch_one(&pool).await.unwrap();
     let saved = server::tables_data::get_table_data(&pool,
-        common::proto::komp_ac::tables_data::GetTableDataRequest {
+        common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: profile, table_name: "invoices".into(), id,
         },
     ).await.unwrap();
@@ -730,7 +730,7 @@ async fn a_currency_column_holds_only_iso_codes() {
             table_name: "invoices".to_string(),
             data: row(&[
                 ("customer", Kind::Link(LinkValue { id: saved.inserted_id, version: None })),
-                ("price", Kind::Money(common::proto::komp_ac::common::Money {
+                ("price", Kind::Money(common::proto::kompress::common::Money {
                     amount: "100.00".to_string(),
                     currency: "EUR".to_string(),
                 })),
@@ -744,7 +744,7 @@ async fn a_currency_column_holds_only_iso_codes() {
 
 #[tokio::test]
 async fn adding_a_currency_column_that_exists_is_refused() {
-    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;
     let refused = server::table_definition::add_table_columns(&pool, AddTableColumnsRequest {
@@ -756,7 +756,7 @@ async fn adding_a_currency_column_that_exists_is_refused() {
 
 #[tokio::test]
 async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         PlanProfileBlueprintImportRequest,
     };
@@ -840,7 +840,7 @@ async fn a_blueprint_cannot_bring_a_bad_currency_setup() {
 
 #[tokio::test]
 async fn renaming_columns_cannot_shadow_a_source_currency_field() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         ColumnPresentation, SetColumnPresentationRequest,
     };
     use server::table_definition::set_column_presentation;

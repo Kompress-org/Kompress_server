@@ -5,7 +5,7 @@ use server::db::DatabaseContext;
 use crate::common::{
     resolve_db_column_name, setup_isolated_db, test_profile_name, unique_profile_name,
 };
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     ColumnDefinition, CreateCustomExchangeRatesTableRequest, PostTableDefinitionRequest,
 };
 use rand::RngExt;
@@ -1163,7 +1163,7 @@ async fn money_columns_inherit_table_then_profile_currency() {
         .expect("table currency should not change the profile currency");
         server::table_definition::add_table_columns(
             &pool,
-            common::proto::komp_ac::table_definition::AddTableColumnsRequest {
+            common::proto::kompress::table_definition::AddTableColumnsRequest {
                 profile_name: profile_name.clone(),
                 table_name: table_name.into(),
                 columns: vec![ColumnDefinition {

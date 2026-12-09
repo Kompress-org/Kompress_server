@@ -1,6 +1,6 @@
 use crate::auth::jwt::Claims;
 use crate::column_types::temporal::validate_timezone;
-use common::proto::komp_ac::auth::{SetTimezoneRequest, UserPreferences};
+use common::proto::kompress::auth::{SetTimezoneRequest, UserPreferences};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 

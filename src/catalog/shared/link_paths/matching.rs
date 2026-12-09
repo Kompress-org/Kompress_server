@@ -246,7 +246,7 @@ pub(crate) async fn resolve_label(
                 ("value", label.to_owned()),
             ];
             return Err(common::grpc_error::with_import_row_problem(status,
-                &common::proto::komp_ac::tables_data::ImportRowProblem {
+                &common::proto::kompress::tables_data::ImportRowProblem {
                     title: crate::i18n::text_args(if none { "server-import-link-not-found" } else { "server-import-link-several" }, &[]),
                     column: link.display_name.clone(),
                     received: Some(label.to_owned()),
@@ -329,7 +329,7 @@ pub(crate) async fn row_reference(
     table_id: i64,
     row_id: i64,
     column: &str,
-) -> Result<common::proto::komp_ac::tables_data::ImportRowReference, Status> {
+) -> Result<common::proto::kompress::tables_data::ImportRowReference, Status> {
     let row = sqlx::query!(
         r#"SELECT schema_meta.name, definition.table_name, definition.row_display_columns
            FROM table_definitions definition
@@ -339,7 +339,7 @@ pub(crate) async fn row_reference(
     )
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let label = if row.row_display_columns.is_empty() { String::new() } else { row_label(tx, table_id, row_id).await? };
-    Ok(common::proto::komp_ac::tables_data::ImportRowReference {
+    Ok(common::proto::kompress::tables_data::ImportRowReference {
         profile_name: row.name,
         table: row.table_name,
         row_id,

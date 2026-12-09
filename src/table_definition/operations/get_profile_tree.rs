@@ -6,7 +6,7 @@ use crate::table_definition::operations::get_table_catalog::{CatalogTable, order
 use crate::table_definition::qr_input_config::{
     TableQrInputConfig, load_table_qr_input_configs_public,
 };
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     common::Empty,
     table_definition::{
         ProfileTreeResponse,

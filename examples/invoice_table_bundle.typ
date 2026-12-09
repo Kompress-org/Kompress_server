@@ -14,7 +14,7 @@
 // File-format rule: this must be the first meaningful Typst declaration.
 // Only whitespace and // or /* */ comments may appear before it. Its value is
 // always a literal tuple of quoted field paths separated by commas.
-#let komp_ac_fields = (
+#let kompress_fields = (
   "invoice.number",
   "invoice.issued_at",
   "customer.name",

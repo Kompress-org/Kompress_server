@@ -1,4 +1,4 @@
-use common::proto::komp_ac::inventory_valuation as wire;
+use common::proto::kompress::inventory_valuation as wire;
 use jiff::civil::Date;
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
@@ -42,10 +42,10 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
         .unwrap();
     crate::table_definition::post_table_definition(
         &db,
-        common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+        common::proto::kompress::table_definition::PostTableDefinitionRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            columns: vec![common::proto::kompress::table_definition::ColumnDefinition {
                 name: "name".into(),
                 field_type: "text".into(),
                 ..Default::default()
@@ -65,13 +65,13 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
     let item = super::configuration_tests::save(
         &pool,
         fixture.operation.actor_id,
-        common::proto::komp_ac::tables_data::PostTableDataRequest {
+        common::proto::kompress::tables_data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
             data: std::collections::HashMap::from([(
                 "name".into(),
-                common::proto::komp_ac::common::CellValue {
-                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
+                common::proto::kompress::common::CellValue {
+                    kind: Some(common::proto::kompress::common::cell_value::Kind::Text(
                         "Correct stock item".into(),
                     )),
                 },
@@ -261,7 +261,7 @@ async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readab
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert_eq!(
-        error.metadata().get("komp-ac-message-key").unwrap(),
+        error.metadata().get("kompress-message-key").unwrap(),
         "server-template-183490bf9e34"
     );
     assert_eq!(

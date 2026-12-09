@@ -17,8 +17,8 @@
 
 use common::field_type::FieldType;
 use crate::table_definition::models::ColumnDeclaration;
-use common::proto::komp_ac::table_validation as pb;
-use common::proto::komp_ac::table_validation::{
+use common::proto::kompress::table_validation as pb;
+use common::proto::kompress::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
 use regex::Regex;
@@ -720,7 +720,7 @@ fn validate_field_validation(validation: &FieldValidation) -> Result<(), Status>
 }
 
 fn validate_character_limits(
-    limits: &common::proto::komp_ac::table_validation::CharacterLimits,
+    limits: &common::proto::kompress::table_validation::CharacterLimits,
 ) -> Result<(), Status> {
     if limits.max > 0 && limits.min > limits.max {
         return Err(crate::i18n::status(
@@ -748,7 +748,7 @@ fn validate_character_limits(
 }
 
 fn validate_pattern_rules(
-    pattern: &common::proto::komp_ac::table_validation::PatternRules,
+    pattern: &common::proto::kompress::table_validation::PatternRules,
 ) -> Result<(), Status> {
     if pattern.rules.is_empty() {
         return Err(crate::i18n::status(
@@ -770,7 +770,7 @@ fn validate_pattern_rules(
 }
 
 fn validate_pattern_position(
-    position: &common::proto::komp_ac::table_validation::PatternPosition,
+    position: &common::proto::kompress::table_validation::PatternPosition,
 ) -> Result<(), Status> {
     match PatternPositionKind::try_from(position.kind)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-75ac8137e818"))?
@@ -803,7 +803,7 @@ fn validate_pattern_position(
 }
 
 fn validate_character_constraint(
-    constraint: &common::proto::komp_ac::table_validation::CharacterConstraint,
+    constraint: &common::proto::kompress::table_validation::CharacterConstraint,
 ) -> Result<(), Status> {
     match CharacterConstraintKind::try_from(constraint.kind)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-0d4e926db2e8"))?
@@ -862,7 +862,7 @@ fn validate_character_constraint(
 }
 
 fn validate_mask(
-    mask: &common::proto::komp_ac::table_validation::DisplayMask,
+    mask: &common::proto::kompress::table_validation::DisplayMask,
 ) -> Result<(), Status> {
     let input_char = single_character(&mask.input_char)
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890"))?;
@@ -891,7 +891,7 @@ fn validate_mask(
 }
 
 fn validate_allowed_values(
-    allowed_values: &common::proto::komp_ac::table_validation::AllowedValues,
+    allowed_values: &common::proto::kompress::table_validation::AllowedValues,
 ) -> Result<(), Status> {
     if allowed_values.values.is_empty() {
         return Err(crate::i18n::status(
@@ -994,7 +994,7 @@ mod tests {
     #[test]
     fn required_patch_preserves_allowed_values() {
         let mut current = empty_field_validation("status".to_string());
-        current.allowed_values = Some(common::proto::komp_ac::table_validation::AllowedValues {
+        current.allowed_values = Some(common::proto::kompress::table_validation::AllowedValues {
             values: vec!["draft".to_string(), "posted".to_string()],
             allow_empty: true,
             case_insensitive: false,
@@ -1012,7 +1012,7 @@ mod tests {
     #[test]
     fn selected_absent_allowed_values_removes_them() {
         let mut current = empty_field_validation("status".to_string());
-        current.allowed_values = Some(common::proto::komp_ac::table_validation::AllowedValues {
+        current.allowed_values = Some(common::proto::kompress::table_validation::AllowedValues {
             values: vec!["draft".to_string(), "posted".to_string()],
             allow_empty: true,
             case_insensitive: false,

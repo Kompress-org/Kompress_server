@@ -1,5 +1,5 @@
 use crate::column_types::money as amounts;
-use common::proto::komp_ac::single_entry_accounting as api;
+use common::proto::kompress::single_entry_accounting as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
@@ -159,7 +159,7 @@ pub(super) fn converted(
     };
     Ok(round_money(
         converted,
-        common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+        common::proto::kompress::table_definition::MoneyRounding::HalfUp,
     ))
 }
 

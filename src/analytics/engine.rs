@@ -171,7 +171,7 @@ impl AnalyticsEngine {
         );
         let runtime = RuntimeEnvBuilder::new()
             .with_memory_pool(Arc::new(FairSpillPool::new(MEMORY_LIMIT_BYTES)))
-            .with_temp_file_path(std::env::temp_dir().join("komp_ac-datafusion"))
+            .with_temp_file_path(std::env::temp_dir().join("kompress-datafusion"))
             .with_max_temp_directory_size(SPILL_LIMIT_BYTES)
             .build_arc()?;
 

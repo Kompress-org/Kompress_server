@@ -1,13 +1,13 @@
 use server::db::DatabaseContext;
 // tests/tables_data/put/put_table_data_steel_decimal_test.rs
 
-use common::proto::komp_ac::{
+use common::proto::kompress::{
     table_definition::{ColumnDefinition, PostTableDefinitionRequest},
     table_script::PostTableScriptRequest,
     tables_data::{PostTableDataRequest, PutTableDataRequest},
 };
-use common::proto::komp_ac::common::CellValue as ProtoValue;
-use common::proto::komp_ac::common::cell_value::Kind;
+use common::proto::kompress::common::CellValue as ProtoValue;
+use common::proto::kompress::common::cell_value::Kind;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 

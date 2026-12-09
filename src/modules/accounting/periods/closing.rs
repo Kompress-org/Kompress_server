@@ -1,6 +1,6 @@
 //! Backend-only closing ranges inside a profile's financial-year workspace.
 
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     AccountingPeriod, CloseAccountingPeriodRequest, ConfigureClosingPeriodRequest,
     ListAccountingPeriodsResponse,
 };
@@ -41,7 +41,7 @@ pub async fn configure_closing_period(
         "accounting",
     )
     .await?;
-    if annual.status != i32::from(common::proto::komp_ac::accounting::AccountingPeriodStatus::Open)
+    if annual.status != i32::from(common::proto::kompress::accounting::AccountingPeriodStatus::Open)
     {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,

@@ -459,7 +459,7 @@ pub(crate) async fn ensure_conversion_links(
                 &table,
                 ExpandedColumn {
                     definition: ColumnDeclaration {
-                        link_mode: common::proto::komp_ac::table_definition::LinkMode::Copied,
+                        link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
                         ..ColumnDeclaration::new(
                             name,
                             FieldType::Link(

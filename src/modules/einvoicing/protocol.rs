@@ -1,6 +1,6 @@
 //! The protocols a channel talks to its endpoint in.
 
-use common::proto::komp_ac::einvoicing as api;
+use common::proto::kompress::einvoicing as api;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 

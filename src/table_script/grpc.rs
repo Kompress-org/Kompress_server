@@ -3,7 +3,7 @@ use crate::auth::rbac;
 use crate::table_script::operations::{
     get_table_scripts, hydrate_script_dependencies, post_table_script,
 };
-use common::proto::komp_ac::table_script::{
+use common::proto::kompress::table_script::{
     GetTableScriptsRequest, GetTableScriptsResponse, HydrateScriptDependenciesRequest,
     HydrateScriptDependenciesResponse, PostTableScriptRequest, TableScriptResponse,
     table_script_server::TableScript,

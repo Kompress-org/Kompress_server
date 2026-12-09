@@ -1,4 +1,4 @@
-use common::proto::komp_ac::legal_archive::{legal_archive_server::LegalArchive, *};
+use common::proto::kompress::legal_archive::{legal_archive_server::LegalArchive, *};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 

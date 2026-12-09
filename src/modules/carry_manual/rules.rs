@@ -15,7 +15,7 @@ use crate::modules::accounting::periods::PeriodStatus;
 use common::field_type::AccountingField;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::komp_ac::accounting::{
+use common::proto::kompress::accounting::{
     CarryForwardAllocation, CarryForwardIssue, CarryForwardIssueKind, CarryForwardSource,
     CarryForwardSourceAccount, ListCarryForwardRequest, ListCarryForwardResponse,
     OpeningBalanceStatus,
@@ -43,7 +43,7 @@ use crate::column_types::money::{
 use crate::column_types::stored_decimal;
 use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 
 pub(crate) const TRANSFERS: &str = "carryovers";
 pub(crate) const LINES: &str = "carryover_lines";

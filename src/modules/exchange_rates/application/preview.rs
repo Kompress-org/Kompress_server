@@ -1,4 +1,4 @@
-use common::proto::komp_ac::exchange_rates::{
+use common::proto::kompress::exchange_rates::{
     PreviewDirectConversionRequest, PreviewDirectConversionResponse,
 };
 use sqlx::PgPool;
@@ -6,8 +6,8 @@ use tonic::Status;
 
 use crate::column_types::money::{format_decimal, money_to_proto, read_money_proto};
 use crate::currency_conversion::ConversionRequest;
-use common::proto::komp_ac::exchange_rates::{ExchangeRateDateRule, ExchangeRateSource};
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::exchange_rates::{ExchangeRateDateRule, ExchangeRateSource};
+use common::proto::kompress::table_definition::MoneyRounding;
 
 pub async fn preview_direct_conversion(
     pool: &PgPool,

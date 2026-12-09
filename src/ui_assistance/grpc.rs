@@ -2,7 +2,7 @@ use super::{
     accounting, authority, errors, guidance, invalid, metadata,
     permission::{ModuleFailure, PermissionContext},
 };
-use common::proto::komp_ac::ui_assistance::{self as p, ui_assistance_server::UiAssistance};
+use common::proto::kompress::ui_assistance::{self as p, ui_assistance_server::UiAssistance};
 use common::ui_assistance::ProtoEnum;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};

@@ -1,5 +1,5 @@
 use crate::column_types::money::IsoMoney;
-use common::proto::komp_ac::exchange_rates::ExchangeRateSource;
+use common::proto::kompress::exchange_rates::ExchangeRateSource;
 use sqlx::{PgConnection, PgPool};
 
 use super::super::rates::conversion::convert_official_on_connection;
@@ -53,7 +53,7 @@ pub async fn convert_with_custom_rate(
         return Ok(DirectConversion {
             original_money,
             converted_money: original_money,
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
             selection_reason: String::new(),
@@ -113,7 +113,7 @@ pub(crate) async fn convert_with_selection_on_connection(
         return Ok(DirectConversion {
             original_money,
             converted_money: original_money,
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             context: selection.context,
             rate: ConversionRate::SameCurrency,
             selection_reason: selection.reason,
@@ -157,7 +157,7 @@ pub(crate) async fn convert_with_selection_on_connection(
         return Ok(DirectConversion {
             original_money,
             converted_money: custom.quote.convert(original_money)?,
-            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             context: selection.context,
             rate: ConversionRate::SavedCustom(custom),
             selection_reason: selection.reason,

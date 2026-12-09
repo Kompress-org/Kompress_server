@@ -414,8 +414,8 @@ async fn concurrent_issues_cannot_both_activate_against_the_same_eight_units(poo
 #[serial_test::serial]
 async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool: PgPool) {
     let fixture = setup(&pool).await;
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    use common::proto::kompress::tables_data::PostTableDataRequest;
 
     let db = crate::db::DatabaseContext::uncached(pool.clone());
     sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
@@ -445,8 +445,8 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
             table_name: "items".into(),
             data: std::collections::HashMap::from([(
                 "name".into(),
-                common::proto::komp_ac::common::CellValue {
-                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(
+                common::proto::kompress::common::CellValue {
+                    kind: Some(common::proto::kompress::common::cell_value::Kind::Text(
                         "Second stock item".into(),
                     )),
                 },

@@ -1,6 +1,6 @@
 use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data_by_position.rs
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     GetTableDataByPositionRequest, GetTableDataResponse, RowNavigation, RowNavigationMode,
 };
 use std::collections::HashSet;

@@ -1,7 +1,7 @@
 //! The archive's API. Other modules store through [`store_on`] inside their
 //! own transaction, so a record and what it documents commit together.
 
-use common::proto::komp_ac::legal_archive as api;
+use common::proto::kompress::legal_archive as api;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use tonic::Status;

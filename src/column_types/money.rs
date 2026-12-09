@@ -1,23 +1,23 @@
-use common::proto::komp_ac::table_definition::MoneyRounding;
+use common::proto::kompress::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
 use tonic::Status;
 pub use common::iso_money::*;
 
-pub fn read_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -> Result<IsoMoney, Status> {
+pub fn read_money_proto(value: Option<&common::proto::kompress::common::Money>) -> Result<IsoMoney, Status> {
     money_from_proto(value.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-47a3cace7148"))?)
         .map_err(Status::invalid_argument)
 }
 
 /// Parses a required protobuf money value that must be in `currency`.
 pub fn read_money_proto_in(
-    value: Option<&common::proto::komp_ac::common::Money>,
+    value: Option<&common::proto::kompress::common::Money>,
     currency: &str,
 ) -> Result<IsoMoney, Status> {
     let value = value.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-47a3cace7148"))?;
     money_from_proto_in(value, currency).map_err(Status::invalid_argument)
 }
 
-pub fn read_optional_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -> Result<Option<IsoMoney>, Status> {
+pub fn read_optional_money_proto(value: Option<&common::proto::kompress::common::Money>) -> Result<Option<IsoMoney>, Status> {
     optional_money_from_proto(value).map_err(Status::invalid_argument)
 }
 

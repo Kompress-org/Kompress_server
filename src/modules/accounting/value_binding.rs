@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use common::field_type::FieldType;
-use common::proto::komp_ac::tables_data::ImportReferenceMatch;
+use common::proto::kompress::tables_data::ImportReferenceMatch;
 use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
 
@@ -304,7 +304,7 @@ impl crate::capabilities::contracts::ValueBinding for AccountBinding {
         profile_name: &str,
         table_definition_id: i64,
         record_id: i64,
-        response: &mut common::proto::komp_ac::tables_data::GetTableDataResponse,
+        response: &mut common::proto::kompress::tables_data::GetTableDataResponse,
     ) -> Result<(), Status> {
         let posting =
             super::journal_id_for_source(pool, profile_name, table_definition_id, record_id)
@@ -465,7 +465,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(data, before);
-        let mut response = common::proto::komp_ac::tables_data::GetTableDataResponse::default();
+        let mut response = common::proto::kompress::tables_data::GetTableDataResponse::default();
         require_send(empty.decorate_read_response(&pool, "profile", 1, 1, &mut response))
             .await
             .unwrap();
@@ -653,7 +653,7 @@ impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
         profile_name: &str,
         table_definition_id: i64,
         record_id: i64,
-        response: &mut common::proto::komp_ac::tables_data::GetTableDataResponse,
+        response: &mut common::proto::kompress::tables_data::GetTableDataResponse,
     ) -> Result<(), Status> {
         use crate::capabilities::contracts::ValueBinding;
         match self {

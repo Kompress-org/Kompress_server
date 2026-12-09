@@ -1,5 +1,5 @@
 use super::authorization::Actor;
-use common::proto::komp_ac::analytics::*;
+use common::proto::kompress::analytics::*;
 use common::reporting;
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use tonic::Status;

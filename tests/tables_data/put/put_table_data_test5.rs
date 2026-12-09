@@ -97,7 +97,7 @@ async fn test_update_required_foreign_key_to_null_fails(
     let mut update_data = HashMap::new();
     update_data.insert(
         context.category_table.to_string(),
-        Value { kind: Some(Kind::Empty(common::proto::komp_ac::common::Empty {})) },
+        Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) },
     );
 
     let update_request = PutTableDataRequest {

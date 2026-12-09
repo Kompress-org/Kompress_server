@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::accounting::financial_reports_server::FinancialReports;
-use common::proto::komp_ac::accounting::*;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::accounting::financial_reports_server::FinancialReports;
+use common::proto::kompress::accounting::*;
+use common::proto::kompress::table_definition::{
     self as td, table_definition_server::TableDefinition,
 };
-use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use common::proto::komp_ac::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::tables_data::PostTableDataRequest;
+use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use server::db::DatabaseContext;
 use server::modules::accounting::{
     close_accounting_period, close_journal, configure_accounting_period, post_journal,
@@ -1106,7 +1106,7 @@ async fn financial_reports_include_open_journals_only_when_requested() {
 #[tokio::test]
 #[serial_test::serial]
 async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_saved_reports() {
-    use common::proto::komp_ac::tables_data::{GetTableDataRequest, PutTableDataRequest};
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
     use server::tables_data::{get_table_data, put_table_data};
     let (pool, profile, actor, annual, service) =
         setup_with_period_type(AccountingPeriodType::Year).await;
@@ -1312,7 +1312,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
 #[tokio::test]
 #[serial_test::serial]
 async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account() {
-    use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, GetTableDataRequest};
+    use common::proto::kompress::tables_data::{DeleteTableDataRequest, GetTableDataRequest};
     let (pool, profile, actor, annual, _) =
         setup_with_period_type(AccountingPeriodType::Year).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
@@ -1585,7 +1585,7 @@ async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
 #[tokio::test]
 #[serial_test::serial]
 async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_reversal_evidence() {
-    use common::proto::komp_ac::tables_data::{GetTableDataRequest, PutTableDataRequest};
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
     let (pool, profile, accountant, annual, _) =
         setup_with_period_type(AccountingPeriodType::Year).await;
     let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin' LIMIT 1")

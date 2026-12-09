@@ -1,7 +1,7 @@
 use jiff_sqlx::ToSqlx;
 mod diagnostics;
 
-use common::proto::komp_ac::auth::{
+use common::proto::kompress::auth::{
     ChangePasswordRequest, LoginRequest, LogoutRequest, RegisterRequest, ResetUserPasswordRequest,
     RevokeUserSessionsRequest,
 };
@@ -760,7 +760,7 @@ async fn a_token_minted_after_a_revocation_is_accepted() {
 #[tokio::test]
 #[serial(db)]
 async fn add_role_refuses_inheritance_deeper_than_casbin_follows() {
-    use common::proto::komp_ac::auth::AddRoleRequest;
+    use common::proto::kompress::auth::AddRoleRequest;
     use server::auth::handlers::roles::add_role;
     use server::auth::middleware::AuthenticatedUser;
     use server::auth::rbac::roles::MAX_INHERITANCE_STEPS;

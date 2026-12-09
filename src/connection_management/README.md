@@ -11,7 +11,7 @@ outside the application.
 | `server/src/connection_management/` | Device sessions, refresh rotation, expiry policy, RPCs, cleanup, identity reset, database tests |
 | `server/migrations/20261017213459_create_connection_sessions.sql` | Session and consumed-refresh storage |
 | `common/proto/connection_management.proto` | Typed shared RPC contract |
-| `komp-app/src/connection_management/` | Saved connections, managed configuration, OS credential storage, identity verification, session runtime |
+| `kompress-app/src/connection_management/` | Saved connections, managed configuration, OS credential storage, identity verification, session runtime |
 | `client-gui2/src-tauri/src/connection_management/` | Native desktop commands and active connection ownership |
 | `client-gui2/src/features/connection_management/` | Connections/device UI, switching coordination, stale-response guards |
 | `client/src/connection_management/` | Terminal startup selection, management commands, shared-session adapter |
@@ -89,7 +89,7 @@ Exports contain names, addresses, and expected server UUIDs.
 They exclude credentials, account names, local IDs, and company selections.
 Treat server addresses as organizational metadata when sharing exports.
 
-Administrators can set `KOMP_MANAGED_CONNECTIONS` to an administrator-owned JSON
+Administrators can set `KOMPRESS_MANAGED_CONNECTIONS` to an administrator-owned JSON
 file using the same export format. Every managed entry must specify `server_id`.
 Managed names/addresses/identities are read-only in the clients. A removed managed
 default is cleared rather than silently replaced with a different server.

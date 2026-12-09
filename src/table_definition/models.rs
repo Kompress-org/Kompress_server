@@ -9,7 +9,7 @@ use crate::table_definition::operations::post_table_definition::{
 };
 use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
     ConversionDefinition, LedgerPostingDefinition, MoneyRounding, PostTableDefinitionRequest,
     RowCurrencyDefinition, LinkMode,
@@ -85,7 +85,7 @@ pub fn read_field_type(row: &sqlx::postgres::PgRow, name: &str) -> Result<FieldT
 }
 
 mod link_mode_serde {
-    use common::proto::komp_ac::table_definition::LinkMode;
+    use common::proto::kompress::table_definition::LinkMode;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(mode: &LinkMode, serializer: S) -> Result<S::Ok, S::Error> {
@@ -768,7 +768,7 @@ fn expand_row_currencies(
         // A currency always taken from a source is read through the link. The
         // name stays reserved for the read-only field clients see, and no
         // column is created for it.
-        if definition.fill == common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32 {
+        if definition.fill == common::proto::kompress::common::CurrencyFill::LockedToSource as i32 {
             continue;
         }
         let mut declaration =
@@ -790,7 +790,7 @@ mod tests {
         ColumnDeclaration, expand_generated_columns, field_type_sql, validate_ledger_configuration,
     };
     use crate::modules::accounting::schema::*;
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         BooleanLedgerOperator, GeneratedColumnAlias, MoneyRounding, RowCurrencyDefinition,
     };
     use common::system_column::ACCOUNT_API_COLUMN;
@@ -804,7 +804,7 @@ mod tests {
     #[test]
     fn request_boundary_preserves_link_targets_and_rejects_unknown_types() {
         let column = ColumnDeclaration::from_request(
-            common::proto::komp_ac::table_definition::ColumnDefinition {
+            common::proto::kompress::table_definition::ColumnDefinition {
                 name: "Buyer".into(),
                 field_type: "LINK(Customers)".into(),
                 ..Default::default()
@@ -993,7 +993,7 @@ mod tests {
     fn per_row(column_name: &str) -> RowCurrencyDefinition {
         RowCurrencyDefinition {
             column: column_name.into(),
-            fill: common::proto::komp_ac::common::CurrencyFill::Manual as i32,
+            fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
             ..Default::default()
         }
     }
@@ -1030,7 +1030,7 @@ mod tests {
             assert_eq!(currency.column, "Mena");
             assert_eq!(
                 currency.fill,
-                common::proto::komp_ac::common::CurrencyFill::LockedToSource as i32
+                common::proto::kompress::common::CurrencyFill::LockedToSource as i32
             );
             assert_eq!(currency.source_link_column, ACCOUNT_API_COLUMN);
             assert_eq!(currency.source_column, "denomination_currency");
@@ -1070,7 +1070,7 @@ mod tests {
     fn sharers_must_agree_and_names_must_not_collide() {
         let mut other = money_per_row("Zlava", "");
         other.row_currency.as_mut().unwrap().fill =
-            common::proto::komp_ac::common::CurrencyFill::DefaultFromSource as i32;
+            common::proto::kompress::common::CurrencyFill::DefaultFromSource as i32;
         assert!(expand_generated_columns(
             vec![money_per_row("Cena", ""), other],
             &GeneratedAliases::default(),

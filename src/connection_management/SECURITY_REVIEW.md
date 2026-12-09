@@ -1,6 +1,6 @@
 # Native client session-storage review
 
-Scope: shared `komp-app` connection management and its desktop/TUI adapters.
+Scope: shared `kompress-app` connection management and its desktop/TUI adapters.
 This review changed source and added regression tests. It did not execute builds,
 tests, OS credential operations, database operations, or deployment checks.
 
@@ -62,8 +62,8 @@ OS account security remain deployment responsibilities.
 Later, with the existing approved build cache and the appropriate platform setup:
 
 ```text
-cargo test -p komp-app connection_management
-cargo test -p komp-app native_vault_round_trip_uses_fresh_entries_and_cleans_up -- --ignored
+cargo test -p kompress-app connection_management
+cargo test -p kompress-app native_vault_round_trip_uses_fresh_entries_and_cleans_up -- --ignored
 ```
 
 The first command does not run the ignored OS test. Neither command was run in

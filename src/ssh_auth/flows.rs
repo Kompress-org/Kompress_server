@@ -1,5 +1,5 @@
 use common::{
-    proto::komp_ac::{
+    proto::kompress::{
         connection_management::ClientInfo,
         ssh_auth::{Challenge, Purpose},
     },

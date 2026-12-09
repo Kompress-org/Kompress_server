@@ -14,7 +14,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use common::proto::komp_ac::search::{
+use common::proto::kompress::search::{
     SearchCountResponse, SearchRequest, SearchResponse, search_response::Hit,
     searcher_server::Searcher,
 };
@@ -329,8 +329,8 @@ impl Searcher for AuthorizedSearchService {
     async fn get_filtered_row(
         &self,
         request: Request<SearchRequest>,
-    ) -> Result<Response<common::proto::komp_ac::tables_data::GetTableDataResponse>, Status> {
-        use common::proto::komp_ac::tables_data::{
+    ) -> Result<Response<common::proto::kompress::tables_data::GetTableDataResponse>, Status> {
+        use common::proto::kompress::tables_data::{
             GetTableDataRequest, RowNavigation, RowNavigationMode,
         };
 
@@ -412,9 +412,9 @@ impl Searcher for AuthorizedSearchService {
 
     async fn batch_count(
         &self,
-        request: Request<common::proto::komp_ac::search::BatchCountRequest>,
-    ) -> Result<Response<common::proto::komp_ac::search::BatchCountResponse>, Status> {
-        use common::proto::komp_ac::search::{
+        request: Request<common::proto::kompress::search::BatchCountRequest>,
+    ) -> Result<Response<common::proto::kompress::search::BatchCountResponse>, Status> {
+        use common::proto::kompress::search::{
             BatchCountResponse, BatchCountResult, batch_count_result::Outcome,
         };
         use futures::{StreamExt, stream};

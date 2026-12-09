@@ -1,5 +1,5 @@
 use super::ImportStatus;
-use common::proto::komp_ac::tables_data::TableDataImportRow;
+use common::proto::kompress::tables_data::TableDataImportRow;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tonic::Status;
 use uuid::Uuid;
@@ -208,13 +208,13 @@ pub(crate) async fn stage(
         .into_iter()
         .map(|mut row| {
             let reference_match =
-                common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(
+                common::proto::kompress::tables_data::ImportReferenceMatch::try_from(
                     row.reference_match,
                 )
                 .map_err(|_| {
                     crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5")
                 })?;
-            if reference_match == common::proto::komp_ac::tables_data::ImportReferenceMatch::Id
+            if reference_match == common::proto::kompress::tables_data::ImportReferenceMatch::Id
                 && !import_bindings.iter().any(|binding| binding.reference)
             {
                 return Err(crate::i18n::status(

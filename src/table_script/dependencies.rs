@@ -225,7 +225,7 @@ impl std::str::FromStr for DependencyKind {
     }
 }
 
-impl From<DependencyKind> for common::proto::komp_ac::table_script::ScriptDependencyKind {
+impl From<DependencyKind> for common::proto::kompress::table_script::ScriptDependencyKind {
     fn from(kind: DependencyKind) -> Self {
         match kind {
             DependencyKind::ColumnAccess => Self::ColumnAccess,

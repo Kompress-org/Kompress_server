@@ -1,8 +1,8 @@
 #[path = "common/mod.rs"]
 mod test_support;
 
-use common::proto::komp_ac::common::{CellValue, LinkValue, cell_value::Kind};
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
+use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
     InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
@@ -19,11 +19,11 @@ use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_n
 
 mod single_entry_scenarios {
     use super::*;
-    use common::proto::komp_ac::common::Money;
-    use common::proto::komp_ac::single_entry_accounting::{
+    use common::proto::kompress::common::Money;
+    use common::proto::kompress::single_entry_accounting::{
         self as book, single_entry_accounting_server::SingleEntryAccounting,
     };
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         self as td, table_definition_server::TableDefinition,
     };
     use server::auth::{jwt::Claims, rbac};
@@ -1163,7 +1163,7 @@ mod single_entry_scenarios {
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn company_tables_inventory_and_document_modules_preserve_accounting_evidence() {
         use book::WorkflowField as F;
-        use common::proto::komp_ac::{
+        use common::proto::kompress::{
             document_data::SourceRecord,
             tables_data::{GetTableDataCountRequest, PostTableDataRequest},
         };
@@ -1200,12 +1200,12 @@ mod single_entry_scenarios {
                     ], ..Default::default()
             }).await;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-            let text = |value: &str| common::proto::komp_ac::common::CellValue { kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text(value.into())) };
+            let text = |value: &str| common::proto::kompress::common::CellValue { kind: Some(common::proto::kompress::common::cell_value::Kind::Text(value.into())) };
             let receipt = |number: &str, amount: &str| PostTableDataRequest {
                 profile_name: fixture.profile.clone(), table_name: "company_receipts".into(),
                 data: std::collections::HashMap::from([
                     ("Receipt number".into(), text(number)), ("Gross amount".into(), text(amount)),
-                    ("Post".into(), common::proto::komp_ac::common::CellValue { kind: Some(common::proto::komp_ac::common::cell_value::Kind::Boolean(true)) }),
+                    ("Post".into(), common::proto::kompress::common::CellValue { kind: Some(common::proto::kompress::common::cell_value::Kind::Boolean(true)) }),
                 ]),
             };
             let request_key = Uuid::new_v4();
@@ -1564,7 +1564,7 @@ mod single_entry_scenarios {
 
 #[tokio::test]
 async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use common::proto::kompress::tables_data::PostTableDataRequest;
 
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
@@ -1638,8 +1638,8 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
             table_name: "sales_invoice".into(),
             data: std::collections::HashMap::from([(
                 "number".into(),
-                common::proto::komp_ac::common::CellValue {
-                    kind: Some(common::proto::komp_ac::common::cell_value::Kind::Text("INV-001".into())),
+                common::proto::kompress::common::CellValue {
+                    kind: Some(common::proto::kompress::common::cell_value::Kind::Text("INV-001".into())),
                 },
             )]),
         },
@@ -1719,7 +1719,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         .is_err()
     );
     let db = server::db::DatabaseContext::uncached(pool.pool().clone());
-    let archive = |profile: &str| common::proto::komp_ac::legal_archive::StoreDocumentRequest {
+    let archive = |profile: &str| common::proto::kompress::legal_archive::StoreDocumentRequest {
         profile_name: profile.into(),
         document_id: draft.document_run_id,
         expected_version_number: 2,
@@ -1798,7 +1798,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
             .await
             .is_err()
     );
-    use common::proto::komp_ac::tables_data::{GetTableDataCountRequest, GetTableDataRequest};
+    use common::proto::kompress::tables_data::{GetTableDataCountRequest, GetTableDataRequest};
     let metadata = server::tables_data::get_table_data(
         &pool,
         GetTableDataRequest {
@@ -1874,11 +1874,11 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
 #[tokio::test]
 #[serial_test::serial]
 async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
-    use common::proto::komp_ac::document_data::document_data_service_server::DocumentDataService;
-    use common::proto::komp_ac::document_data::{
+    use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
+    use common::proto::kompress::document_data::{
         GetDocumentRequest, GetDocumentVersionRequest, GetDocumentsRequest,
     };
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use common::proto::kompress::tables_data::PostTableDataRequest;
     use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
     use server::documents::grpc::DocumentDataServiceImpl;
 
@@ -2058,7 +2058,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
     let db = server::db::DatabaseContext::uncached(pool.pool().clone());
     let entry = server::modules::legal_archive::service::store_document(
         &db,
-        common::proto::komp_ac::legal_archive::StoreDocumentRequest {
+        common::proto::kompress::legal_archive::StoreDocumentRequest {
             profile_name: profile_name.clone(),
             document_id,
             expected_version_number: 1,
@@ -2079,7 +2079,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
 
 #[tokio::test]
 async fn both_formats_copy_template_configuration_and_shared_sources_without_history() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         ModuleScope, PlanProfileBlueprintImportRequest, SetModuleConfigurationRequest,
         module_scope, table_definition_server::TableDefinition,
@@ -2131,7 +2131,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 format,
                 source_code: match format {
                     DocumentFormat::Typst => {
-                        "#let komp_ac_fields = (\"invoice.number\", \"buyer.name\")".into()
+                        "#let kompress_fields = (\"invoice.number\", \"buyer.name\")".into()
                     }
                     DocumentFormat::PlainText => "{{invoice.number}} / {{buyer.name}}".into(),
                 },
@@ -2180,7 +2180,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
         assert!(error.message().contains("COPIED"));
         request.tables[0].definition.as_mut().unwrap().columns[1].link_mode =
-            common::proto::komp_ac::table_definition::LinkMode::Copied as i32;
+            common::proto::kompress::table_definition::LinkMode::Copied as i32;
         apply_invoice_template_table(&pool, request).await.unwrap();
         let bindings =
             server::documents::list_document_template_field_bindings(&pool, &profile, template.id)
@@ -2248,7 +2248,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         .await;
         let reference = server::tables_data::get_table_data(
             &pool,
-            common::proto::komp_ac::tables_data::GetTableDataRequest {
+            common::proto::kompress::tables_data::GetTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "archive_references".into(),
                 id: reference.record_id,
@@ -2358,7 +2358,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             assert!(
                 server::tables_data::post_table_data(
                     &pool,
-                    common::proto::komp_ac::tables_data::PostTableDataRequest {
+                    common::proto::kompress::tables_data::PostTableDataRequest {
                         profile_name: target.clone(),
                         table_name: "archive_references".into(),
                         data: std::collections::HashMap::from([(
@@ -2394,11 +2394,11 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
 
 #[tokio::test]
 async fn shared_documents_isolate_profiles_using_the_same_template() {
-    use common::proto::komp_ac::table_definition::{
+    use common::proto::kompress::table_definition::{
         DeleteProfileRequest, ModuleScope, SetModuleConfigurationRequest, module_scope,
         table_definition_server::TableDefinition,
     };
-    use common::proto::komp_ac::tables_data::GetTableDataRequest;
+    use common::proto::kompress::tables_data::GetTableDataRequest;
     use server::documents::{
         list_document_template_field_bindings, list_documents, render_text_document,
     };
@@ -2714,7 +2714,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
 
 #[tokio::test]
 async fn finalized_later_run_freezes_invoice_with_older_draft() {
-    use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
+    use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
 
     let pool = setup_isolated_db().await;
     server::db::migrate(pool.pool()).await.unwrap();
@@ -2762,7 +2762,7 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     let inserted = server::tables_data::post_table_data(
         &pool,
-        common::proto::komp_ac::tables_data::PostTableDataRequest {
+        common::proto::kompress::tables_data::PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "invoices".into(),
             data: std::collections::HashMap::from([(
@@ -2838,7 +2838,7 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
     .await
     .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-document-row-frozen");
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-row-frozen");
     let error = server::tables_data::delete_table_data(
         &pool,
         DeleteTableDataRequest {
@@ -2853,7 +2853,7 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
     .await
     .unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-document-row-frozen");
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-row-frozen");
 
     // The older draft was not touched by the rejected writes.
     let latest = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id)
@@ -2866,7 +2866,7 @@ async fn finalized_later_run_freezes_invoice_with_older_draft() {
 
 #[tokio::test]
 async fn archiving_a_document_revision_again_returns_the_stored_entry() {
-    use common::proto::komp_ac::legal_archive::{ListEntriesRequest, StoreDocumentRequest};
+    use common::proto::kompress::legal_archive::{ListEntriesRequest, StoreDocumentRequest};
     use server::modules::legal_archive::service::{list_entries, store_document};
 
     let pool = setup_isolated_db().await;
@@ -2887,7 +2887,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
                 input_table_name: "invoices".into(),
                 format,
                 source_code: match format {
-                    DocumentFormat::Typst => "#let komp_ac_fields = (\"invoice.number\",)".into(),
+                    DocumentFormat::Typst => "#let kompress_fields = (\"invoice.number\",)".into(),
                     DocumentFormat::PlainText => "Invoice {{invoice.number}}".into(),
                 },
                 renderer_version: match format {
@@ -3166,11 +3166,11 @@ async fn insert_source_row(
     profile: &str,
     table: &str,
     values: &[(&str, Kind)],
-) -> common::proto::komp_ac::document_data::SourceRecord {
+) -> common::proto::kompress::document_data::SourceRecord {
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     let inserted = server::tables_data::post_table_data(
         pool,
-        common::proto::komp_ac::tables_data::PostTableDataRequest {
+        common::proto::kompress::tables_data::PostTableDataRequest {
             profile_name: profile.into(),
             table_name: table.into(),
             data: values
@@ -3192,7 +3192,7 @@ async fn insert_source_row(
     let table_def_id = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2",
     ).bind(profile).bind(table).fetch_one(pool).await.unwrap();
-    common::proto::komp_ac::document_data::SourceRecord {
+    common::proto::kompress::document_data::SourceRecord {
         profile_name: profile.into(),
         table_name: table.into(),
         table_def_id,
@@ -3236,7 +3236,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
             format: DocumentFormat::Typst,
             template_name: template_name.clone(),
             input_table_name: "sales_invoice".to_string(),
-            source_code: r#"#let komp_ac_fields = (
+            source_code: r#"#let kompress_fields = (
                 "footer.credit",
                 "header.number",
                 "items[].quantity",
@@ -3493,14 +3493,14 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     ).bind(table_id).fetch_all(&pool).await.unwrap();
     server::table_definition::set_column_presentation(
         &pool,
-        common::proto::komp_ac::table_definition::SetColumnPresentationRequest {
+        common::proto::kompress::table_definition::SetColumnPresentationRequest {
             profile_name: profile_name.clone(),
             table_name: "sales_invoice".into(),
             expected_row_version: row_revision,
             columns: columns
                 .iter()
                 .map(
-                    |id| common::proto::komp_ac::table_definition::ColumnPresentation {
+                    |id| common::proto::kompress::table_definition::ColumnPresentation {
                         column_id: *id,
                         alias: format!("Renamed {id}"),
                     },
@@ -3531,7 +3531,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
 
     let exported = server::table_definition::export_profile_blueprint(
         &pool,
-        common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+        common::proto::kompress::table_definition::ExportProfileBlueprintRequest {
             profile_name: profile_name.clone(),
             ..Default::default()
         },
@@ -3540,7 +3540,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     .unwrap();
     let plan = server::table_definition::plan_profile_blueprint_import(
         &pool,
-        common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
+        common::proto::kompress::table_definition::PlanProfileBlueprintImportRequest { keep_existing_tables: Vec::new(),
             target_profile_name: unique_profile_name(),
             blueprint_json: exported.blueprint_json,
         },
@@ -3566,7 +3566,7 @@ fn accounting_binding(path: &str, role: &str) -> InvoiceTemplateFieldBinding {
         field_path: path.to_string(),
         collection_path: String::new(),
         column_name: String::new(),
-        module_role: Some(common::proto::komp_ac::table_definition::ModuleColumnRole {
+        module_role: Some(common::proto::kompress::table_definition::ModuleColumnRole {
             module_id: "accounting".into(),
             name: role.into(),
         }),
@@ -3581,7 +3581,7 @@ fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionI
         format: DocumentFormat::Typst,
         template_name: "invoice.typ".to_string(),
         input_table_name: "sales_invoice".to_string(),
-        source_code: format!("#let komp_ac_fields = (\"invoice.number\",)\n{source_code}"),
+        source_code: format!("#let kompress_fields = (\"invoice.number\",)\n{source_code}"),
         renderer_version: compiler.to_string(),
         created_by: None,
     }

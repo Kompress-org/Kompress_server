@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-use common::proto::komp_ac::common::CellValue as Value;
-use common::proto::komp_ac::common::cell_value::Kind;
-use common::proto::komp_ac::table_definition::{
+use common::proto::kompress::common::CellValue as Value;
+use common::proto::kompress::common::cell_value::Kind;
+use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{
+use common::proto::kompress::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use serial_test::serial;
@@ -269,7 +269,7 @@ async fn users_cannot_write_the_link() {
     assert_eq!(
         refused
             .metadata()
-            .get("komp-ac-message-key")
+            .get("kompress-message-key")
             .and_then(|key| key.to_str().ok()),
         Some("server-conversion-generated"),
     );
@@ -440,7 +440,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     ).bind(debit_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!((new_original.1, new_original.2), (None, None));
     for id in &ids {
-        server::tables_data::delete_table_data(&f.pool, common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+        server::tables_data::delete_table_data(&f.pool, common::proto::kompress::tables_data::DeleteTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), record_id: *id,
             expected_revision: f.current_revision(*id).await,
         }, &f.indexer, None).await.unwrap();
@@ -491,7 +491,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         ColumnDefinition { name: "Quote date".into(), field_type: "date".into(), required: true, ..Default::default() },
         ColumnDefinition {
             name: "Price".into(), field_type: "money".into(), currency: "USD".into(),
-            conversion: Some(common::proto::komp_ac::table_definition::ConversionDefinition {
+            conversion: Some(common::proto::kompress::table_definition::ConversionDefinition {
                 column: String::new(), target_currency: "EUR".into(), date_column: "Quote date".into(),
             }),
             ..Default::default()

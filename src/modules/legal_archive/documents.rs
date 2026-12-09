@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use common::proto::komp_ac::legal_archive as api;
+use common::proto::kompress::legal_archive as api;
 use serde_json::json;
 use sqlx::PgConnection;
 use tonic::Status;

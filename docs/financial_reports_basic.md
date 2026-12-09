@@ -37,7 +37,7 @@ module migration lifecycle. No manual profile table is required.
 
 ## API
 
-The protobuf service is `komp_ac.accounting.FinancialReports`; its implementation
+The protobuf service is `kompress.accounting.FinancialReports`; its implementation
 lives in the reporting module. It is registered with the authentication layer and
 included in the common generated client/server bindings and reflection descriptor.
 
