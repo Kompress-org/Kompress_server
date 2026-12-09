@@ -102,6 +102,9 @@ mod ui_guide_tests {
     }
     #[test]
     fn every_field_type_projects_valid_slug() {
+        for name in FieldType::names() {
+            assert!(is_slug(name), "bad slug: {name}");
+        }
         for ty in [
             FieldType::Currency,
             FieldType::ChildReference,
