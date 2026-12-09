@@ -1,12 +1,12 @@
 use super::{
     accounting, authority, errors, guidance, invalid, metadata,
-    permission::{ModuleFailure, PermissionContext, TableActions},
+    permission::{ModuleFailure, PermissionContext},
 };
 use common::proto::komp_ac::ui_assistance::{self as p, ui_assistance_server::UiAssistance};
 use common::ui_assistance::ProtoEnum;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
-use ui_guide::{protocol as g, types::*};
+use ui_guide::{help::Requirement, protocol as g, types::*};
 
 pub struct UiAssistanceService {
     pool: PgPool,
@@ -23,17 +23,10 @@ impl UiAssistanceService {
         &self,
         request: &Request<T>,
         profile: &str,
-        table_actions: TableActions,
     ) -> Result<(String, PermissionContext), Status> {
         let role = crate::auth::rbac::role_of(&self.pool, request).await?;
-        let context = PermissionContext::load(
-            &self.pool,
-            &role,
-            profile,
-            table_actions,
-            ModuleFailure::Fail,
-        )
-        .await?;
+        let context =
+            PermissionContext::load(&self.pool, &role, profile, ModuleFailure::Fail).await?;
         Ok((role, context))
     }
 }
@@ -57,73 +50,8 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::ListTablesRequest>,
     ) -> Result<Response<p::Tables>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (_, ctx) = self.context(&request, &profile).await?;
         Ok(Response::new(guidance::tables(&ctx).into()))
-    }
-
-    async fn find_destination(
-        &self,
-        request: Request<p::FindDestinationRequest>,
-    ) -> Result<Response<p::Destinations>, Status> {
-        let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Load).await?;
-        let payload = request.into_inner();
-        let client = ProtoEnum(payload.client_kind).try_into().map_err(invalid)?;
-        Ok(Response::new(
-            guidance::find(&ctx, &payload.query, client).into(),
-        ))
-    }
-
-    async fn route_to(
-        &self,
-        request: Request<p::RouteToRequest>,
-    ) -> Result<Response<p::Route>, Status> {
-        let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Load).await?;
-        let payload = request.into_inner();
-        let client = ProtoEnum(payload.client_kind).try_into().map_err(invalid)?;
-        let page = ProtoEnum(payload.from).try_into().map_err(invalid)?;
-        let destination = payload
-            .destination
-            .ok_or_else(|| invalid(()))?
-            .try_into()
-            .map_err(invalid)?;
-        let from_table = optional_name(payload.from_table)?;
-        let route = guidance::route(&ctx, page, from_table.as_ref(), &destination, client);
-        Ok(Response::new(route.into()))
-    }
-
-    async fn how_to(
-        &self,
-        request: Request<p::HowToRequest>,
-    ) -> Result<Response<p::WorkflowHelp>, Status> {
-        let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Load).await?;
-        let payload = request.into_inner();
-        let client = ProtoEnum(payload.client_kind).try_into().map_err(invalid)?;
-        let workflow = ProtoEnum(payload.workflow).try_into().map_err(invalid)?;
-        let table = optional_name(payload.table)?;
-        let help = guidance::how_to(&ctx, workflow, client, table.as_ref());
-        Ok(Response::new(help.into()))
-    }
-
-    async fn why_blocked(
-        &self,
-        request: Request<p::WhyBlockedRequest>,
-    ) -> Result<Response<p::BlockExplanation>, Status> {
-        let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Load).await?;
-        let payload = request.into_inner();
-        let target = payload
-            .target
-            .ok_or_else(|| invalid(()))?
-            .try_into()
-            .map_err(invalid)?;
-        let client = ProtoEnum(payload.client_kind).try_into().map_err(invalid)?;
-        let table = optional_name(payload.table)?;
-        Ok(Response::new(
-            guidance::blocked(&ctx, &target, client, table.as_ref()).into(),
-        ))
     }
 
     async fn explain_field(
@@ -131,7 +59,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::ExplainFieldRequest>,
     ) -> Result<Response<p::FieldExplanation>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (_, ctx) = self.context(&request, &profile).await?;
         let payload = request.into_inner();
         let table = name(payload.table)?;
         let column = name(payload.column)?;
@@ -154,7 +82,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::SearchHelpRequest>,
     ) -> Result<Response<p::HelpResults>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Load).await?;
+        let (_, ctx) = self.context(&request, &profile).await?;
         Ok(Response::new(
             guidance::help(&ctx, &request.get_ref().query).into(),
         ))
@@ -165,7 +93,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::MyPermissionsRequest>,
     ) -> Result<Response<p::Permissions>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (role, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (role, ctx) = self.context(&request, &profile).await?;
         Ok(Response::new(
             authority::permissions(&role, &profile, &ctx)?.into(),
         ))
@@ -176,7 +104,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::AccountingStateRequest>,
     ) -> Result<Response<p::AccountingState>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (_, ctx) = self.context(&request, &profile).await?;
         let state = accounting::state(&self.pool, &profile, &ctx).await?;
         Ok(Response::new(state.into()))
     }
@@ -186,14 +114,14 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::ModuleStatusRequest>,
     ) -> Result<Response<p::Modules>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
-        let module = request
-            .into_inner()
-            .module
-            .map(|module| ModuleId::try_from(ProtoEnum(module)))
-            .transpose()
-            .map_err(invalid)?;
-        Ok(Response::new(accounting::modules(&ctx, module).into()))
+        let (_, ctx) = self.context(&request, &profile).await?;
+        let module = request.into_inner().module;
+        if module.as_deref().is_some_and(|id| !is_slug(id)) {
+            return Err(invalid(()));
+        }
+        Ok(Response::new(
+            accounting::modules(&ctx, module.as_deref()).into(),
+        ))
     }
 
     async fn inspect_schema(
@@ -201,7 +129,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::InspectSchemaRequest>,
     ) -> Result<Response<p::Schema>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (_, ctx) = self.context(&request, &profile).await?;
         let table = name(request.into_inner().table)?;
         let schema = metadata::schema(&self.pool, &ctx, &table).await?;
         Ok(Response::new(schema.into()))
@@ -212,7 +140,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::ExplainAuthorityRequest>,
     ) -> Result<Response<p::Authority>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (role, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (role, ctx) = self.context(&request, &profile).await?;
         let payload = request.into_inner();
         let target = name(payload.role)?;
         let resource: g::PermissionResource = payload
@@ -237,7 +165,7 @@ impl UiAssistance for UiAssistanceService {
         request: Request<p::InspectValidationRequest>,
     ) -> Result<Response<p::Validation>, Status> {
         let profile = request.get_ref().profile.clone();
-        let (_, ctx) = self.context(&request, &profile, TableActions::Skip).await?;
+        let (_, ctx) = self.context(&request, &profile).await?;
         let payload = request.into_inner();
         let table = name(payload.table)?;
         let column = optional_name(payload.column)?;
@@ -252,21 +180,15 @@ impl UiAssistance for UiAssistanceService {
         let profile = request.get_ref().profile.clone();
         let role = crate::auth::rbac::role_of(&self.pool, &request).await?;
         // The one tool whose answer is that the modules do not load.
-        let ctx = PermissionContext::load(
-            &self.pool,
-            &role,
-            &profile,
-            TableActions::Skip,
-            ModuleFailure::Report,
-        )
-        .await?;
+        let ctx =
+            PermissionContext::load(&self.pool, &role, &profile, ModuleFailure::Report).await?;
         let component = request
             .into_inner()
             .component
             .map(|component| DiagnosticComponent::try_from(ProtoEnum(component)))
             .transpose()
             .map_err(invalid)?;
-        if !ctx.permits(&ui_guide::catalog::Requirement::StructuralRole) {
+        if !ctx.permits(&Requirement::StructuralRole) {
             return Err(super::denied());
         }
         Ok(Response::new(accounting::diagnostics(&ctx, component).into()))

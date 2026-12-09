@@ -2,7 +2,7 @@ use super::{denied, internal, permission::PermissionContext, projections};
 use common::field_type::FieldType;
 use sqlx::PgPool;
 use tonic::Status;
-use ui_guide::{catalog::Requirement, protocol as g, types::*};
+use ui_guide::{help::Requirement, protocol as g, types::*};
 
 struct Column {
     name: String,
@@ -67,7 +67,7 @@ pub(super) async fn field(
             _ => FieldMeaning::UserDefined,
         };
         return Ok(Some(g::FieldExplanation {
-            field_type: projections::field_type(&c.kind)?,
+            field_type: projections::field_type(&c.kind),
             required: c.required,
             required_by: c.required_by,
             format_hint: projections::format_hint(&c.kind),
@@ -83,17 +83,13 @@ pub(super) async fn field(
         "deleted" => Some((FieldType::Boolean, FieldMeaning::ModuleDefined)),
         _ => None,
     };
-    system
-        .map(|(kind, meaning)| {
-            Ok(g::FieldExplanation {
-                field_type: projections::field_type(&kind)?,
-                required: false,
-                required_by: Vec::new(),
-                format_hint: projections::format_hint(&kind),
-                meaning,
-            })
-        })
-        .transpose()
+    Ok(system.map(|(kind, meaning)| g::FieldExplanation {
+        field_type: projections::field_type(&kind),
+        required: false,
+        required_by: Vec::new(),
+        format_hint: projections::format_hint(&kind),
+        meaning,
+    }))
 }
 pub(super) async fn schema(
     pool: &PgPool,
@@ -115,7 +111,7 @@ pub(super) async fn schema(
     for c in columns(pool, table.id).await? {
         output.columns.push(g::SchemaColumn {
             name: UserText::new(&c.name),
-            field_type: projections::field_type(&c.kind)?,
+            field_type: projections::field_type(&c.kind),
             required: c.required,
             required_by: c.required_by,
             hidden: c.hidden,
