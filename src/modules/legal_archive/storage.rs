@@ -133,12 +133,12 @@ pub(crate) async fn store_on(connection: &mut PgConnection, entry: NewEntry) -> 
         if error.as_database_error().and_then(|db| db.constraint())
             == Some("legal_archive_chain_successor")
         {
-            return Status::aborted("Legal archive chain changed during the transaction");
+            return crate::i18n::status(tonic::Code::Aborted, "server-e0e32f0bfb1e");
         }
         if error.as_database_error().and_then(|db| db.constraint())
             == Some("legal_archive_document_snapshot")
         {
-            return Status::already_exists("This document revision is already archived");
+            return crate::i18n::status(tonic::Code::AlreadyExists, "server-9fb8da17ba78");
         }
         crate::error::internal(error)
     })

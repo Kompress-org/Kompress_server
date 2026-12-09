@@ -174,22 +174,25 @@ async fn resolve_and_validate_in_tx(
     for mapping in &config.field_mappings {
         let physical = names.physical(&mapping.column_name)?;
         let Some(column) = by_physical.get(physical) else {
-            return Err(Status::invalid_argument(format!(
-                "QR field mapping references unknown column '{}'",
-                mapping.column_name
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-df5c9b5a10b1",
+                &[("v0", format!("{}", mapping.column_name))],
+            ));
         };
         if column.generated_from_physical_column.is_some() {
-            return Err(Status::invalid_argument(format!(
-                "QR field mapping cannot target generated column '{}'",
-                column.display_name
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-40af1452283a",
+                &[("v0", format!("{}", column.display_name))],
+            ));
         }
         if !seen_physical.insert(physical.to_owned()) {
-            return Err(Status::invalid_argument(format!(
-                "QR field mapping targets column '{}' more than once",
-                column.display_name
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-f110073db76d",
+                &[("v0", format!("{}", column.display_name))],
+            ));
         }
         physical_mappings.push(QrFieldMapping {
             qr_field: mapping.qr_field,

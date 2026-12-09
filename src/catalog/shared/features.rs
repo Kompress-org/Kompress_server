@@ -106,14 +106,17 @@ impl CatalogFeatures {
         };
         let fallback = match feature {
             CatalogFeature::SaveRowVersions if self.bound_storage && !self.managed_history => {
-                "Managed versioning is not enabled for this table"
+                "server-eee20a95a9a6"
             }
-            CatalogFeature::Validation => "This table does not support catalog validation changes",
-            CatalogFeature::ResetModuleDefaults => "Only module tables have resettable defaults",
-            CatalogFeature::Unspecified => "A catalog feature must be specified",
-            _ => "System tables can only be modified through their dedicated backend APIs",
+            CatalogFeature::Validation => "server-b6946aa0eb35",
+            CatalogFeature::ResetModuleDefaults => "server-046e02cecc47",
+            CatalogFeature::Unspecified => "server-28813447443d",
+            _ => "server-a5ce4b4d1bd4",
         };
-        Err(Status::failed_precondition(message.unwrap_or(fallback)))
+        Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            message.unwrap_or(fallback),
+        ))
     }
 
     pub(crate) fn public_features(&self) -> Vec<i32> {

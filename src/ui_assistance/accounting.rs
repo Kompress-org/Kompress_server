@@ -18,7 +18,7 @@ pub(super) async fn state(
         return Err(super::denied());
     }
     if !ctx.modules.contains(AccountingCapability.id()) {
-        return Err(Status::failed_precondition("module off"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c178abb200b"));
     }
     let rows = sqlx::query!(
         r#"SELECT period.period_type AS "period_type!", period.period_start AS "period_start!: jiff_sqlx::Date",

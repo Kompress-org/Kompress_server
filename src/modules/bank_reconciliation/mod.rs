@@ -280,7 +280,7 @@ impl Capability for BankReconciliationCapability {
                 (
                     id,
                     ColumnRestrictions {
-                        remove_error: Some("Column is used by bank reconciliation"),
+                        remove_error: Some("server-f1d8bc6df425"),
                         ..Default::default()
                     },
                 )

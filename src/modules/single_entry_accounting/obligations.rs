@@ -37,7 +37,7 @@ pub(super) async fn save(
 ) -> Result<api::Obligation, Status> {
     let input = request
         .obligation
-        .ok_or_else(|| Status::invalid_argument("A receivable or payable is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22b689b5a6c9"))?;
     let id = model::optional_id(&input.id, "obligation")?;
     let kind: api::ObligationKind = model::choice(input.kind, "obligation kind")?;
     let document = model::text(&input.document_number, "document number", true, 256)?;
@@ -46,8 +46,9 @@ pub(super) async fn save(
     let issued = model::date(&input.issued_on, "issue date")?;
     let due = model::date(&input.due_on, "due date")?;
     if due < issued {
-        return Err(Status::invalid_argument(
-            "The due date cannot precede the issue date",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-6dc02e16722d",
         ));
     }
     crate::column_types::money::require_iso_currency_code(&input.currency)
@@ -76,15 +77,17 @@ pub(super) async fn save(
     .await?;
     let id = if let (Some(id), Some(previous)) = (id, previous) {
         if request.posting.is_some() {
-            return Err(Status::invalid_argument(
-                "Record later changes of a receivable or payable as separate postings",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-b76a4ff0a4fe",
             ));
         }
         if model::id(&input.revision, "revision")?
             != model::id(&previous.revision, "stored revision")?
         {
-            return Err(Status::aborted(
-                "This obligation has changed; reload it before saving",
+            return Err(crate::i18n::status(
+                tonic::Code::Aborted,
+                "server-2b98aa7fadfa",
             ));
         }
         let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND obligation_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
@@ -96,8 +99,9 @@ pub(super) async fn save(
                 || model::date(&previous.issued_on, "stored issue date")? != issued
                 || previous.class_id != input.class_id)
         {
-            return Err(Status::failed_precondition(
-                "A receivable or payable with postings must retain its kind, currency, issue date and class; record a separate document",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-73c6eca3d098",
             ));
         }
         sqlx::query!(
@@ -114,8 +118,9 @@ pub(super) async fn save(
         id
     } else {
         if !input.revision.is_empty() {
-            return Err(Status::invalid_argument(
-                "A new obligation cannot specify an existing revision",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-7415d8f40a60",
             ));
         }
         sqlx::query_scalar!(

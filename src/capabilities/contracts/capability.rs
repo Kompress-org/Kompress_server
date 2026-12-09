@@ -52,8 +52,9 @@ pub(crate) trait Capability {
         _role: &str,
         _profile: &str,
     ) -> Result<(), Status> {
-        Err(Status::failed_precondition(
-            "The selected accounting engine does not support inventory accounting",
+        Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-4ea51197e5f9",
         ))
     }
 
@@ -62,8 +63,9 @@ pub(crate) trait Capability {
         _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
     ) -> Result<String, Status> {
-        Err(Status::failed_precondition(
-            "The selected accounting engine does not support inventory accounting",
+        Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-4ea51197e5f9",
         ))
     }
 
@@ -72,8 +74,9 @@ pub(crate) trait Capability {
         _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
     ) -> Result<Vec<(i64, i64, bool)>, Status> {
-        Err(Status::failed_precondition(
-            "The selected accounting engine does not support inventory accounting",
+        Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-4ea51197e5f9",
         ))
     }
     fn exposed_data(&self) -> &'static [super::DataExport] {

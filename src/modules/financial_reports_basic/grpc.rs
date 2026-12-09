@@ -260,7 +260,7 @@ impl FinancialReports for FinancialReportsService {
         )
         .await?;
         if !digest.is_empty() && digest != crate::digest::sha256_hex(&bytes) {
-            return Err(Status::data_loss("Financial report snapshot digest mismatch"));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-d67c351cc900"));
         }
         let report = FinancialReportBundle::decode(bytes.as_slice())
             .map_err(crate::error::internal)?;

@@ -67,8 +67,9 @@ impl Capability for EinvoicingCapability {
         (error.code().as_deref() == Some("23505")
             && error.constraint() == Some(super::received::DOCUMENT_KEY))
         .then(|| {
-            Status::already_exists(
-                "This document was received already: the seller, number and issue date are taken",
+            crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-27d1d4b6dceb",
             )
         })
     }

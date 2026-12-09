@@ -514,7 +514,7 @@ impl DerivedModel {
             };
             let message = crate::i18n::text_args(key, &args);
             return Err(crate::table_validation::runtime::validation_problem(
-                Status::invalid_argument(message.clone()),
+                crate::i18n::status_args(tonic::Code::InvalidArgument, key, &args),
                 "server-import-value-required",
                 &label,
                 Some(String::new()),

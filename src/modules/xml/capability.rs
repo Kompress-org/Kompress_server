@@ -76,7 +76,7 @@ impl Capability for XmlCapability {
                     id,
                     ColumnRestrictions {
                         remove_error: Some(
-                            "This column is used by an XML mapping; remove it from the mapping before removing the column",
+                            "server-b8cdd95d5faf",
                         ),
                         ..Default::default()
                     },

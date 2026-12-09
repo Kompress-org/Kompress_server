@@ -79,7 +79,7 @@ impl TableSpec {
             if column.hidden_from_forms
                 && (column.required || self.defaults.row_display_columns.contains(&column.physical_name))
             {
-                return Err(Status::invalid_argument("Hidden columns cannot be required or row display columns"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-823cf7d93560"));
             }
             if let Some(logical_type) = &column.logical_type {
                 let storage = self

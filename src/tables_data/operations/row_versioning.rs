@@ -67,14 +67,14 @@ pub async fn save_row_version(
     .await?;
     let loaded = load_row_snapshot(&mut tx, &target, &source, request.id).await?;
     if loaded.revision != request.expected_revision {
-        return Err(super::row_stale_status(crate::i18n::text_args(
+        return Err(super::row_stale_status(
             "server-detail-1cd51e15d842",
             &[
                 ("v0", format!("{}", request.id)),
                 ("v1", format!("{}", request.expected_revision)),
                 ("v2", format!("{}", loaded.revision)),
             ],
-        )));
+        ));
     }
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,
@@ -299,10 +299,10 @@ pub async fn verify_row_version_digest(
     .fetch_optional(conn)
     .await
     .map_err(internal("load row version digest"))?
-    .ok_or_else(|| Status::not_found("Row version not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-004fac34ae2c"))?;
     let computed = canonical_json_sha256(&snapshot);
     if !stored.is_empty() && stored != computed {
-        return Err(Status::data_loss("Row version snapshot digest mismatch"));
+        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-d6bfe6f3b660"));
     }
     Ok(computed)
 }

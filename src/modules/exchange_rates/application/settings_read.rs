@@ -128,7 +128,12 @@ pub async fn require_enabled_currency(
     let (source_id, _) =
         resolve_profile_source(&mut *connection, profile_name, accounting, currency, None)
             .await
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            .map_err(|error| match super::service::message(&error) {
+                Some((key, args)) => {
+                    crate::i18n::status_args(tonic::Code::FailedPrecondition, key, &args)
+                }
+                None => Status::failed_precondition(error.to_string()),
+            })?;
     if require_coverage {
         let complete = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM exchange_rate_coverage

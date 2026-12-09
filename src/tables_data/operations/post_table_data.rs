@@ -973,14 +973,14 @@ async fn post_table_data_attempt(
                 &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
                 &table_name, None, &script_data, decision, &mut linked_inputs,
             ).await;
-            return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(crate::i18n::text_args(
+            return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(
                 "server-detail-03b9bf6b9b80",
                 &[
                     ("v0", format!("{}", target_label)),
                     ("v1", format!("{}", expected_value)),
                     ("v2", format!("{}", user_value)),
                 ],
-            )), &common::proto::komp_ac::tables_data::ImportRowProblem {
+            ), &common::proto::komp_ac::tables_data::ImportRowProblem {
                 title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
                 column: target_label.to_owned(),
                 received: Some(user_value.to_string()),
@@ -1157,10 +1157,10 @@ async fn post_table_data_attempt(
                             .constraint()
                             .is_some_and(|constraint| constraint.ends_with("_pkey")) =>
                     {
-                        return Err(row_id_conflict_status(crate::i18n::text_args(
+                        return Err(row_id_conflict_status(
                             "server-detail-d7b22c6a8dad",
                             &[("v0", format!("{}", table_name))],
-                        )));
+                        ));
                     }
                     _ => {}
                 }

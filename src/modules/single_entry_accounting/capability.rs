@@ -29,8 +29,8 @@ const fn policy(name: &'static str) -> SystemTablePolicy {
         name,
         blocks_deactivation: false,
         access: SystemAccess::Locked,
-        write_error: Some("Use the single-entry accounting operations to change this book"),
-        delete_error: Some("Accounting evidence must be corrected through its module"),
+        write_error: Some("server-4d76f292c006"),
+        delete_error: Some("server-7f37e12379fa"),
     }
 }
 
@@ -66,8 +66,9 @@ async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Resul
         schema,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if exists {
-        return Err(Status::failed_precondition(
-            "This profile has single-entry accounting history; changing its accounting engine requires an explicit data transition",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-c0a15924c587",
         ));
     }
     Ok(())
@@ -252,8 +253,9 @@ impl Capability for SingleEntryAccountingCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument(
-                "Single-entry accounting belongs to a business profile",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-83a8a233c7fa",
             ));
         }
         let currency: Option<String> =
@@ -264,8 +266,9 @@ impl Capability for SingleEntryAccountingCapability {
         // Books are kept in the profile accounting currency, as in double-entry;
         // the profile cannot change it once set.
         if currency.is_none() {
-            return Err(Status::failed_precondition(
-                "Set the profile accounting currency before enabling single-entry accounting",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-1ebd62d27d26",
             ));
         }
         Ok(())
@@ -326,8 +329,9 @@ impl Capability for SingleEntryAccountingCapability {
             && let Some(table) = context.table_definition_id
         {
             if source_used(tx, table, None).await? {
-                return Err(Status::failed_precondition(
-                    "This table supplies retained single-entry accounting evidence",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-da8060bd3f8d",
                 ));
             }
         }
@@ -391,8 +395,9 @@ impl Capability for SingleEntryAccountingCapability {
                     }))
                     .any(|value| ids.contains(&value.column_id))
             {
-                return Err(Status::failed_precondition(
-                    "Change the single-entry workflow before removing one of its columns",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-59c303d92aab",
                 ));
             }
         }
@@ -407,8 +412,9 @@ impl Capability for SingleEntryAccountingCapability {
     ) -> Result<Option<()>, Status> {
         if phase == RowPhase::BeforeWrite && context.mutation == RowMutation::Delete {
             if source_used(tx, context.table.table_definition_id, context.record_id).await? {
-                return Err(Status::failed_precondition(
-                    "This record supplies retained single-entry accounting evidence",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-90c95e85abec",
                 ));
             }
         }

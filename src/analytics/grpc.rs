@@ -355,7 +355,7 @@ fn analytics_value(
         DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
         DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
         DataType::Float32 | DataType::Float64 => {
-            return Err(Status::invalid_argument("Floating-point analytics results are unsupported"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-993732a38975"));
         }
         DataType::Decimal128(_, scale) => {
             decimal_kind(typed::<Decimal128Array>(array)?.value(row), *scale, currency)?

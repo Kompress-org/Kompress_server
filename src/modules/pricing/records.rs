@@ -104,7 +104,11 @@ pub(super) async fn read_link_target(
 pub(super) fn text<'a>(row: &'a PhysicalRow<String>, physical: &str) -> Result<&'a str, Status> {
     row.get(physical)
         .map(String::as_str)
-        .ok_or_else(|| Status::data_loss(format!("Pricing field '{physical}' is missing")))
+        .ok_or_else(|| crate::i18n::status_args(
+            tonic::Code::DataLoss,
+            "server-template-0e6012f4dc03",
+            &[("v0", format!("{}", physical))],
+        ))
 }
 
 pub(super) fn id(row: &PhysicalRow<String>, physical: &str) -> Result<i64, Status> {

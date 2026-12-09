@@ -735,7 +735,7 @@ async fn reject_managed_or_scripted_columns(
         .await?;
     for id in remove_ids {
         if let Some(message) = restrictions.get(id).and_then(|policy| policy.remove_error) {
-            return Err(Status::failed_precondition(message));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, message));
         }
     }
 

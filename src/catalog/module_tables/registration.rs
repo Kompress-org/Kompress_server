@@ -452,7 +452,7 @@ async fn validate_column_changes(
         .await?;
     for id in &changed {
         if let Some(message) = restrictions.get(id).and_then(|policy| policy.remove_error) {
-            return Err(Status::failed_precondition(message));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, message));
         }
     }
     let depended_on: bool = sqlx::query_scalar!(

@@ -4,7 +4,7 @@ use tonic::Status;
 pub use common::iso_money::*;
 
 pub fn read_money_proto(value: Option<&common::proto::komp_ac::common::Money>) -> Result<IsoMoney, Status> {
-    money_from_proto(value.ok_or_else(|| Status::invalid_argument("Money is required"))?)
+    money_from_proto(value.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-47a3cace7148"))?)
         .map_err(Status::invalid_argument)
 }
 
@@ -13,7 +13,7 @@ pub fn read_money_proto_in(
     value: Option<&common::proto::komp_ac::common::Money>,
     currency: &str,
 ) -> Result<IsoMoney, Status> {
-    let value = value.ok_or_else(|| Status::invalid_argument("Money is required"))?;
+    let value = value.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-47a3cace7148"))?;
     money_from_proto_in(value, currency).map_err(Status::invalid_argument)
 }
 
@@ -53,7 +53,7 @@ pub fn money_share(weight: IsoMoney) -> Result<u32, Status> {
         .try_to_minor_units()
         .ok()
         .and_then(|units| u32::try_from(units).ok())
-        .ok_or_else(|| Status::out_of_range("Allocation weight does not fit a share"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-092523dac10c"))
 }
 
 /// The `Money::allocate` share of a quantity or ratio weight, in thousandths.
@@ -61,7 +61,7 @@ pub fn quantity_share(weight: Decimal) -> Result<u32, Status> {
     weight
         .checked_mul(Decimal::ONE_THOUSAND)
         .and_then(|thousandths| u32::try_from(thousandths.round()).ok())
-        .ok_or_else(|| Status::out_of_range("Allocation weight does not fit a share"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-092523dac10c"))
 }
 
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {

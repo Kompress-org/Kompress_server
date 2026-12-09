@@ -107,7 +107,7 @@ impl Capability for PricingCapability {
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
         let ids = referenced_columns(connection, table_definition_id).await?;
         Ok(ids.into_iter().map(|id| (id, ColumnRestrictions {
-            remove_error: Some("This column is referenced by pricing configuration; remove its pricing references before removing the column"),
+            remove_error: Some("server-ab9117879532"),
             ..Default::default()
         })).collect())
     }

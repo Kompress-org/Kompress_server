@@ -66,8 +66,9 @@ pub(super) async fn load(
     rows.into_iter()
         .map(|row| {
             if row.settings_id != settings {
-                return Err(Status::invalid_argument(
-                    "Closing rule must reference this profile's carry settings",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-f880362a9113",
                 ));
             }
             let what = match (
@@ -77,20 +78,22 @@ pub(super) async fn load(
                 (Some(number), None) => {
                     AccountNumber::parse(&number).map_err(Status::invalid_argument)?;
                     if !partial && number.len() > level {
-                        return Err(Status::failed_precondition(
-                            "Leaving out a sub-account is not enabled",
+                        return Err(crate::i18n::status(
+                            tonic::Code::FailedPrecondition,
+                            "server-39858309a560",
                         ));
                     }
                     WhatAccount::Number(number)
                 }
                 (None, Some(class)) => {
                     WhatAccount::Type(StatementClass::parse(&class).ok_or_else(|| {
-                        Status::invalid_argument("Account type must be A, P, N or V")
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-8585d27f0407")
                     })?)
                 }
                 _ => {
-                    return Err(Status::invalid_argument(
-                        "Choose either an account number or an account type",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-534346ab4a0c",
                     ));
                 }
             };
@@ -99,8 +102,9 @@ pub(super) async fn load(
                 "leave_out" => Action::LeaveOut,
                 "carry_direct" => Action::CarryDirect,
                 _ => {
-                    return Err(Status::invalid_argument(
-                        "Closing action must be include, leave_out or carry_direct",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-295e01f0b85f",
                     ));
                 }
             };

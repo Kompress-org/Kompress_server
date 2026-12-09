@@ -25,7 +25,7 @@ pub(super) enum Reply<T> {
 impl Shop {
     pub fn new(endpoint: &str, token: String) -> Result<Self, Status> {
         let mut endpoint =
-            Url::parse(endpoint).map_err(|_| Status::invalid_argument("Invalid shop URL"))?;
+            Url::parse(endpoint).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-4bb11b30840d"))?;
         let loopback = matches!(
             endpoint.host_str(),
             Some("localhost" | "127.0.0.1" | "[::1]")
@@ -37,13 +37,15 @@ impl Shop {
             || endpoint.fragment().is_some()
             || endpoint.path() != "/"
         {
-            return Err(Status::invalid_argument(
-                "Use the shop HTTPS origin without a path or credentials",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-a1b471c725ed",
             ));
         }
         if token.len() < 32 {
-            return Err(Status::invalid_argument(
-                "Shop token must contain at least 32 characters",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-4b4b26b68bfb",
             ));
         }
         endpoint.set_path("/api/erp/v2/");
@@ -82,10 +84,10 @@ impl Shop {
             .await
             .map_err(|error| match error {
                 common::http_body::BodyError::TooLarge => {
-                    Status::resource_exhausted("Shop response is too large")
+                    crate::i18n::status(tonic::Code::ResourceExhausted, "server-f14e73776611")
                 }
                 common::http_body::BodyError::Transport(_) => {
-                    Status::unavailable("Shop response was interrupted")
+                    crate::i18n::status(tonic::Code::Unavailable, "server-2118c98bf58d")
                 }
             })?;
         Ok((status, body))
@@ -104,13 +106,21 @@ impl Shop {
                         .map(str::to_string)
                 })
                 .unwrap_or_else(|| "the shop rejected the data".into());
-            return Status::invalid_argument(format!("Shop refused the change: {reason}"));
+            return crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-ed0244168db8",
+                &[("detail0", format!("{}", reason))],
+            );
         }
-        Status::unavailable(format!("Shop returned HTTP {}", status.as_u16()))
+        crate::i18n::status_args(
+            tonic::Code::Unavailable,
+            "server-template-cca6bf188bd3",
+            &[("v0", format!("{}", status.as_u16()))],
+        )
     }
 
     fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Status> {
-        serde_json::from_slice(body).map_err(|_| Status::data_loss("Invalid shop response"))
+        serde_json::from_slice(body).map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-6e20238701bb"))
     }
 
     pub async fn get<T: DeserializeOwned>(
@@ -123,7 +133,7 @@ impl Shop {
             .query(query)
             .send()
             .await
-            .map_err(|_| Status::unavailable("Cannot reach the eshop; nothing was received"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::Unavailable, "server-0af5ce810626"))?;
         let (status, body) = Self::body(response).await?;
         if !status.is_success() {
             return Err(Self::failure(status, &body));
@@ -155,7 +165,7 @@ impl Shop {
         let response = request
             .send()
             .await
-            .map_err(|_| Status::unavailable("Cannot reach the eshop; the change stays queued"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::Unavailable, "server-73c90c96fc97"))?;
         let (status, body) = Self::body(response).await?;
         if status == StatusCode::CONFLICT {
             return Ok(Reply::Stale(Self::decode(&body)?));
@@ -168,7 +178,7 @@ impl Shop {
 
     pub async fn image(&self, data: Vec<u8>) -> Result<serde_json::Value, Status> {
         if data.len() > 10 * 1024 * 1024 {
-            return Err(Status::invalid_argument("Image exceeds 10 MB"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3e00e5d1e4cf"));
         }
         let response = self
             .request(Method::POST, "images")?
@@ -176,7 +186,7 @@ impl Shop {
             .body(data)
             .send()
             .await
-            .map_err(|_| Status::unavailable("Image upload failed"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::Unavailable, "server-3c5479c9819d"))?;
         let (status, body) = Self::body(response).await?;
         if !status.is_success() {
             return Err(Self::failure(status, &body));

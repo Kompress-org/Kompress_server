@@ -47,8 +47,9 @@ fn income(
         });
     }
     if !amounts.is_empty() {
-        return Err(Status::data_loss(
-            "A posting line refers to an unknown category",
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-0d96a7700b62",
         ));
     }
     Ok((
@@ -71,7 +72,7 @@ pub(super) fn item_class<'a>(
     classes
         .iter()
         .find(|class| class.id == id)
-        .ok_or_else(|| Status::data_loss("A book item names a missing class"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-187d852a172b"))
 }
 
 /// The line of money in transit, required once money is in transit.
@@ -82,8 +83,9 @@ fn transit_line(workspace: &api::Workspace, transit: IsoMoney) -> Result<Option<
         .map(|settings| settings.transit_line_id.as_str())
         .unwrap_or_default();
     if line.is_empty() && !transit.is_zero() {
-        return Err(Status::failed_precondition(
-            "Select the statement line of money in transit in the accounting settings",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-58efb693570f",
         ));
     }
     Ok((!line.is_empty()).then_some(line))
@@ -103,10 +105,11 @@ fn assets(
         if bank && amount.is_negative() {
             // An overdrawn bank account is a liability, not a negative asset.
             if account.overdraft_line_id.is_empty() {
-                return Err(Status::failed_precondition(format!(
-                    "Select the overdraft line of the overdrawn account {}",
-                    account.name
-                )));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-template-89dad607f24c",
+                    &[("v0", format!("{}", account.name))],
+                ));
             }
             collect(&mut details, &account.overdraft_line_id, -amount)?;
         } else {
@@ -168,20 +171,22 @@ fn normalize_comparatives(
     for value in values {
         let amount = amounts::read_money_proto_in(value.amount_accounting.as_ref(), accounting)?;
         if supplied.insert(value.line_id.clone(), amount).is_some() {
-            return Err(Status::invalid_argument(
-                "A comparative statement line is repeated",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-237416568a16",
             ));
         }
         let line = lines
             .iter()
             .find(|line| line.id == value.line_id && !line.archived && line.statement == api::Statement::AssetsAndLiabilities as i32)
-            .ok_or_else(|| Status::invalid_argument("Use a current asset or liability line of the statement form for comparative balances"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-14c60146b16e"))?;
         if line.section == 0 {
             continue;
         }
         if amount.is_negative() && line.id != transit_line {
-            return Err(Status::invalid_argument(
-                "Comparative assets and liabilities must be nonnegative; use the appropriate liability line for an overdraft",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-da0114055554",
             ));
         }
         details.insert(line.id.clone(), amount);
@@ -196,8 +201,9 @@ fn normalize_comparatives(
     for line in &result {
         if let Some(amount) = supplied.get(&line.line_id) {
             if !amounts::same(amount, &amounts::read_money_proto_in(line.amount_accounting.as_ref(), accounting)?)? {
-                return Err(Status::invalid_argument(
-                    "Comparative totals do not match the individual balances",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-e231c370b25e",
                 ));
             }
         }
@@ -223,8 +229,9 @@ fn normalize_comparative_input(
             || !input.previous_ends_on.is_empty()
             || !input.balances.is_empty()
         {
-            return Err(Status::invalid_argument(
-                "Omitted comparatives cannot contain a previous period or balances",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e94ac5b47d72",
             ));
         }
         return Ok(());
@@ -234,11 +241,12 @@ fn normalize_comparative_input(
     if starts > ends
         || ends
             .tomorrow()
-            .map_err(|_| Status::out_of_range("Previous period end is out of range"))?
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c714d492c735"))?
             != starts_on
     {
-        return Err(Status::invalid_argument(
-            "The comparative period must immediately precede the initial period",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-c87f1cadad3b",
         ));
     }
     input.balances = normalize_comparatives(lines, transit_line, &input.balances, accounting)?;
@@ -256,8 +264,9 @@ pub(super) async fn save_comparatives(
         storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
     let earlier: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2) AS "exists!""#, schema, period.starts_on.to_sqlx() as _).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if earlier {
-        return Err(Status::failed_precondition(
-            "Later periods use this profile's closed statements as comparative figures",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-5d7dcdf3f87c",
         ));
     }
     let current = comparatives(connection, schema, period.id).await?;
@@ -266,8 +275,9 @@ pub(super) async fn save_comparatives(
         .map(|value| value.revision.as_str())
         .unwrap_or("");
     if input.revision != revision {
-        return Err(Status::aborted(
-            "Comparative balances changed; reload them before saving",
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-4fa557f629b1",
         ));
     }
     let lines = storage::form_lines(connection, schema).await?;
@@ -283,7 +293,7 @@ pub(super) async fn save_comparatives(
     let revision = model::optional_id(revision, "comparatives revision")?
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| Status::out_of_range("Comparatives revision exhausted"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-752b76d803ab"))?;
     input.revision = revision.to_string();
     sqlx::query!(
         "INSERT INTO single_entry_comparatives_history (schema_id, period_id, revision, balances, changed_by) VALUES ($1, $2, $3, $4, $5)",
@@ -311,7 +321,7 @@ pub(super) async fn preview(
         .map_err(crate::error::internal)?;
         return serde_json::from_value(
             snapshot
-                .ok_or_else(|| Status::data_loss("The closed period has no statement snapshot"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-fc2bb066ca76"))?,
         )
         .map_err(crate::error::internal);
     }

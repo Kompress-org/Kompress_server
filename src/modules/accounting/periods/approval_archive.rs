@@ -100,7 +100,7 @@ pub async fn archive_profile_approval(
     let Some((approved_at, approved_by)) =
         super::lifecycle::load_profile_approval(&mut tx, schema_id).await?
     else {
-        return Err(Status::failed_precondition("Profile is not approved yet"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c9d09f6d633"));
     };
 
     if let Some(archive_id) = find_existing_certificate_on(&mut tx, schema_id).await? {

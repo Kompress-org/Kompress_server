@@ -1,5 +1,5 @@
-pub(crate) fn computed_value_mismatch(message: String) -> tonic::Status {
-    let mut status = tonic::Status::failed_precondition(message);
+pub(crate) fn computed_value_mismatch(key: &'static str, args: &[(&str, String)]) -> tonic::Status {
+    let mut status = crate::i18n::status_args(tonic::Code::FailedPrecondition, key, args);
     status.metadata_mut().insert(
         common::grpc_error::ERROR_REASON_METADATA_KEY,
         tonic::metadata::MetadataValue::from_static(
@@ -9,8 +9,8 @@ pub(crate) fn computed_value_mismatch(message: String) -> tonic::Status {
     status
 }
 
-pub(crate) fn row_stale(message: String) -> tonic::Status {
-    let mut status = tonic::Status::failed_precondition(message);
+pub(crate) fn row_stale(key: &'static str, args: &[(&str, String)]) -> tonic::Status {
+    let mut status = crate::i18n::status_args(tonic::Code::FailedPrecondition, key, args);
     status.metadata_mut().insert(
         common::grpc_error::ERROR_REASON_METADATA_KEY,
         tonic::metadata::MetadataValue::from_static(common::grpc_error::ROW_STALE_REASON),
@@ -18,8 +18,8 @@ pub(crate) fn row_stale(message: String) -> tonic::Status {
     status
 }
 
-pub(crate) fn row_id_conflict(message: String) -> tonic::Status {
-    let mut status = tonic::Status::already_exists(message);
+pub(crate) fn row_id_conflict(key: &'static str, args: &[(&str, String)]) -> tonic::Status {
+    let mut status = crate::i18n::status_args(tonic::Code::AlreadyExists, key, args);
     status.metadata_mut().insert(
         common::grpc_error::ERROR_REASON_METADATA_KEY,
         tonic::metadata::MetadataValue::from_static(common::grpc_error::ROW_ID_CONFLICT_REASON),
@@ -58,10 +58,11 @@ pub(crate) fn account_not_found(
 }
 
 pub(crate) fn versioned_update_confirmation(
-    message: String,
+    key: &'static str,
+    args: &[(&str, String)],
     affected_profiles: &[String],
 ) -> tonic::Status {
-    let mut status = tonic::Status::failed_precondition(message);
+    let mut status = crate::i18n::status_args(tonic::Code::FailedPrecondition, key, args);
     status.metadata_mut().insert(
         common::grpc_error::ERROR_REASON_METADATA_KEY,
         tonic::metadata::MetadataValue::from_static(

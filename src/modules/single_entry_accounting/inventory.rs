@@ -51,7 +51,7 @@ async fn count(
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Inventory count not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-be29ba029838"))?;
     let lines = sqlx::query!(
         r#"SELECT item_id, book_quantity AS "book_quantity: StoredDecimal",
                   book_value_accounting AS "book_value_accounting: StoredDecimal",
@@ -106,10 +106,11 @@ pub(super) async fn save(
     }
     let input = request
         .count
-        .ok_or_else(|| Status::invalid_argument("An inventory count is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b6997a1e1acb"))?;
     if !input.id.is_empty() || !input.created_at.is_empty() {
-        return Err(Status::invalid_argument(
-            "Inventory counts are immutable; record a new count",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-25a2d5f2f7b8",
         ));
     }
     let period =
@@ -119,8 +120,9 @@ pub(super) async fn save(
     let responsible = model::text(&input.responsible, "responsible person", true, 256)?;
     let note = model::text(&input.note, "note", false, 4096)?;
     if input.lines.is_empty() {
-        return Err(Status::invalid_argument(
-            "An inventory count needs at least one counted item",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-893aadd952dd",
         ));
     }
     let accounting = storage::accounting_currency(connection, schema).await?;
@@ -129,8 +131,9 @@ pub(super) async fn save(
     for line in &input.lines {
         let item_id = model::id(&line.item_id, "register item")?;
         if !items.insert(item_id) {
-            return Err(Status::invalid_argument(
-                "A register item may appear only once per count",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e55ef6328c75",
             ));
         }
         let item =
@@ -138,13 +141,15 @@ pub(super) async fn save(
         let counted_quantity = model::decimal(&line.counted_quantity, "counted quantity")?;
         let counted_value = amounts::read_money_proto_in(line.counted_value_accounting.as_ref(), &accounting)?;
         if counted_quantity.is_sign_negative() || counted_value.is_negative() {
-            return Err(Status::invalid_argument(
-                "A counted quantity or value cannot be negative",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-1bb9942031c5",
             ));
         }
         if item.quantity_unit.is_empty() && !counted_quantity.is_zero() {
-            return Err(Status::invalid_argument(
-                "Specify a quantity unit before counting quantities",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-fac1fa2abcb6",
             ));
         }
         lines.push((

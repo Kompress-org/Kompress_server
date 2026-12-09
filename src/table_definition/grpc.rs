@@ -329,7 +329,7 @@ impl TableDefinition for TableDefinitionService {
             && !rbac::may_see_table_definition(&self.db_pool, &role, table.table_definition_id)
                 .await?
         {
-            return Err(Status::permission_denied("Table lifecycle policy access denied"));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-0f03d52abd37"));
         }
         let (policy, table_revision) = get_table_lifecycle_policy_public(&self.db_pool, &table).await?;
         Ok(Response::new(GetTableLifecyclePolicyResponse {
@@ -372,7 +372,7 @@ impl TableDefinition for TableDefinitionService {
             && !rbac::may_see_table_definition(&self.db_pool, &role, table.table_definition_id)
                 .await?
         {
-            return Err(Status::permission_denied("Table QR input config access denied"));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-9278c152d5ce"));
         }
         let (config, table_revision) =
             get_table_qr_input_config_public(&self.db_pool, &table).await?;

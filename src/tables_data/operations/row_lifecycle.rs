@@ -355,20 +355,20 @@ async fn open_row(
         return Err(crate::i18n::status(Code::NotFound, "server-43bf7c34cc60"));
     };
     if deleted {
-        return Err(super::row_stale_status(crate::i18n::text_args(
+        return Err(super::row_stale_status(
             "server-detail-fcc3736dc10b",
             &[("v0", row_id.to_string())],
-        )));
+        ));
     }
     if revision != expected_revision {
-        return Err(super::row_stale_status(crate::i18n::text_args(
+        return Err(super::row_stale_status(
             "server-detail-1cd51e15d842",
             &[
                 ("v0", row_id.to_string()),
                 ("v1", expected_revision.to_string()),
                 ("v2", revision.to_string()),
             ],
-        )));
+        ));
     }
     let policy = load_table_lifecycle_policy(&mut *tx, target.table_definition_id).await?;
     Ok((

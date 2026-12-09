@@ -260,9 +260,13 @@ pub(super) fn validate_defaults(definition: &ReportDefinition, today: Date) -> R
                     today,
                 )
                 .map_err(|error| {
-                    Status::new(
+                    crate::i18n::status_args(
                         error.code(),
-                        format!("Query '{}': {}", query.key, error.message()),
+                        "server-template-eb332186ec48",
+                        &[
+                            ("v0", format!("{}", query.key)),
+                            ("detail1", error.message().to_owned()),
+                        ],
                     )
                 })?;
             }

@@ -139,12 +139,12 @@ impl PostingPlan {
 
     pub fn validate(self) -> Result<ValidatedPosting, tonic::Status> {
         if self.lines.is_empty() {
-            return Err(tonic::Status::invalid_argument("A posting must contain at least one journal line"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-ad25ac404ae1"));
         }
         // A zero line is meaningful next to a line that moves value, so zero is
         // only rejected when the whole posting moves nothing.
         if self.lines.iter().all(|line| line.amount().is_zero()) {
-            return Err(tonic::Status::invalid_argument("A posting must move a nonzero amount"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-extra-4b045bb1736a"));
         }
 
         let currency = self.lines[0].money().currency();

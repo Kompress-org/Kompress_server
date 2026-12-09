@@ -30,8 +30,9 @@ impl Module {
             )
             .await?
             .map(InventoryDocumentPosting::Accounting)),
-            _ => Err(Status::failed_precondition(
-                "The selected accounting engine does not support inventory accounting",
+            _ => Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-4ea51197e5f9",
             )),
         }
     }

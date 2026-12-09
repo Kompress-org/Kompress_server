@@ -32,7 +32,7 @@ pub async fn copy_closing_rules(
          WHERE target.id = $1 AND target.financial_year_id IS NULL",
         request.target_period_id,
     ).fetch_optional(batch.connection()).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition("Configure current and previous year's carry settings first"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-64f86c2c4a87"))?;
     let schema: i64 = row.schema_id;
     let previous: i64 = row.source_schema;
     let profile: String = row.name;
@@ -46,18 +46,20 @@ pub async fn copy_closing_rules(
     .await
     .map_err(crate::error::internal)?;
     if !selected {
-        return Err(Status::failed_precondition(
-            "Select carry_basic or carry_exact in the target profile",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-7adf40e68f7b",
         ));
     }
     let exists: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted) AS "exists!""#, schema).fetch_one(batch.connection()).await.map_err(crate::error::internal)?;
     if exists {
-        return Err(Status::failed_precondition(
-            "Current settings already have closing selection rules",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-33a8d17b11e8",
         ));
     }
     let partial: bool = sqlx::query_scalar!("SELECT allow_partial_roots FROM carry_account_settings WHERE schema_id = $1 AND NOT deleted", previous).fetch_optional(batch.connection()).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition("Previous year has no carry settings"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-fb34119e48f8"))?;
     let rules = sqlx::query!(
         "SELECT account_number, account_type, action FROM carry_account_closing_rules WHERE schema_id = $1 AND NOT deleted ORDER BY id",
         previous,

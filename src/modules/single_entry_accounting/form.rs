@@ -62,9 +62,11 @@ pub(super) async fn assigned_line(
             .iter()
             .any(|section| line.section == *section as i32)
     {
-        return Err(Status::invalid_argument(format!(
-            "Select a current statement form line suitable for the {label}"
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-8c67e025dcb4",
+            &[("label0", format!("{}", label))],
+        ));
     }
     Ok(id)
 }
@@ -115,8 +117,9 @@ fn reject_cycle(lines: &BTreeMap<String, Vec<String>>, start: &str) -> Result<()
     let mut seen = Vec::new();
     while let Some(id) = pending.pop() {
         if id == start {
-            return Err(Status::invalid_argument(
-                "A total cannot include itself, also through other totals",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-a0047d953779",
             ));
         }
         if seen.contains(&id) {
@@ -140,12 +143,12 @@ pub(super) async fn save_form_line(
 ) -> Result<api::FormLine, Status> {
     let input = request
         .line
-        .ok_or_else(|| Status::invalid_argument("A statement form line is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bfe4ed5b749f"))?;
     let id = model::optional_id(&input.id, "statement form line")?;
     let statement: api::Statement = model::choice(input.statement, "statement")?;
     let label = model::text(&input.label, "line label", true, 512)?;
     if input.form_row <= 0 {
-        return Err(Status::invalid_argument("A form row is a positive number"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-265bfb922d31"));
     }
     let section = if input.section == 0 {
         None
@@ -157,18 +160,21 @@ pub(super) async fn save_form_line(
     };
     match section {
         Some(section) if section_statement(section) != Some(statement) => {
-            return Err(Status::invalid_argument(
-                "Income and expense lines belong to the income statement, asset and liability lines to the statement of assets and liabilities",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-1566fabae6c8",
             ));
         }
         Some(_) if !input.parts.is_empty() => {
-            return Err(Status::invalid_argument(
-                "A detail line collects its items and has no parts",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6a3455a99839",
             ));
         }
         None if input.parts.is_empty() => {
-            return Err(Status::invalid_argument(
-                "A total adds or subtracts at least one line",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-d3d7ca1c6e4f",
             ));
         }
         _ => {}
@@ -178,16 +184,18 @@ pub(super) async fn save_form_line(
     for part in &input.parts {
         let part_id = model::id(&part.line_id, "total part")?;
         if id == Some(part_id) || parts.iter().any(|(value, _)| *value == part_id) {
-            return Err(Status::invalid_argument(
-                "A total names each other line once and not itself",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-0bd48170b26e",
             ));
         }
         let valid = lines.iter().any(|line| {
             line.id == part.line_id && !line.archived && line.statement == statement as i32
         });
         if !valid {
-            return Err(Status::invalid_argument(
-                "A total adds current lines of its own statement",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-6208ebd02f43",
             ));
         }
         parts.push((part_id, part.subtract));
@@ -196,11 +204,12 @@ pub(super) async fn save_form_line(
         let previous = lines
             .iter()
             .find(|line| line.id == id.to_string())
-            .ok_or_else(|| Status::not_found("Statement form line not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-68a233a87580"))?;
         let reshaped = previous.statement != input.statement || previous.section != input.section;
         if (reshaped || input.archived) && referenced(connection, schema, id).await? {
-            return Err(Status::failed_precondition(
-                "A line in use keeps its statement and section and stays on the form; create another line",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-621c5f43811b",
             ));
         }
         let mut graph: BTreeMap<String, Vec<String>> = lines
@@ -230,8 +239,9 @@ pub(super) async fn save_form_line(
                 && line.id != input.id
         });
     if row_taken {
-        return Err(Status::already_exists(
-            "Another line of this statement has this form row",
+        return Err(crate::i18n::status(
+            tonic::Code::AlreadyExists,
+            "server-d85585fcbf8b",
         ));
     }
     let section = section.map(|value| value.storage());
@@ -246,7 +256,8 @@ pub(super) async fn save_form_line(
         .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
-                "This statement form line has changed; reload it before saving".into(),
+                "server-715c5073a1e2",
+                &[],
             ));
         }
         sqlx::query!(
@@ -292,10 +303,10 @@ impl<'a> Evaluation<'a> {
             return Ok(*amount);
         }
         if self.path.contains(&id) {
-            return Err(Status::data_loss("A statement form total includes itself"));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-59e8a00940cb"));
         }
         let line = *self.lines.get(id).ok_or_else(|| {
-            Status::data_loss("A statement form total names a line that is not on its statement")
+            crate::i18n::status(tonic::Code::DataLoss, "server-43f1a1d8c640")
         })?;
         self.path.push(id);
         let mut amount = amounts::zero(self.currency)?;
@@ -339,8 +350,9 @@ pub(super) fn evaluate(
             .any(|line| line.id == *id && line.section != 0)
     };
     if !details.keys().all(collected) {
-        return Err(Status::data_loss(
-            "An item feeds a line that is not a detail line of its statement",
+        return Err(crate::i18n::status(
+            tonic::Code::DataLoss,
+            "server-83f8cafef8c3",
         ));
     }
     let mut evaluation = Evaluation {

@@ -297,7 +297,11 @@ pub(super) fn lock_error(error: sqlx::Error) -> Status {
 
 fn preview(id: i64, state: &str, prepared: Value) -> Result<Preview, Status> {
     let prepared: PreparedOperation = serde_json::from_value(prepared).map_err(|error| {
-        Status::data_loss(format!("Invalid prepared inventory operation: {error}"))
+        crate::i18n::status_args(
+            tonic::Code::DataLoss,
+            "server-template-3a75736088f8",
+            &[("detail0", format!("{}", error))],
+        )
     })?;
     if prepared.format_version != FORMAT_VERSION {
         return Err(crate::i18n::status(

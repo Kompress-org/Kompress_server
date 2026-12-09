@@ -656,7 +656,7 @@ impl CapabilityRegistry {
             .find(|entry| entry.id() == role.module_id())
             .and_then(|entry| entry.profile_blueprint())
             .ok_or_else(|| {
-                Status::invalid_argument("Module does not support blueprint column roles")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-7ab2709b7c98")
             })?;
         provider.binding_column(table, role)
     }

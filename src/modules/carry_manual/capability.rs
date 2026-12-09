@@ -81,7 +81,7 @@ impl Capability for CarryManualCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument("carry_manual requires a profile"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fb775e358e52"));
         }
         Ok(())
     }

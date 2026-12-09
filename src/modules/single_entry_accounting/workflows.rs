@@ -55,7 +55,7 @@ async fn execute_correcting(
 ) -> Result<api::AccountingResult, Status> {
     let operation = command
         .operation
-        .ok_or_else(|| Status::invalid_argument("Select an accounting operation"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-79ef37b85062"))?;
     for table in [
         "se_periods",
         "se_cash_accounts",
@@ -138,10 +138,11 @@ pub(super) async fn batch(
     request: api::ExecuteBatchRequest,
 ) -> Result<api::ExecuteBatchResponse, Status> {
     let key = Uuid::parse_str(&request.request_key)
-        .map_err(|_| Status::invalid_argument("A UUID request key is required"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-037c545adddf"))?;
     if request.commands.is_empty() || request.commands.len() > 100 {
-        return Err(Status::invalid_argument(
-            "Submit between 1 and 100 accounting operations",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0da15a6cd9aa",
         ));
     }
     for table in super::capability::BOOKS {
@@ -151,8 +152,9 @@ pub(super) async fn batch(
     let previous = sqlx::query!("SELECT actor_id, input, result FROM single_entry_batch_requests WHERE schema_id = $1 AND request_key = $2", schema, key).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     if let Some(previous) = previous {
         if previous.actor_id != actor || previous.input != input {
-            return Err(Status::already_exists(
-                "This request key was used for a different batch",
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-b5fab00e27f4",
             ));
         }
         return serde_json::from_value(previous.result).map_err(crate::error::internal);
@@ -187,8 +189,9 @@ pub(super) async fn get(
 ) -> Result<api::TableWorkflow, Status> {
     let source = crate::catalog::shared::table_source::load(&mut *connection, table).await?;
     if source.schema_id != schema || source.storage.is_some() {
-        return Err(Status::invalid_argument(
-            "Select a company table in this profile",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-8207ad331d46",
         ));
     }
     let value: Option<Value> = sqlx::query_scalar!("SELECT definition FROM single_entry_table_workflows WHERE schema_id = $1 AND table_id = $2", schema, table).fetch_optional(connection).await.map_err(crate::error::internal)?;
@@ -248,8 +251,9 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
     for mapping in &workflow.fields {
         let field: Field = model::choice(mapping.field, "accounting field")?;
         if !allowed(operation, field) || !fields.insert(field) {
-            return Err(Status::invalid_argument(
-                "An accounting field is duplicated or does not belong to this operation",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ab5ce2d6c44b",
             ));
         }
         validate_value(mapping.value.as_ref())?;
@@ -289,18 +293,21 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
         },
     ) {
         if !fields.contains(field) {
-            return Err(Status::invalid_argument(format!(
-                "Bind the accounting field {field:?}"
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-4bfe62728c16",
+                &[("v0", format!("{:?}", field))],
+            ));
         }
     }
     match operation {
         api::WorkflowOperation::Post if workflow.lines.is_empty() => {
-            return Err(Status::invalid_argument("Bind at least one posting line"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-773cb24251d5"));
         }
         api::WorkflowOperation::Reverse if !workflow.lines.is_empty() => {
-            return Err(Status::invalid_argument(
-                "A reversal inherits the lines of the original posting",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-78bd6aad15c0",
             ));
         }
         _ => {}
@@ -312,8 +319,9 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
         let category = model::optional_id(&line.category_id, "category")?.is_some();
         match target {
             Target::Category if !category || line.item.is_some() => {
-                return Err(Status::invalid_argument(
-                    "A category line names its category and no book item",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-1431ccf2c946",
                 ));
             }
             Target::Category => {}
@@ -323,15 +331,17 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
                     && line.item.is_none()
                     && !category => {}
             _ if category => {
-                return Err(Status::invalid_argument(
-                    "Only a category line names a category",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-ffafa47e3ecd",
                 ));
             }
             _ => validate_value(line.item.as_ref())?,
         }
         if line.amount_accounting.is_none() && line.quantity.is_none() {
-            return Err(Status::invalid_argument(
-                "Bind the accounting amount or quantity of every posting line",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e81a1c838a12",
             ));
         }
         for value in [&line.amount_accounting, &line.amount, &line.quantity]
@@ -346,12 +356,13 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
 
 fn validate_value(value: Option<&api::WorkflowValue>) -> Result<(), Status> {
     let value =
-        value.ok_or_else(|| Status::invalid_argument("Select a column or enter a constant"))?;
+        value.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4c1344db8b52"))?;
     if !value.column_id.is_empty() {
         model::id(&value.column_id, "mapped column")?;
         if !value.constant.is_empty() {
-            return Err(Status::invalid_argument(
-                "A field cannot use both a column and a constant",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-ec6d492f3a27",
             ));
         }
     }
@@ -367,8 +378,9 @@ pub(super) async fn save(
     let table = model::id(&input.table_id, "source table")?;
     let previous = get(connection, schema, table).await?;
     if input.revision != previous.revision {
-        return Err(Status::aborted(
-            "The accounting workflow changed; reload it before saving",
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-1da8ccba51a1",
         ));
     }
     validate(&input)?;
@@ -378,10 +390,11 @@ pub(super) async fn save(
     let posting = columns
         .iter()
         .find(|column| column.id.to_string() == input.posting_column_id)
-        .ok_or_else(|| Status::invalid_argument("Posting flag column is missing"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-61c93761bd2b"))?;
     if posting.field_type != FieldType::Boolean {
-        return Err(Status::invalid_argument(
-            "The posting flag must be a boolean column",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0676200e486b",
         ));
     }
     for value in input
@@ -395,8 +408,9 @@ pub(super) async fn save(
                 .iter()
                 .any(|column| column.id.to_string() == value.column_id)
         {
-            return Err(Status::invalid_argument(
-                "A mapped column does not belong to this table",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-5db2cf6746ce",
             ));
         }
     }
@@ -405,7 +419,7 @@ pub(super) async fn save(
     } else {
         model::id(&previous.revision, "workflow revision")?
             .checked_add(1)
-            .ok_or_else(|| Status::out_of_range("Workflow revision overflow"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-6a09c9d67eaa"))?
     };
     let posted: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1) AS "exists!""#,
@@ -420,8 +434,9 @@ pub(super) async fn save(
             || input.fields != previous.fields
             || input.lines != previous.lines)
     {
-        return Err(Status::failed_precondition(
-            "This workflow has posted evidence; create a new table or retain its mappings. It can still be disabled.",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-d969105c872f",
         ));
     }
     input.revision = revision.to_string();
@@ -550,7 +565,11 @@ fn command(
     let text = |field| values.get(&field).cloned().unwrap_or_default();
     let number = |field| {
         text(field).parse::<i32>().map_err(|_| {
-            Status::invalid_argument(format!("{field:?} must contain a numeric enum value"))
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-cd04c9f40876",
+                &[("v0", format!("{:?}", field))],
+            )
         })
     };
     let operation = model::choice::<api::WorkflowOperation>(workflow.operation, "table operation")?;
@@ -635,7 +654,7 @@ pub(super) async fn row(
         serde_json::from_value(definition).map_err(crate::error::internal)?;
     let record = context
         .record_id
-        .ok_or_else(|| Status::internal("Stored accounting source has no id"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-14cc47ed14ef"))?;
     let stored = sqlx::query!(
         "SELECT input, result FROM single_entry_workflow_postings WHERE table_id = $1 AND record_id = $2 ORDER BY id DESC LIMIT 1",
         table,
@@ -708,10 +727,11 @@ pub(super) async fn row(
                 "BOOL" => storage::field::<bool>(&row, &column.physical_name)?.to_string(),
                 "TEXT" | "VARCHAR" => storage::field::<String>(&row, &column.physical_name)?,
                 _ => {
-                    return Err(Status::invalid_argument(format!(
-                        "Unsupported accounting source type in {}",
-                        column.display_name
-                    )));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-52242becd766",
+                        &[("v0", format!("{}", column.display_name))],
+                    ));
                 }
             }
         };
@@ -723,7 +743,7 @@ pub(super) async fn row(
             .iter()
             .find(|column| column.id.to_string() == id)
             .ok_or_else(|| {
-                Status::failed_precondition("An accounting mapping points to a missing column")
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-7c60abde7415")
             })?;
         Ok(physical
             .get(&column.physical_name)
@@ -737,8 +757,9 @@ pub(super) async fn row(
             return Ok(());
         }
         if operation != api::WorkflowOperation::Post {
-            return Err(Status::failed_precondition(
-                "This row was posted; use a reversal or correcting document",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-eae5d57ac2de",
             ));
         }
     }
@@ -757,7 +778,7 @@ pub(super) async fn row(
                 mapping
                     .value
                     .as_ref()
-                    .ok_or_else(|| Status::data_loss("Missing workflow mapping"))?,
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-e5949db3c087"))?,
             )?,
         );
     }
@@ -785,13 +806,14 @@ pub(super) async fn row(
             return Ok(());
         }
         if operation != api::WorkflowOperation::Post {
-            return Err(Status::failed_precondition(
-                "Posted accounting values cannot be overwritten; record a reversal or a correcting document",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-5e7058131fa2",
             ));
         }
     }
     let actor = context.actor_id.ok_or_else(|| {
-        Status::permission_denied("Accounting posting requires an authenticated user")
+        crate::i18n::status(tonic::Code::PermissionDenied, "server-3e3dfa22db5d")
     })?;
     let role: String = sqlx::query_scalar!("SELECT role FROM users WHERE id = $1", actor)
         .fetch_one(&mut **tx)
@@ -808,7 +830,7 @@ pub(super) async fn row(
         let input = &row.input;
         let result: api::AccountingResult = serde_json::from_value(row.result.clone()).map_err(crate::error::internal)?;
         let Some(Output::Posting(previous)) = result.result else {
-            return Err(Status::data_loss("Posted workflow history has no posting"));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-c9e5a39c1a46"));
         };
         let previous_id = model::id(&previous.id, "posting")?;
         corrects = Some(journal::correction_root(&mut **tx, context.table.schema_id, previous_id).await?);
@@ -850,7 +872,7 @@ pub(super) async fn row(
             ).await?;
             (evidence, result)
         }
-        None => (Value::Null, reversal.ok_or_else(|| Status::internal("Unposting has no reversal"))?),
+        None => (Value::Null, reversal.ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-692d3ee17981"))?),
     };
     enqueue(tx, context.table.profile_name, &result).await?;
     sqlx::query!(
@@ -869,7 +891,7 @@ pub(super) async fn enqueue(
     let (table, id) = match result
         .result
         .as_ref()
-        .ok_or_else(|| Status::internal("Accounting result missing"))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-52da8b06c7f4"))?
     {
         Output::Posting(value) => ("se_postings", &value.id),
         Output::Obligation(value) => ("se_obligations", &value.id),

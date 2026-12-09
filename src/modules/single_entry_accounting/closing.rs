@@ -55,8 +55,9 @@ async fn closing_rate(
         return Ok((model::converted(balance, accounting, rate)?, Some(rate), evidence, None));
     };
     if !request.exchange_rate.is_empty() || !request.exchange_rate_evidence.is_empty() {
-        return Err(Status::invalid_argument(
-            "An automatically valued item takes its closing rate from the rate source",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-db4b829e84af",
         ));
     }
     use crate::currency_conversion::{
@@ -66,8 +67,9 @@ async fn closing_rate(
         api::RatePolicy::Published => ClosingRatePolicy::Published,
         api::RatePolicy::Saved => ClosingRatePolicy::Saved,
         api::RatePolicy::Unspecified => {
-            return Err(Status::failed_precondition(
-                "The revaluation rule selects no rate policy",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-0165fdfac6e2",
             ));
         }
     };
@@ -104,8 +106,9 @@ async fn closing_rate(
         conversion.details.target_units,
         conversion.details.source_units,
     ) else {
-        return Err(Status::failed_precondition(
-            "The rate source did not state the closing rate",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-e907c7050a26",
         ));
     };
     let rate = accounting_units.checked_div(units);
@@ -151,8 +154,9 @@ pub(super) async fn revalue(
         api::LineTarget::CashAccount => model::id(&request.item_id, "cash account")?,
         api::LineTarget::Obligation => model::id(&request.item_id, "obligation")?,
         _ => {
-            return Err(Status::invalid_argument(
-                "Only a foreign cash account or obligation is valued at the closing rate",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-8759a81202cd",
             ));
         }
     };
@@ -172,8 +176,9 @@ pub(super) async fn revalue(
         let balance = amounts::read_money_proto_in(obligation.outstanding.as_ref(), &obligation.currency)?;
         let balance_accounting = amounts::read_money_proto_in(obligation.outstanding_accounting.as_ref(), &accounting)?;
         if balance.is_zero() && balance_accounting.is_zero() {
-            return Err(Status::failed_precondition(
-                "A fully settled obligation does not need revaluation",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-1bb793ae22ab",
             ));
         }
         (
@@ -184,17 +189,19 @@ pub(super) async fn revalue(
         )
     };
     if balance.currency().iso_alpha_code == accounting {
-        return Err(Status::invalid_argument(
-            "Items in the accounting currency retain their recorded value",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-da647843f31e",
         ));
     }
     let rules = storage::revaluation_rules(&mut **tx, schema).await?;
     let rule = rule_for(&rules, &target, &class_id);
     if not_revalued(rule) {
-        return Err(Status::failed_precondition(format!(
-            "This item retains its recorded valuation: {}",
-            rule.map(|rule| rule.reason.as_str()).unwrap_or_default(),
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-c26cb75766c6",
+            &[("v0", format!("{}", rule.map(|rule| rule.reason.as_str()).unwrap_or_default()))],
+        ));
     }
     let profile: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema)
         .await
@@ -225,8 +232,9 @@ pub(super) async fn revalue(
             Some(rule) if difference.is_positive() => (&rule.gain_category_id, Flow::Income),
             Some(rule) => (&rule.loss_category_id, Flow::Expense),
             None => {
-                return Err(Status::failed_precondition(
-                    "Set the exchange gain and loss categories in this account's revaluation rule",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-34baa7a3eece",
                 ));
             }
         };
@@ -235,8 +243,9 @@ pub(super) async fn revalue(
         if category.archived
             || Flow::from_api(model::choice(category.kind, "category kind")?)? != flow
         {
-            return Err(Status::failed_precondition(
-                "The revaluation rule needs a current income category for an exchange gain and an expense category for a loss",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-05f4cbc59581",
             ));
         }
         lines.push(Line::new(Target::Category(id, flow), difference.abs())?);
@@ -262,8 +271,9 @@ pub(super) async fn revalue(
 
 fn preview_matches(expected: &str, current: &str) -> Result<(), Status> {
     if expected.is_empty() || expected != current {
-        return Err(Status::aborted(
-            "The books changed after the statement preview; review a fresh preview before closing",
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-9bc288379f59",
         ));
     }
     Ok(())
@@ -488,21 +498,22 @@ fn require_checklist(checklist: &api::ClosingChecklist) -> Result<(), Status> {
     else {
         return Ok(());
     };
-    Err(Status::failed_precondition(
+    Err(crate::i18n::status(
+        tonic::Code::FailedPrecondition,
         match Check::try_from(failed.kind).unwrap_or(Check::Unspecified) {
             Check::ForeignCashRevalued => {
-                "Record the closing-rate valuation of every foreign cash and bank account after its last movement, including a zero-difference valuation"
+                "server-6947a11611e5"
             }
             Check::ForeignObligationsRevalued => {
-                "Revalue outstanding foreign receivables and payables at the closing rate after their latest change"
+                "server-6b39cebc0353"
             }
             Check::InventoryCounted => {
-                "Record an inventory count that covers every register item with a balance"
+                "server-fd12840f820a"
             }
             Check::InventoryAgrees => {
-                "Settle the inventory differences with postings so the books agree with the count"
+                "server-09271e9c82d6"
             }
-            _ => "Complete the closing checklist",
+            _ => "server-ba7401d0b57b",
         },
     ))
 }
@@ -537,7 +548,7 @@ pub(super) async fn close(
     let result_period = result
         .period
         .as_mut()
-        .ok_or_else(|| Status::data_loss("The statement has no accounting period"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-ebd64783e635"))?;
     result_period.state = api::PeriodState::Closed as i32;
     result_period.closed_at = closed_at.to_string();
     sqlx::query!(
@@ -602,15 +613,17 @@ pub(super) async fn reopen(
     let id = model::id(&request.period_id, "period")?;
     let period = storage::period(connection, schema, id).await?;
     if period.state != api::PeriodState::Closed {
-        return Err(Status::failed_precondition(
-            "Only a closed period can be reopened",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-e75ebf127b8c",
         ));
     }
     let reason = model::text(&request.reason, "reason for reopening", true, 4096)?;
     let later: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on > $2) AS "exists!""#, schema, period.starts_on.to_sqlx() as _).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if later {
-        return Err(Status::failed_precondition(
-            "A subsequent period exists; use a dated correction in the open period",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-7326c27b626a",
         ));
     }
     let fingerprint = sqlx::query_scalar!(
@@ -640,13 +653,14 @@ pub(super) async fn reopen(
         .await?
         .into_iter()
         .find(|value| value.id == request.period_id)
-        .ok_or_else(|| Status::not_found("Period not found"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-745cbbb9d2c2"))
 }
 
 fn require_reopening(allowed: bool) -> Result<(), Status> {
     if !allowed {
-        return Err(Status::failed_precondition(
-            "Reopening closed periods is disabled in accounting settings; record a correction in an open period",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-f7ed7b65f7ed",
         ));
     }
     Ok(())

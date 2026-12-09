@@ -56,7 +56,7 @@ pub(super) async fn post_correcting(
     }
     let input = request
         .posting
-        .ok_or_else(|| Status::invalid_argument("A posting is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-1019abd25649"))?;
     let id = record_correcting(connection, schema, role, actor, &input, None, corrects).await?;
     key.complete(connection, schema, id).await?;
     storage::posting(connection, schema, id).await
@@ -92,16 +92,18 @@ async fn record_correcting(
         || !input.reverses_posting_id.is_empty()
         || !input.exchange_rate.is_empty()
     {
-        return Err(Status::invalid_argument(
-            "Use the correction and closing-rate valuation operations for reversals and revaluations",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-446b94355b26",
         ));
     }
     let period =
         storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
     let booked_on = model::date(&input.booked_on, "booking date")?;
     if booked_on < period.starts_on || booked_on > period.ends_on {
-        return Err(Status::invalid_argument(
-            "The booking date is outside the selected period",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-ff771fd5bc20",
         ));
     }
     let accounting = storage::accounting_currency(connection, schema).await?;
@@ -139,8 +141,9 @@ async fn record_correcting(
         Kind::Closing => {
             // A closing operation belongs to the closing date (§ 8(4) of the decree).
             if booked_on != period.ends_on {
-                return Err(Status::invalid_argument(
-                    "A closing operation is booked on the period's closing date",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-404e1dad5fde",
                 ));
             }
             if let Some(closes) = header.closes {
@@ -150,8 +153,9 @@ async fn record_correcting(
         _ => {}
     }
     if header.closes.is_some() && kind != Kind::Closing {
-        return Err(Status::invalid_argument(
-            "Only a closing operation completes another posting",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-8483702da1d5",
         ));
     }
     for line in posting.lines() {
@@ -163,13 +167,15 @@ async fn record_correcting(
                 "issue date",
             )?;
             if kind == Kind::Opening && issued >= period.starts_on {
-                return Err(Status::invalid_argument(
-                    "An opening receivable or payable must predate the initial period",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-3b9eac88cafa",
                 ));
             }
             if kind != Kind::Opening && booked_on < issued {
-                return Err(Status::invalid_argument(
-                    "A posting cannot precede its receivable or payable",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-6332923b58e0",
                 ));
             }
         }
@@ -200,7 +206,7 @@ pub(super) async fn line_currency(
                 (Some(id), _) => storage::obligation(connection, schema, id, None).await?.currency,
                 (None, Some(currency)) => currency.to_string(),
                 (None, None) => {
-                    return Err(Status::invalid_argument("Select a receivable or payable"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7b32ad3e3b51"));
                 }
             }
         }
@@ -225,8 +231,9 @@ async fn line_from_api(
         || (target != LineTarget::Transit && !input.transfer_reference.is_empty())
         || (target != LineTarget::Category && !input.category_id.is_empty())
     {
-        return Err(Status::invalid_argument(
-            "A posting line names only the book item or category it moves",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-0764c33dea57",
         ));
     }
     let currency = line_currency(
@@ -249,7 +256,7 @@ async fn line_from_api(
                 Some(id) => id,
                 None => new_obligation
                     .map(|(id, _)| id)
-                    .ok_or_else(|| Status::invalid_argument("Select a receivable or payable"))?,
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7b32ad3e3b51"))?,
             };
             (Target::Obligation(id), None)
         }
@@ -262,15 +269,16 @@ async fn line_from_api(
             let id = model::id(&input.category_id, "category")?;
             let category = storage::category(connection, schema, id).await?;
             if category.archived {
-                return Err(Status::failed_precondition(
-                    "The category is archived; select a current category",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-d94edf089054",
                 ));
             }
             let kind = model::choice(category.kind, "category kind")?;
             (Target::Category(id, Flow::from_api(kind)?), None)
         }
         LineTarget::Unspecified => {
-            return Err(Status::invalid_argument("Select what the line moves"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cce897dfc558"));
         }
     };
     // Each amount states its currency; it must be the line's, never relabelled.
@@ -285,16 +293,18 @@ async fn line_from_api(
             &amount_accounting,
         )?
     {
-        return Err(Status::invalid_argument(
-            "A line in the accounting currency has no separate currency amount",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-65888e844469",
         ));
     }
     if !input.quantity.is_empty() {
         let quantity = model::decimal(&input.quantity, "quantity")?;
         line = line.with_quantity(quantity)?;
         if unit.is_some_and(|unit| unit.is_empty()) && !quantity.is_zero() {
-            return Err(Status::invalid_argument(
-                "Specify a quantity unit before recording quantity movements",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e7933557d2e5",
             ));
         }
     }
@@ -391,13 +401,15 @@ async fn opening(
 ) -> Result<(), Status> {
     let earlier: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_periods WHERE schema_id = $1 AND starts_on < $2) AS "exists!""#, schema, period.starts_on.to_sqlx() as _).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if earlier {
-        return Err(Status::failed_precondition(
-            "Opening balances are entered in the initial period; later periods carry existing balances forward",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-4dcb5fa7394d",
         ));
     }
     if booked_on != period.starts_on {
-        return Err(Status::invalid_argument(
-            "Opening balances are dated on the first day of the initial period",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-5372d41aa259",
         ));
     }
     for line in posting.lines() {
@@ -408,8 +420,9 @@ async fn opening(
             "posting.kind = 'opening' AND NOT EXISTS (SELECT 1 FROM se_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)",
         ).await?;
         if opened {
-            return Err(Status::failed_precondition(
-                "This book item already has an opening balance; reverse it to correct it",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-362e716e46f7",
             ));
         }
     }
@@ -430,8 +443,9 @@ async fn completes(
         || reversed
         || model::date(&original.booked_on, "completed posting date")? > ends_on
     {
-        return Err(Status::invalid_argument(
-            "A closing operation completes an ordinary posting of this or an earlier period that has not been reversed",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d75b2609a831",
         ));
     }
     Ok(())
@@ -463,7 +477,7 @@ async fn store(
     if let Some(root) = header.corrects {
         let valid: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND id = $2 AND corrects_posting_id IS NULL) AS "exists!""#, schema, root).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if !valid {
-            return Err(Status::invalid_argument("A correction must reference a root posting in the same schema"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-72bb7840c096"));
         }
     }
     let id: i64 = sqlx::query_scalar!(
@@ -532,21 +546,21 @@ async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> R
             }
             (
                 "amount < 0",
-                "The cash account would have a negative balance; review the opening balance and transaction dates",
+                "server-809011c69da0",
             )
         }
         Target::Obligation(_) => (
             "amount < 0 OR amount_accounting < 0 OR (amount = 0 AND amount_accounting <> 0)",
-            "This posting would overpay the receivable or payable or leave an accounting value on a settled one; check its date and later postings",
+            "server-2c51532f164a",
         ),
         Target::Register(_) => (
             "quantity < 0 OR amount_accounting < 0",
-            "The posting would create a negative register quantity or value; check its date and later postings",
+            "server-c121d84bcb76",
         ),
         Target::Transit(_) | Target::Category(..) => return Ok(()),
     };
     if item.ever(connection, schema, condition).await? {
-        return Err(Status::failed_precondition(message));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, message));
     }
     Ok(())
 }
@@ -583,8 +597,9 @@ pub(super) async fn reverse_internal(
     let original_id = model::id(&request.posting_id, "posting")?;
     let original = storage::posting(connection, schema, original_id).await?;
     if !original.closes_posting_id.is_empty() {
-        return Err(Status::failed_precondition(
-            "Reverse the posting this closing operation completes",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-0b863fc86568",
         ));
     }
     let booked_on = model::date(&request.booked_on, "correction date")?;
@@ -621,8 +636,9 @@ pub(super) async fn reverse_internal(
             // between the two reversals; both are dated on the closing date
             // and the closing operation is reversed first.
             if booked_on != ends_on {
-                return Err(Status::invalid_argument(
-                    "A posting whose closing operation moves a book item is corrected on the closing date of an open period",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-08de031b6a4d",
                 ));
             }
             reversals.push(
@@ -678,25 +694,29 @@ async fn reverse_one(
     let original_id = model::id(&original.id, "posting")?;
     let kind = Kind::from_api(model::choice(original.kind, "posting kind")?)?;
     if kind == Kind::Reversal {
-        return Err(Status::invalid_argument(
-            "A reversal cannot itself be reversed",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-91b3e8f11791",
         ));
     }
     let exists: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_postings WHERE schema_id = $1 AND reverses_posting_id = $2) AS "exists!""#, schema, original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if exists {
-        return Err(Status::failed_precondition(
-            "This posting has already been reversed",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-080a07697499",
         ));
     }
     if booked_on < model::date(&original.booked_on, "original booking date")? {
-        return Err(Status::invalid_argument(
-            "A correction cannot precede the original transaction",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-454dda1e09df",
         ));
     }
     let period = storage::require_open_date(connection, schema, booked_on).await?;
     if matches!(kind, Kind::Closing | Kind::Revaluation) && booked_on != period.ends_on {
-        return Err(Status::invalid_argument(
-            "Correct closing operations on the closing date of an open period",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-48759691ad90",
         ));
     }
     let lines = storage::lines(connection, schema, original_id)

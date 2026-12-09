@@ -13,10 +13,10 @@ fn internal(detail: impl std::fmt::Display) -> tonic::Status {
     crate::error::internal(detail)
 }
 fn invalid<E>(_: E) -> tonic::Status {
-    tonic::Status::invalid_argument("Invalid assistance request")
+    crate::i18n::status(tonic::Code::InvalidArgument, "server-e93704aa225b")
 }
 
 /// A hidden profile, a hidden table and a missing role all answer this same way.
 fn denied() -> tonic::Status {
-    tonic::Status::permission_denied("not permitted")
+    crate::i18n::status(tonic::Code::PermissionDenied, "server-fef6a4441821")
 }

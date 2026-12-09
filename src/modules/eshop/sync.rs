@@ -58,7 +58,7 @@ async fn mapping(
         .resources
         .iter()
         .find(|r| r.name == resource)
-        .ok_or_else(|| Status::data_loss("Shop returned an undeclared resource"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2f5596e4ebc9"))?;
     Mapping::load(
         db,
         connection.schema,
@@ -250,7 +250,7 @@ pub(super) async fn resolve_fields(
 ) -> Result<(), Status> {
     let map = mapping(db, connection, &change.resource).await?;
     let incoming = map.normalize(change.data.as_ref().ok_or_else(|| {
-        Status::failed_precondition("Choose for the whole record: the shop removed it")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-e3e53ef8c112")
     })?)?;
     let row_id: i64 = sqlx::query_scalar(
         "SELECT row_id FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3",
@@ -262,11 +262,15 @@ pub(super) async fn resolve_fields(
     .await
     .map_err(crate::error::internal)?
     .flatten()
-    .ok_or_else(|| Status::failed_precondition("This shop record has no ERP row yet"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-f8f1380173fa"))?;
     let (mut desired, revision) = map.read(db, profile, row_id).await?;
     for field in take_shop {
         if !map.binding.fields.iter().any(|f| &f.field == field) {
-            return Err(Status::invalid_argument(format!("{field} is not bound")));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-edae38194fc8",
+                &[("v0", format!("{}", field))],
+            ));
         }
         desired.insert(field.clone(), incoming.get(field).cloned().flatten());
     }
@@ -405,8 +409,9 @@ pub(super) async fn apply_event(
         }
         // ERP business records are retained when the shop removes a listing.
         // A person resolves the retirement in the ERP; it is never a remote delete.
-        return Err(Status::aborted(
-            "Shop removed this record. The ERP record is retained; review its publication or archive it in the ERP.",
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-caec232ba28c",
         ));
     };
     let incoming = map.normalize(incoming)?;
@@ -509,10 +514,11 @@ pub(super) async fn apply_event(
                     .execute(db)
                     .await
                     .map_err(crate::error::internal)?;
-                return Err(Status::aborted(format!(
-                    "ERP and shop both changed: {}",
-                    merged.conflicts.join(", ")
-                )));
+                return Err(crate::i18n::status_args(
+                    tonic::Code::Aborted,
+                    "server-template-ed7fc7bc9e93",
+                    &[("v0", format!("{}", merged.conflicts.join(", ")))],
+                ));
             }
             merged.fields
         };
@@ -531,8 +537,9 @@ pub(super) async fn apply_event(
                 expected.unwrap_or(current_revision)
             };
             if expected != current_revision {
-                return Err(Status::aborted(
-                    "ERP record changed during an interrupted import",
+                return Err(crate::i18n::status(
+                    tonic::Code::Aborted,
+                    "server-0e113b8cb3df",
                 ));
             }
             sqlx::query("UPDATE eshop_inbox SET planned_data = $2, expected_revision = $3, actor_id = $4, row_id = $5 WHERE id = $1")
@@ -749,7 +756,7 @@ async fn send_row(
             .map_err(crate::error::internal)?;
         let path = body["path"]
             .as_str()
-            .ok_or_else(|| Status::data_loss("Saved request has no path"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-46f20d497dce"))?
             .to_string();
         let version = body["version"].as_i64();
         let reply = connection
@@ -786,8 +793,9 @@ async fn send_row(
             Reply::Stale(stale) => {
                 clear().await?;
                 let Some(current) = stale.current else {
-                    return Err(Status::aborted(
-                        "The shop deleted this record; the ERP record is retained",
+                    return Err(crate::i18n::status(
+                        tonic::Code::Aborted,
+                        "server-fa7c1e0ce18d",
                     ));
                 };
                 absorb(db, profile, indexer, connection, actor, &current).await?;
@@ -837,10 +845,11 @@ async fn prepare(
             return done().await;
         };
         if !map.resource.delete {
-            return Err(Status::invalid_argument(format!(
-                "The shop keeps its {}; restore the ERP row or record a correction",
-                map.resource.name.replace('_', " ")
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-967bc7e99f93",
+                &[("v0", format!("{}", map.resource.name.replace('_', " ")))],
+            ));
         }
         json!({ "method": "DELETE", "path": format!("records/{}/{key}", map.resource.name), "version": version, "body": null, "revision": 0 })
     } else {
@@ -866,8 +875,9 @@ async fn prepare(
             }
             None => {
                 if !map.resource.create {
-                    return Err(Status::invalid_argument(
-                        "This shop resource can only be received",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-cf9bf59b34fe",
                     ));
                 }
                 let data: Fields = current

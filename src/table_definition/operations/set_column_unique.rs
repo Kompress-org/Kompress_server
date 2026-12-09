@@ -134,7 +134,7 @@ pub async fn set_column_unique(
         })?;
 
     if request.unique && crate::catalog::shared::link_paths::virtual_columns(&mut tx, table.id).await?.contains(&column.physical_name) {
-        return Err(Status::invalid_argument("A linked value lookup cannot be unique"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0f801dd624f2"));
     }
     if declaration.unique == request.unique {
         schema_change.commit(tx).await.map_err(|error| {

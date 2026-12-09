@@ -501,7 +501,7 @@ pub async fn search_journals(
     let after_journal_id = decode_page_token(&request.page_token)?;
     let name_query = request.name_query.trim();
     let status = JournalStatusFilter::try_from(request.status)
-        .map_err(|_| Status::invalid_argument("journal status filter is invalid"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-ae7d656cf170"))?;
     let status_code: i32 = match status {
         JournalStatusFilter::Unspecified => 0,
         JournalStatusFilter::Open => 1,

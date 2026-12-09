@@ -145,8 +145,9 @@ impl Capability for InventoryValuationCapability {
         .await
         .map_err(crate::error::internal)?;
         if retained {
-            return Err(Status::failed_precondition(
-                "Retained inventory results require the inventory module",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-a3cb51f4c7eb",
             ));
         }
         Ok(())
@@ -169,7 +170,7 @@ impl Capability for InventoryValuationCapability {
                     id,
                     crate::capabilities::contracts::ColumnRestrictions {
                         remove_error: Some(
-                            "This column is referenced by an inventory result mapping",
+                            "server-dbd43919ebd6",
                         ),
                         ..Default::default()
                     },
@@ -191,8 +192,9 @@ impl Capability for InventoryValuationCapability {
         {
             let retained: bool = sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM result_outputs WHERE source_table_id = $1) AS \"exists!\"", table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if retained {
-                return Err(Status::failed_precondition(
-                    "This company table is referenced by an inventory result mapping",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-65a33d189737",
                 ));
             }
         }

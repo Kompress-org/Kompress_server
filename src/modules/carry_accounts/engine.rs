@@ -78,7 +78,7 @@ fn converted(value: IsoMoney, currency: &str, rate: Option<Decimal>) -> Result<I
     let target = money(Decimal::ZERO, currency)?;
     let rate = rate
         .filter(|r| *r > Decimal::ZERO)
-        .ok_or_else(|| Status::invalid_argument("Missing conversion rate"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f4dddf2771c7"))?;
     let converted =
         rusty_money::ExchangeRate::new(value.currency(), target.currency(), Decimal::ONE)
             .and_then(|identity| identity.convert(&value))
@@ -463,7 +463,7 @@ pub(super) async fn refresh(
     lifecycle::ensure_profile_unapproved(tx, target.schema_id, "changed").await?;
     periods::closing::ensure_openings_mutable(tx, target.id).await?;
     if target.status != periods::PeriodStatus::Open {
-        return Err(Status::failed_precondition("Target carry period is closed"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7081cb6a0dc7"));
     }
     let active = sqlx::query!("SELECT id, settings_snapshot FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL FOR UPDATE", target.id).fetch_optional(&mut **tx).await.map_err(db)?;
     if let Some(active) = active {
@@ -479,7 +479,7 @@ pub(super) async fn refresh(
                 let rows = sqlx::query!("SELECT DISTINCT ON (root) id, evidence, opening_journal_id FROM carry_account_rows WHERE run_id = $1 ORDER BY root, id DESC", run).fetch_all(&mut **tx).await.map_err(db)?;
                 let mode = super::mode(tx, target.schema_id)
                     .await?
-                    .ok_or_else(|| Status::failed_precondition("Year carry is disabled"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-acc050f12ecf"))?;
                 for row in rows {
                     let mut evidence: Evidence = decode(row.evidence)?;
                     let (opening, root, missing) =
@@ -540,7 +540,7 @@ pub(super) async fn refresh(
     };
     let mode = super::mode(tx, target.schema_id)
         .await?
-        .ok_or_else(|| Status::failed_precondition("Year carry is disabled"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-acc050f12ecf"))?;
     let (preview, balances) = super::preview::calculate(tx, source, settings).await?;
     let run: i64 = sqlx::query_scalar!(
         "INSERT INTO carry_account_runs
@@ -616,8 +616,9 @@ pub(crate) async fn reverse_on_reopen(
         lifecycle::ensure_profile_unapproved(tx, target.schema_id, "changed").await?;
         periods::closing::ensure_openings_mutable(tx, id).await?;
         if target.status != periods::PeriodStatus::Open {
-            return Err(Status::failed_precondition(
-                "Reopen the successor year first",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-2301727ad856",
             ));
         }
         let runs: Vec<i64> = sqlx::query_scalar!("SELECT id FROM carry_account_runs WHERE target_period_id = $1 AND reversed_at IS NULL FOR UPDATE", id).fetch_all(&mut **tx).await.map_err(db)?;
@@ -653,8 +654,9 @@ pub(crate) async fn ensure_not_generated(
         schema, journal,
     ).fetch_one(&mut **tx).await.map_err(db)?;
     if generated {
-        return Err(Status::failed_precondition(
-            "Generated year carry journals cannot be changed",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-f0ac55b694a9",
         ));
     }
     Ok(())
@@ -693,7 +695,7 @@ pub async fn list_carry_accounts(
     request: ListCarryAccountsRequest,
 ) -> Result<ListCarryAccountsResponse, Status> {
     if request.target_period_id <= 0 {
-        return Err(Status::invalid_argument("Invalid target period"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1ac67b22b18a"));
     }
     let mut tx = pool.begin().await.map_err(db)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -702,8 +704,9 @@ pub async fn list_carry_accounts(
         .map_err(db)?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
     let Some(mode) = super::mode(&mut tx, target.schema_id).await? else {
-        return Err(Status::failed_precondition(
-            "Select carry_basic or carry_exact in the target profile",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-7adf40e68f7b",
         ));
     };
     let settings = settings::load(&mut tx, &target).await?;

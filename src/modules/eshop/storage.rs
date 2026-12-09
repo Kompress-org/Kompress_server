@@ -13,8 +13,9 @@ pub(super) async fn scope(pool: &PgPool, profile: &str) -> Result<i64, Status> {
         .await?
         .contains(super::ID)
     {
-        return Err(Status::failed_precondition(
-            "Enable the eshop module for this profile",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-65d877663a03",
         ));
     }
     Ok(schema)
@@ -44,7 +45,7 @@ pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connectio
             .fetch_optional(pool)
             .await
             .map_err(crate::error::internal)?
-            .ok_or_else(|| Status::failed_precondition("Connect an eshop first"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-169b5db10c04"))?;
     let manifest: Manifest =
         serde_json::from_value(row.try_get("manifest").map_err(crate::error::internal)?)
             .map_err(crate::error::internal)?;
@@ -113,7 +114,11 @@ pub(super) async fn binding(
         .into_iter()
         .find(|b| b.resource == resource && b.enabled)
         .ok_or_else(|| {
-            Status::failed_precondition(format!("Bind and enable an ERP table for {resource}"))
+            crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-e9a772f56798",
+                &[("v0", format!("{}", resource))],
+            )
         })
 }
 

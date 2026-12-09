@@ -196,7 +196,7 @@ pub(crate) async fn execute_set_column_presentation(
                 .get(&stored.id)
                 .and_then(|policy| policy.rename_error)
             {
-                return Err(Status::failed_precondition(message));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, message));
             }
         }
         normalized.push(ColumnPresentation {

@@ -193,10 +193,11 @@ pub async fn verify_chain_on(conn: &mut PgConnection, schema_id: i64) -> Result<
     if report.valid {
         return Ok(report.verified_count);
     }
-    Err(Status::data_loss(format!(
-        "Invalid legal archive chain at entry {}",
-        report.broken_entry_id.unwrap_or_default()
-    )))
+    Err(crate::i18n::status_args(
+        tonic::Code::DataLoss,
+        "server-template-18101ec55d72",
+        &[("v0", format!("{}", report.broken_entry_id.unwrap_or_default()))],
+    ))
 }
 
 #[cfg(test)]

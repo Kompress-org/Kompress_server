@@ -157,7 +157,11 @@ impl Contract {
     /// saves that import the setup.
     fn order(&self) -> Result<Vec<usize>, Status> {
         let invalid = |detail: &str| {
-            Status::invalid_argument(format!("Invalid single-entry setup: {detail}"))
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-112f35dbc285",
+                &[("detail0", format!("{}", detail))],
+            )
         };
         let mut rows = BTreeSet::new();
         for line in &self.lines {
@@ -278,15 +282,24 @@ impl Contract {
 fn decode(settings: &BlueprintSettings) -> Result<Contract, Status> {
     let value = settings
         .get(FIELD)
-        .ok_or_else(|| Status::invalid_argument("The blueprint has no single-entry setup"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8866b8a0e7b9"))?;
     let version = value.get("version").cloned().unwrap_or_default();
     if version.as_u64() != Some(u64::from(VERSION)) {
-        return Err(Status::failed_precondition(format!(
-            "Unsupported single-entry setup version {version}; this server reads version {VERSION}"
-        )));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-4ef7ef8cdac3",
+            &[
+                ("v0", format!("{}", version)),
+                ("v1", format!("{}", VERSION)),
+            ],
+        ));
     }
     let mut contract: Contract = serde_json::from_value(value.clone()).map_err(|error| {
-        Status::invalid_argument(format!("Invalid single-entry setup: {error}"))
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-112f35dbc285",
+            &[("detail0", format!("{}", error))],
+        )
     })?;
     contract.accounting_currency = normalize_currency_code(&contract.accounting_currency)?;
     contract.order()?;
@@ -301,7 +314,7 @@ fn encode(contract: &Contract) -> Result<BlueprintSettings, Status> {
 fn stored<T: TryFrom<i32>>(value: i32) -> Result<Choice<T>, Status> {
     T::try_from(value)
         .map(Choice)
-        .map_err(|_| Status::data_loss("Invalid stored single-entry choice"))
+        .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-a6cb64f3c64a"))
 }
 
 /// The current setup of a profile.
@@ -317,8 +330,9 @@ async fn export_contract(connection: &mut PgConnection, schema: i64) -> Result<C
             .find(|line| line.id == id)
             .map(|line| line.form_row)
             .ok_or_else(|| {
-                Status::data_loss(
-                    "A current single-entry item refers to an archived statement form line",
+                crate::i18n::status(
+                    tonic::Code::DataLoss,
+                    "server-f473dfe0c905",
                 )
             })
     };

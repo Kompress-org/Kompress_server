@@ -55,8 +55,9 @@ impl Conversion {
             "direct" => Ok(Self::Direct),
             "cents" => Ok(Self::Cents),
             "record_link" => Ok(Self::RecordLink),
-            _ => Err(Status::invalid_argument(
-                "Choose a field conversion: direct, cents or record_link",
+            _ => Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-9148c517b7c7",
             )),
         }
     }
@@ -124,7 +125,7 @@ pub(super) fn number(value: &str) -> Result<i64, Status> {
         .parse::<i64>()
         .ok()
         .filter(|n| *n >= 0)
-        .ok_or_else(|| Status::invalid_argument("Invalid eshop identifier or revision"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-863f22848c7b"))
 }
 
 /// The outcome of a three-way merge: every field changed on one side only is

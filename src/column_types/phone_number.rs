@@ -282,14 +282,14 @@ fn nonempty_string_value(value: &Cell) -> bool {
 }
 
 fn phone_parse_error(error: ParseError) -> Status {
-    let message = match error {
-        ParseError::NoNumber => "Phone number does not contain enough digits",
-        ParseError::InvalidCountryCode => "Phone number has an invalid country calling code",
-        ParseError::TooShortAfterIdd | ParseError::TooShortNsn => "Phone number is too short",
-        ParseError::TooLong => "Phone number is too long",
-        ParseError::MalformedInteger(_) => "Phone number contains malformed digits",
+    let key = match error {
+        ParseError::NoNumber => "server-1bf61bc11475",
+        ParseError::InvalidCountryCode => "server-4d08dabbd85e",
+        ParseError::TooShortAfterIdd | ParseError::TooShortNsn => "server-bfecdd0ed84e",
+        ParseError::TooLong => "server-b4288fa2e389",
+        ParseError::MalformedInteger(_) => "server-b9189d4b21ad",
     };
-    Status::invalid_argument(message)
+    crate::i18n::status(tonic::Code::InvalidArgument, key)
 }
 
 fn phone_number_type(number_type: Type) -> &'static str {

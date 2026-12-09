@@ -12,17 +12,19 @@ fn period_dates(starts: &str, ends: &str, previous: Option<Date>) -> Result<(Dat
     let starts = model::date(starts, "period start")?;
     let ends = model::date(ends, "period end")?;
     if starts > ends {
-        return Err(Status::invalid_argument(
-            "The accounting period must end on or after its start date",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-39ba561eb661",
         ));
     }
     if let Some(previous) = previous {
         let next = previous.tomorrow().map_err(|_| {
-            Status::out_of_range("The next period is outside the supported date range")
+            crate::i18n::status(tonic::Code::OutOfRange, "server-8c242a73beb2")
         })?;
         if starts != next {
-            return Err(Status::invalid_argument(
-                "The next period must begin immediately after the previous period",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-93883ffb91ae",
             ));
         }
     }
@@ -43,8 +45,9 @@ pub(super) async fn open_period(
     }
     let previous = existing.last();
     if previous.is_some_and(|period| period.state != api::PeriodState::Closed as i32) {
-        return Err(Status::failed_precondition(
-            "Close the current accounting period before opening the next one",
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-c4ff690525e4",
         ));
     }
     let previous_end = previous
@@ -83,8 +86,9 @@ pub(super) async fn save_settings(
 ) -> Result<api::Settings, Status> {
     let current = settings(connection, schema).await?;
     if input.revision != current.revision {
-        return Err(Status::aborted(
-            "Accounting settings changed; reload them before saving",
+        return Err(crate::i18n::status(
+            tonic::Code::Aborted,
+            "server-306d68e0602a",
         ));
     }
     if input.allow_reopening == current.allow_reopening
@@ -103,7 +107,7 @@ pub(super) async fn save_settings(
     let revision = model::optional_id(&current.revision, "settings revision")?
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| Status::out_of_range("Settings revision exhausted"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-6259205c4c8b"))?;
     sqlx::query!(
         "INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, transit_line_id, changed_by) VALUES ($1, $2, $3, $4, $5)",
         schema, revision, input.allow_reopening, transit, actor,
@@ -123,7 +127,7 @@ pub(super) async fn save_cash_account(
 ) -> Result<api::CashAccount, Status> {
     let input = request
         .account
-        .ok_or_else(|| Status::invalid_argument("A cash or bank account is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-69322e27ff5d"))?;
     let id = model::optional_id(&input.id, "cash account")?;
     let kind: api::CashAccountKind = model::choice(input.kind, "cash account kind")?;
     let line = form::assigned_line(
@@ -143,7 +147,7 @@ pub(super) async fn save_cash_account(
     )
     .await?;
     if kind == api::CashAccountKind::Cash && overdraft.is_some() {
-        return Err(Status::invalid_argument("A cash account is not overdrawn"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-00489ce0e39f"));
     }
     let name = model::text(&input.name, "account name", true, 256)?;
     crate::column_types::money::require_iso_currency_code(&input.currency)
@@ -154,8 +158,9 @@ pub(super) async fn save_cash_account(
         crate::column_types::iban::normalize_iban(&input.iban)?.electronic
     };
     if kind == api::CashAccountKind::Cash && !iban.is_empty() {
-        return Err(Status::invalid_argument(
-            "A cash account cannot have a bank IBAN",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-df3d95fc6c8f",
         ));
     }
     let id = if let Some(id) = id {
@@ -166,8 +171,9 @@ pub(super) async fn save_cash_account(
                 || previous.currency != input.currency
                 || previous.iban != iban)
         {
-            return Err(Status::failed_precondition(
-                "An account with recorded movements must retain its kind, currency and IBAN; create another account",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-db62b1208dcf",
             ));
         }
         sqlx::query!(
@@ -203,7 +209,7 @@ pub(super) async fn save_category(
 ) -> Result<api::Category, Status> {
     let input = request
         .category
-        .ok_or_else(|| Status::invalid_argument("An income or expense category is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2c30078eaa4b"))?;
     let id = model::optional_id(&input.id, "category")?;
     let kind: api::CategoryKind = model::choice(input.kind, "category kind")?;
     // A category without a line stays outside the tax base.
@@ -221,16 +227,18 @@ pub(super) async fn save_category(
         if previous.kind != input.kind {
             let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND category_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if used {
-                return Err(Status::failed_precondition(
-                    "A category with postings must remain income or expense; create another category",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-0e906facd64a",
                 ));
             }
         }
     }
     let taken: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_categories WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3) AS "exists!""#, schema, &name, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if taken {
-        return Err(Status::already_exists(
-            "Another category already has this name",
+        return Err(crate::i18n::status(
+            tonic::Code::AlreadyExists,
+            "server-53e4bdd91909",
         ));
     }
     let id = if let Some(id) = id {
@@ -243,7 +251,8 @@ pub(super) async fn save_category(
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
-                "This category has changed; reload it before saving".into(),
+                "server-4286b6fa38de",
+                &[],
             ));
         }
         id
@@ -270,7 +279,7 @@ pub(super) async fn save_book_class(
     request: api::SaveBookClassRequest,
 ) -> Result<api::BookClass, Status> {
     let input = request.book_class.ok_or_else(|| {
-        Status::invalid_argument("A register, receivable or payable class is required")
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-5b55e4f4d8ba")
     })?;
     let id = model::optional_id(&input.id, "class")?;
     let book: api::ClassBook = model::choice(input.book, "class book")?;
@@ -293,16 +302,18 @@ pub(super) async fn save_book_class(
                 schema, id,
             ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if used {
-                return Err(Status::failed_precondition(
-                    "A class in use must keep its register, receivables or payables; create another class",
+                return Err(crate::i18n::status(
+                    tonic::Code::FailedPrecondition,
+                    "server-4b20717bc4e7",
                 ));
             }
         }
     }
     let taken: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_book_classes WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3) AS "exists!""#, schema, &name, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if taken {
-        return Err(Status::already_exists(
-            "Another class already has this name",
+        return Err(crate::i18n::status(
+            tonic::Code::AlreadyExists,
+            "server-1e6387640ef4",
         ));
     }
     let id = if let Some(id) = id {
@@ -315,7 +326,8 @@ pub(super) async fn save_book_class(
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
-                "This class has changed; reload it before saving".into(),
+                "server-0f3223861a47",
+                &[],
             ));
         }
         id
@@ -344,13 +356,15 @@ pub(super) async fn assigned_class(
     let id = model::id(value, "class")?;
     let class = storage::book_class(connection, schema, id).await?;
     if class.book != book as i32 {
-        return Err(Status::invalid_argument(
-            "Select a class of the item's register, receivables or payables",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-d4e125cefc18",
         ));
     }
     if class.archived && previous != Some(value) {
-        return Err(Status::invalid_argument(
-            "An archived class is not assigned to further items",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9386e69f5748",
         ));
     }
     Ok(id)
@@ -367,7 +381,7 @@ pub(super) async fn save_revaluation_rule(
 ) -> Result<api::RevaluationRule, Status> {
     let input = request
         .rule
-        .ok_or_else(|| Status::invalid_argument("A revaluation rule is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-566e288bb7bb"))?;
     let id = model::optional_id(&input.id, "revaluation rule")?;
     let account = model::optional_id(&input.cash_account_id, "cash account")?;
     let class = model::optional_id(&input.class_id, "class")?;
@@ -378,8 +392,9 @@ pub(super) async fn save_revaluation_rule(
                 .currency
                 == storage::accounting_currency(&mut **tx, schema).await?
             {
-                return Err(Status::invalid_argument(
-                    "Accounts in the accounting currency retain their recorded value",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-cfee3db2805a",
                 ));
             }
         }
@@ -389,14 +404,16 @@ pub(super) async fn save_revaluation_rule(
                 "class book",
             )?;
             if book == api::ClassBook::Register {
-                return Err(Status::invalid_argument(
-                    "Only receivables and payables are valued at the closing rate",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-b45eddace242",
                 ));
             }
         }
         _ => {
-            return Err(Status::invalid_argument(
-                "A revaluation rule applies to one foreign cash account or one receivable or payable class",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-e37ead567a00",
             ));
         }
     }
@@ -410,8 +427,9 @@ pub(super) async fn save_revaluation_rule(
     let rate_source = model::text(&input.rate_source, "rate source", false, 256)?;
     let automatic = mode == api::RevaluationMode::Automatic;
     if mode != api::RevaluationMode::NotApplicable && !reason.is_empty() {
-        return Err(Status::invalid_argument(
-            "Only items that keep their recorded valuation state a reason",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-9016529a557b",
         ));
     }
     let rate_policy = if automatic {
@@ -420,8 +438,9 @@ pub(super) async fn save_revaluation_rule(
             "rate policy",
         )?)
     } else if input.rate_policy != 0 || !rate_source.is_empty() {
-        return Err(Status::invalid_argument(
-            "Only automatic valuation selects a rate policy and source",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-307bcb76c5f9",
         ));
     } else {
         None
@@ -433,8 +452,9 @@ pub(super) async fn save_revaluation_rule(
     let loss = model::optional_id(&input.loss_category_id, "exchange loss category")?;
     if account.is_none() || mode == api::RevaluationMode::NotApplicable {
         if gain.is_some() || loss.is_some() {
-            return Err(Status::invalid_argument(
-                "Only a revalued cash account names exchange difference categories",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-5608b990fee3",
             ));
         }
     } else {
@@ -442,11 +462,12 @@ pub(super) async fn save_revaluation_rule(
             (gain, api::CategoryKind::Income),
             (loss, api::CategoryKind::Expense),
         ] {
-            let id = id.ok_or_else(|| Status::invalid_argument("Select the income category for exchange gains and the expense category for losses"))?;
+            let id = id.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-97c950250b27"))?;
             let category = storage::category(&mut **tx, schema, id).await?;
             if category.archived || category.kind != kind as i32 {
-                return Err(Status::invalid_argument(
-                    "Select a current income category for exchange gains and an expense category for losses",
+                return Err(crate::i18n::status(
+                    tonic::Code::InvalidArgument,
+                    "server-66cd0d8942e3",
                 ));
             }
         }
@@ -455,8 +476,9 @@ pub(super) async fn save_revaluation_rule(
         let previous = storage::revaluation_rule(&mut **tx, schema, id).await?;
         if previous.cash_account_id != input.cash_account_id || previous.class_id != input.class_id
         {
-            return Err(Status::invalid_argument(
-                "A revaluation rule keeps its account or class",
+            return Err(crate::i18n::status(
+                tonic::Code::InvalidArgument,
+                "server-c3204facc03a",
             ));
         }
         // The revision is compared in the update itself so concurrent saves cannot both pass.
@@ -469,7 +491,8 @@ pub(super) async fn save_revaluation_rule(
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(crate::tables_data::status::row_stale(
-                "This revaluation rule has changed; reload it before saving".into(),
+                "server-82982416651f",
+                &[],
             ));
         }
         id
@@ -479,8 +502,9 @@ pub(super) async fn save_revaluation_rule(
             schema, account, class,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if taken {
-            return Err(Status::already_exists(
-                "This account or class already has a revaluation rule",
+            return Err(crate::i18n::status(
+                tonic::Code::AlreadyExists,
+                "server-e66a329b26f1",
             ));
         }
         sqlx::query_scalar!(
@@ -507,7 +531,7 @@ pub(super) async fn save_register_item(
 ) -> Result<api::RegisterItem, Status> {
     let input = request
         .item
-        .ok_or_else(|| Status::invalid_argument("An auxiliary register item is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5da4a0bbb7ea"))?;
     let id = model::optional_id(&input.id, "register item")?;
     let previous = match id {
         Some(id) => Some(storage::register_item(connection, schema, id, None).await?),
@@ -532,8 +556,9 @@ pub(super) async fn save_register_item(
                 || previous.quantity_unit != unit
                 || previous.reference != reference)
         {
-            return Err(Status::failed_precondition(
-                "An item with postings must retain its class, reference and quantity unit",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-856fab1d15f2",
             ));
         }
         sqlx::query!("UPDATE se_stock SET class_id = $3, name = $4, reference = $5, description = $6, quantity_unit = $7 WHERE schema_id = $1 AND id = $2", schema, id, class, name, reference, description, unit)

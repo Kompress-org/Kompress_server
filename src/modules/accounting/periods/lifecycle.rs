@@ -1164,10 +1164,10 @@ async fn ensure_profile_date_mutable(
     )
     .fetch_all(&mut **tx).await.map_err(period_row_error)?;
     let [period] = periods.as_slice() else {
-        return Err(Status::failed_precondition(if periods.is_empty() {
-            "Set this profile's accounting dates before posting records"
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, if periods.is_empty() {
+            "server-0ee60c137bb4"
         } else {
-            "This profile has multiple accounting periods; review its configuration before posting"
+            "server-f1a8507f7996"
         }));
     };
     validate_profile_date(date, period.period_start.to_jiff(), period.period_end.to_jiff(), period.status)?;
@@ -1294,9 +1294,10 @@ pub(super) fn period_span_end(
     }
 
     if !requested_end.trim().is_empty() {
-        return Err(Status::invalid_argument(crate::i18n::text(
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
             "server-final-2c34a3b95e91",
-        )));
+        ));
     }
     if period_start.day() != 1 {
         return Err(crate::i18n::status(

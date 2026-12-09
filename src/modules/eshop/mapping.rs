@@ -53,7 +53,7 @@ impl Mapping {
         self.columns
             .iter()
             .find(|c| c.id == binding.column_id)
-            .ok_or_else(|| Status::failed_precondition("Bound column no longer exists"))
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b8ed947daa71"))
     }
 
     pub async fn existing_row(
@@ -84,8 +84,9 @@ impl Mapping {
         .await
         .map_err(crate::error::internal)?;
         if rows.len() > 1 {
-            return Err(Status::aborted(
-                "Several ERP records have this shop ID; correct the duplicate identifiers",
+            return Err(crate::i18n::status(
+                tonic::Code::Aborted,
+                "server-91fb8a6a0217",
             ));
         }
         Ok(rows.first().copied())
@@ -109,7 +110,7 @@ impl Mapping {
         let revision = row
             .data
             .get("row_revision")
-            .ok_or_else(|| Status::data_loss("ERP row has no revision"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-337c48aa19f3"))?
             .parse::<i64>()
             .map_err(crate::error::internal)?;
         let mut data = Fields::new();
@@ -124,13 +125,13 @@ impl Mapping {
             let raw = row
                 .data
                 .get(&column.display_name)
-                .ok_or_else(|| Status::data_loss("ERP response omitted a bound column"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-d17373adba49"))?;
             let value = if raw.is_empty() && (field.nullable || !field.writable) {
                 None
             } else {
                 Some(match binding.conversion {
                     Conversion::Direct => match field.kind {
-                        model::FieldKind::Boolean => match raw.as_str() { "true" | "t" => "true".into(), "false" | "f" => "false".into(), _ => return Err(Status::data_loss("Invalid ERP boolean")) },
+                        model::FieldKind::Boolean => match raw.as_str() { "true" | "t" => "true".into(), "false" | "f" => "false".into(), _ => return Err(crate::i18n::status(tonic::Code::DataLoss, "server-e319b2b1e440")) },
                         model::FieldKind::Timestamp => raw.parse::<jiff::Timestamp>().map_err(crate::error::internal)?.to_string(),
                         _ => raw.clone(),
                     },
@@ -140,7 +141,11 @@ impl Mapping {
                             .ok_or_else(|| crate::error::internal("Shop link field has no reference"))?;
                         sqlx::query_scalar::<_, String>("SELECT shop_key FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
                         .bind(self.schema).bind(reference).bind(model::number(raw)?).fetch_optional(db).await.map_err(crate::error::internal)?
-                        .ok_or_else(|| Status::failed_precondition(format!("Publish the linked {} record first", reference)))?
+                        .ok_or_else(|| crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-template-1b70909973d2",
+                            &[("v0", format!("{}", reference))],
+                        ))?
                     },
                 })
             };
@@ -202,7 +207,7 @@ impl Mapping {
                     // Instant columns take a zone-free time read in the write's
                     // time zone, which is UTC for shop data.
                     Conversion::Direct if field.kind == model::FieldKind::Timestamp => Cell::Temporal(value.parse::<jiff::Timestamp>()
-                        .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string()),
+                        .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-b5dd8c7e6522"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string()),
                     // Other shop values are text, read as the column's type.
                     Conversion::Direct => Cell::parse(value, &column.field_type, column.currency.as_deref(), &column.display_name)?,
                     Conversion::Cents => Cell::Money(from_cents(value, self.currency)?),
@@ -212,7 +217,14 @@ impl Mapping {
                         Cell::Link {
                             id: sqlx::query_scalar::<_, i64>("SELECT row_id FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
                                 .bind(self.schema).bind(reference).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
-                                .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", reference, value)))?,
+                                .ok_or_else(|| crate::i18n::status_args(
+                                    tonic::Code::FailedPrecondition,
+                                    "server-template-c8f177e8969e",
+                                    &[
+                                        ("v0", format!("{}", reference)),
+                                        ("v1", format!("{}", value)),
+                                    ],
+                                ))?,
                             version: None,
                         }
                     },
@@ -284,8 +296,9 @@ pub(super) async fn check(
 ) -> Result<(String, Vec<TableColumnMapping>), Status> {
     let source = table_source::load(&mut *connection, binding.table_id).await?;
     if source.schema_id != schema {
-        return Err(Status::invalid_argument(
-            "Binding table belongs to another profile",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-797dfc79be11",
         ));
     }
     let own: bool = sqlx::query_scalar(
@@ -297,8 +310,9 @@ pub(super) async fn check(
     .await
     .map_err(crate::error::internal)?;
     if own {
-        return Err(Status::invalid_argument(
-            "Bind a business table, not an eshop table",
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-99a2baffba07",
         ));
     }
     let columns = load_table_column_mappings(&mut *connection, binding.table_id, &[])
@@ -308,7 +322,7 @@ pub(super) async fn check(
     let mut ids = HashSet::new();
     for field in &binding.fields {
         if !names.insert(&field.field) || !ids.insert(field.column_id) {
-            return Err(Status::invalid_argument("Duplicate eshop field binding"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-562ead4dfdf1"));
         }
         let source_field = resource
             .fields
@@ -316,21 +330,25 @@ pub(super) async fn check(
             .find(|f| f.name == field.field)
             .ok_or_else(|| {
                 let known: Vec<_> = resource.fields.iter().map(|f| f.name.as_str()).collect();
-                Status::invalid_argument(format!(
-                    "The shop's {} have no field {}; choose one of: {}",
-                    resource.name,
-                    field.field,
-                    known.join(", ")
-                ))
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-e79cd096ad3c",
+                    &[
+                        ("v0", format!("{}", resource.name)),
+                        ("v1", format!("{}", field.field)),
+                        ("v2", format!("{}", known.join(", "))),
+                    ],
+                )
             })?;
         let column = columns
             .iter()
             .find(|c| c.id == field.column_id)
             .ok_or_else(|| {
-                Status::invalid_argument(format!(
-                    "The column mapped to {} is not in the bound table",
-                    field.field
-                ))
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-ebb3493c4f94",
+                    &[("v0", format!("{}", field.field))],
+                )
             })?;
         match field.conversion {
             Conversion::Direct => {
@@ -345,8 +363,9 @@ pub(super) async fn check(
                         .precision()
                         != 6
                 {
-                    return Err(Status::invalid_argument(
-                        "Shop timestamps require an instant(6) column to preserve microseconds",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-ed01babd2b2f",
                     ));
                 }
                 // A shop id is a number of its own; a link to a received
@@ -365,10 +384,14 @@ pub(super) async fn check(
                     ),
                 };
                 if !compatible {
-                    return Err(Status::invalid_argument(format!(
-                        "{} requires a compatible {} column",
-                        field.field, expected
-                    )));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-bbce319c9faa",
+                        &[
+                            ("v0", format!("{}", field.field)),
+                            ("v1", format!("{}", expected)),
+                        ],
+                    ));
                 }
             }
             Conversion::Cents => {
@@ -376,15 +399,16 @@ pub(super) async fn check(
                     || column.currency.as_deref() != Some(currency.iso_alpha_code)
                     || !column.field_type.is_money()
                 {
-                    return Err(Status::invalid_argument(format!(
-                        "Cent conversion requires a {} money column",
-                        currency.iso_alpha_code
-                    )));
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument,
+                        "server-template-82f3b783eda7",
+                        &[("v0", format!("{}", currency.iso_alpha_code))],
+                    ));
                 }
             }
             Conversion::RecordLink => {
                 let target = source_field.reference.as_ref().ok_or_else(|| {
-                    Status::invalid_argument("This field is not a record reference")
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-209a08d7933f")
                 })?;
                 let expected_target = if *target == resource.name {
                     binding.table_id
@@ -394,9 +418,11 @@ pub(super) async fn check(
                         .into_iter()
                         .find(|b| &b.resource == target)
                         .ok_or_else(|| {
-                            Status::failed_precondition(format!(
-                                "Bind an ERP table for {target} first"
-                            ))
+                            crate::i18n::status_args(
+                                tonic::Code::FailedPrecondition,
+                                "server-template-a08bb1c377f5",
+                                &[("v0", format!("{}", target))],
+                            )
                         })?
                         .table_id
                 };
@@ -408,8 +434,9 @@ pub(super) async fn check(
                 .await
                 .map_err(crate::error::internal)?;
                 if target_id != Some(expected_target) {
-                    return Err(Status::invalid_argument(
-                        "Link target does not match the resource binding",
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-5acd0f32f658",
                     ));
                 }
             }
@@ -417,8 +444,9 @@ pub(super) async fn check(
     }
     if binding.enabled {
         if binding.fields.is_empty() {
-            return Err(Status::failed_precondition(
-                "Map at least one shop field before enabling the binding",
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-5b011fab5e69",
             ));
         }
         // Records the ERP creates are sent with their writable fields only.
@@ -430,11 +458,14 @@ pub(super) async fn check(
             .map(|f| f.name.as_str())
             .collect();
         if !missing.is_empty() {
-            return Err(Status::failed_precondition(format!(
-                "The shop needs these {} fields to create a record; map them before enabling the binding: {}",
-                resource.name,
-                missing.join(", ")
-            )));
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-ac0c7ca70db8",
+                &[
+                    ("v0", format!("{}", resource.name)),
+                    ("v1", format!("{}", missing.join(", "))),
+                ],
+            ));
         }
     }
     Ok((source.relation, columns))
@@ -479,17 +510,18 @@ pub(super) async fn put_confirming(
 fn from_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<IsoMoney, Status> {
     let cents = value
         .parse::<i64>()
-        .map_err(|_| Status::data_loss("Invalid shop money"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-7ce5d20ff3ef"))?;
     IsoMoney::try_from_minor(cents, currency).map_err(crate::error::money)
 }
 
 fn to_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Result<String, Status> {
     let amount = money(value, currency.iso_alpha_code)?;
     let invalid = || {
-        Status::invalid_argument(format!(
-            "Shop prices must be nonnegative exact {} cents",
-            currency.iso_alpha_code
-        ))
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-0d20e4bf7949",
+            &[("v0", format!("{}", currency.iso_alpha_code))],
+        )
     };
     if amount.is_negative() {
         return Err(invalid());
@@ -497,7 +529,7 @@ fn to_cents(value: &str, currency: &'static rusty_money::iso::Currency) -> Resul
     match amount.try_to_minor_units() {
         Ok(cents) => Ok(cents.to_string()),
         Err(rusty_money::MoneyError::Overflow) => {
-            Err(Status::out_of_range("Price exceeds shop range"))
+            Err(crate::i18n::status(tonic::Code::OutOfRange, "server-f16830a382bb"))
         }
         Err(_) => Err(invalid()),
     }
