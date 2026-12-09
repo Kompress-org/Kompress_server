@@ -102,15 +102,7 @@ pub(super) async fn row<O>(
     let id = context
         .record_id
         .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-209b935c3975"))?;
-    let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1 AND rule_id = $2) AS "exists!""#,
-        schema_id, id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if context.mutation == RowMutation::Delete {
-        if used {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-7d233cad9159",
-            ));
-        }
         return Ok(());
     }
     if phase == RowPhase::BeforeWrite {
@@ -149,16 +141,6 @@ pub(super) async fn row<O>(
         ));
     }
     let fingerprint = rule.fingerprint()?;
-    if used {
-        let previous: Option<String> = sqlx::query_scalar!("SELECT fingerprint FROM stock_rule_versions WHERE schema_id = $1 AND rule_id = $2 ORDER BY id DESC LIMIT 1",
-            schema_id, id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-        if previous.as_deref() != Some(fingerprint.as_str()) {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-565042d729c6",
-            ));
-        }
-    }
     sqlx::query!("INSERT INTO stock_rule_versions (schema_id, rule_id, source_revision, fingerprint, snapshot, accepted_by) VALUES ($1, $2, $3, $4, $5, $6)",
         schema_id, id, context.revision, fingerprint, serde_json::to_value(rule).map_err(crate::error::internal)?, actor)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;

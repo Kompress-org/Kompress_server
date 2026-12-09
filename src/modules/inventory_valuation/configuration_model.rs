@@ -30,8 +30,6 @@ choice!(BindingEffect {
     Opening => "opening", Receipt => "receipt", Delivery => "delivery", CustomerReturn => "customer_return",
     SupplierReturn => "supplier_return", Transfer => "transfer", Dispatch => "dispatch",
     Arrival => "arrival", StockCount => "stock_count", Scrap => "scrap",
-    AcquisitionInvoice => "acquisition_invoice", SalesInvoice => "sales_invoice",
-    SalesCredit => "sales_credit", NoInventoryEffect => "no_inventory_effect"
 });
 
 impl BindingEffect {
@@ -43,24 +41,6 @@ impl BindingEffect {
     }
 
     pub fn requires_amount(self) -> bool {
-        matches!(
-            self,
-            Self::Opening
-                | Self::Receipt
-                | Self::StockCount
-                | Self::AcquisitionInvoice
-                | Self::SalesInvoice
-                | Self::SalesCredit
-        )
-    }
-
-    pub fn moves_quantity(self) -> bool {
-        !matches!(
-            self,
-            Self::AcquisitionInvoice
-                | Self::SalesInvoice
-                | Self::SalesCredit
-                | Self::NoInventoryEffect
-        )
+        matches!(self, Self::Opening | Self::Receipt | Self::StockCount)
     }
 }

@@ -336,16 +336,6 @@ async fn authorize_preview(
         for correction in plan.corrections.iter().flatten() {
             super::movement_corrections::source(tx, schema_id, correction.before.id, role).await?;
         }
-        if !plan.accounting.is_empty() {
-            let profile: String = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
-                .await
-                .and_then(crate::catalog::repo::required)
-                .map_err(crate::error::internal)?;
-            crate::capabilities::for_schema_on(&mut **tx, schema_id)
-                .await?
-                .inventory_accounting_engine()?
-                .authorize_inventory_accounting_read(role, &profile)?;
-        }
         let item_table_id: i64 = sqlx::query_scalar!(
             "SELECT item_table_id FROM stock_pools WHERE schema_id = $1 AND id = $2",
             schema_id,
@@ -379,7 +369,7 @@ pub(super) async fn prepare_on(
     request: ManualRequest,
     sources: &BTreeMap<String, super::documents::SourceEvidence>,
 ) -> Result<Preview, Status> {
-    prepare_document_on(tx, context, request_key, request, sources, vec![])
+    prepare_document_on(tx, context, request_key, request, sources)
         .await
         .map_err(Into::into)
 }
@@ -390,7 +380,6 @@ pub(super) async fn prepare_document_on(
     request_key: Uuid,
     mut request: ManualRequest,
     sources: &BTreeMap<String, super::documents::SourceEvidence>,
-    document_accounting: Vec<accounting::DocumentAccountingChange>,
 ) -> Result<Preview, super::documents::RefreshFailure> {
     validate_request(&mut request)?;
     if request_key.is_nil() {
@@ -399,9 +388,7 @@ pub(super) async fn prepare_document_on(
         );
     }
     authorize_on(&mut **tx, context, Some(request.kind)).await?;
-    let request_fingerprint = fingerprint(
-        &json!({ "request": request, "sources": sources, "document_accounting": document_accounting }),
-    )?;
+    let request_fingerprint = fingerprint(&json!({ "request": request, "sources": sources }))?;
     let schema_id = scope(tx, context.profile_name).await?;
     let existing = sqlx::query!(
         "SELECT id, request_fingerprint, state, prepared FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3 FOR UPDATE",
@@ -443,12 +430,10 @@ pub(super) async fn prepare_document_on(
         id,
     };
     let mut prepared = PreparedOperation {
-        document_accounting,
         format_version: FORMAT_VERSION,
         kind: request.kind,
         reason: request.reason,
         pools: Vec::new(),
-        accounting: request.accounting,
     };
     for change in request.pools {
         let (setup, active) = load_pool(tx, schema_id, change.pool_id, context.role).await?;
@@ -676,7 +661,6 @@ pub(super) async fn prepare_document_on(
             dependency_fingerprint: calculation.dependency_fingerprint,
             events: accepted_events,
             costs: accepted_costs,
-            accounting: Vec::new(),
             corrections: Some(corrections),
         });
     }

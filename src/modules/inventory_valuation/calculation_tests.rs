@@ -162,11 +162,7 @@ async fn staged_calculation_is_durable_idempotent_and_does_not_publish_stock(poo
             .await
             .unwrap();
     assert!(active.is_none());
-    for table in [
-        "stock_moves",
-        "stock_contributions",
-        "stock_obligations",
-    ] {
+    for table in ["stock_moves"] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                 .fetch_one(&pool)

@@ -40,13 +40,12 @@ pub(super) async fn validate_deactivation(
         return Ok(());
     }
     let configured: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND deleted = FALSE)
-             OR EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1) AS "configured!""#,
+        r#"SELECT EXISTS (SELECT 1 FROM stock_rules WHERE schema_id = $1 AND deleted = FALSE) AS "configured!""#,
         schema_id,
     ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if configured {
         return Err(Status::failed_precondition(
-            "Remove inventory accounting rules before changing the accounting engine; recorded obligations require a data transition",
+            "Remove inventory accounting rules before changing the accounting engine",
         ));
     }
     Ok(())
@@ -63,18 +62,6 @@ pub(super) async fn delete_profile(
             .map_err(crate::error::internal)?;
     if !installed {
         return Ok(());
-    }
-    let history: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM stock_obligations WHERE schema_id = $1) AS "exists!""#,
-        schema_id,
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::error::internal)?;
-    if history {
-        return Err(Status::failed_precondition(
-            "A profile with inventory accounting history cannot be deleted",
-        ));
     }
     for table in [
         super::inventory_tables::ACCOUNTING_RULE_REVISIONS,

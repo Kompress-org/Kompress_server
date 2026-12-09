@@ -116,15 +116,6 @@ pub(super) enum CalculationState {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum AccountingState {
-    Disabled,
-    Pending,
-    Posted,
-    CorrectionRequired,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
 pub(super) enum CorrectionMode {
     RestateHistory,
     ReverseMovement,

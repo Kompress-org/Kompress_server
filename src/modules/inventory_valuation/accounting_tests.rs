@@ -180,7 +180,6 @@ pub(super) fn correction(fixture: &Fixture, receipt: EventId) -> ManualRequest {
     ManualRequest {
         kind: OperationKind::AcceptCosts,
         reason: "Accepted freight cost".into(),
-        accounting: None,
         pools: vec![PoolChange {
             corrections: vec![],
             pool_id: fixture.pool_id,
@@ -214,14 +213,12 @@ async fn valuation_activation_and_cost_changes_leave_erp_journals_intact(pool: P
         movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]),
     )
     .await;
-    assert!(original.prepared.pools[0].accounting.is_empty());
-    let (changed, _) = post(
+    let _ = post(
         &pool,
         &fixture,
         correction(&fixture, original.prepared.pools[0].events[0].event.id),
     )
     .await;
-    assert!(changed.prepared.pools[0].accounting.is_empty());
     let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines")
         .fetch_one(&pool)
         .await

@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::{accounting, model::*, operation_model as operation};
+use super::{model::*, operation_model as operation};
 use crate::column_types::money::{IsoMoney, format_decimal, money_text};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
@@ -31,20 +31,6 @@ pub(super) fn key(value: &str) -> Result<Uuid, Status> {
 pub(super) fn decimal(value: &str) -> Result<Decimal, Status> {
     crate::column_types::money::parse_decimal_exact(value)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-89e41c74c62d"))
-}
-
-fn sequence(value: &str) -> Result<u64, Status> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-38fbd98d7358",
-        ));
-    }
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|value| *value <= i64::MAX as u64)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-693377ead24b"))
 }
 
 fn date(value: &str) -> Result<Date, Status> {
@@ -85,17 +71,6 @@ pub(super) fn time_value(value: EffectiveTime) -> api::EffectiveTime {
     }
 }
 
-pub(super) fn mode(value: i32) -> Result<OpeningMode, Status> {
-    match api::OpeningMode::try_from(value) {
-        Ok(api::OpeningMode::CreateQuantity) => Ok(OpeningMode::CreateQuantity),
-        Ok(api::OpeningMode::AttachExisting) => Ok(OpeningMode::AttachExistingQuantity),
-        _ => Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-9b849684b4d3",
-        )),
-    }
-}
-
 fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
     values
         .into_iter()
@@ -127,32 +102,6 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
         .collect()
 }
 
-pub(super) fn location(value: Option<api::StockLocation>) -> Result<Location, Status> {
-    let Some(value) = value else {
-        return Ok(Location::Unlocated);
-    };
-    match api::LocationKind::try_from(value.kind) {
-        Ok(api::LocationKind::Unlocated)
-            if value.record.is_none() && value.dispatch_event_id.is_empty() =>
-        {
-            Ok(Location::Unlocated)
-        }
-        Ok(api::LocationKind::Site) if value.dispatch_event_id.is_empty() => {
-            let record = value.record.ok_or_else(|| {
-                crate::i18n::status(tonic::Code::InvalidArgument, "server-401370ad7a68")
-            })?;
-            Ok(Location::Site(RecordIdentity {
-                table_id: id(&record.table_id)?,
-                row_id: id(&record.row_id)?,
-            }))
-        }
-        _ => Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-bfb88866e52a",
-        )),
-    }
-}
-
 pub(super) fn location_value(value: Location) -> api::StockLocation {
     match value {
         Location::Unlocated => api::StockLocation {
@@ -176,177 +125,9 @@ pub(super) fn location_value(value: Location) -> api::StockLocation {
     }
 }
 
-fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
-    let location = location(value.location)?;
-    let effective = time(value.effective.ok_or_else(|| {
-        crate::i18n::status(tonic::Code::InvalidArgument, "server-9c858fee6e9c")
-    })?)?;
-    let kind = api::EntryKind::try_from(value.kind)
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-72b768a13ff3"))?;
-    if kind == api::EntryKind::Arrival && location != Location::Unlocated {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-fea440e536ae",
-        ));
-    }
-    if kind != api::EntryKind::Opening
-        && (value.acquisition_time.is_some()
-            || !value.acquisition_sequence.is_empty()
-            || value.opening_mode != 0)
-    {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-d1f14aab6813",
-        ));
-    }
-    let linked = matches!(
-        kind,
-        api::EntryKind::CustomerReturn | api::EntryKind::SupplierReturn | api::EntryKind::Arrival
-    );
-    if !linked && !value.original_event_id.is_empty() {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-925e81222d50",
-        ));
-    }
-    if !matches!(kind, api::EntryKind::Transfer | api::EntryKind::Dispatch)
-        && value.destination.is_some()
-    {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-3165eb28c394",
-        ));
-    }
-    let movement = match kind {
-        api::EntryKind::Receipt | api::EntryKind::Opening => {
-            if !value.quantity.is_empty() {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-9951c27447d5",
-                ));
-            }
-            let portions = portions(value.portions)?;
-            if kind == api::EntryKind::Receipt {
-                Movement::Receipt { location, portions }
-            } else {
-                Movement::Opening {
-                    location,
-                    portions,
-                    mode: mode(value.opening_mode)?,
-                    acquisition_order: EffectiveOrder {
-                        time: time(value.acquisition_time.ok_or_else(|| {
-                            crate::i18n::status(tonic::Code::InvalidArgument, "server-0b88f2b80145")
-                        })?)?,
-                        sequence: sequence(&value.acquisition_sequence)?,
-                        event: EventId(0),
-                    },
-                }
-            }
-        }
-        api::EntryKind::Delivery | api::EntryKind::Scrap => {
-            if !value.portions.is_empty() {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-e0f5b5cfffac",
-                ));
-            }
-            Movement::Issue {
-                location,
-                quantity: decimal(&value.quantity)?,
-                kind: if kind == api::EntryKind::Delivery {
-                    OutgoingKind::Delivery
-                } else {
-                    OutgoingKind::Scrap
-                },
-            }
-        }
-        api::EntryKind::CustomerReturn
-        | api::EntryKind::SupplierReturn
-        | api::EntryKind::Arrival
-        | api::EntryKind::Transfer
-        | api::EntryKind::Dispatch => {
-            if !value.portions.is_empty() {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-b63c65977a1c",
-                ));
-            }
-            let quantity = decimal(&value.quantity)?;
-            match kind {
-                api::EntryKind::CustomerReturn => Movement::CustomerReturn {
-                    location,
-                    quantity,
-                    issue: EventId(id(&value.original_event_id)?),
-                },
-                api::EntryKind::SupplierReturn => Movement::SupplierReturn {
-                    location,
-                    quantity,
-                    receipt: EventId(id(&value.original_event_id)?),
-                    policy: SupplierReturnPolicy::OriginalReceiptAvailableCost,
-                },
-                api::EntryKind::Arrival => Movement::Arrival {
-                    dispatch: EventId(id(&value.original_event_id)?),
-                    quantity,
-                },
-                api::EntryKind::Transfer => Movement::Transfer {
-                    from: location,
-                    to: self::location(value.destination)?,
-                    quantity,
-                },
-                api::EntryKind::Dispatch => Movement::Dispatch {
-                    from: location,
-                    to: self::location(value.destination)?,
-                    quantity,
-                },
-                _ => unreachable!(),
-            }
-        }
-        api::EntryKind::StockCount => {
-            let mut portions = portions(value.portions)?;
-            if portions.len() > 1 {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-0bdb1f2c86f9",
-                ));
-            }
-            Movement::StockCount {
-                location,
-                counted: decimal(&value.quantity)?,
-                surplus: portions.pop(),
-            }
-        }
-        api::EntryKind::Unspecified => {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-0715bbc908f5",
-            ));
-        }
-    };
-    Ok(operation::EventDraft {
-        reserved_id: None,
-        replaces: if value.replaces_event_id.is_empty() {
-            None
-        } else {
-            Some(EventId(id(&value.replaces_event_id)?))
-        },
-        effective,
-        sequence: sequence(&value.sequence)?,
-        movement,
-        external_identity: (!value.external_identity.is_empty()).then_some(value.external_identity),
-        accounting_date: if value.accounting_date.is_empty() {
-            None
-        } else {
-            Some(accounting::BusinessDate(date(&value.accounting_date)?))
-        },
-    })
-}
-
 pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualRequest, Status> {
     let kind = match api::OperationKind::try_from(value.kind) {
-        Ok(api::OperationKind::Movements) => operation::OperationKind::PostMovements,
-        Ok(api::OperationKind::Opening) => operation::OperationKind::Opening,
         Ok(api::OperationKind::AcceptCosts) => operation::OperationKind::AcceptCosts,
-        Ok(api::OperationKind::CorrectMovements) => operation::OperationKind::CorrectMovements,
         _ => {
             return Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
@@ -360,48 +141,8 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
         .map(|pool| {
             Ok(operation::PoolChange {
                 pool_id: id(&pool.pool_id)?,
-                corrections: pool
-                    .corrections
-                    .into_iter()
-                    .map(|correction| {
-                        let change =
-                            match api::MovementCorrectionAction::try_from(correction.action) {
-                                Ok(api::MovementCorrectionAction::Replace) => {
-                                    operation::MovementChange::Replace {
-                                        replacement: entry(correction.replacement.ok_or_else(
-                                            || {
-                                                crate::i18n::status(
-                                                    tonic::Code::InvalidArgument,
-                                                    "server-d410d3d709e6",
-                                                )
-                                            },
-                                        )?)?,
-                                    }
-                                }
-                                Ok(api::MovementCorrectionAction::Void)
-                                    if correction.replacement.is_none() =>
-                                {
-                                    operation::MovementChange::Void
-                                }
-                                _ => {
-                                    return Err(crate::i18n::status(
-                                        tonic::Code::InvalidArgument,
-                                        "server-56ba3093bdd2",
-                                    ));
-                                }
-                            };
-                        Ok(operation::MovementCorrection {
-                            event: EventId(id(&correction.event_id)?),
-                            expected_calculation: id(&correction.expected_calculation_id)?,
-                            change,
-                        })
-                    })
-                    .collect::<Result<_, Status>>()?,
-                events: pool
-                    .entries
-                    .into_iter()
-                    .map(entry)
-                    .collect::<Result<_, _>>()?,
+                corrections: Vec::new(),
+                events: Vec::new(),
                 costs: pool
                     .costs
                     .into_iter()
@@ -435,44 +176,10 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
             })
         })
         .collect::<Result<_, Status>>()?;
-    let accounting = value
-        .accounting
-        .map(|options| {
-            let opening = match api::OpeningAccounting::try_from(options.opening) {
-                Ok(api::OpeningAccounting::Unspecified) => None,
-                Ok(api::OpeningAccounting::Post) => {
-                    Some(accounting::OpeningRecognition::PostOpening)
-                }
-                Ok(api::OpeningAccounting::ReconcileExisting) => {
-                    Some(accounting::OpeningRecognition::ReconcileExisting)
-                }
-                _ => {
-                    return Err(crate::i18n::status(
-                        tonic::Code::InvalidArgument,
-                        "server-14176249747d",
-                    ));
-                }
-            };
-            let adjustment =
-                if options.adjustment_date.is_empty() && options.adjustment_reason.is_empty() {
-                    None
-                } else {
-                    Some(accounting::OpenAdjustment {
-                        date: accounting::BusinessDate(date(&options.adjustment_date)?),
-                        reason: options.adjustment_reason,
-                    })
-                };
-            Ok(accounting::AccountingOptions {
-                opening,
-                adjustment,
-            })
-        })
-        .transpose()?;
     Ok(operation::ManualRequest {
         kind,
         reason: value.reason,
         pools,
-        accounting,
     })
 }
 
@@ -570,7 +277,6 @@ mod tests {
             assert!(id(input).is_err());
         }
         for value in [0, -1, 99] {
-            assert!(mode(value).is_err());
             assert!(
                 time(api::EffectiveTime {
                     kind: value,
@@ -601,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn provisional_cost_evidence_and_receipt_quantity_semantics_are_required() {
+    fn provisional_cost_evidence_is_required() {
         let portion = api::CostPortion {
             quantity: "3".into(),
             total: Some(common::iso_money::money_to_proto(&common::iso_money::money_from_strings("EUR", "10").unwrap())),
@@ -614,22 +320,9 @@ mod tests {
                 .finality
                 .is_provisional()
         );
-        let mut missing = portion.clone();
+        let mut missing = portion;
         missing.estimated_on.clear();
         assert!(portions(vec![missing]).is_err());
-        let mut receipt = api::Entry {
-            kind: api::EntryKind::Receipt as i32,
-            effective: Some(api::EffectiveTime {
-                kind: api::TimeKind::Date as i32,
-                value: "2026-01-01".into(),
-            }),
-            sequence: "1".into(),
-            portions: vec![portion],
-            ..Default::default()
-        };
-        assert!(entry(receipt.clone()).is_ok());
-        receipt.quantity = "6".into();
-        assert!(entry(receipt).is_err());
     }
 }
 

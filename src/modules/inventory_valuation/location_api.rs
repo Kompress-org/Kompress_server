@@ -93,12 +93,10 @@ pub(super) async fn adopt(
     )
     .await?;
     let prepared = PreparedOperation {
-        document_accounting: vec![],
         format_version: 1,
         kind: OperationKind::AdoptPool,
         reason: input.reason,
         pools: vec![],
-        accounting: None,
     };
     let applied = AppliedOperation {
         operation_id: operation,

@@ -116,7 +116,6 @@ pub(super) fn issue(day_number: i8, quantity: Decimal) -> EventDraft {
 
 pub(super) fn movements(fixture: &Fixture, events: Vec<EventDraft>) -> ManualRequest {
     ManualRequest {
-        accounting: None,
         kind: OperationKind::PostMovements,
         reason: "Accepted manual stock operation".into(),
         pools: vec![PoolChange {
@@ -165,12 +164,7 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
         retry.prepared.pools[0].events[0].event.id,
         preview.prepared.pools[0].events[0].event.id
     );
-    for table in [
-        "stock_moves",
-        "stock_results",
-        "quantity_ledger",
-        "stock_contributions",
-    ] {
+    for table in ["stock_moves", "stock_results", "quantity_ledger"] {
         assert_eq!(
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table}"
@@ -306,7 +300,6 @@ async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quant
     .await;
     let receipt = original.prepared.pools[0].events[0].event.id;
     let request = ManualRequest {
-        accounting: None,
         kind: OperationKind::AcceptCosts,
         reason: "Accepted freight allocation".into(),
         pools: vec![PoolChange {
@@ -504,11 +497,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
             .to_string()
             .contains("reject_second_pool_test_event")
     );
-    for table in [
-        "stock_moves",
-        "quantity_ledger",
-        "stock_contributions",
-    ] {
+    for table in ["stock_moves", "quantity_ledger"] {
         assert_eq!(
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table}"
@@ -648,7 +637,6 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
     };
     opening.external_identity = Some("opening:2026:item-1".into());
     let request = ManualRequest {
-        accounting: None,
         kind: OperationKind::Opening,
         reason: "Opening stock already present in the quantity ledger".into(),
         pools: vec![PoolChange {
@@ -677,8 +665,6 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
             .unwrap(),
         1
     );
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM stock_contributions WHERE ledger_entry_id IS NULL AND signed_quantity = 0")
-        .fetch_one(&pool).await.unwrap(), 0);
     let mut connection = pool.acquire().await.unwrap();
     let (_, opening) = calculation::historical(
         &mut connection,
@@ -727,7 +713,6 @@ async fn finality_only_acceptance_preserves_provisional_history_without_monetary
     )
     .await;
     let request = ManualRequest {
-        accounting: None,
         kind: OperationKind::AcceptCosts,
         reason: "Supplier invoice confirms the estimate".into(),
         pools: vec![PoolChange {

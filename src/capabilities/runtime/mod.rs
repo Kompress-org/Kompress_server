@@ -23,7 +23,7 @@ pub(crate) use builtins::registry;
 pub(crate) use configuration::ModuleScope;
 pub(crate) use conversion::ModuleConversion;
 pub(crate) use dispatch::Module;
-pub(crate) use inventory_accounting::{InventoryAccountingRule, InventoryDocumentPosting};
+pub(crate) use inventory_accounting::InventoryDocumentPosting;
 pub(crate) use projections::{ModuleIndexProjection, ModulePublicProjection};
 pub(crate) use registry::{CapabilityRegistry, TableOwner};
 pub(crate) use selection::{

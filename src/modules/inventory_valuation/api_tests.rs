@@ -8,8 +8,12 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::configuration_tests::{save, settings_request};
+use super::model::*;
+use super::operation_model::{EventDraft, ManualRequest, OperationKind, PoolChange};
 use super::{api, api_contract, operations};
 use crate::capabilities::contracts::OperationContext;
+use crate::column_types::money::IsoMoney;
+use jiff::civil::Date;
 
 pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::CreatePoolRequest) {
     let (db, _) = super::configuration_tests::setup(pool).await;
@@ -113,35 +117,45 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
     )
 }
 
-fn entry(day: &str, quantity: &str, amount: Option<&str>) -> wire::Entry {
-    wire::Entry {
-        kind: if amount.is_some() {
-            wire::EntryKind::Receipt
-        } else {
-            wire::EntryKind::Delivery
-        } as i32,
-        effective: Some(wire::EffectiveTime {
-            kind: wire::TimeKind::Date as i32,
-            value: day.into(),
-        }),
-        sequence: "1".into(),
-        quantity: if amount.is_none() {
-            quantity.into()
-        } else {
-            String::new()
+fn entry_draft(day: i8, quantity: rust_decimal::Decimal, amount: Option<rust_decimal::Decimal>) -> EventDraft {
+    EventDraft {
+        reserved_id: None,
+        replaces: None,
+        effective: EffectiveTime::Date(Date::new(2026, 1, day).unwrap()),
+        sequence: 1,
+        movement: match amount {
+            Some(total) => Movement::Receipt {
+                location: Location::Unlocated,
+                portions: vec![CostPortion {
+                    quantity,
+                    total: IsoMoney::from_decimal(total, rusty_money::iso::EUR),
+                    finality: CostFinality::Final,
+                }],
+            },
+            None => Movement::Issue {
+                location: Location::Unlocated,
+                quantity,
+                kind: OutgoingKind::Delivery,
+            },
         },
-        portions: amount
-            .map(|amount| {
-                vec![wire::CostPortion {
-                    quantity: quantity.into(),
-                    total: Some(common::proto::komp_ac::common::Money { amount: amount.into(), currency: "EUR".into() }),
-                    finality: wire::Finality::Final as i32,
-                    ..Default::default()
-                }]
-            })
-            .unwrap_or_default(),
-        ..Default::default()
+        external_identity: None,
+        accounting_date: None,
     }
+}
+
+async fn accept_manual(
+    pool: &PgPool,
+    actor: &OperationContext<'_>,
+    request: ManualRequest,
+) -> wire::OperationPreview {
+    let preview = operations::prepare(pool, actor, Uuid::new_v4(), request)
+        .await
+        .unwrap();
+    let result = api::preview(pool, actor, preview.clone()).await.unwrap();
+    operations::apply(pool, actor, preview.operation_id, &preview.fingerprint)
+        .await
+        .unwrap();
+    result
 }
 
 async fn accept(
@@ -173,24 +187,22 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
         api::create_pool(&pool, &actor, creation).await.unwrap().id,
         stock.id
     );
-    let original = accept(
+    let pool_id: i64 = stock.id.parse().unwrap();
+    let original = accept_manual(
         &pool,
         &actor,
-        wire::PreviewRequest {
-            profile_name: actor.profile_name.into(),
-            request_key: Uuid::new_v4().to_string(),
-            kind: wire::OperationKind::Movements as i32,
+        ManualRequest {
+            kind: OperationKind::PostMovements,
             reason: "Receive and deliver".into(),
-            pools: vec![wire::PoolChange {
+            pools: vec![PoolChange {
                 corrections: vec![],
-                pool_id: stock.id.clone(),
-                entries: vec![
-                    entry("2026-01-01", "10", Some("50")),
-                    entry("2026-01-02", "6", None),
+                pool_id,
+                events: vec![
+                    entry_draft(1, dec!(10), Some(dec!(50))),
+                    entry_draft(2, dec!(6), None),
                 ],
                 costs: vec![],
             }],
-            accounting: None,
         },
     )
     .await;
@@ -213,9 +225,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
             kind: wire::OperationKind::AcceptCosts as i32,
             reason: "Final freight cost".into(),
             pools: vec![wire::PoolChange {
-                corrections: vec![],
                 pool_id: stock.id.clone(),
-                entries: vec![],
                 costs: vec![wire::CostCorrection {
                     receipt_event_id: receipt.clone(),
                     previous_revision_id: String::new(),
@@ -229,7 +239,6 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
                     mode: wire::CorrectionMode::RestateHistory as i32,
                 }],
             }],
-            accounting: None,
         },
     )
     .await;
@@ -336,26 +345,42 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
     );
     creation.existing_quantity = "10".into();
     let stock = api::create_pool(&pool, &actor, creation).await.unwrap();
-    let mut opening = entry("2026-01-01", "10", Some("50"));
-    opening.kind = wire::EntryKind::Opening as i32;
-    opening.acquisition_time = opening.effective.clone();
-    opening.acquisition_sequence = "1".into();
-    opening.opening_mode = wire::OpeningMode::AttachExisting as i32;
-    accept(
+    let pool_id: i64 = stock.id.parse().unwrap();
+    let effective = EffectiveTime::Date(Date::new(2026, 1, 1).unwrap());
+    let opening = EventDraft {
+        reserved_id: None,
+        replaces: None,
+        effective,
+        sequence: 1,
+        movement: Movement::Opening {
+            location: Location::Unlocated,
+            portions: vec![CostPortion {
+                quantity: dec!(10),
+                total: IsoMoney::from_decimal(dec!(50), rusty_money::iso::EUR),
+                finality: CostFinality::Final,
+            }],
+            mode: OpeningMode::AttachExistingQuantity,
+            acquisition_order: EffectiveOrder {
+                time: effective,
+                sequence: 1,
+                event: EventId(0),
+            },
+        },
+        external_identity: None,
+        accounting_date: None,
+    };
+    accept_manual(
         &pool,
         &actor,
-        wire::PreviewRequest {
-            profile_name: actor.profile_name.into(),
-            request_key: Uuid::new_v4().to_string(),
-            kind: wire::OperationKind::Opening as i32,
+        ManualRequest {
+            kind: OperationKind::Opening,
             reason: "Existing quantities with opening cost".into(),
-            pools: vec![wire::PoolChange {
+            pools: vec![PoolChange {
                 corrections: vec![],
-                pool_id: stock.id,
-                entries: vec![opening],
+                pool_id,
+                events: vec![opening],
                 costs: vec![],
             }],
-            accounting: None,
         },
     )
     .await;
