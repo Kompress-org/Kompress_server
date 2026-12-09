@@ -5,7 +5,7 @@
 //! mappings valid, and translated to/from public display aliases at the API and
 //! blueprint boundaries.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub use common::qr_input_config::{QrFieldKind, QrFieldMapping, TableQrInputConfig};
 use common::proto::kompress::table_definition as proto;
@@ -337,7 +337,7 @@ pub(crate) async fn restore_qr_input_config_in_tx(
 /// Copies QR input configs when duplicating a profile.
 pub(crate) async fn copy_qr_input_configs(
     tx: &mut Transaction<'_, Postgres>,
-    table_id_map: &BTreeMap<i64, i64>,
+    table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
     for (source_id, target_id) in table_id_map {
         let config = load_table_qr_input_config(&mut **tx, *source_id).await?;
