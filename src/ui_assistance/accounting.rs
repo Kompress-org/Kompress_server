@@ -1,4 +1,6 @@
 use super::{internal, permission::PermissionContext};
+use crate::capabilities::Capability;
+use crate::modules::accounting::capability::AccountingCapability;
 use sqlx::PgPool;
 use tonic::Status;
 use ui_guide::{help::Requirement, protocol as g, types::*};
@@ -15,7 +17,7 @@ pub(super) async fn state(
     if !ctx.permits(&Requirement::Journal(PermissionAction::Read)) {
         return Err(super::denied());
     }
-    if !ctx.modules.contains("accounting") {
+    if !ctx.modules.contains(AccountingCapability.id()) {
         return Err(Status::failed_precondition("module off"));
     }
     let rows = sqlx::query!(

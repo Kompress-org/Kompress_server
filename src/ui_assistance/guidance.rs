@@ -46,4 +46,25 @@ mod ui_guide_tests {
         let few = PermissionContext::for_tests(&["alpha".into(), "beta".into()], true);
         assert!(!tables(&few).truncated);
     }
+
+    #[test]
+    fn help_requirements_reference_real_modules() {
+        fn check(requirement: &help::Requirement, known: &[&str]) {
+            match requirement {
+                help::Requirement::Module(id) => {
+                    assert!(known.contains(id), "unknown help module requirement: {id}");
+                }
+                help::Requirement::AllOf(items) | help::Requirement::AnyOf(items) => {
+                    for item in items {
+                        check(item, known);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let known = crate::capabilities::registry().ids();
+        for entry in help::help() {
+            check(&entry.requirement, &known);
+        }
+    }
 }

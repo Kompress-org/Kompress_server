@@ -2,6 +2,7 @@
 //! `auth::rbac`; this module collects them so help filtering stays synchronous.
 use super::internal;
 use crate::auth::rbac::{self, roles};
+use crate::capabilities::CapabilityRegistry;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::managed_table::ManagedTableKind;
 use sqlx::PgPool;
@@ -39,7 +40,7 @@ pub(super) struct PermissionContext {
     /// profile and a hidden one are deliberately the same state.
     pub visible: bool,
     pub tables: Vec<Table>,
-    pub modules: HashSet<&'static str>,
+    pub modules: CapabilityRegistry,
     pub modules_healthy: bool,
     areas: HashSet<StructArea>,
     journal: HashSet<PermissionAction>,
@@ -79,7 +80,7 @@ impl PermissionContext {
         let mut context = Self {
             visible: false,
             tables: Vec::new(),
-            modules: HashSet::new(),
+            modules: CapabilityRegistry::new(Vec::new()),
             modules_healthy: true,
             areas: HashSet::new(),
             journal: HashSet::new(),
@@ -118,7 +119,7 @@ impl PermissionContext {
         if context.visible {
             match crate::capabilities::for_profile(pool, profile).await {
                 Ok(registry) => {
-                    context.modules = registry.ids().into_iter().collect();
+                    context.modules = registry;
                 }
                 Err(status) if module_failure == ModuleFailure::Report => {
                     // Keeps the detail server-side; the caller only learns it failed.
@@ -221,9 +222,9 @@ impl PermissionContext {
             visible: true,
             tables,
             modules: if privileged {
-                crate::capabilities::registry().ids().into_iter().collect()
+                crate::capabilities::registry()
             } else {
-                HashSet::new()
+                CapabilityRegistry::new(Vec::new())
             },
             modules_healthy: true,
             areas: if privileged {
