@@ -176,7 +176,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
         profile_name: test_profile_name(&pool).await,
         table_name: "orders_test".into(),
         columns: vec![
-        ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
+        ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
             name: "customers_146053".into(),
             field_type: "link(customers_146053)".into(),
             rounding: 0,
@@ -184,7 +184,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
+        ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
             name: "suppliers_146053".into(),
             field_type: "link(suppliers_146053)".into(),
             rounding: 0,
@@ -238,7 +238,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: DatabaseContext)
         profile_name: profile_b.into(),
         table_name: "orders".into(),
         columns: vec![
-        ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
+        ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
             name: "users".into(),
             field_type: "link(users)".into(),
             rounding: 0,
@@ -277,7 +277,7 @@ async fn test_concurrent_schema_creation(#[future] pool: DatabaseContext) {
                 accounting_currency: String::new(),
                 profile_name,
                 table_name: "test_table".into(),
-                columns: vec![ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_column".into(),
+                columns: vec![ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_column".into(),
                     field_type: "text".into(),
                     currency: String::new(),
                 }],
@@ -319,7 +319,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: DatabaseCont
     }
 
     let columns = (0..5)
-        .map(|i| ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
+        .map(|i| ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false,
             name: format!("target_{}", i),
             field_type: format!("link(target_table_{})", i),
             rounding: 0,
@@ -505,7 +505,7 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "test_table".into(),
-        columns: vec![ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test column".into(),
+        columns: vec![ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test column".into(),
             field_type: "text".into(),
             currency: String::new(),
         }],
@@ -529,7 +529,7 @@ async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[futu
         accounting_currency: String::new(),
         profile_name: "default ".into(),
         table_name: " strict_table".into(),
-        columns: vec![ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(),
+        columns: vec![ColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), child_reference: None, accounting: None, linked_value: None, row_currency: None, conversion: None, required: false, unique: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(),
             field_type: "text".into(),
             currency: String::new(),
         }],

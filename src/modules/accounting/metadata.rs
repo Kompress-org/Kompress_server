@@ -123,6 +123,14 @@ pub(super) async fn column_metadata(
              accounting.credit_physical_column
          )
         WHERE accounting.table_definition_id = ANY($1)
+          AND NOT EXISTS (
+              SELECT 1 FROM table_definition_link_projections projection
+              WHERE projection.output_column_id = column_definition.id
+          )
+          AND NOT (
+              column_definition.physical_name = accounting.name_physical_column
+              AND column_definition.field_type LIKE 'link(%'
+          )
         "#,
         table_definition_ids,
     )

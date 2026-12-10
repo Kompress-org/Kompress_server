@@ -61,6 +61,7 @@ pub(crate) fn typed_linked_value(
         }),
         conversion: None,
         ledger_postings: Vec::new(),
+        accounting: None,
     }
 }
 
@@ -297,6 +298,14 @@ fn rename(
             }
             if let Some(currency) = &mut column.row_currency {
                 replace(&mut currency.column, old, new);
+            }
+            if let Some(accounting) = &mut column.accounting {
+                if let Some(name) = &mut accounting.name_column {
+                    replace(name, old, new);
+                }
+                if let Some(date) = &mut accounting.tax_point_date_column {
+                    replace(date, old, new);
+                }
             }
         }
         let expand = |column: &ColumnDeclaration| {

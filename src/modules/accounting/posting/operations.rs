@@ -50,8 +50,13 @@ struct AccountingDefinition {
     credit_physical_column: String,
 }
 
+enum AccountingNameColumn {
+    Text(TextColumn),
+    Link(LinkColumn),
+}
+
 struct ResolvedAccountingColumns {
-    name: TextColumn,
+    name: AccountingNameColumn,
     account: LinkColumn,
     tax_point_date: DateColumn,
     debit: MoneyColumn,
@@ -74,10 +79,21 @@ impl ResolvedAccountingColumns {
                     ))
                 })
         };
+        let name_meta = find(&definition.name_physical_column, "name")?;
+        let name = if matches!(name_meta.field_type, common::field_type::FieldType::Link(_)) {
+            AccountingNameColumn::Link(
+                LinkColumn::resolve(name_meta, table_definition_id)
+                    .map_err(|error| error.into_internal("accounting name"))?,
+            )
+        } else {
+            AccountingNameColumn::Text(
+                ACCOUNTING_NAME_SPEC
+                    .resolve(name_meta, table_definition_id)
+                    .map_err(|error| error.into_internal("accounting name"))?,
+            )
+        };
         Ok(Self {
-            name: ACCOUNTING_NAME_SPEC
-                .resolve(find(&definition.name_physical_column, "name")?, table_definition_id)
-                .map_err(|error| error.into_internal("accounting name"))?,
+            name,
             account: ACCOUNTING_ACCOUNT_SPEC
                 .resolve(find(&definition.account_physical_column, "account")?, table_definition_id)
                 .map_err(|error| error.into_internal("accounting account"))?,
@@ -211,8 +227,8 @@ async fn plan_source(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
-    table_name: &str,
-    qualified_table: &str,
+    _table_name: &str,
+    _qualified_table: &str,
     source_record_id: i64,
     original_journal_id: Option<i64>,
 ) -> Result<Option<SourcePlan>, Status> {
@@ -258,7 +274,7 @@ async fn plan_source(
     let (journal_name, tax_point_date, account_id, currency, posting) = load_source_posting(
         tx,
         relations.profile_name(),
-        qualified_table,
+        table_definition_id,
         source_record_id,
         &resolved,
     )
@@ -400,48 +416,7 @@ async fn resolve_posted_account(
     Ok(path)
 }
 
-async fn load_source_posting(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    qualified_table: &str,
-    source_record_id: i64,
-    definition: &ResolvedAccountingColumns,
-) -> Result<(String, Date, i64, String, ValidatedPosting), Status> {
-    let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
-    let account_table = accounts.table();
-    let account_join = format!(
-        "LEFT JOIN {account_table} account_row ON account_row.id = {} AND account_row.deleted = FALSE",
-        definition.account.qualified("source")
-    );
-    let sql = format!(
-        r#"SELECT {name} AS journal_name,
-                  {tax_point_date} AS tax_point_date,
-                  account_row.id AS account_id,
-                  account_row.denomination_currency AS account_denomination_currency,
-                  {debit} AS debit, {credit} AS credit
-           FROM {qualified_table} source
-           {account_join}
-           WHERE source.id = $1 AND source.deleted = FALSE"#,
-        name = definition.name.qualified("source"),
-        tax_point_date = definition.tax_point_date.qualified("source"),
-        debit = definition.debit.qualified("source"),
-        credit = definition.credit.qualified("source"),
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(source_record_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to load accounting source row: {error}"))
-        })?
-        .ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
-        })?;
-
-    let journal_name = definition
-        .name
-        .read_from_row(&row, "journal_name")?
-        .unwrap_or_default();
+fn validate_journal_name_value(journal_name: String) -> Result<String, Status> {
     if journal_name.is_empty() || journal_name != journal_name.trim() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -455,6 +430,181 @@ async fn load_source_posting(
             &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))],
         ));
     }
+    Ok(journal_name)
+}
+
+async fn link_name_mode(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    physical_name: &str,
+) -> Result<common::proto::kompress::table_definition::LinkMode, Status> {
+    let mode = sqlx::query_scalar!(
+        r#"SELECT COALESCE(projection.mode, link.mode) AS "mode!"
+           FROM table_definition_columns col
+           JOIN table_definition_links link ON link.column_id = col.id
+           LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = col.id
+           WHERE col.table_definition_id = $1 AND col.physical_name = $2"#,
+        table_definition_id,
+        physical_name,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load accounting link mode: {error}")))?;
+    crate::table_definition::models::parse_link_mode(mode)
+}
+
+async fn resolve_name_from_row(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    name_column: &AccountingNameColumn,
+    row: &sqlx::postgres::PgRow,
+) -> Result<String, Status> {
+    let journal_name = match name_column {
+        AccountingNameColumn::Text(column) => column
+            .read_from_row(row, "journal_name")?
+            .unwrap_or_default(),
+        AccountingNameColumn::Link(column) => {
+            let link_id = row
+                .try_get::<Option<i64>, _>("journal_name_link_id")
+                .map_err(|error| {
+                    crate::error::internal(format!("Failed to read accounting name link: {error}"))
+                })?;
+            let Some(link_id) = link_id else {
+                return validate_journal_name_value(String::new());
+            };
+            let mode = link_name_mode(tx, table_definition_id, column.physical()).await?;
+            let version = if mode == common::proto::kompress::table_definition::LinkMode::Copied {
+                row.try_get::<Option<i64>, _>("journal_name_link_version")
+                    .map_err(|error| {
+                        crate::error::internal(format!(
+                            "Failed to read accounting name link version: {error}"
+                        ))
+                    })?
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            crate::catalog::shared::link_paths::row_label_at_version(
+                tx,
+                column.target_table_id(),
+                link_id,
+                version,
+            )
+            .await?
+        }
+    };
+    validate_journal_name_value(journal_name)
+}
+
+fn name_select_sql(name_column: &AccountingNameColumn) -> String {
+    match name_column {
+        AccountingNameColumn::Text(column) => format!("{} AS journal_name", column.qualified("source")),
+        AccountingNameColumn::Link(column) => {
+            let version_expr = column
+                .version_column()
+                .map(|version| format!("source.{}", quote_identifier(version)))
+                .unwrap_or_else(|| "NULL::BIGINT".to_string());
+            format!(
+                "{} AS journal_name_link_id, {version_expr} AS journal_name_link_version",
+                column.qualified("source"),
+            )
+        }
+    }
+}
+
+pub(super) async fn load_source_name_and_date(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    source_record_id: i64,
+) -> Result<Option<(String, Date)>, Status> {
+    let definition = sqlx::query_as!(
+        AccountingDefinition,
+        r#"SELECT accounting.name_physical_column,
+                  accounting.account_physical_column,
+                  accounting.tax_point_date_physical_column,
+                  accounting.debit_physical_column,
+                  accounting.credit_physical_column
+           FROM table_accounting_definitions accounting
+           WHERE accounting.table_definition_id = $1"#,
+        table_definition_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load table accounting definition: {error}"))
+    })?;
+    let Some(definition) = definition else {
+        return Ok(None);
+    };
+    let stored_columns = column_repo::by_table(&mut **tx, table_definition_id).await?;
+    let resolved = ResolvedAccountingColumns::resolve(table_definition_id, &definition, &stored_columns)?;
+    let source = crate::catalog::shared::link_paths::load(&mut **tx, table_definition_id, false, None).await?;
+    let sql = format!(
+        r#"SELECT {name_select},
+                  {tax_point_date} AS tax_point_date
+           FROM {source_sql} source
+           WHERE source.id = $1 AND source.deleted = FALSE"#,
+        name_select = name_select_sql(&resolved.name),
+        tax_point_date = resolved.tax_point_date.qualified("source"),
+        source_sql = source.read_sql(),
+    );
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(source_record_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load accounting source header: {error}")))?
+    else {
+        return Ok(None);
+    };
+    let journal_name = resolve_name_from_row(tx, table_definition_id, &resolved.name, &row).await?;
+    let tax_point_date = resolved
+        .tax_point_date
+        .read_from_row(&row, "tax_point_date")?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-51c4bc11fac5"))?;
+    Ok(Some((journal_name, tax_point_date)))
+}
+
+async fn load_source_posting(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    source_record_id: i64,
+    definition: &ResolvedAccountingColumns,
+) -> Result<(String, Date, i64, String, ValidatedPosting), Status> {
+    let source = crate::catalog::shared::link_paths::load(&mut **tx, table_definition_id, false, None).await?;
+    let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let account_table = accounts.table();
+    let account_join = format!(
+        "LEFT JOIN {account_table} account_row ON account_row.id = {} AND account_row.deleted = FALSE",
+        definition.account.qualified("source")
+    );
+    let sql = format!(
+        r#"SELECT {name_select},
+                  {tax_point_date} AS tax_point_date,
+                  account_row.id AS account_id,
+                  account_row.denomination_currency AS account_denomination_currency,
+                  {debit} AS debit, {credit} AS credit
+           FROM {source_sql} source
+           {account_join}
+           WHERE source.id = $1 AND source.deleted = FALSE"#,
+        name_select = name_select_sql(&definition.name),
+        tax_point_date = definition.tax_point_date.qualified("source"),
+        debit = definition.debit.qualified("source"),
+        credit = definition.credit.qualified("source"),
+        source_sql = source.read_sql(),
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(source_record_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load accounting source row: {error}"))
+        })?
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
+        })?;
+
+    let journal_name = resolve_name_from_row(tx, table_definition_id, &definition.name, &row).await?;
     let tax_point_date = definition
         .tax_point_date
         .read_from_row(&row, "tax_point_date")?
@@ -793,8 +943,11 @@ async fn unchanged_line(
     old: &SourceLine, new: &PlannedLine, plan: &SourcePlan,
 ) -> Result<bool, Status> {
     let line = &new.posting.lines()[0];
-    if old.account_ref != new.account_id || old.posting_date.to_jiff() != plan.posting_date
-        || old.amount != new.accounting_amount {
+    if old.journal_book_id != plan.journal_id
+        || old.account_ref != new.account_id
+        || old.posting_date.to_jiff() != plan.posting_date
+        || old.amount != new.accounting_amount
+    {
         return Ok(false);
     }
     if line.money().currency().iso_alpha_code == plan.accounting_currency {
@@ -844,15 +997,19 @@ async fn apply_source_plan(
         let mut root = None;
         if let Some(old) = old {
             if unchanged_line(tx, &relations, &old, new, plan).await? { continue; }
-            if old.account_ref == new.account_id { root = Some(old.corrects_line_id.unwrap_or(old.id)); }
-            append_storno(tx, &relations, table, record, revision, plan.journal_id, old).await?;
+            if old.account_ref == new.account_id && old.journal_book_id == plan.journal_id {
+                root = Some(old.corrects_line_id.unwrap_or(old.id));
+            }
+            let storno_journal = old.journal_book_id;
+            append_storno(tx, &relations, table, record, revision, storno_journal, old).await?;
         }
         persist_posting(tx, &relations, plan.journal_id, table, record, revision, new.account_id,
             &plan.accounting_currency, plan.posting_date, &new.posting, new.component,
             new.conversion_options.clone(), actor, root).await?;
     }
     for old in old_lines {
-        append_storno(tx, &relations, table, record, revision, plan.journal_id, old).await?;
+        let storno_journal = old.journal_book_id;
+        append_storno(tx, &relations, table, record, revision, storno_journal, old).await?;
     }
     Ok(())
 }

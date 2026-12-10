@@ -1572,6 +1572,15 @@ async fn put_table_data_attempt_with_transaction(
             },
         )
         .await?;
+    crate::modules::accounting::posting::sync_after_parent_update(
+        &mut tx,
+        table_definition_id,
+        updated_id,
+        &current_row_data,
+        &written_changes,
+        selected_by_user_id,
+    )
+    .await?;
     // Posting can set the row's conversion link.
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)

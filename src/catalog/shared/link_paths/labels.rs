@@ -356,7 +356,16 @@ pub(crate) async fn row_label(
     table_id: i64,
     row_id: i64,
 ) -> Result<String, Status> {
-    let labels = label_rows(&mut **tx, table_id, &[(row_id, 0)], None, MAX_DEPTH, InstantText::Canonical).await?;
-    let parts = labels.get(&(row_id, 0)).ok_or_else(|| crate::error::internal("Missing linked row"))?;
+    row_label_at_version(tx, table_id, row_id, 0).await
+}
+
+pub(crate) async fn row_label_at_version(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    row_id: i64,
+    version: i64,
+) -> Result<String, Status> {
+    let labels = label_rows(&mut **tx, table_id, &[(row_id, version)], None, MAX_DEPTH, InstantText::Canonical).await?;
+    let parts = labels.get(&(row_id, version)).ok_or_else(|| crate::error::internal("Missing linked row"))?;
     Ok(if parts.is_empty() { format!("#{row_id}") } else { joined(parts) })
 }
