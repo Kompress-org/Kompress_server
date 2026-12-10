@@ -10,9 +10,9 @@ use crate::table_definition::operations::post_table_definition::{
 use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::kompress::table_definition::{
-    BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, LinkedValueDefinition,
-    ConversionDefinition, LedgerPostingDefinition, MoneyRounding, PostTableDefinitionRequest,
-    RowCurrencyDefinition, LinkMode,
+    AccountingDefinition, BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias,
+    LinkedValueDefinition, ConversionDefinition, LedgerPostingDefinition, MoneyRounding,
+    PostTableDefinitionRequest, RowCurrencyDefinition, LinkMode,
 };
 
 /// The PostgreSQL type a column of this type is created as. `None` is a
@@ -141,6 +141,10 @@ pub struct ColumnDeclaration {
     /// postings live in `table_definition_ledger_postings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledger_postings: Vec<LedgerPostingDefinition>,
+    /// What a request asks for on an ACCOUNTING column. A stored declaration
+    /// leaves this out: the bindings live in `table_accounting_definitions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounting: Option<AccountingDefinition>,
 }
 
 impl ColumnDeclaration {
@@ -161,6 +165,7 @@ impl ColumnDeclaration {
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),
+            accounting: None,
         }
     }
 
@@ -196,6 +201,7 @@ impl ColumnDeclaration {
             row_currency: column.row_currency,
             conversion: column.conversion,
             ledger_postings: column.ledger_postings,
+            accounting: column.accounting,
         })
     }
 
@@ -216,6 +222,7 @@ impl ColumnDeclaration {
             conversion: self.conversion.clone(),
             ledger_postings: self.ledger_postings.clone(),
             child_reference: None,
+            accounting: self.accounting.clone(),
         }
     }
 }
@@ -1494,5 +1501,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn accounting_bindings_skip_generating_bound_name_and_tax_point_date() {
+        let mut accounting = column("accounting", AccountingField::Accounting.into());
+        accounting.accounting = Some(AccountingDefinition {
+            name_column: "C.dokladu".into(),
+            tax_point_date_column: "Datum".into(),
+        });
+        let expanded = expand_generated_columns(
+            vec![
+                column("C.dokladu", FieldType::Link("Doklady".into())),
+                column("Datum", FieldType::Date),
+                accounting,
+            ],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
+        let names = expanded
+            .iter()
+            .map(|entry| entry.definition.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["C.dokladu", "Datum", "debit", "credit", "account"]);
     }
 }

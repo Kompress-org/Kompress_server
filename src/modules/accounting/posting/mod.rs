@@ -1,5 +1,6 @@
 mod double_entry;
 mod journal;
+mod linked_sync;
 mod operations;
 
 pub use double_entry::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
@@ -12,6 +13,7 @@ pub(crate) use journal::{
     close_journal_in_transaction, journal_id_for_source, post_journal_in_transaction,
     refresh_journal_totals, reopen_journal_in_transaction,
 };
+pub use linked_sync::sync_after_parent_update;
 pub use operations::{post_after_insert, repost_after_update, reverse_source_lines};
 
 pub(crate) use crate::modules::accounting::accounts::AccountNumber;

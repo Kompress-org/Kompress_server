@@ -142,7 +142,7 @@ pub(crate) async fn source_posting(
     };
     let relations =
         super::relations::resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    let source = crate::catalog::shared::link_paths::load(&mut **tx, table, false, None).await?;
     let posting = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT line.id, line.account_ref, line.side, line.amount, source.{date} AS business_date FROM journal_lines line
          JOIN {source} source ON source.id = line.source_record_id

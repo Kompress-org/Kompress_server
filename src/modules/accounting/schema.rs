@@ -114,6 +114,14 @@ pub(crate) fn expand_column(
                 "server-b4f815b7807e",
             ));
         }
+        let name_bound = column
+            .accounting
+            .as_ref()
+            .is_some_and(|binding| !binding.name_column.is_empty());
+        let tax_point_date_bound = column
+            .accounting
+            .as_ref()
+            .is_some_and(|binding| !binding.tax_point_date_column.is_empty());
         for (generated_name, companion_type, rounding) in [
             (
                 ACCOUNTING_NAME_SPEC.name(),
@@ -141,6 +149,11 @@ pub(crate) fn expand_column(
                 MoneyRounding::None.into(),
             ),
         ] {
+            if (generated_name == ACCOUNTING_NAME_SPEC.name() && name_bound)
+                || (generated_name == ACCOUNTING_TAX_POINT_DATE_SPEC.name() && tax_point_date_bound)
+            {
+                continue;
+            }
             claimed.insert(generated_name.to_string());
             // Two names, and which one is meant differs per line below: the
             // column is *created* under its alias, but what it *is* -- the

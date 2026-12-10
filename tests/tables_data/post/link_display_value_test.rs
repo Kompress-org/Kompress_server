@@ -41,6 +41,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         conversion: None,
         ledger_postings: Vec::new(),
         child_reference: None,
+        accounting: None,
         required: false,
         unique: false,
         name: name.to_string(),

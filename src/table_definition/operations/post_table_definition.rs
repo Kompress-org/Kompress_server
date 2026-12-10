@@ -544,6 +544,7 @@ fn prepare_table_definition_with_scope(
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),
+            accounting: None,
         });
     }
 
@@ -1032,6 +1033,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         }
@@ -1068,6 +1070,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..money_request()
         })
@@ -1236,6 +1239,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -1264,6 +1268,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -1503,6 +1508,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..money_request()
         })
@@ -1571,6 +1577,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1655,6 +1662,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1692,6 +1700,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -1746,6 +1755,7 @@ mod tests {
                     row_currency: None,
                     conversion: None,
                     ledger_postings: Vec::new(),
+                    accounting: None,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1780,6 +1790,7 @@ mod tests {
                     row_currency: None,
                     conversion: None,
                     ledger_postings: Vec::new(),
+                    accounting: None,
                 },
                 ColumnDeclaration {
                     link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
@@ -1795,6 +1806,7 @@ mod tests {
                     row_currency: None,
                     conversion: None,
                     ledger_postings: Vec::new(),
+                    accounting: None,
                 },
             ],
             ..Default::default()
@@ -1827,6 +1839,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -1856,6 +1869,7 @@ mod tests {
                     row_currency: None,
                     conversion: None,
                     ledger_postings: Vec::new(),
+                    accounting: None,
                 },
                 ColumnDeclaration {
                     link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
@@ -1871,6 +1885,7 @@ mod tests {
                     row_currency: None,
                     conversion: None,
                     ledger_postings: Vec::new(),
+                    accounting: None,
                 },
             ],
             ..Default::default()
@@ -1901,6 +1916,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -1929,6 +1945,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -1960,6 +1977,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -2002,6 +2020,7 @@ mod tests {
                 row_currency: None,
                 conversion: None,
                 ledger_postings: Vec::new(),
+                accounting: None,
             }],
             ..Default::default()
         })
@@ -2028,6 +2047,7 @@ mod tests {
             row_currency: None,
             conversion: None,
             ledger_postings: Vec::new(),
+            accounting: None,
         }
     }
 

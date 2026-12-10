@@ -1,7 +1,7 @@
 use common::field_type::{AccountingField, FieldType};
 use std::collections::HashSet;
 
-use common::alias::canonical_table_name;
+use common::alias::{canonical_alias, canonical_table_name};
 use common::system_column::ACCOUNT_API_COLUMN;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -24,15 +24,17 @@ pub(crate) struct AccountingDefinition {
     pub(crate) accounting: bool,
     pub(crate) account_column: Option<String>,
     pub(crate) accounting_columns: AccountingColumnNames,
+    pub(crate) name_bound: bool,
+    pub(crate) tax_point_date_bound: bool,
     pub(crate) accounting_currency: Option<String>,
     aliases: GeneratedAliases,
 }
 
-/// The names ACCOUNTING's generated columns carry in this table.
+/// The names ACCOUNTING's columns carry in this table.
 ///
 /// The posting definition is registered against physical columns, which are
-/// found by display name -- so once an alias renames one, this is what says
-/// which column is the debit and which is the credit.
+/// found by display name -- whether generated (optionally aliased) or bound
+/// to an existing column in the table.
 #[derive(Debug)]
 pub(crate) struct AccountingColumnNames {
     pub(crate) name: String,
@@ -54,11 +56,43 @@ impl AccountingColumnNames {
     }
 }
 
+fn find_bound_column<'a>(
+    columns: &'a [ColumnDeclaration],
+    target_name: &str,
+    role: &str,
+) -> Result<&'a ColumnDeclaration, Status> {
+    let target_canonical = canonical_alias(target_name);
+    let found = columns
+        .iter()
+        .find(|column| canonical_alias(&column.name) == target_canonical)
+        .ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Accounting {role} column '{target_name}' does not exist in this table"
+            ))
+        })?;
+    if found.field_type == FieldType::Accounting(AccountingField::Accounting) {
+        return Err(Status::invalid_argument(format!(
+            "Accounting {role} column cannot reference the accounting definition column"
+        )));
+    }
+    Ok(found)
+}
+
 pub(crate) fn prepare_definition(
     request: &mut TableDefinitionRequest,
     global: bool,
 ) -> Result<AccountingDefinition, Status> {
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
+    for column in &request.columns {
+        if column.accounting.is_some()
+            && column.field_type != FieldType::Accounting(AccountingField::Accounting)
+        {
+            return Err(Status::invalid_argument(format!(
+                "Only ACCOUNTING columns may declare accounting bindings (found on '{}')",
+                column.name
+            )));
+        }
+    }
     let accounting = has_accounting_column(&request.columns);
     let account = has_account_column(&request.columns);
     if global && (account || accounting) {
@@ -85,16 +119,6 @@ pub(crate) fn prepare_definition(
         ));
     }
     let account_column = account_columns.first().map(|column| column.name.clone());
-    if accounting {
-        // Asking for the definition row as a display column means asking for
-        // the column it generates to stand for it -- under whatever that column
-        // ended up being called.
-        for column in &mut request.row_display_columns {
-            if column == "accounting" {
-                *column = aliases.of(ACCOUNTING_NAME_COLUMN).to_string();
-            }
-        }
-    }
     if request
         .columns
         .iter()
@@ -106,6 +130,65 @@ pub(crate) fn prepare_definition(
             tonic::Code::InvalidArgument,
             "server-f3a5da396249",
         ));
+    }
+    let mut accounting_columns = AccountingColumnNames::resolve(&aliases);
+    let mut name_bound = false;
+    let mut tax_point_date_bound = false;
+    if accounting {
+        let binding = request
+            .columns
+            .iter()
+            .find(|column| column.field_type == FieldType::Accounting(AccountingField::Accounting))
+            .and_then(|column| column.accounting.as_ref());
+        if let Some(binding) = binding {
+            if !binding.name_column.is_empty() {
+                let target = find_bound_column(&request.columns, &binding.name_column, "name")?;
+                let valid_name_type = match &target.field_type {
+                    FieldType::Text => true,
+                    FieldType::Link(link_target) => {
+                        canonical_table_name(link_target) != LEDGER_ACCOUNTS_TABLE_NAME
+                    }
+                    _ => false,
+                };
+                if !valid_name_type {
+                    return Err(Status::invalid_argument(format!(
+                        "Accounting name column '{}' must be TEXT or LINK",
+                        target.name
+                    )));
+                }
+                accounting_columns.name = target.name.clone();
+                name_bound = true;
+            }
+            if !binding.tax_point_date_column.is_empty() {
+                let target = find_bound_column(
+                    &request.columns,
+                    &binding.tax_point_date_column,
+                    "tax_point_date",
+                )?;
+                if target.field_type != FieldType::Date {
+                    return Err(Status::invalid_argument(format!(
+                        "Accounting tax_point_date column '{}' must be DATE",
+                        target.name
+                    )));
+                }
+                if name_bound
+                    && canonical_alias(&target.name) == canonical_alias(&accounting_columns.name)
+                {
+                    return Err(Status::invalid_argument(
+                        "Accounting name and tax_point_date cannot bind to the same column",
+                    ));
+                }
+                accounting_columns.tax_point_date = target.name.clone();
+                tax_point_date_bound = true;
+            }
+        }
+        // Asking for the definition row as a display column means asking for
+        // the name column to stand for it -- whether generated or bound.
+        for column in &mut request.row_display_columns {
+            if column == "accounting" {
+                *column = accounting_columns.name.clone();
+            }
+        }
     }
     let definition_name = "accounting";
     if request.indexes.iter().any(|index| index == definition_name)
@@ -136,7 +219,9 @@ pub(crate) fn prepare_definition(
     Ok(AccountingDefinition {
         accounting,
         account_column,
-        accounting_columns: AccountingColumnNames::resolve(&aliases),
+        accounting_columns,
+        name_bound,
+        tax_point_date_bound,
         accounting_currency,
         aliases,
     })
@@ -151,18 +236,18 @@ pub(crate) fn definition_column_names(
     };
     if definition.accounting {
         requested_column_names.remove("accounting");
-        requested_column_names.extend(
-            [
-                ACCOUNTING_NAME_COLUMN,
-                ACCOUNTING_TAX_POINT_DATE_COLUMN,
-                ACCOUNTING_DEBIT_COLUMN,
-                ACCOUNTING_CREDIT_COLUMN,
-                ACCOUNT_API_COLUMN,
-                crate::table_definition::models::DEFAULT_CURRENCY_COLUMN,
-            ]
-            .into_iter()
-            .map(|generated_name| definition.aliases.of(generated_name).to_string()),
-        );
+        for (generated_name, bound) in [
+            (ACCOUNTING_NAME_COLUMN, definition.name_bound),
+            (ACCOUNTING_TAX_POINT_DATE_COLUMN, definition.tax_point_date_bound),
+            (ACCOUNTING_DEBIT_COLUMN, false),
+            (ACCOUNTING_CREDIT_COLUMN, false),
+            (ACCOUNT_API_COLUMN, false),
+            (crate::table_definition::models::DEFAULT_CURRENCY_COLUMN, false),
+        ] {
+            if !bound {
+                requested_column_names.insert(definition.aliases.of(generated_name).to_string());
+            }
+        }
     }
 }
 

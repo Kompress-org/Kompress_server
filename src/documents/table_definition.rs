@@ -841,6 +841,7 @@ mod tests {
             conversion: None,
             ledger_postings: Vec::new(),
             child_reference: None,
+            accounting: None,
         }
     }
 

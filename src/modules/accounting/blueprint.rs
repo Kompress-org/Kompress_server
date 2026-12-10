@@ -157,6 +157,27 @@ impl ProfileBlueprint for AccountingBlueprint {
         if !table.has_column_type(&ACCOUNTING) {
             return Ok(None);
         }
+        let accounting_col = table.columns.iter().find(|column| {
+            column
+                .field_type
+                .as_ref()
+                .is_some_and(|declared| declared.same_type(&ACCOUNTING))
+        });
+        if let Some(binding) = accounting_col.and_then(|column| column.accounting.as_ref()) {
+            match role {
+                AccountingColumnRole::Name => {
+                    if let Some(name) = &binding.name_column {
+                        return Ok(Some(name.clone()));
+                    }
+                }
+                AccountingColumnRole::TaxPointDate => {
+                    if let Some(date) = &binding.tax_point_date_column {
+                        return Ok(Some(date.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
         let generated = match role {
             AccountingColumnRole::Name => ACCOUNTING_NAME_COLUMN,
             AccountingColumnRole::TaxPointDate => ACCOUNTING_TAX_POINT_DATE_COLUMN,
