@@ -50,7 +50,7 @@ pub async fn sync_after_parent_update(
     let changed = changes
         .iter()
         .filter(|(column, value)| {
-            !value.same_value(previous.get(column).unwrap_or(&Cell::Empty))
+            !value.same_value(previous.get(*column).unwrap_or(&Cell::Empty))
         })
         .map(|(column, _)| column.clone())
         .collect::<BTreeSet<_>>();

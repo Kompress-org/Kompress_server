@@ -1574,7 +1574,7 @@ async fn put_table_data_attempt_with_transaction(
         .await?;
     crate::modules::accounting::posting::sync_after_parent_update(
         &mut tx,
-        table_definition_id,
+        table_def.id,
         updated_id,
         &current_row_data,
         &written_changes,
