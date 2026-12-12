@@ -1260,6 +1260,7 @@ async fn declare_table(
         .await?
         .remove(&id)
         .unwrap_or_default();
+    table.interactions = crate::table_interaction::repo::load_for_table(&mut **tx, id).await?;
     if !contract.scripts.is_empty() {
         let naming = ScriptNaming::load(tx, schema_id, id).await?;
         for script in &contract.scripts {
@@ -1390,6 +1391,7 @@ fn declare_from_recipe(
         validations: Vec::new(),
         scripts: Vec::new(),
         carry: Vec::new(),
+        interactions: Vec::new(),
         lifecycle_policy,
         qr_input_config,
     };
@@ -1990,7 +1992,8 @@ async fn plan_in_tx(
 /// omitted table default, and gives that default to every column declared
 /// without one, so an omitted currency matches the resolved one. A script's
 /// display equation is compared as a blueprint records it, so one spelling
-/// out the suggested equation matches the stored suggestion.
+/// out the suggested equation matches the stored suggestion. Interaction
+/// rules are compared in the order they are checked, as they are stored.
 fn with_resolved_currencies(
     expected: &TableDeclaration,
     actual: &TableDeclaration,
@@ -2024,6 +2027,7 @@ fn with_resolved_currencies(
             &actual.name,
         );
     }
+    crate::table_interaction::repo::sort_rules(&mut resolved.interactions);
     resolved
 }
 
@@ -2205,6 +2209,7 @@ fn table_differences(
                 || expected.default_currency != actual.default_currency
                 || expected.hidden_from_forms != actual.hidden_from_forms
                 || expected.carry != actual.carry
+                || expected.interactions != actual.interactions
                 || expected.generated_aliases != actual.generated_aliases,
             BlueprintTablePart::Presentation,
         ),
@@ -2226,6 +2231,8 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         || expected.carry != actual.carry
     {
         "column presentation or option aliases differ"
+    } else if expected.interactions != actual.interactions {
+        "interaction rules differ"
     } else if expected.validations != actual.validations {
         "field validations differ"
     } else if expected.scripts != actual.scripts {
@@ -2592,6 +2599,15 @@ async fn apply_blueprint(
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
         store_scripts(tx, id, &table.scripts).await?;
+    }
+    // Rules name columns, so they are checked once every column exists.
+    for table in &created {
+        let id = table_id(&ids, table.global, &table.name)?;
+        crate::table_interaction::repo::validate_rules_for_table(
+            &mut **tx, id, &table.name, &table.interactions,
+        )
+        .await?;
+        crate::table_interaction::repo::replace_for_table(tx, id, &table.interactions).await?;
     }
 
     for operation in &plan.tables {
