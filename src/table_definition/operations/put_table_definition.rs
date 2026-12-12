@@ -229,7 +229,7 @@ async fn execute_put(
     let lookup_removals = sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "count!" FROM table_definition_link_projections p
          JOIN table_definition_columns c ON c.id = p.output_column_id
-         WHERE c.table_definition_id = $1 AND c.id = ANY($2)"#,
+         WHERE c.table_definition_id = $1 AND c.id = ANY($2) AND NOT p.overridable"#,
         table.id, &remove_column_ids,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let only_lookup_removals = !remove_column_ids.is_empty()
@@ -663,7 +663,7 @@ async fn remove_columns(
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.id = ANY($1)"#,
+         WHERE output.id = ANY($1) AND NOT p.overridable"#,
         remove_column_ids,
     ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     physical_columns.retain(|column| !lookup_columns.iter().any(|lookup| &lookup.physical_name == column || lookup.version_column_name.as_ref() == Some(column)));

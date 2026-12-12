@@ -2,11 +2,12 @@
 //!
 //! An overridable script lets a row keep a value other than the computed one.
 //! Each such column is recorded in `table_row_script_overrides`, with both
-//! values as display text, so readers can warn about it.
+//! values as display text, so readers can warn about it. Readers warn about
+//! an overridden copied linked value too, which the row itself holds.
 
 use std::collections::HashMap;
 
-use common::proto::kompress::tables_data::ScriptOverrideWarning;
+use common::proto::kompress::tables_data::{OverrideSource, ScriptOverrideWarning};
 use sqlx::PgExecutor;
 use tonic::Status;
 
@@ -114,9 +115,10 @@ pub(crate) async fn overridden_columns(
     .map_err(crate::error::internal)
 }
 
-/// Every override of a row, named by display column, in column order.
+/// Every override of a row, named by display column: script overrides in
+/// column order, then copied linked values in column order.
 pub(crate) async fn warnings(
-    executor: impl PgExecutor<'_>,
+    connection: &mut sqlx::PgConnection,
     table_definition_id: i64,
     row_id: i64,
 ) -> Result<Vec<ScriptOverrideWarning>, Status> {
@@ -131,23 +133,32 @@ pub(crate) async fn warnings(
         table_definition_id,
         row_id,
     )
-    .fetch_all(executor)
+    .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows
+    let mut warnings = rows
         .into_iter()
         .map(|row| ScriptOverrideWarning {
             column: row.display_name,
             expected_value: row.expected_value,
             actual_value: row.actual_value,
             overridden_at: row.overridden_at.to_jiff().to_string(),
+            source: OverrideSource::Script as i32,
         })
-        .collect())
+        .collect::<Vec<_>>();
+    warnings.extend(
+        super::link_projections::override_warnings(connection, table_definition_id, &[row_id])
+            .await?
+            .remove(&row_id)
+            .unwrap_or_default(),
+    );
+    Ok(warnings)
 }
 
-/// Every override for a batch of rows in one table, keyed by row id, in column order.
+/// Every override for a batch of rows in one table, keyed by row id, ordered
+/// as [`warnings`] orders them.
 pub(crate) async fn warnings_for_rows(
-    executor: impl PgExecutor<'_>,
+    connection: &mut sqlx::PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<ScriptOverrideWarning>>, Status> {
@@ -165,7 +176,7 @@ pub(crate) async fn warnings_for_rows(
         table_definition_id,
         row_ids,
     )
-    .fetch_all(executor)
+    .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     let mut by_row: HashMap<i64, Vec<ScriptOverrideWarning>> = HashMap::new();
@@ -178,7 +189,13 @@ pub(crate) async fn warnings_for_rows(
                 expected_value: row.expected_value,
                 actual_value: row.actual_value,
                 overridden_at: row.overridden_at.to_jiff().to_string(),
+                source: OverrideSource::Script as i32,
             });
+    }
+    for (row_id, warnings) in
+        super::link_projections::override_warnings(connection, table_definition_id, row_ids).await?
+    {
+        by_row.entry(row_id).or_default().extend(warnings);
     }
     Ok(by_row)
 }

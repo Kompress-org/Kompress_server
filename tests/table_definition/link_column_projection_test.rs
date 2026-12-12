@@ -2334,3 +2334,299 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
     assert_eq!(item.data["card_name"], "Newest name");
     assert_eq!(item.data["pinned_price"], "10");
 }
+
+/// What a row stores for an overridable value, `None` when it reads the copy.
+async fn stored_override(pool: &DatabaseContext, profile: &str, physical: &str, id: i64) -> Option<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT \"{physical}\"::TEXT FROM \"{profile}\".lines WHERE id = $1")))
+        .bind(id).fetch_one(&**pool).await.unwrap()
+}
+
+fn overridable_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
+    let mut column = linked_value_as(name, link, source, LinkMode::Copied);
+    column.linked_value.as_mut().unwrap().overridable = true;
+    column
+}
+
+#[rstest]
+#[tokio::test]
+async fn only_a_copied_linked_value_can_be_overridable(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "cards".into(),
+        columns: vec![column("name", "text"), column("price", "numeric")],
+        row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    let mut lookup = linked_value_as("price", "card", "price", LinkMode::Lookup);
+    lookup.linked_value.as_mut().unwrap().overridable = true;
+    let error = post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "lines".into(),
+        columns: vec![column("card", "link(cards)"), lookup], ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+}
+
+#[rstest]
+#[tokio::test]
+async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
+    #[future] pool: DatabaseContext,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "cards".into(),
+        columns: vec![column("name", "text"), column("price", "numeric")],
+        row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "lines".into(),
+        columns: vec![
+            copied_link("card", "link(cards)"),
+            overridable_value("price", "card", "price"),
+            column("total", "numeric"),
+        ],
+        row_display_columns: vec!["card".into()], ..Default::default()
+    }).await.unwrap();
+
+    // The override is a nullable column of its own, which forms may edit.
+    let price_physical = resolve_db_column_name(&pool, &profile, "lines", "price").await;
+    let stored: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'lines' AND column_name = $2)",
+    ).bind(&profile).bind(&price_physical).fetch_one(&*pool).await.unwrap();
+    assert!(stored);
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner();
+    let lines = details.tables.iter().find(|table| table.name == "lines").unwrap();
+    let price = lines.columns.iter().find(|column| column.name == "price").unwrap();
+    assert!(price.linked_value.as_ref().unwrap().overridable);
+    assert!(!lines.column_behaviors["price"].read_only);
+    server::table_script::post_table_script(
+        &pool,
+        common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: lines.id,
+            target_column: "total".into(),
+            script: r#"(decimal-mul (steel_get_column "lines" "price") (decimal "2"))"#.into(),
+            description: "Doubles the price".into(),
+            enforcement: Default::default(),
+            display_equation: String::new(),
+        },
+    ).await.unwrap();
+
+    let insert = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
+        profile_name: profile.clone(), table_name: table.into(), data,
+    };
+    let load = |id: i64| GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id,
+    };
+    let card = post_table_data(&pool, insert("cards", HashMap::from([
+        ("name".into(), text("A")), ("price".into(), crate::common::decimal_cell("10")),
+    ])), &indexer).await.unwrap();
+    let other_card = post_table_data(&pool, insert("cards", HashMap::from([
+        ("name".into(), text("B")), ("price".into(), crate::common::decimal_cell("7")),
+    ])), &indexer).await.unwrap();
+
+    // Left out, or written as the copy itself, the value reads the copy.
+    let copied = post_table_data(&pool, insert("lines", HashMap::from([
+        ("card".into(), row_id(card.inserted_id)),
+    ])), &indexer).await.unwrap();
+    let matching = post_table_data(&pool, insert("lines", HashMap::from([
+        ("card".into(), row_id(card.inserted_id)), ("price".into(), crate::common::decimal_cell("10")),
+    ])), &indexer).await.unwrap();
+    for line in [&copied, &matching] {
+        assert!(line.script_overrides.is_empty());
+        assert_eq!(stored_override(&pool, &profile, &price_physical, line.inserted_id).await, None);
+        let loaded = get_table_data(&pool, load(line.inserted_id)).await.unwrap();
+        assert_eq!(loaded.data["price"], "10");
+        assert_eq!(loaded.data["total"], "20");
+    }
+
+    // An override is stored, warned about and read by the script.
+    let overridden = post_table_data(&pool, insert("lines", HashMap::from([
+        ("card".into(), row_id(card.inserted_id)), ("price".into(), crate::common::decimal_cell("23")),
+    ])), &indexer).await.unwrap();
+    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("23"));
+    let warning = |warnings: &[common::proto::kompress::tables_data::ScriptOverrideWarning], expected: &str| {
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].column, "price");
+        assert_eq!(warnings[0].expected_value, expected);
+        assert_eq!(warnings[0].actual_value, "23");
+        assert!(warnings[0].overridden_at.is_empty());
+        assert_eq!(warnings[0].source(), common::proto::kompress::tables_data::OverrideSource::CopiedLinkedValue);
+    };
+    warning(&overridden.script_overrides, "10");
+    let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "23");
+    assert_eq!(loaded.data["total"], "46");
+    warning(&loaded.script_overrides, "10");
+
+    // Editing the source leaves both the copies and the override alone.
+    let archived = save_row_version(&pool, SaveRowVersionRequest {
+        profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
+        expected_revision: card.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("price".into(), crate::common::decimal_cell("12"))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(get_table_data(&pool, load(copied.inserted_id)).await.unwrap().data["price"], "10");
+    let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "23");
+    warning(&loaded.script_overrides, "10");
+
+    // Accepting a newer version of the same row keeps the override and
+    // updates what it departs from; an unoverridden value takes the new copy.
+    let accepted = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+        expected_revision: overridden.row_revision,
+        data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
+    }, &indexer).await.unwrap();
+    warning(&accepted.script_overrides, "12");
+    let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "23");
+    assert_eq!(loaded.data["total"], "46");
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
+        expected_revision: copied.row_revision,
+        data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
+    }, &indexer).await.unwrap();
+    let loaded = get_table_data(&pool, load(copied.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "12");
+    assert_eq!(loaded.data["total"], "24");
+    assert!(loaded.script_overrides.is_empty());
+    assert_eq!(stored_override(&pool, &profile, &price_physical, copied.inserted_id).await, None);
+
+    // Each override is kept in the row's saved versions.
+    let mut revision = accepted.row_revision;
+    for price in ["5", "0"] {
+        let updated = put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+            expected_revision: revision,
+            data: HashMap::from([("price".into(), crate::common::decimal_cell(price))]),
+        }, &indexer).await.unwrap();
+        revision = save_row_version(&pool, SaveRowVersionRequest {
+            profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+            expected_revision: updated.row_revision,
+        }, uuid::Uuid::nil()).await.unwrap().row_revision;
+    }
+    let updated = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+        expected_revision: revision,
+        data: HashMap::from([("price".into(), crate::common::decimal_cell("23"))]),
+    }, &indexer).await.unwrap();
+    warning(&updated.script_overrides, "12");
+    let history = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT snapshot->>$2 FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $3 ORDER BY version_number",
+    ).bind(lines.id).bind(&price_physical).bind(overridden.inserted_id).fetch_all(&*pool).await.unwrap();
+    assert_eq!(history, vec![Some("5".to_string()), Some("0".to_string())]);
+    for (version, price) in [(1, "5"), (2, "0")] {
+        let saved = server::tables_data::get_table_data_version_for_timezone(
+            &pool,
+            common::proto::kompress::tables_data::GetTableDataVersionRequest {
+                profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id, version,
+            },
+            "UTC",
+        ).await.unwrap();
+        assert_eq!(saved.data["price"], price);
+    }
+    let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "23");
+    assert_eq!(loaded.data["total"], "46");
+
+    // Writing the value empty resets it to the copy.
+    let reset = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+        expected_revision: updated.row_revision,
+        data: HashMap::from([(
+            "price".into(),
+            Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) },
+        )]),
+    }, &indexer).await.unwrap();
+    assert!(reset.script_overrides.is_empty());
+    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await, None);
+    let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "12");
+    assert_eq!(loaded.data["total"], "24");
+
+    // Linking another row drops an override the write leaves out.
+    let overridden_again = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+        expected_revision: reset.row_revision,
+        data: HashMap::from([("price".into(), crate::common::decimal_cell("30"))]),
+    }, &indexer).await.unwrap();
+    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
+    let moved = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
+        expected_revision: overridden_again.row_revision,
+        data: HashMap::from([("card".into(), row_id(other_card.inserted_id))]),
+    }, &indexer).await.unwrap();
+    assert!(moved.script_overrides.is_empty());
+    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await, None);
+    let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
+    assert_eq!(loaded.data["price"], "7");
+    assert_eq!(loaded.data["total"], "14");
+}
+
+#[rstest]
+#[tokio::test]
+async fn an_overridable_linked_value_survives_a_blueprint_round_trip(#[future] pool: DatabaseContext) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let target = crate::common::unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "cards".into(),
+        columns: vec![column("name", "text"), column("price", "numeric")],
+        row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "lines".into(),
+        columns: vec![copied_link("card", "link(cards)"), overridable_value("price", "card", "price")],
+        row_display_columns: vec!["card".into()], ..Default::default()
+    }).await.unwrap();
+    let blueprint_json = server::table_definition::export_profile_blueprint(
+        &pool,
+        common::proto::kompress::table_definition::ExportProfileBlueprintRequest {
+            profile_name: profile.clone(), table_names: Vec::new(),
+        },
+    ).await.unwrap().blueprint_json;
+    let blueprint: serde_json::Value = serde_json::from_str(&blueprint_json).unwrap();
+    let lines = blueprint["tables"].as_array().unwrap().iter()
+        .find(|table| table["name"] == "lines").unwrap();
+    let price = lines["columns"].as_array().unwrap().iter()
+        .find(|column| column["name"] == "price").unwrap();
+    assert_eq!(price["linked_value"]["overridable"], true);
+
+    let actor: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&*pool).await.unwrap();
+    let plan = server::table_definition::plan_profile_blueprint_import(
+        &pool,
+        common::proto::kompress::table_definition::PlanProfileBlueprintImportRequest {
+            target_profile_name: target.clone(), blueprint_json: blueprint_json.clone(),
+            keep_existing_tables: Vec::new(),
+        },
+    ).await.unwrap();
+    assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+    server::table_definition::import_profile_blueprint(
+        &pool,
+        common::proto::kompress::table_definition::ImportProfileBlueprintRequest {
+            target_profile_name: target.clone(), blueprint_json,
+            expected_plan_sha256: plan.plan_sha256, keep_existing_tables: Vec::new(),
+        },
+        actor,
+    ).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
+        profile_name: target.clone(),
+    })).await.unwrap().into_inner();
+    let lines = details.tables.iter().find(|table| table.name == "lines").unwrap();
+    let price = lines.columns.iter().find(|column| column.name == "price").unwrap();
+    let linked = price.linked_value.as_ref().unwrap();
+    assert!(linked.overridable);
+    assert_eq!(linked.mode, LinkMode::Copied as i32);
+    let physical = resolve_db_column_name(&pool, &target, "lines", "price").await;
+    let stored: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'lines' AND column_name = $2)",
+    ).bind(&target).bind(&physical).fetch_one(&*pool).await.unwrap();
+    assert!(stored);
+}

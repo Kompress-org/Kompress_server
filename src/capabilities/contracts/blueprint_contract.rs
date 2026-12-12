@@ -66,6 +66,8 @@ pub(crate) struct ProjectionContract {
     pub link_physical_column: String,
     pub source_physical_column: String,
     pub mode: LinkMode,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overridable: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]

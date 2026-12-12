@@ -958,7 +958,7 @@ async fn copy_link_projections(
         let rows = sqlx::query!(
             r#"SELECT output.physical_name AS output_physical,
                       link_column.physical_name AS link_physical,
-                      source_column.display_name AS source_name, projection.mode
+                      source_column.display_name AS source_name, projection.mode, projection.overridable
                FROM table_definition_link_projections projection
                JOIN table_definition_columns output ON output.id = projection.output_column_id
                JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -972,8 +972,8 @@ async fn copy_link_projections(
         for row in rows {
             let result = sqlx::query!(
                 r#"INSERT INTO table_definition_link_projections
-                       (output_column_id, link_column_id, source_column_id, mode)
-                   SELECT output.id, copied_link.column_id, copied_source.id, $5
+                       (output_column_id, link_column_id, source_column_id, mode, overridable)
+                   SELECT output.id, copied_link.column_id, copied_source.id, $5, $6
                    FROM table_definition_columns output
                    JOIN table_definition_columns copied_link_column
                      ON copied_link_column.table_definition_id = output.table_definition_id
@@ -988,6 +988,7 @@ async fn copy_link_projections(
                 row.link_physical,
                 row.source_name,
                 row.mode,
+                row.overridable,
             )
             .execute(&mut **tx)
             .await

@@ -34,6 +34,8 @@ struct ProjectionDefinition {
     link_mode: common::proto::kompress::table_definition::LinkMode,
     /// COPIED reads the value at the version its link saved.
     mode: common::proto::kompress::table_definition::LinkMode,
+    /// A COPIED value stored in a nullable column the row may override.
+    overridable: bool,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -68,6 +70,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         link_column,
         source_column,
         mode,
+        overridable,
     } = column.linked_value.take().ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -77,6 +80,13 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
     })?;
     let mode = common::proto::kompress::table_definition::LinkMode::try_from(mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-09ca21825eab"))?;
+    if overridable && mode != common::proto::kompress::table_definition::LinkMode::Copied {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-overridable-linked-value-requires-copied",
+            &[("v0", column.name.clone())],
+        ));
+    }
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
@@ -111,6 +121,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         required: column.required,
         link_mode,
         mode,
+        overridable,
     })
 }
 
@@ -478,6 +489,23 @@ async fn resolve_source_column(
     {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c876df4bbf38"));
     }
+    // An override is one stored nullable scalar: a link would need its own version
+    // and projections, companions and a per-row currency their own overrides, and
+    // a ledger column is never NULL.
+    if projection.overridable
+        && (matches!(field_type, FieldType::Link(_) | FieldType::Phone | FieldType::Iban)
+            || row_currency.is_row_money()
+            || !crate::table_definition::models::ledger_default_clause(&field_type, false, 0).is_empty())
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-overridable-linked-value-source",
+            &[
+                ("v0", projection.name.clone()),
+                ("v1", projection.source_column.clone()),
+            ],
+        ));
+    }
     Ok(ResolvedProjection {
         definition: projection.clone(),
         source_table_id: target_table_id,
@@ -501,6 +529,7 @@ async fn resolve_source_column(
                 link_column: projection.link_column,
                 source_column: projection.source_column,
                 mode: projection.mode as i32,
+                overridable: projection.overridable,
             }),
             row_currency: row_currency.is_row_money().then(|| {
                 common::proto::kompress::table_definition::RowCurrencyDefinition {
@@ -589,6 +618,7 @@ async fn register_projection(
         member.definition.name = companion.display_name;
         member.definition.source_column = companion.source_display;
         member.definition.required = false;
+        member.definition.overridable = false;
         member.source_column_id = companion.id;
         member.source_physical_name = companion.physical_name;
         member.column.name = member.definition.name.clone();
@@ -616,6 +646,7 @@ async fn register_projection(
             )
                 .fetch_one(&mut **tx).await.map_err(row_error)?;
         }
+        member.definition.overridable = false;
         member.column.name = currency.column.clone();
         member.column.field_type = FieldType::Currency;
         member.column.row_currency = None;
@@ -634,8 +665,8 @@ async fn register_single_projection(
 ) -> Result<(), Status> {
     let result = sqlx::query!(
         r#"INSERT INTO table_definition_link_projections
-               (output_column_id, link_column_id, source_column_id, mode)
-           SELECT output.id, link.column_id, $4, $6
+               (output_column_id, link_column_id, source_column_id, mode, overridable)
+           SELECT output.id, link.column_id, $4, $6, $7
            FROM table_definition_columns output
            JOIN table_definition_columns link_column
              ON link_column.table_definition_id = output.table_definition_id
@@ -648,6 +679,7 @@ async fn register_single_projection(
         projection.source_column_id,
         projection.source_table_id,
         projection.definition.mode as i16,
+        projection.definition.overridable,
     )
     .execute(&mut **tx)
     .await
@@ -779,6 +811,26 @@ mod tests {
 
         assert_eq!(projection.link_column, "C.Skladu");
         assert_eq!(projection.source_column, "Nazov skladu.v2");
+    }
+
+    #[test]
+    fn only_a_copied_linked_value_can_be_overridable() {
+        use common::proto::kompress::table_definition::LinkMode;
+        let column = |mode: LinkMode| ColumnDefinition {
+            name: "Price".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "Product".into(),
+                source_column: "Price".into(),
+                mode: mode as i32,
+                overridable: true,
+            }),
+            ..Default::default()
+        };
+        assert!(projection_from_column(column(LinkMode::Copied)).unwrap().overridable);
+        assert_eq!(
+            projection_from_column(column(LinkMode::Lookup)).err().unwrap().code(),
+            tonic::Code::InvalidArgument
+        );
     }
 
     #[test]

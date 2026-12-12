@@ -159,7 +159,7 @@ async fn load_columns(
         r#"SELECT col.canonical_display_name AS "canonical_display_name!", col.id AS "id!", col.field_type AS "field_type!",
                   link.linked_table_id AS "linked_table_id?",
                   col.generated_from_physical_column IS NULL
-                      AND projection.output_column_id IS NULL AS "form_writable!"
+                      AND (projection.output_column_id IS NULL OR projection.overridable) AS "form_writable!"
            FROM table_definition_columns col
            LEFT JOIN table_definition_links link ON link.column_id = col.id
            LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = col.id

@@ -1153,15 +1153,15 @@ mod linked_index {
             customer.link_mode = mode as i32;
             table(&pool, &profile, name, vec![customer, ColumnDefinition {
                 name: "customer_ico".into(),
-                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "ico".into(), mode: mode as i32 }),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "ico".into(), mode: mode as i32, ..Default::default() }),
                 ..Default::default()
             }, ColumnDefinition {
                 name: "customer_amount".into(),
-                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "amount".into(), mode: mode as i32 }),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "amount".into(), mode: mode as i32, ..Default::default() }),
                 ..Default::default()
             }, ColumnDefinition {
                 name: "customer_date".into(),
-                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "date".into(), mode: mode as i32 }),
+                linked_value: Some(LinkedValueDefinition { link_column: "customer".into(), source_column: "date".into(), mode: mode as i32, ..Default::default() }),
                 ..Default::default()
             }], &["customer"]).await;
         }

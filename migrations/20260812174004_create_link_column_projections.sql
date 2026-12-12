@@ -9,7 +9,11 @@ CREATE TABLE table_definition_link_projections (
     -- LinkMode: 0 (LOOKUP) reads the row as it is now; 1 (COPIED) reads the version the link saved.
     -- A COPIED link carries only COPIED values; link_paths::validate_definition checks it.
     mode SMALLINT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    -- An overridable COPIED value is stored in its output column, which is
+    -- physical and nullable: NULL reads the copied value.
+    overridable BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (NOT overridable OR mode = 1)
 );
 
 CREATE INDEX idx_link_projections_link

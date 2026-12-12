@@ -245,7 +245,7 @@ pub(crate) fn prepare_typed_add_columns(
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let conversions = crate::column_types::conversion::declared(&columns, false)?;
     let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
-    let virtual_names = columns.iter().filter(|column| column.linked_value.is_some())
+    let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let requested_columns = expand_generated_columns(columns, &aliases)?;
     let mut seen_columns = HashSet::new();

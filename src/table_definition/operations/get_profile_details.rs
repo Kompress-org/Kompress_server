@@ -241,7 +241,7 @@ pub async fn get_profile_details(
     let projection_rows = sqlx::query!(
         r#"SELECT output.table_definition_id, output.display_name,
                   link_column.display_name AS link_name,
-                  source_column.display_name AS source_name, projection.mode
+                  source_column.display_name AS source_name, projection.mode, projection.overridable
            FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -252,13 +252,13 @@ pub async fn get_profile_details(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
-    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode)>>::new();
+    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode, bool)>>::new();
     for projection in projection_rows {
         let mode = crate::table_definition::models::parse_link_mode(projection.mode)?;
         projections_by_table
             .entry(projection.table_definition_id)
             .or_default()
-            .push((projection.display_name, projection.link_name, projection.source_name, mode));
+            .push((projection.display_name, projection.link_name, projection.source_name, mode, projection.overridable));
     }
 
     let module_column_metadata = crate::capabilities::registry()
@@ -499,17 +499,18 @@ pub async fn get_profile_details(
                     *semantics = metadata;
                 }
             }
-            for (output, link, source, mode) in projections_by_table.remove(&rec.id).unwrap_or_default() {
+            for (output, link, source, mode, overridable) in projections_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(column) = columns.iter_mut().find(|column| column.name == output) {
                     column.linked_value = Some(LinkedValueDefinition {
                         link_column: link.clone(),
                         source_column: source.clone(),
                         mode: mode as i32,
+                        overridable,
                     });
                 }
                 if let Some(semantics) = column_semantics_by_name.get_mut(&output) {
                     semantics.generated = false;
-                    semantics.read_only = true;
+                    semantics.read_only = !overridable;
                     if semantics.generated_from.is_empty() {
                         semantics.generated_from = format!("{link}.{source}");
                     }
