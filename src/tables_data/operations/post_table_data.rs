@@ -741,11 +741,17 @@ async fn post_table_data_attempt(
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
+    let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
+    let copied_values = super::link_projections::settle_overrides(
+        &overridable, &projection_writes, None, &mut data, &column_mappings,
+    )?;
+    let copies_overridden = overridable.iter().any(|value| data.contains_key(&value.output));
     let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
     let mut script_data = data.clone();
     for projection in &projection_writes {
         script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
+    script_data.extend(copied_values);
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency
@@ -1177,7 +1183,7 @@ async fn post_table_data_attempt(
     for entry in &script_overrides {
         super::script_overrides::upsert(&mut **tx, table_def.id, inserted_id, entry).await?;
     }
-    let script_overrides = if script_overrides.is_empty() {
+    let script_overrides = if script_overrides.is_empty() && !copies_overridden {
         Vec::new()
     } else {
         super::script_overrides::warnings(&mut **tx, table_def.id, inserted_id).await?

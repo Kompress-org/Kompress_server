@@ -2746,6 +2746,8 @@ server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column
 
 server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link }“ v režime COPIED
 server-copied-link-lookup-value = Prepojená hodnota „{ $value }“ musí byť COPIED, pretože odkaz „{ $link }“ je COPIED
+server-overridable-linked-value-requires-copied = Prepojená hodnota „{ $v0 }“ môže byť prepísateľná, len ak je COPIED
+server-overridable-linked-value-source = Prepojená hodnota „{ $v0 }“ nemôže byť prepísateľná, pretože jej zdrojový stĺpec „{ $v1 }“ je odkaz, má generované sprievodné stĺpce alebo uchováva menu v každom riadku
 server-row-has-lookup-references = Na tento riadok ešte odkazujú iné riadky; pred vymazaním tieto odkazy odstráňte
 server-extra-3c5e0a91b7d2 = Tabuľka predlohy „{ $v0 }“ uvádza „{ $v1 }“ v { $v2 } viackrát alebo uvádza stĺpec, ktorý nemá
 server-extra-9f41c6d2e8a7 = Tabuľku „{ $v0 }“ nie je možné exportovať do predlohy: { $detail1 }

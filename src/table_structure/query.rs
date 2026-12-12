@@ -32,6 +32,8 @@ struct ProjectionRow {
     field_type: String,
     link_name: String,
     source_name: String,
+    /// Stored in a column of its own, which a row may override.
+    overridable: bool,
 }
 
 /// A column's per-row currency relationship, as a client is told it.
@@ -224,7 +226,8 @@ pub async fn get_table_structure_seen_by(
     for projection in sqlx::query_as!(
         ProjectionRow,
         r#"SELECT output.table_definition_id, output.display_name, output.physical_name, output.field_type,
-                  link_column.display_name AS link_name, source_column.display_name AS source_name
+                  link_column.display_name AS link_name, source_column.display_name AS source_name,
+                  projection.overridable
            FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -348,7 +351,7 @@ pub async fn get_table_structure_seen_by(
             .remove(&table_definition_id)
             .unwrap_or_default();
         for projection in projection_rows {
-            if !declared_storage.contains_key(&table_name) {
+            if !declared_storage.contains_key(&table_name) && !projection.overridable {
                 let field_type = crate::table_definition::models::decode_field_type(&projection.field_type, "field_type")
                     .map_err(crate::error::internal)?;
                 virtual_columns.push(DbColumnInfo {
@@ -365,7 +368,7 @@ pub async fn get_table_structure_seen_by(
             let source = projection.source_name;
             if let Some(behavior) = behaviors.get_mut(&output) {
                 behavior.generated = false;
-                behavior.read_only = true;
+                behavior.read_only = !projection.overridable;
                 if behavior.generated_from.is_empty() {
                     behavior.generated_from = format!("{link}.{source}");
                 }

@@ -122,6 +122,7 @@ async fn create_body_table(pool: &DatabaseContext, profile: &str, mode: LinkMode
                         link_column: "C.dokladu".into(),
                         source_column: "Datum".into(),
                         mode: mode as i32,
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },

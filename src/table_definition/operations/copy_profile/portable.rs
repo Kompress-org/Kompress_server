@@ -1586,7 +1586,7 @@ async fn load_table_contract(
     links.sort();
     let mut projections = sqlx::query!(
         r#"SELECT output.physical_name AS output_physical, link_column.physical_name AS link_physical,
-                  source_column.physical_name AS source_physical, projection.mode
+                  source_column.physical_name AS source_physical, projection.mode, projection.overridable
            FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
            JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
@@ -1598,6 +1598,7 @@ async fn load_table_contract(
             output_physical_column: row.output_physical, link_physical_column: row.link_physical,
             source_physical_column: row.source_physical,
             mode: LinkMode::try_from(i32::from(row.mode)).map_err(crate::error::internal)?,
+            overridable: row.overridable,
         })).collect::<Result<Vec<_>, Status>>()?;
     projections.sort();
     let mut conversions = sqlx::query!(

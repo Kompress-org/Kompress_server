@@ -423,7 +423,7 @@ fn prepare_table_definition_with_scope(
     modules.definition_column_names(&capability_state, &mut requested_column_names);
     let conversions = crate::column_types::conversion::declared(&request.columns, global)?;
     let ledger_postings = crate::ledgers::posting::declared(&request.columns, global)?;
-    let virtual_names = request.columns.iter().filter(|column| column.linked_value.is_some())
+    let virtual_names = request.columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let columns = expand_generated_columns_with_modules(request.columns, &aliases, modules)?;
     // A link is a column like any other, so it is picked out of the column list

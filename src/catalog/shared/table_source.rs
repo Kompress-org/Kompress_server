@@ -176,6 +176,12 @@ impl TableSource {
             None => self.physical_relation(),
         }
     }
+
+    /// [`read_sql`](Self::read_sql) with each overridable linked value's stored
+    /// override and copied value apart; `None` when the table has none.
+    pub(crate) fn overrides_sql(&self) -> Option<&str> {
+        self.link_paths.as_ref()?.overrides.as_deref()
+    }
 }
 
 /// Preserve exact top-level JSON numbers before serde_json can decode them as floats.

@@ -678,6 +678,12 @@ async fn put_table_data_attempt_with_transaction(
     .await?;
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
+    let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
+    let stored_copies =
+        super::link_projections::stored_copies(&mut **tx, table_def.id, &overridable, &[record_id]).await?;
+    let copied_values = super::link_projections::settle_overrides(
+        &overridable, &projection_writes, stored_copies.get(&record_id), &mut data, &column_mappings,
+    )?;
     let current_revision = match current_row_data.get("row_revision") {
         Some(Cell::Integer(revision)) => *revision,
         _ => return Err(crate::error::internal("Stored row revision is invalid")),
@@ -751,6 +757,7 @@ async fn put_table_data_attempt_with_transaction(
     for projection in &projection_writes {
         final_context_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
     }
+    final_context_data.extend(copied_values.iter().map(|(output, value)| (output.clone(), value.clone())));
     for (phone_name, field_type) in &logical_types {
         if *field_type != FieldType::Phone {
             continue;
@@ -801,6 +808,14 @@ async fn put_table_data_attempt_with_transaction(
     // Per overridable column: the override it now holds, or none.
     let mut override_changes = Vec::new();
     let mut changed_columns: HashSet<String> = data.keys().cloned().collect();
+    // An overridable value changes when what the row reads changes.
+    for (output, value) in &copied_values {
+        if current_row_data.get(output).is_some_and(|current| current.same_value(value)) {
+            changed_columns.remove(output);
+        } else {
+            changed_columns.insert(output.clone());
+        }
+    }
     for script_record in scripts {
         let script_id = script_record.id;
         let target_column = script_record.target_column;

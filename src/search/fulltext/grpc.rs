@@ -137,8 +137,9 @@ async fn read_hits(
             .iter()
             .filter_map(|&(id, version)| (version == 0).then_some(id))
             .collect();
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
         let overrides = crate::tables_data::operations::script_overrides::warnings_for_rows(
-            db_pool,
+            &mut connection,
             table_definition_id,
             &current_ids,
         )

@@ -14,6 +14,14 @@ pub(crate) use matching::*;
 pub(crate) struct CompiledSource {
     pub(crate) live: String,
     snapshot: String,
+    /// Live rows whose overridable values hold the stored override, NULL when
+    /// none, next to the copied value as [`copied_column`].
+    pub(crate) overrides: Option<String>,
+}
+
+/// The column an override-reading source names an overridable value's copied value.
+pub(crate) fn copied_column(output: &str) -> String {
+    format!("{output}:copied")
 }
 
 impl CompiledSource {
@@ -43,6 +51,7 @@ struct CatalogProjection {
     currency_target_id: Option<i64>,
     currency_version: Option<String>,
     source_version: Option<String>,
+    overridable: bool,
 }
 
 pub(crate) async fn load(
@@ -100,7 +109,8 @@ async fn load_selected(
                 currency_link.version_column_name AS "currency_version?",
                 source_column.table_definition_id AS "target_id?",
                 source_link.version_column_name AS "source_version?",
-                output_link.version_column_name AS "output_version?"
+                output_link.version_column_name AS "output_version?",
+                projection.overridable AS "overridable?"
          FROM reachable
          JOIN table_definitions definition ON definition.id = reachable.id
          JOIN schemas schema ON schema.id = definition.schema_id
@@ -161,6 +171,7 @@ async fn load_selected(
                 currency_target_id: row.currency_target_id,
                 currency_version: row.currency_version,
                 source_version: row.source_version,
+                overridable: row.overridable.ok_or_else(missing)?,
             };
             catalog.get_mut(&id).unwrap().projections.push(projection);
         }
@@ -191,6 +202,10 @@ fn compile_table(
     let mut pending = table.projections.iter().collect::<Vec<_>>();
     let mut select = format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate());
     let mut snapshot_select = format!("SELECT * FROM jsonb_populate_record(NULL::{physical}, link_snapshot.value)");
+    // An overridable value's column is stored, so its copied value gets
+    // another name until the stored override, when not NULL, replaces it.
+    let mut overridden = Vec::new();
+    let mut kept = Vec::new();
     while !pending.is_empty() {
         let ready = pending
             .iter()
@@ -277,9 +292,17 @@ fn compile_table(
                 link = quote(&link),
             ))
         };
-        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false)?, quote(&output));
-        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true)?, quote(&output));
+        let copied = if row.overridable {
+            overridden.push(output.clone());
+            copied_column(&output)
+        } else {
+            kept.push(output.clone());
+            output.clone()
+        };
+        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false)?, quote(&copied));
+        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true)?, quote(&copied));
         if let Some(output_version) = output_version {
+            kept.push(output_version.clone());
             let source_version = row.source_version.clone()
                 .ok_or_else(|| crate::error::internal("Linked value source has no version column"))?;
             live_columns.push_str(&format!(
@@ -292,11 +315,26 @@ fn compile_table(
         select = format!("SELECT {owner_alias}.*, {live_columns} FROM ({select}) {owner_alias}");
         snapshot_select = format!("SELECT {owner_alias}.*, {frozen_columns} FROM ({snapshot_select}) {owner_alias}");
     }
-    let live = match &owner.storage {
+    let relation = |select: &str| match &owner.storage {
         Some(storage) => storage.read_sql_from(owner.schema_id, &format!("({select}) link_paths_owner")),
         None => format!("({select})"),
     };
-    owner.link_paths = Some(CompiledSource { live, snapshot: snapshot_select });
+    let overrides = (!overridden.is_empty()).then(|| relation(&select));
+    if !overridden.is_empty() {
+        let coalesced = overridden.iter().map(|output| format!(
+            " || jsonb_build_object('{}', COALESCE(link_overrides.{}, link_overrides.{}))",
+            output.replace('\'', "''"), quote(output), quote(&copied_column(output)),
+        )).collect::<String>();
+        let kept = kept.iter().map(|output| format!(", link_overrides.{}", quote(output))).collect::<String>();
+        let apply = |inner: &str| format!(
+            "SELECT (jsonb_populate_record(NULL::{physical}, to_jsonb(link_overrides){coalesced})).*{kept} \
+             FROM ({inner}) link_overrides"
+        );
+        select = apply(&select);
+        snapshot_select = apply(&snapshot_select);
+    }
+    let live = relation(&select);
+    owner.link_paths = Some(CompiledSource { live, snapshot: snapshot_select, overrides });
     visiting.remove(&table_id);
     compiled.insert(table_id, owner.clone());
     Ok(owner)
@@ -344,7 +382,7 @@ pub(crate) async fn virtual_columns(
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          LEFT JOIN table_definition_links link ON link.column_id = output.id
-         WHERE output.table_definition_id = $1"#,
+         WHERE output.table_definition_id = $1 AND NOT p.overridable"#,
         table_id,
     )
     .fetch_all(&mut **tx)

@@ -53,6 +53,7 @@ pub(crate) fn typed_linked_value(
             link_column: value.link_column.clone(),
             source_column: value.source_column.clone(),
             mode: value.mode as i32,
+            overridable: value.overridable,
         }),
         row_currency: source.row_money.then(|| RowCurrencyDefinition {
             column: format!("{}_currency", column.name),
@@ -484,6 +485,7 @@ mod tests {
         column.field_type = None;
         column.linked_value = Some(LinkedValueDeclaration {
             link_column: link.into(), source_column: source.into(), mode: LinkMode::Lookup,
+            overridable: false,
         });
         column
     }

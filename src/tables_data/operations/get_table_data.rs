@@ -994,7 +994,8 @@ async fn load_table_data_payload_with_plan(
     let mut script_overrides = if is_saved_version {
         Vec::new()
     } else {
-        super::script_overrides::warnings(db_pool, plan.resolved.table_definition_id, record_id)
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+        super::script_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
             .await?
     };
     script_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));

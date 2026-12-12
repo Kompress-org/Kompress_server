@@ -865,6 +865,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
                     link_column: "card".to_string(),
                     source_column: "goods".to_string(),
                     mode: LinkMode::Copied.into(),
+                    ..Default::default()
                 }),
                 ..Default::default()
             },

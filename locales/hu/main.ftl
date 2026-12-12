@@ -2746,6 +2746,8 @@ server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányz
 
 server-input-requires-copied = A(z) „{ $input }” bemenet „{ $link }” hivatkozásának COPIED típusúnak kell lennie
 server-copied-link-lookup-value = A(z) „{ $value }” kapcsolt értéknek COPIED típusúnak kell lennie, mert a(z) „{ $link }” hivatkozás COPIED
+server-overridable-linked-value-requires-copied = A(z) „{ $v0 }” kapcsolt érték csak COPIED típusként lehet felülírható
+server-overridable-linked-value-source = A(z) „{ $v0 }” kapcsolt érték nem lehet felülírható, mert a(z) „{ $v1 }” forrásoszlop hivatkozás, generált kísérőoszlopai vannak, vagy soronként tárolja a pénznemet
 server-row-has-lookup-references = Más sorok még hivatkoznak erre a sorra; törlés előtt távolítsa el ezeket a hivatkozásokat
 server-extra-3c5e0a91b7d2 = A(z) „{ $v0 }” tervtábla a(z) { $v2 } listában többször vagy nem létező oszlopként adja meg ezt: „{ $v1 }”
 server-extra-9f41c6d2e8a7 = A(z) „{ $v0 }” tábla nem exportálható profiltervként: { $detail1 }

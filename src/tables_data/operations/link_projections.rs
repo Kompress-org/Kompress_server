@@ -12,6 +12,10 @@ pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
     /// The source's value. Validation, scripts and import checks read this.
     pub(crate) cell: Cell,
+    /// Stored in a nullable column the row may override.
+    overridable: bool,
+    /// The link still names the row it named, perhaps at a newer version.
+    same_row: bool,
 }
 
 pub(crate) struct LinkWrites {
@@ -71,6 +75,7 @@ struct ProjectionMetadata {
     source_display_name: String,
     source_version_column: Option<String>,
     output_version_column: Option<String>,
+    overridable: bool,
 }
 
 
@@ -93,7 +98,8 @@ pub(crate) async fn reject_user_writes(
     let output = sqlx::query_scalar!(
         r#"SELECT output.display_name FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
-           WHERE output.table_definition_id = $1 AND output.physical_name = ANY($2::text[]) LIMIT 1"#,
+           WHERE output.table_definition_id = $1 AND output.physical_name = ANY($2::text[])
+             AND NOT projection.overridable LIMIT 1"#,
         table_definition_id,
         supplied.as_slice() as &[&str],
     )
@@ -164,7 +170,7 @@ pub(crate) async fn resolve_writes_with_versions(
     if let Some(output) = links
         .iter()
         .flat_map(|link| link.projections.iter())
-        .find(|projection| data.contains_key(&projection.output_physical_name))
+        .find(|projection| !projection.overridable && data.contains_key(&projection.output_physical_name))
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -375,6 +381,8 @@ pub(crate) async fn resolve_writes_with_versions(
                         target_row_id: Some(row_id),
                         output_physical_name: projection.output_physical_name,
                         cell,
+                        overridable: projection.overridable,
+                        same_row: unchanged,
                     });
                 }
                 Some(version)
@@ -389,6 +397,8 @@ pub(crate) async fn resolve_writes_with_versions(
                         target_row_id: None,
                         output_physical_name: projection.output_physical_name,
                         cell: Cell::Empty,
+                        overridable: projection.overridable,
+                        same_row: false,
                     }
                 }));
                 None
@@ -408,7 +418,8 @@ pub(crate) async fn resolve_writes_with_versions(
 /// Removes linked-projection values supplied by an import after checking that
 /// each exactly matches the text of the value the selected target row would
 /// project; money is compared padded, so `10.5` matches `10.50` EUR. Ordinary writes never call this function and continue to
-/// reject projection columns as read-only.
+/// reject projection columns as read-only. An overridable value stays in the
+/// row and is written as any write writes it.
 pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, Cell, String, String, i64)>);
 
 pub(crate) async fn take_import_assertions(
@@ -419,7 +430,7 @@ pub(crate) async fn take_import_assertions(
     let links = load_links(tx, table_definition_id).await?;
     let mut asserted = Vec::new();
     for link in links {
-        for projection in link.projections {
+        for projection in link.projections.into_iter().filter(|projection| !projection.overridable) {
             if let Some(value) = data.remove(&projection.output_physical_name) {
                 asserted.push((
                     projection,
@@ -545,7 +556,8 @@ async fn load_links(
                   source_column.currency_source_link AS "currency_source_link?", source_column.currency_source_column AS "currency_source_column?",
                   source_link.version_column_name AS "source_version_column?",
                   source_link.linked_table_id AS "source_linked_table_id?",
-                  output_link.version_column_name AS "output_version_column?"
+                  output_link.version_column_name AS "output_version_column?",
+                  projection.overridable AS "overridable?"
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
@@ -610,10 +622,187 @@ async fn load_links(
                     source_display_name: row.source_display.ok_or_else(incomplete)?,
                     source_version_column: row.source_version_column,
                     output_version_column: row.output_version_column,
+                    overridable: row.overridable.ok_or_else(incomplete)?,
                 });
         }
     }
     Ok(links)
+}
+
+/// An overridable COPIED value of a table: a nullable column whose NULL
+/// reads the copy.
+pub(crate) struct OverridableValue {
+    pub(crate) output: String,
+    display: String,
+    field_type: FieldType,
+    currency: Option<String>,
+}
+
+pub(crate) async fn overridable_values(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<Vec<OverridableValue>, Status> {
+    let rows = sqlx::query!(
+        r#"SELECT output.physical_name, output.display_name, output.field_type, output.currency
+           FROM table_definition_link_projections projection
+           JOIN table_definition_columns output ON output.id = projection.output_column_id
+           WHERE output.table_definition_id = $1 AND projection.overridable
+           ORDER BY output.ordinal"#,
+        table_definition_id,
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OverridableValue {
+                field_type: crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
+                    .map_err(crate::error::internal)?,
+                output: row.physical_name,
+                display: row.display_name,
+                currency: row.currency,
+            })
+        })
+        .collect()
+}
+
+/// An overridable value of a stored row: its override, `Empty` when it has
+/// none, and the value its link copies.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredCopy {
+    pub(crate) stored: Cell,
+    pub(crate) copied: Cell,
+}
+
+/// Each row's overridable values, keyed by row id and then by column.
+pub(crate) async fn stored_copies(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    values: &[OverridableValue],
+    row_ids: &[i64],
+) -> Result<HashMap<i64, HashMap<String, StoredCopy>>, Status> {
+    if values.is_empty() || row_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let source = crate::catalog::shared::table_source::load(&mut *connection, table_definition_id).await?;
+    let relation = source
+        .overrides_sql()
+        .ok_or_else(|| crate::error::internal("Overridable linked values have no override source"))?;
+    let selections = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let cast = crate::catalog::shared::cell::read_cast(&value.field_type);
+            format!(
+                "(o.{}){cast} AS {}, (o.{}){cast} AS {}",
+                quote(&value.output),
+                quote(&format!("stored_{index}")),
+                quote(&crate::catalog::shared::link_paths::copied_column(&value.output)),
+                quote(&format!("copied_{index}")),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT o.id, {selections} FROM {relation} o WHERE o.id = ANY($1)"
+    )))
+    .bind(row_ids)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut copies = HashMap::new();
+    for row in rows {
+        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+        let mut row_copies = HashMap::new();
+        for (index, value) in values.iter().enumerate() {
+            let read = |alias: String| {
+                Cell::read(&row, &alias, &value.field_type, value.currency.as_deref())
+            };
+            row_copies.insert(value.output.clone(), StoredCopy {
+                stored: read(format!("stored_{index}"))?,
+                copied: read(format!("copied_{index}"))?,
+            });
+        }
+        copies.insert(id, row_copies);
+    }
+    Ok(copies)
+}
+
+/// Settles the overridable values of a write. A value written empty or equal
+/// to its copy stores NULL, so the row reads the copy; one left out keeps the
+/// stored override unless its link now names another row. Leaves in `data`
+/// only the overrides that change and returns what each value reads.
+pub(crate) fn settle_overrides(
+    values: &[OverridableValue],
+    projections: &[ProjectionWrite],
+    stored: Option<&HashMap<String, StoredCopy>>,
+    data: &mut PhysicalRow<Cell>,
+    mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+) -> Result<HashMap<String, Cell>, Status> {
+    let mut effective = HashMap::new();
+    for value in values {
+        let projection = projections
+            .iter()
+            .find(|projection| projection.overridable && projection.output_physical_name == value.output);
+        let current = stored.and_then(|stored| stored.get(&value.output));
+        let copied = projection
+            .map(|projection| projection.cell.clone())
+            .or_else(|| current.map(|current| current.copied.clone()))
+            .unwrap_or(Cell::Empty);
+        let current = current.map_or(Cell::Empty, |current| current.stored.clone());
+        let mapping = mappings
+            .iter()
+            .find(|mapping| mapping.physical_name == value.output)
+            .ok_or_else(|| crate::error::internal(format!("Linked value '{}' has no column mapping", value.output)))?;
+        let kept = match data.get(&value.output) {
+            Some(written) if written.is_empty()
+                || super::computed_value::values_match(
+                    written, &copied, mapping, super::computed_value::ComparedValueSource::Request,
+                )? => Cell::Empty,
+            Some(written) => written.clone(),
+            None if projection.is_some_and(|projection| !projection.same_row) => Cell::Empty,
+            None => current.clone(),
+        };
+        if kept.same_value(&current) {
+            data.remove(&value.output);
+        } else {
+            data.insert(value.output.clone(), kept.clone());
+        }
+        effective.insert(value.output.clone(), if kept.is_empty() { copied } else { kept });
+    }
+    Ok(effective)
+}
+
+/// The overridable values each row holds an override of, as warnings.
+pub(crate) async fn override_warnings(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    row_ids: &[i64],
+) -> Result<HashMap<i64, Vec<common::proto::kompress::tables_data::ScriptOverrideWarning>>, Status> {
+    let values = overridable_values(&mut *connection, table_definition_id).await?;
+    let copies = stored_copies(&mut *connection, table_definition_id, &values, row_ids).await?;
+    Ok(copies
+        .into_iter()
+        .map(|(id, row)| {
+            let warnings = values
+                .iter()
+                .filter_map(|value| {
+                    let copy = row.get(&value.output)?;
+                    (!copy.stored.is_empty() && !copy.stored.same_value(&copy.copied)).then(|| {
+                        common::proto::kompress::tables_data::ScriptOverrideWarning {
+                            column: value.display.clone(),
+                            expected_value: copy.copied.to_string(),
+                            actual_value: copy.stored.to_string(),
+                            overridden_at: String::new(),
+                            source: common::proto::kompress::tables_data::OverrideSource::CopiedLinkedValue as i32,
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            (id, warnings)
+        })
+        .filter(|(_, warnings)| !warnings.is_empty())
+        .collect())
 }
 
 /// A projected value as an import compares it: money padded to its currency.
@@ -648,6 +837,8 @@ mod tests {
             target_row_id: None,
             output_physical_name: output.into(),
             cell,
+            overridable: false,
+            same_row: false,
         }
     }
 
