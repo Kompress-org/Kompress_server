@@ -306,7 +306,8 @@ pub fn validate_ledger_configuration(column: &ColumnDeclaration) -> Result<(), S
 }
 
 /// Rejects `unique` on a column whose values do not identify a row, or whose
-/// values the server writes itself: ledger columns and linked values.
+/// values the server writes itself: ledger columns and linked values. A unique
+/// link makes the relation one to one: each target row is linked at most once.
 pub fn validate_unique_configuration(column: &ColumnDeclaration) -> Result<(), Status> {
     if !column.unique {
         return Ok(());
@@ -324,6 +325,7 @@ pub fn validate_unique_configuration(column: &ColumnDeclaration) -> Result<(), S
             | FieldType::Gtin12
             | FieldType::Gtin13
             | FieldType::Gtin14
+            | FieldType::Link(_)
     );
     if !identifies_rows
         || column.quantity_ledger

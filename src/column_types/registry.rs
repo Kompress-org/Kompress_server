@@ -179,7 +179,7 @@ pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
         .projection_atomic()
         .with_currency()
         .quantity_ledger(),
-    ColumnTypeSpec::declarable(FieldType::Link(String::new())),
+    ColumnTypeSpec::declarable(FieldType::Link(String::new())).unique(),
     ColumnTypeSpec::declarable(FieldType::EnumLedger(EnumLedgerOptions::NONE)).projection_atomic(),
     ColumnTypeSpec::declarable(FieldType::Date)
         .projection_atomic()

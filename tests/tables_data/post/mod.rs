@@ -11,3 +11,4 @@ pub mod quantity_ledger_column_test;
 pub mod related_aggregate_path_test;
 pub mod script_recompute_scope_test;
 pub mod unique_column_test;
+pub mod unique_link_column_test;
