@@ -1269,7 +1269,6 @@ async fn declare_table(
                 display_equation: ScriptDeclaration::declared_equation(
                     script.display_equation.as_deref(),
                     &source,
-                    &contract.name,
                 ),
                 script: source,
                 description: script.description.clone(),
@@ -2021,7 +2020,6 @@ fn with_resolved_currencies(
         script.display_equation = ScriptDeclaration::declared_equation(
             script.display_equation.as_deref(),
             &script.script,
-            &actual.name,
         );
     }
     resolved

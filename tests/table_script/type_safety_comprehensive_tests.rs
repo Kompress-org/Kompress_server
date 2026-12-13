@@ -944,7 +944,7 @@ async fn test_nonexistent_table_reference() {
     assert!(
         error_message.contains("does not exist")
             || error_message.contains("not found")
-            || error_message.contains("neither a link"),
+            || error_message.contains("not a link"),
         "Error should mention table not found: {}",
         error_message
     );

@@ -1028,7 +1028,6 @@ pub(crate) async fn export_customizations(
                         display_equation: ScriptDeclaration::declared_equation(
                             row.display_equation.as_deref(),
                             &script,
-                            &table,
                         ),
                         script,
                         description: row.description,

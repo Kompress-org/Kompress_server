@@ -1185,7 +1185,7 @@ mod integration_tests {
             (
                 "numeric_field",
                 r#"(decimal-add (steel_get_column "nonexistent_table" "field") 10)"#,
-                vec!["table", "neither a link", "nonexistent_table"],
+                vec!["table", "not a link", "nonexistent_table"],
                 "Nonexistent table should give clear error",
             ),
             (

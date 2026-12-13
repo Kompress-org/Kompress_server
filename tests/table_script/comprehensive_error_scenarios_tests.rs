@@ -138,7 +138,7 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
         (
             "valid_numeric",
             r#"(decimal-add (steel_get_column "nonexistent_table" "column") 10)"#,
-            vec!["table", "neither a link", "nonexistent_table"],
+            vec!["table", "not a link", "nonexistent_table"],
             "Nonexistent table should be rejected",
         ),
         (

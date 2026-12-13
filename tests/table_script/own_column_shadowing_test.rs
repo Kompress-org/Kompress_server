@@ -267,16 +267,16 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_rejects_two_a
         .expect("get_table_scripts")
         .into_inner()
         .scripts;
-    let legacy = scripts
+    let own_script = scripts
         .iter()
         .find(|script| script.target_column == "Dvojnasobok")
         .expect("Dvojnasobok script");
     assert_eq!(
-        legacy.script,
+        own_script.script,
         r#"(decimal-mul (steel_get_column "Cena") 2)"#
     );
-    assert_eq!(legacy.dependencies.len(), 1);
-    assert!(legacy.dependencies[0].link_column.is_empty());
+    assert_eq!(own_script.dependencies.len(), 1);
+    assert!(own_script.dependencies[0].link_column.is_empty());
 
     let combined = scripts
         .iter()

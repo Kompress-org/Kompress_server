@@ -68,7 +68,6 @@ impl From<LinkResolutionError> for tonic::Status {
                 &[
                     ("v0", format!("{}", name_in_script)),
                     ("v1", format!("{}", source_table)),
-                    ("v2", format!("{}", source_table)),
                 ],
             ),
             LinkResolutionError::TableNamedInsteadOfLink {
