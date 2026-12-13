@@ -316,6 +316,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
             .scripts
             .sort_by_key(|script| canonical_alias(&script.column));
         table.qr_input_config = table.qr_input_config.normalized();
+        table.ui_helper = table.ui_helper.normalized();
     }
     validate_contract(&blueprint)?;
     Ok(blueprint)
@@ -693,6 +694,47 @@ fn validate_declaration_references(
                     ("v1", format!("{}", mapping.column_name)),
                 ],
             ));
+        }
+    }
+    if let Err(detail) = table.ui_helper.validate_invariants() {
+        return Err(Status::invalid_argument(format!(
+            "Table '{}' has invalid ui_helper: {detail}",
+            table.name
+        )));
+    }
+    for item in &table.ui_helper.data_menu {
+        match item {
+            common::ui_helper::UiHelperDataMenuItem::LinkedColumn {
+                link_column,
+                source_column,
+                ..
+            } => {
+                let target_name = created
+                    .column(table, link_column)
+                    .and_then(|column| column.field_type.link_target())
+                    .ok_or_else(|| {
+                        Status::invalid_argument(format!(
+                            "Table '{}' ui_helper references non-link column '{}'",
+                            table.name, link_column
+                        ))
+                    })?;
+                if let Some(target_table) = find_declaration(tables, table.global, target_name)
+                    && created.column(target_table, source_column).is_none()
+                {
+                    return Err(Status::invalid_argument(format!(
+                        "Table '{}' ui_helper references unknown column '{}.{}'",
+                        table.name, target_table.name, source_column
+                    )));
+                }
+            }
+            common::ui_helper::UiHelperDataMenuItem::Column { column, .. } => {
+                if created.column(table, column).is_none() {
+                    return Err(Status::invalid_argument(format!(
+                        "Table '{}' ui_helper references unknown column '{}'",
+                        table.name, column
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -1394,6 +1436,7 @@ fn declare_from_recipe(
         interactions: Vec::new(),
         lifecycle_policy,
         qr_input_config,
+        ui_helper: contract.ui_helper.normalized(),
     };
 
     let expanded = expand_creation(&table, &table.columns, modules, &|column| {
@@ -1643,6 +1686,8 @@ async fn load_table_contract(
     let qr_input_config =
         crate::table_definition::qr_input_config::load_table_qr_input_config(&mut **tx, id)
             .await?;
+    let ui_helper =
+        crate::table_definition::ui_helper::load_table_ui_helper_public_in_tx(tx, id).await?;
     let settings = crate::capabilities::registry()
         .export_table_blueprint(tx, id)
         .await?;
@@ -1664,6 +1709,7 @@ async fn load_table_contract(
         scripts,
         lifecycle_policy,
         qr_input_config,
+        ui_helper,
         settings,
     })
 }
@@ -2049,6 +2095,9 @@ fn reuse_completion(
 ) -> Option<ReuseCompletion> {
     let mut completed = actual.clone();
     completed.create = expected.create;
+    if completed.ui_helper.canonical_eq(&expected.ui_helper) {
+        completed.ui_helper = expected.ui_helper.clone();
+    }
     if expected.global || !expected.create {
         return (completed == *expected).then(Default::default);
     }
@@ -2220,7 +2269,8 @@ fn table_differences(
         (expected.indexes != actual.indexes, BlueprintTablePart::Indexes),
         (
             expected.lifecycle_policy != actual.lifecycle_policy
-                || expected.qr_input_config != actual.qr_input_config,
+                || expected.qr_input_config != actual.qr_input_config
+                || !expected.ui_helper.canonical_eq(&actual.ui_helper),
             BlueprintTablePart::Settings,
         ),
         (
@@ -2263,6 +2313,8 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "lifecycle policy differs"
     } else if expected.qr_input_config != actual.qr_input_config {
         "QR input configuration differs"
+    } else if !expected.ui_helper.canonical_eq(&actual.ui_helper) {
+        "UI helper configuration differs"
     } else if expected.root_table != actual.root_table
         || expected.row_display_columns != actual.row_display_columns
         || expected.default_currency != actual.default_currency
@@ -3166,6 +3218,14 @@ async fn restore_declared_settings(
         )
         .await?;
     }
+    if !table.ui_helper.is_default() {
+        crate::table_definition::ui_helper::restore_ui_helper_in_tx(
+            tx,
+            table_id,
+            &table.ui_helper,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -3500,6 +3560,7 @@ mod tests {
             scripts: Vec::new(),
             lifecycle_policy: Default::default(),
             qr_input_config: Default::default(),
+            ui_helper: Default::default(),
             settings: Default::default(),
         }
     }
@@ -4128,5 +4189,102 @@ mod tests {
         );
         created.insert(&unknown_col, catalog_columns(&contract).unwrap());
         assert!(validate_declaration_references(&unknown_col, &[unknown_col.clone()], &created).is_err());
+    }
+
+    #[test]
+    fn ui_helper_blueprint_validation_and_reuse_diff() {
+        let karta = declaration(serde_json::json!({
+            "name": "Skladova_karta",
+            "columns": [
+                { "name": "Datum", "field_type": "date" },
+                { "name": "Pocet_MJ", "field_type": "number" },
+            ],
+        }));
+        let tovar = declaration(serde_json::json!({
+            "name": "Tovar",
+            "columns": [
+                { "name": "C.Karty", "field_type": "link(Skladova_karta)" },
+                { "name": "Nazov", "field_type": "text" },
+            ],
+            "ui_helper": {
+                "data_menu": [
+                    { "kind": "linked_column", "link_column": "C.Karty", "source_column": "Datum", "label": "Dátum karty" },
+                    { "kind": "linked_column", "link_column": "C.Karty", "source_column": "Pocet_MJ", "label": "Na sklade" },
+                    { "kind": "column", "column": "Nazov" },
+                ],
+            },
+        }));
+        assert!(parse(&blueprint(vec![karta.clone(), tovar.clone()])).is_ok());
+
+        let mut created = CreatedTables::default();
+        created.insert(
+            &karta,
+            catalog_columns(&catalog_table(
+                "Skladova_karta",
+                vec![
+                    catalog_column(0, "Datum", FieldType::Date),
+                    catalog_column(1, "Pocet_MJ", FieldType::Number),
+                ],
+                &[],
+            ))
+            .unwrap(),
+        );
+        created.insert(
+            &tovar,
+            catalog_columns(&catalog_table(
+                "Tovar",
+                vec![
+                    catalog_column(0, "C.Karty", field_type("link(Skladova_karta)")),
+                    catalog_column(1, "Nazov", FieldType::Text),
+                ],
+                &[],
+            ))
+            .unwrap(),
+        );
+        assert!(validate_declaration_references(&tovar, &[karta.clone(), tovar.clone()], &created).is_ok());
+
+        let mut bad_source = tovar.clone();
+        bad_source.ui_helper.data_menu.push(
+            common::ui_helper::UiHelperDataMenuItem::LinkedColumn {
+                link_column: "C.Karty".into(),
+                source_column: "Missing".into(),
+                label: None,
+            },
+        );
+        assert!(validate_declaration_references(&bad_source, &[karta.clone(), bad_source.clone()], &created).is_err());
+
+        let mut case_variant = tovar.clone();
+        case_variant.ui_helper.data_menu[0] =
+            common::ui_helper::UiHelperDataMenuItem::LinkedColumn {
+                link_column: "c.karty".into(),
+                source_column: "datum".into(),
+                label: Some("Dátum karty".into()),
+            };
+        assert!(reuse_completion(&tovar, &case_variant).is_some());
+        assert!(
+            !table_differences(&tovar, &case_variant)
+                .other_parts
+                .contains(&(BlueprintTablePart::Settings as i32))
+        );
+
+        let mut dup_case = tovar.clone();
+        dup_case.ui_helper.data_menu.push(
+            common::ui_helper::UiHelperDataMenuItem::LinkedColumn {
+                link_column: "c.karty".into(),
+                source_column: "datum".into(),
+                label: None,
+            },
+        );
+        assert!(
+            validate_declaration_references(&dup_case, &[karta.clone(), dup_case.clone()], &created)
+                .is_err()
+        );
+
+        let mut changed = tovar.clone();
+        changed.ui_helper.data_menu.pop();
+        assert!(reuse_completion(&tovar, &changed).is_none());
+        let diff = table_differences(&tovar, &changed);
+        assert!(diff.other_parts.contains(&(BlueprintTablePart::Settings as i32)));
+        assert!(declaration_difference(&tovar, &changed).contains("UI helper configuration differs"));
     }
 }
