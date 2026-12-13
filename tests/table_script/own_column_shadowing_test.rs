@@ -132,31 +132,30 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
     .await
     .expect("add shadowing link column Tovar.Tovar -> Sk_Osnova");
 
-    // 3. New ambiguous `(steel_get_column "Tovar" ...)` calls are refused with guidance.
-    let ambiguous = post_table_script(
+    // 3. 2-arg `(steel_get_column "Tovar" ...)` targets the link `Tovar -> Sk_Osnova`,
+    // so requesting an own-only column via 2-arg `"Tovar"` fails cleanly.
+    let link_missing_col = post_table_script(
         pool.pool(),
         PostTableScriptRequest {
             table_definition_id: tovar_id,
             target_column: "Kombinacia".into(),
-            script: r#"(steel_get_column "Tovar" "Kod")"#.into(),
+            script: r#"(steel_get_column "Tovar" "Dvojnasobok")"#.into(),
             description: String::new(),
             enforcement: Default::default(),
             display_equation: String::new(),
         },
     )
     .await
-    .expect_err("ambiguous steel_get_column must be rejected when link shadows own table");
-    assert_eq!(ambiguous.code(), Code::InvalidArgument);
-    assert!(ambiguous.message().contains("steel_get_own_column"));
-    assert!(ambiguous.message().contains("steel_get_linked_column"));
+    .expect_err("2-arg steel_get_column with shadowing link name targets Sk_Osnova, not Tovar");
+    assert_eq!(link_missing_col.code(), Code::InvalidArgument);
 
-    // 4. Explicit own + linked reads in the SAME script stay completely distinct.
+    // 4. 1-arg own + 2-arg linked reads in the SAME script stay completely distinct.
     post_table_script(
         pool.pool(),
         PostTableScriptRequest {
             table_definition_id: tovar_id,
             target_column: "Kombinacia".into(),
-            script: r#"(string-append (steel_get_own_column "Kod") "|" (steel_get_linked_column "Tovar" "Kod"))"#
+            script: r#"(string-append (steel_get_column "Kod") "|" (steel_get_column "Tovar" "Kod"))"#
                 .into(),
             description: String::new(),
             enforcement: Default::default(),
@@ -164,7 +163,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
         },
     )
     .await
-    .expect("explicit own and linked reads must both succeed");
+    .expect("1-arg own and 2-arg linked reads must both succeed");
 
     // 5. Insert rows and verify BOTH scripts read the right tables!
     let (indexer, _indexed) = tokio::sync::mpsc::channel(64);
@@ -240,7 +239,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
         "own and linked reads must return Tovar.Kod and Sk_Osnova.Kod respectively"
     );
 
-    // 6. GetTableScripts upgrades the legacy own-row script to steel_get_own_column.
+    // 6. GetTableScripts upgrades the legacy 2-arg own-row script to 1-arg steel_get_column.
     let service = TableScriptService {
         db_pool: pool.pool().clone(),
     };
@@ -259,7 +258,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
         .expect("Dvojnasobok script");
     assert_eq!(
         legacy.script,
-        r#"(decimal-mul (steel_get_own_column "Cena") 2)"#
+        r#"(decimal-mul (steel_get_column "Cena") 2)"#
     );
     assert_eq!(legacy.dependencies.len(), 1);
     assert!(legacy.dependencies[0].link_column.is_empty());
@@ -270,7 +269,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
         .expect("Kombinacia script");
     assert_eq!(
         combined.script,
-        r#"(string-append (steel_get_own_column "Kod") "|" (steel_get_linked_column "Tovar" "Kod"))"#
+        r#"(string-append (steel_get_column "Kod") "|" (steel_get_column "Tovar" "Kod"))"#
     );
     assert_eq!(combined.dependencies.len(), 2);
 

@@ -3387,4 +3387,3 @@ server-template-4c8a03aadf51 = its target is kept in { $v0 }; enter the quantity
 server-template-9439eb2e80e0 = its target is kept in { $v0 }; a quantity does not apply
 server-template-eb332186ec48 = Query '{ $v0 }': { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
-server-script-ambiguous-own-table-and-link = '{ $v0 }' is both the table '{ $v1 }' and a link to '{ $v2 }'. Use (steel_get_own_column "<column>") for this table or (steel_get_linked_column "{ $v3 }" "<column>") for the link.

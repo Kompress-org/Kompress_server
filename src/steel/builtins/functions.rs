@@ -3,6 +3,7 @@ use rust_decimal::Decimal;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use steel::rerrs::{ErrorKind, SteelErr};
 use steel::rvals::{FromSteelVal, SteelVal};
 #[cfg(test)]
 use steel::rvals::IntoSteelVal;
@@ -52,54 +53,44 @@ impl Drop for ContextGuard {
     }
 }
 
-pub(crate) fn register(engine: &mut Engine) {
-    debug!("Registering decimal math functions");
-    steel_decimal::FunctionRegistry::register_all(engine);
-
-    engine.register_fn(
-        "steel_get_own_column",
-        |column: String| -> Result<SteelVal, String> {
-            debug!("steel_get_own_column called with column: '{}'", column);
-            current_context()?
-                .steel_get_own_column(&column)
-                .map_err(|error| {
-                    error!("steel_get_own_column failed: {:?}", error);
-                    error.to_string()
-                })
-        },
-    );
-
-    engine.register_fn(
-        "steel_get_linked_column",
-        |link: String, column: String| -> Result<SteelVal, String> {
-            debug!(
-                "steel_get_linked_column called with link: '{}', column: '{}'",
-                link, column
-            );
-            current_context()?
-                .steel_get_linked_column(&link, &column)
-                .map_err(|error| {
-                    error!("steel_get_linked_column failed: {:?}", error);
-                    error.to_string()
-                })
-        },
-    );
-
-    engine.register_fn(
-        "steel_get_column",
-        |table: String, column: String| -> Result<SteelVal, String> {
+fn steel_get_column_builtin(args: &[SteelVal]) -> steel::rvals::Result<SteelVal> {
+    let context = current_context().map_err(|e| SteelErr::new(ErrorKind::Generic, e))?;
+    match args {
+        [column] => {
+            let column = String::from_steelval(column)?;
+            debug!("steel_get_column (own) called with column: '{}'", column);
+            context.steel_get_own_column(&column).map_err(|error| {
+                error!("steel_get_column failed: {:?}", error);
+                SteelErr::new(ErrorKind::Generic, error.to_string())
+            })
+        }
+        [table, column] => {
+            let table = String::from_steelval(table)?;
+            let column = String::from_steelval(column)?;
             debug!(
                 "steel_get_column called with table: '{}', column: '{}'",
                 table, column
             );
-            current_context()?
-                .steel_get_column(&table, &column)
-                .map_err(|error| {
-                    error!("steel_get_column failed: {:?}", error);
-                    error.to_string()
-                })
-        },
-    );
+            context.steel_get_column(&table, &column).map_err(|error| {
+                error!("steel_get_column failed: {:?}", error);
+                SteelErr::new(ErrorKind::Generic, error.to_string())
+            })
+        }
+        other => Err(SteelErr::new(
+            ErrorKind::ArityMismatch,
+            format!(
+                "steel_get_column expects 1 or 2 arguments, got {}",
+                other.len()
+            ),
+        )),
+    }
+}
+
+pub(crate) fn register(engine: &mut Engine) {
+    debug!("Registering decimal math functions");
+    steel_decimal::FunctionRegistry::register_all(engine);
+
+    engine.register_value("steel_get_column", SteelVal::FuncV(steel_get_column_builtin));
 
     engine.register_fn(
         "steel_related_aggregate",
@@ -454,29 +445,12 @@ impl SteelContext {
         value.into_steel_value()
     }
 
-    pub fn steel_get_linked_column(&self, link: &str, column: &str) -> Result<SteelVal, SteelVal> {
+    pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
+        let key = (table.to_string(), column.to_string());
         let value = self
             .linked_column_values
-            .get(&(link.to_string(), column.to_string()))
-            .cloned()
-            .ok_or_else(|| {
-                SteelVal::StringV(
-                    FunctionError::UndeclaredColumn {
-                        table: link.to_string(),
-                        column: column.to_string(),
-                    }
-                    .to_string()
-                    .into(),
-                )
-            })?;
-        self.record_read(false, link, column, None, &value);
-        value.into_steel_value()
-    }
-
-    pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
-        let value = self
-            .column_values
-            .get(&(table.to_string(), column.to_string()))
+            .get(&key)
+            .or_else(|| self.column_values.get(&key))
             .cloned()
             .ok_or_else(|| {
                 SteelVal::StringV(
@@ -699,11 +673,11 @@ mod tests {
             SteelVal::StringV("own-value".into())
         );
         assert_eq!(
-            context.steel_get_linked_column("1", "1").unwrap(),
+            context.steel_get_column("1", "1").unwrap(),
             SteelVal::StringV("linked-value".into())
         );
         assert!(context.steel_get_own_column("missing").is_err());
-        assert!(context.steel_get_linked_column("missing", "1").is_err());
+        assert!(context.steel_get_column("missing", "1").is_err());
 
         let reads = context.recorded_reads().unwrap();
         assert_eq!(reads.len(), 2);

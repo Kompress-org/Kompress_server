@@ -270,7 +270,7 @@ async fn explain_script_reads(
         }
         let linked_reads = context.available_linked_columns().cloned().collect::<Vec<_>>();
         for (link, column) in linked_reads {
-            let _ = context.steel_get_linked_column(&link, &column);
+            let _ = context.steel_get_column(&link, &column);
         }
     } else {
         // The replay's ledger effects are deliberately discarded.

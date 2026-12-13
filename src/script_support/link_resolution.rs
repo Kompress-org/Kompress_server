@@ -48,14 +48,6 @@ pub enum LinkResolutionError {
         source_table: String,
         aliases: Vec<String>,
     },
-    /// The name matches both the script's own table and a link column declared
-    /// on it, so `(steel_get_column ...)` cannot tell which one the author meant.
-    AmbiguousOwnTableAndLink {
-        name_in_script: String,
-        source_table: String,
-        link_alias: String,
-        target_table: String,
-    },
     Database(String),
 }
 
@@ -85,21 +77,6 @@ impl From<LinkResolutionError> for tonic::Status {
                     ("v0", format!("{}", name_in_script)),
                     ("v1", format!("{}", source_table)),
                     ("v2", format!("{}", aliases.join(", "))),
-                ],
-            ),
-            LinkResolutionError::AmbiguousOwnTableAndLink {
-                name_in_script,
-                source_table,
-                link_alias,
-                target_table,
-            } => crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-script-ambiguous-own-table-and-link",
-                &[
-                    ("v0", name_in_script),
-                    ("v1", source_table),
-                    ("v2", target_table),
-                    ("v3", link_alias),
                 ],
             ),
             LinkResolutionError::Database(error) => {
@@ -239,23 +216,15 @@ impl LinkResolver {
         })
     }
 
-    /// Resolve one name written in a legacy `(steel_get_column <name> <col>)` call.
+    /// Resolve one name written in a 2-argument `(steel_get_column <name> <col>)` call.
     ///
-    /// A name is a link's alias, or the script's own table when it reads its
-    /// own row and travels no link at all. If a link's alias matches the
-    /// script's own table name, the call is ambiguous and refused so neither
-    /// silently shadows the other.
+    /// A declared link alias always wins so links that share the script's own
+    /// table name remain addressable via 2-argument `steel_get_column`, while
+    /// own-table reads use 1-argument `(steel_get_column <col>)`. When no link
+    /// carries the name and it matches the script's own table, legacy 2-arg
+    /// own-table reads continue to resolve to `own_table()`.
     pub fn resolve(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
-        let link = self.by_alias.get(&canonical_alias(name_in_script));
-        if let Some(link) = link {
-            if self.alias_shadows_source_table(name_in_script) {
-                return Err(LinkResolutionError::AmbiguousOwnTableAndLink {
-                    name_in_script: name_in_script.to_string(),
-                    source_table: self.source_table.clone(),
-                    link_alias: link.column.display_name.clone(),
-                    target_table: link.target_table.clone(),
-                });
-            }
+        if let Some(link) = self.by_alias.get(&canonical_alias(name_in_script)) {
             return Ok(ResolvedLink {
                 target_table_id: link.target_table_id,
                 target_table: link.target_table.clone(),
@@ -294,14 +263,6 @@ impl LinkResolver {
     /// of [`Self::resolve`], which reads what a person wrote.
     pub fn resolve_stored(&self, stored_name: &str) -> Result<ResolvedLink, LinkResolutionError> {
         if let Some(link) = self.by_physical.get(stored_name) {
-            if stored_name == self.source_table {
-                return Err(LinkResolutionError::AmbiguousOwnTableAndLink {
-                    name_in_script: stored_name.to_string(),
-                    source_table: self.source_table.clone(),
-                    link_alias: link.column.display_name.clone(),
-                    target_table: link.target_table.clone(),
-                });
-            }
             return Ok(ResolvedLink {
                 target_table_id: link.target_table_id,
                 target_table: link.target_table.clone(),
@@ -442,26 +403,15 @@ mod tests {
     }
 
     #[test]
-    fn link_sharing_own_table_name_is_ambiguous_in_legacy_resolve_but_unambiguous_in_resolve_link() {
+    fn link_sharing_own_table_name_resolves_as_link_while_own_table_stays_separate() {
         let resolver = LinkResolver::from_links("Tovar", &[("Tovar", "Sk_Osnova", 2)]);
 
-        let error = resolver
-            .resolve("Tovar")
-            .expect_err("legacy steel_get_column must not silently shadow the own table");
-        assert!(matches!(
-            error,
-            LinkResolutionError::AmbiguousOwnTableAndLink {
-                ref source_table,
-                ref target_table,
-                ..
-            } if source_table == "Tovar" && target_table == "Sk_Osnova"
-        ));
-
         let linked = resolver
-            .resolve_link("Tovar")
-            .expect("explicit linked resolution follows the link");
+            .resolve("Tovar")
+            .expect("2-arg steel_get_column with shadowing link alias resolves to the link");
         assert_eq!(linked.target_table, "Sk_Osnova");
         assert!(linked.link.is_some());
+        assert!(resolver.has_alias_shadowing_source_table());
 
         // Stored own-table name does not collide with numeric physical link name "1".
         let stored_own = resolver

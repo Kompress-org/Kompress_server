@@ -13,7 +13,7 @@ pub use common::relationship::{
 };
 
 use crate::script_support::database_calls::{
-    is_database_function, nested_expressions_start_at, roles_of,
+    arity_error_message, is_database_function, nested_expressions_start_at, roles_of_call,
 };
 use crate::script_support::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
 
@@ -240,18 +240,16 @@ pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 /// How a column-read call identifies the row it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnAccessOrigin {
-    /// `(steel_get_own_column "<col>")` — always the script's own row.
+    /// `(steel_get_column "<col>")` — always the script's own row.
     OwnRow,
-    /// `(steel_get_linked_column "<link>" "<col>")` — always a declared link.
-    LinkOnly,
-    /// Legacy `(steel_get_column "<anchor>" "<col>")` — link or own row.
+    /// `(steel_get_column "<anchor>" "<col>")` — link (or legacy own table).
     Anchor,
 }
 
 /// Types of dependencies that can exist between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub enum DependencyType {
-    /// Direct column access via steel_get_own_column, steel_get_linked_column, or steel_get_column
+    /// Direct column access via 1-arg or 2-arg `steel_get_column`
     ColumnAccess {
         column: String,
         origin: ColumnAccessOrigin,
@@ -428,7 +426,7 @@ impl DatabaseDependencyExtractor {
 
     fn extract_direct_call(&mut self, list: &List, function: &str) {
         let dependency = match function {
-            "steel_get_own_column" => {
+            "steel_get_column" if list.args.len() == 2 => {
                 let column = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -438,23 +436,6 @@ impl DatabaseDependencyExtractor {
                     DependencyType::ColumnAccess {
                         column,
                         origin: ColumnAccessOrigin::OwnRow,
-                    },
-                )
-            }
-            "steel_get_linked_column" => {
-                let link = match Self::literal_argument(list, 1, function) {
-                    Ok(value) => value,
-                    Err(error) => return self.set_error(error),
-                };
-                let column = match Self::literal_argument(list, 2, function) {
-                    Ok(value) => value,
-                    Err(error) => return self.set_error(error),
-                };
-                Dependency::new(
-                    link,
-                    DependencyType::ColumnAccess {
-                        column,
-                        origin: ColumnAccessOrigin::LinkOnly,
                     },
                 )
             }
@@ -562,13 +543,12 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
             return;
         }
         if let Some(function) = list.first_ident().map(|identifier| identifier.resolve()) {
-            if let Some(call) = roles_of(function) {
-                if list.args.len() != call.argument_count {
-                    return self.set_error(format!(
-                        "{} requires exactly {} arguments",
-                        function,
-                        call.argument_count - 1
-                    ));
+            if is_database_function(function) {
+                if roles_of_call(function, list.args.len()).is_none() {
+                    return self.set_error(
+                        arity_error_message(function)
+                            .unwrap_or_else(|| format!("{function} received wrong argument count")),
+                    );
                 }
                 self.extract_direct_call(list, function);
                 if let Some(first_nested) = nested_expressions_start_at(function) {
@@ -766,11 +746,7 @@ impl DependencyAnalyzer {
                     origin: ColumnAccessOrigin::OwnRow,
                     ..
                 } => resolver.own_table(),
-                DependencyType::ColumnAccess {
-                    origin: ColumnAccessOrigin::LinkOnly,
-                    ..
-                }
-                | DependencyType::LedgerEffect { .. } => resolver
+                DependencyType::LedgerEffect { .. } => resolver
                     .resolve_stored_link(&dependency.name_in_script)
                     .map_err(DependencyError::LinkResolution)?,
                 DependencyType::ColumnAccess {

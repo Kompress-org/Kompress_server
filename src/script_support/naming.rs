@@ -30,7 +30,9 @@ use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
 
-use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
+use crate::script_support::database_calls::{
+    ArgumentRole, is_database_function, nested_expressions_start_at, roles_of_call,
+};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::source_edit::{SourceEdit, apply_edits};
 
@@ -265,20 +267,20 @@ struct EditCollector<'a> {
 
 impl EditCollector<'_> {
     fn note_call(&mut self, list: &List, function: &str) {
-        let Some(call) = roles_of(function) else {
-            return;
-        };
         // A call of the wrong shape is left to the validator that owns the
         // clearer message for it.
-        if list.args.len() != call.argument_count {
+        let Some(call) = roles_of_call(function, list.args.len()) else {
             return;
-        }
+        };
         // When a link alias currently shadows the table's own name, a stored
-        // legacy `(steel_get_column ...)` cannot be emitted back verbatim
-        // without becoming ambiguous outside the server. Upgrade it to the
-        // unambiguous form (`steel_get_own_column` or `steel_get_linked_column`).
-        if function == "steel_get_column" && self.direction == Direction::ToAlias {
-            match self.note_legacy_column_read_to_alias(list) {
+        // legacy 2-arg own-row `(steel_get_column "Tovar" "col")` cannot be
+        // emitted back as 2-arg without reading the link on re-parse. Upgrade
+        // it to 1-arg `(steel_get_column "col")`.
+        if function == "steel_get_column"
+            && list.args.len() == 3
+            && self.direction == Direction::ToAlias
+        {
+            match self.note_legacy_own_column_read_to_alias(list) {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(error) => {
@@ -306,59 +308,28 @@ impl EditCollector<'_> {
         }
     }
 
-    fn note_legacy_column_read_to_alias(&mut self, list: &List) -> Result<bool, Status> {
-        let (anchor_written, (anchor_start, anchor_end)) = literal_at(list, 1)?;
+    fn note_legacy_own_column_read_to_alias(&mut self, list: &List) -> Result<bool, Status> {
+        let (anchor_written, (anchor_start, _)) = literal_at(list, 1)?;
         let (column_written, (column_start, column_end)) = literal_at(list, 2)?;
         let resolved = self
             .naming
             .links
             .resolve_stored(&anchor_written)
             .map_err(Status::from)?;
-        match resolved.link {
-            None if self.naming.links.has_alias_shadowing_source_table() => {
-                let (head_start, _) = head_span(list)?;
-                let column_alias =
-                    self.naming
-                        .column(&resolved.target_table, &column_written, Direction::ToAlias)?;
-                self.edits.push(SourceEdit {
-                    start: head_start,
-                    end: anchor_end,
-                    replacement: "steel_get_own_column".to_string(),
-                });
-                self.edits.push(SourceEdit {
-                    start: column_start,
-                    end: column_end,
-                    replacement: requote(self.source.get(column_start..column_end), &column_alias),
-                });
-                Ok(true)
-            }
-            Some(link) if self.naming.links.alias_shadows_source_table(&link.display_name) => {
-                let (head_start, head_end) = head_span(list)?;
-                let column_alias =
-                    self.naming
-                        .column(&resolved.target_table, &column_written, Direction::ToAlias)?;
-                self.edits.push(SourceEdit {
-                    start: head_start,
-                    end: head_end,
-                    replacement: "steel_get_linked_column".to_string(),
-                });
-                self.edits.push(SourceEdit {
-                    start: anchor_start,
-                    end: anchor_end,
-                    replacement: requote(
-                        self.source.get(anchor_start..anchor_end),
-                        &link.display_name,
-                    ),
-                });
-                self.edits.push(SourceEdit {
-                    start: column_start,
-                    end: column_end,
-                    replacement: requote(self.source.get(column_start..column_end), &column_alias),
-                });
-                Ok(true)
-            }
-            _ => Ok(false),
+        if resolved.link.is_none() && self.naming.links.has_alias_shadowing_source_table() {
+            let column_alias = self.naming.column(
+                &resolved.target_table,
+                &column_written,
+                Direction::ToAlias,
+            )?;
+            self.edits.push(SourceEdit {
+                start: anchor_start,
+                end: column_end,
+                replacement: requote(self.source.get(column_start..column_end), &column_alias),
+            });
+            return Ok(true);
         }
+        Ok(false)
     }
 }
 
@@ -378,7 +349,7 @@ impl<'a> VisitorMutUnitRef<'a> for EditCollector<'_> {
                 }
                 return;
             }
-            if roles_of(&function).is_some() {
+            if is_database_function(&function) {
                 self.note_call(list, &function);
                 return;
             }
@@ -401,14 +372,6 @@ enum Direction {
     ToAlias,
     /// Equivalent public spelling in, exact current display spelling out.
     ToDisplay,
-}
-
-/// The source range of a list's head identifier (its function name).
-fn head_span(list: &List) -> Result<(usize, usize), Status> {
-    let Some(ExprKind::Atom(atom)) = list.args.first() else {
-        return Err(crate::error::internal("A call head is not an atom"));
-    };
-    Ok((atom.syn.span.start as usize, atom.syn.span.end as usize))
 }
 
 /// The literal text of an argument and the source range it occupies.
@@ -734,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn link_shadowing_own_table_name_stays_unambiguous_with_explicit_builtins() {
+    fn link_shadowing_own_table_name_stays_unambiguous_with_one_and_two_arg_reads() {
         let mut by_table = HashMap::new();
         let mut tovar = ColumnNames::default();
         for (alias, physical) in [("Tovar", "1"), ("Cena", "2"), ("Kod", "3")] {
@@ -751,38 +714,38 @@ mod tests {
             by_table,
         };
 
-        // Explicit own-row and linked-row calls round-trip cleanly.
-        let explicit = r#"(string-append (steel_get_own_column "Kod") "|" (steel_get_linked_column "Tovar" "Kod"))"#;
-        let stored = naming.to_stored(explicit).expect("explicit calls resolve");
+        // 1-arg own-row and 2-arg linked-row calls round-trip cleanly.
+        let combined = r#"(string-append (steel_get_column "Kod") "|" (steel_get_column "Tovar" "Kod"))"#;
+        let stored = naming.to_stored(combined).expect("both reads resolve");
         assert_eq!(
             stored,
-            r#"(string-append (steel_get_own_column "3") "|" (steel_get_linked_column "1" "1"))"#
+            r#"(string-append (steel_get_column "3") "|" (steel_get_column "1" "1"))"#
         );
-        assert_eq!(naming.to_alias(&stored).unwrap(), explicit);
-        assert_eq!(naming.to_display(explicit).unwrap(), explicit);
+        assert_eq!(naming.to_alias(&stored).unwrap(), combined);
+        assert_eq!(naming.to_display(combined).unwrap(), combined);
 
-        // Legacy 2-arg call using the shadowed name is refused on public input.
+        // 2-arg call with the shadowed name resolves to the link (`Sk_Osnova`), so
+        // an own-only column like `Cena` is not silently looked up on `Tovar`.
         let error = naming
             .to_stored(r#"(steel_get_column "Tovar" "Cena")"#)
-            .expect_err("ambiguous steel_get_column must be rejected");
+            .expect_err("2-arg call targets the link Sk_Osnova which has no Cena column");
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert!(error.message().contains("steel_get_own_column"));
-        assert!(error.message().contains("steel_get_linked_column"));
 
-        // Pre-existing stored legacy calls upgrade to unambiguous forms on read.
+        // Pre-existing stored legacy 2-arg own-row calls upgrade to 1-arg on read,
+        // while stored link calls remain 2-arg.
         assert_eq!(
             naming
                 .to_alias(r#"(decimal-add (steel_get_column "Tovar" "2") (steel_get_column "1" "2"))"#)
                 .unwrap(),
-            r#"(decimal-add (steel_get_own_column "Cena") (steel_get_linked_column "Tovar" "Stock"))"#
+            r#"(decimal-add (steel_get_column "Cena") (steel_get_column "Tovar" "Stock"))"#
         );
 
         // Ledger effects always follow links, so a shadowed link alias is unambiguous.
-        let ledger = r#"(quantity-add "Tovar" "Stock" (steel_get_own_column "Cena"))"#;
+        let ledger = r#"(quantity-add "Tovar" "Stock" (steel_get_column "Cena"))"#;
         let stored_ledger = naming.to_stored(ledger).expect("ledger effect resolves link");
         assert_eq!(
             stored_ledger,
-            r#"(quantity-add "1" "2" (steel_get_own_column "2"))"#
+            r#"(quantity-add "1" "2" (steel_get_column "2"))"#
         );
         assert_eq!(naming.to_alias(&stored_ledger).unwrap(), ledger);
     }

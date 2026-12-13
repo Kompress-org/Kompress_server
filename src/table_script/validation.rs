@@ -11,7 +11,9 @@ use steel::parser::ast::{ExprKind, List};
 use tonic::Status;
 
 use crate::column_types::money::require_iso_currency_code;
-use crate::script_support::database_calls::roles_of;
+use crate::script_support::database_calls::{
+    arity_error_message, is_database_function, roles_of_call,
+};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::table_definition::models::{has_boolean_ledger, is_ledger_backed};
 use crate::table_script::dependencies::{ColumnAccessOrigin, Dependency, DependencyType};
@@ -193,7 +195,6 @@ pub(crate) fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
 #[derive(Debug, PartialEq, Eq)]
 enum MathColumnRef {
     Own(String),
-    Link(String, String),
     Anchor(String, String),
 }
 
@@ -217,22 +218,15 @@ fn collect_math_column_references(
                 .as_deref()
                 .is_some_and(|function| MATH_OPERATIONS.contains(&function));
 
-            if in_math {
-                match function.as_deref() {
-                    Some("steel_get_own_column") => {
-                        if let Some(column) = list.args.get(1).and_then(ExprKind::to_string_literal) {
+            if in_math && function.as_deref() == Some("steel_get_column") {
+                match list.args.len() {
+                    2 => {
+                        if let Some(column) = list.args.get(1).and_then(ExprKind::to_string_literal)
+                        {
                             found.push(MathColumnRef::Own(column));
                         }
                     }
-                    Some("steel_get_linked_column") => {
-                        if let (Some(link), Some(column)) = (
-                            list.args.get(1).and_then(ExprKind::to_string_literal),
-                            list.args.get(2).and_then(ExprKind::to_string_literal),
-                        ) {
-                            found.push(MathColumnRef::Link(link, column));
-                        }
-                    }
-                    Some("steel_get_column") => {
+                    3 => {
                         if let (Some(table), Some(column)) = (
                             list.args.get(1).and_then(ExprKind::to_string_literal),
                             list.args.get(2).and_then(ExprKind::to_string_literal),
@@ -328,7 +322,6 @@ pub(crate) fn validate_no_target_column_self_reference(
         };
         let reads_own_row = match origin {
             ColumnAccessOrigin::OwnRow => true,
-            ColumnAccessOrigin::LinkOnly => false,
             ColumnAccessOrigin::Anchor => matches!(
                 resolver.resolve_stored(&dependency.name_in_script),
                 Ok(resolved) if resolved.link.is_none()
@@ -369,13 +362,6 @@ pub(crate) async fn validate_math_operations_column_types(
         .into_iter()
         .map(|reference| match reference {
             MathColumnRef::Own(column) => (resolver.source_table().to_string(), column),
-            MathColumnRef::Link(link, column) => (
-                resolver
-                    .resolve_stored_link(&link)
-                    .map(|resolved| resolved.target_table)
-                    .unwrap_or(link),
-                column,
-            ),
             MathColumnRef::Anchor(name, column) => (resolved_table_name(resolver, &name), column),
         })
         .collect::<Vec<_>>();
@@ -563,9 +549,6 @@ fn resolve_column_access(
 ) -> Result<crate::script_support::link_resolution::ResolvedLink, Status> {
     match origin {
         ColumnAccessOrigin::OwnRow => Ok(resolver.own_table()),
-        ColumnAccessOrigin::LinkOnly => resolver
-            .resolve_stored_link(name_in_script)
-            .map_err(Status::from),
         ColumnAccessOrigin::Anchor => resolver
             .resolve_stored(name_in_script)
             .map_err(Status::from),
@@ -944,31 +927,16 @@ fn infer_call_type(
             })
     };
 
-    if let Some(call) = roles_of(&function) {
-        if list.args.len() != call.argument_count {
-            return Err(crate::i18n::text_args(
-                "server-template-c9b1430c4527",
-                &[
-                    ("v0", format!("{}", function)),
-                    ("v1", format!("{}", call.argument_count - 1)),
-                ],
-            ));
-        }
+    if is_database_function(&function) && roles_of_call(&function, list.args.len()).is_none() {
+        return Err(arity_error_message(&function)
+            .unwrap_or_else(|| format!("{function} received wrong argument count")));
     }
 
     match function.as_str() {
-        "steel_get_own_column" => {
+        "steel_get_column" if list.args.len() == 2 => {
             return column_types
                 .own
                 .get(&literal(1)?)
-                .cloned()
-                .ok_or_else(|| "Referenced column metadata is unavailable".to_string())
-                .and_then(reject_row_money);
-        }
-        "steel_get_linked_column" => {
-            return column_types
-                .linked
-                .get(&(literal(1)?, literal(2)?))
                 .cloned()
                 .ok_or_else(|| "Referenced column metadata is unavailable".to_string())
                 .and_then(reject_row_money);
@@ -1433,8 +1401,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_self_reference_via_steel_get_own_column_even_when_link_shadows_table() {
-        let dependencies = dependencies(r#"(steel_get_own_column "total")"#);
+    fn rejects_self_reference_via_one_arg_steel_get_column_even_when_link_shadows_table() {
+        let dependencies = dependencies(r#"(steel_get_column "total")"#);
         let result = validate_no_target_column_self_reference(
             &dependencies,
             &LinkResolver::from_links("orders", &[("orders", "archived_orders", 2)]),
@@ -1446,23 +1414,18 @@ mod tests {
     }
 
     /// A link may be aliased with the name of the table that declares it. When
-    /// accessed as a link, reading the target's column of the same name is not
-    /// a self-reference.
+    /// accessed as a 2-arg link read, reading the target's column of the same
+    /// name is not a self-reference.
     #[test]
     fn an_alias_spelled_like_the_table_is_not_a_self_reference() {
-        for script in [
-            r#"(steel_get_column "1" "total")"#,
-            r#"(steel_get_linked_column "1" "total")"#,
-        ] {
-            let dependencies = dependencies(script);
-            let result = validate_no_target_column_self_reference(
-                &dependencies,
-                &LinkResolver::from_links("orders", &[("orders", "archived_orders", 2)]),
-                "total",
-            );
+        let dependencies = dependencies(r#"(steel_get_column "1" "total")"#);
+        let result = validate_no_target_column_self_reference(
+            &dependencies,
+            &LinkResolver::from_links("orders", &[("orders", "archived_orders", 2)]),
+            "total",
+        );
 
-            assert!(result.is_ok(), "{script}");
-        }
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -1582,7 +1545,7 @@ mod tests {
     fn only_real_calls_inside_arithmetic_are_type_checked() {
         let written = r#"; (steel_get_column "duch" "nic")
 (if #true
-    (decimal-mul (steel_get_own_column "amount") (steel_get_linked_column "odberatel" "zlava") (steel_get_column "faktura" "tax"))
+    (decimal-mul (steel_get_column "amount") (steel_get_column "odberatel" "zlava") (steel_get_column "faktura" "tax"))
     "(steel_get_column \"tiez\" \"nie\")")"#;
 
         let references =
@@ -1593,7 +1556,7 @@ mod tests {
             references,
             vec![
                 MathColumnRef::Own("amount".to_string()),
-                MathColumnRef::Link("odberatel".to_string(), "zlava".to_string()),
+                MathColumnRef::Anchor("odberatel".to_string(), "zlava".to_string()),
                 MathColumnRef::Anchor("faktura".to_string(), "tax".to_string()),
             ],
             "only the real calls may be found, preserving their origin and arguments"
@@ -1644,7 +1607,7 @@ mod tests {
             by_table: HashMap::new(),
         };
         let multiplied = result_type(
-            r#"(money-mul (steel_get_own_column "1") (steel_get_linked_column "1" "1"))"#,
+            r#"(money-mul (steel_get_column "1") (steel_get_column "1" "1"))"#,
             &columns,
         );
         assert_eq!(multiplied, ScriptValueType::Money(Some("EUR".to_string())));
