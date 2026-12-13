@@ -87,7 +87,7 @@ async fn generate(
         let mut bindings = Vec::new();
         for row in rows {
             let path: String = row.field_path;
-            let parts: Vec<_> = path.split('.').collect();
+            let parts = common::typst_contract::path_segments(&path)?;
             let depth = parts.iter().take_while(|part| part.ends_with("[]")).count();
             ensure!(depth < parts.len(), "Binding has no field path");
             let scope = parts[..depth].join(".");
@@ -388,7 +388,7 @@ fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
 
 fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
     let mut target = target;
-    let parts: Vec<_> = path.split('.').collect();
+    let parts = common::typst_contract::path_segments(path)?;
     for part in &parts[..parts.len() - 1] {
         target = target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
             .entry((*part).to_owned()).or_insert_with(|| json!({}));
