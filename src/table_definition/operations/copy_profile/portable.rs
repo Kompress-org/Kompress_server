@@ -2095,6 +2095,9 @@ fn reuse_completion(
 ) -> Option<ReuseCompletion> {
     let mut completed = actual.clone();
     completed.create = expected.create;
+    if completed.ui_helper.canonical_eq(&expected.ui_helper) {
+        completed.ui_helper = expected.ui_helper.clone();
+    }
     if expected.global || !expected.create {
         return (completed == *expected).then(Default::default);
     }
@@ -2267,7 +2270,7 @@ fn table_differences(
         (
             expected.lifecycle_policy != actual.lifecycle_policy
                 || expected.qr_input_config != actual.qr_input_config
-                || expected.ui_helper != actual.ui_helper,
+                || !expected.ui_helper.canonical_eq(&actual.ui_helper),
             BlueprintTablePart::Settings,
         ),
         (
@@ -2310,7 +2313,7 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "lifecycle policy differs"
     } else if expected.qr_input_config != actual.qr_input_config {
         "QR input configuration differs"
-    } else if expected.ui_helper != actual.ui_helper {
+    } else if !expected.ui_helper.canonical_eq(&actual.ui_helper) {
         "UI helper configuration differs"
     } else if expected.root_table != actual.root_table
         || expected.row_display_columns != actual.row_display_columns
@@ -4249,6 +4252,33 @@ mod tests {
             },
         );
         assert!(validate_declaration_references(&bad_source, &[karta.clone(), bad_source.clone()], &created).is_err());
+
+        let mut case_variant = tovar.clone();
+        case_variant.ui_helper.data_menu[0] =
+            common::ui_helper::UiHelperDataMenuItem::LinkedColumn {
+                link_column: "c.karty".into(),
+                source_column: "datum".into(),
+                label: Some("Dátum karty".into()),
+            };
+        assert!(reuse_completion(&tovar, &case_variant).is_some());
+        assert!(
+            !table_differences(&tovar, &case_variant)
+                .other_parts
+                .contains(&(BlueprintTablePart::Settings as i32))
+        );
+
+        let mut dup_case = tovar.clone();
+        dup_case.ui_helper.data_menu.push(
+            common::ui_helper::UiHelperDataMenuItem::LinkedColumn {
+                link_column: "c.karty".into(),
+                source_column: "datum".into(),
+                label: None,
+            },
+        );
+        assert!(
+            validate_declaration_references(&dup_case, &[karta.clone(), dup_case.clone()], &created)
+                .is_err()
+        );
 
         let mut changed = tovar.clone();
         changed.ui_helper.data_menu.pop();
