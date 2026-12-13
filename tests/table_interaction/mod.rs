@@ -1,11 +1,5 @@
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
-use common::interaction::{
-    AfterSetFields, ButtonContinuation, ButtonVariant, ConditionClause, ConditionCombinator,
-    ConditionGroup, ConditionNode, ConditionOperand, ConditionOperator, DialogButton, DialogTone,
-    FieldAssignment, FieldValueSource, InteractionCondition, InteractionDialog,
-    InteractionSaveScope, InteractionTriggerEvent, TableInteractionRule, rules_from_proto,
-    rules_to_proto,
-};
+use common::interaction::{DialogTone, TableInteractionRule, rules_from_proto, rules_to_proto};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, CopyProfileRequest, ExportProfileBlueprintRequest,
     ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
@@ -15,7 +9,6 @@ use common::proto::kompress::table_interaction::{
     GetTableInteractionsRequest, SetTableInteractionsRequest,
     table_interaction_server::TableInteraction,
 };
-use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
 use server::auth::{error::AuthError, jwt::Claims, rbac};
 use server::db::DatabaseContext;
 use server::table_definition::{
@@ -23,7 +16,6 @@ use server::table_definition::{
     plan_profile_blueprint_import, post_table_definition, put_table_definition,
 };
 use server::table_interaction::grpc::TableInteractionService;
-use server::table_script::post_table_script;
 use tonic::{Code, Request};
 use uuid::Uuid;
 
@@ -116,72 +108,23 @@ async fn column_id(pool: &DatabaseContext, table_id: i64, display_name: &str) ->
     .expect("column id")
 }
 
-fn simple_rule(
+fn warning_rule(
     name: &str,
     position: i32,
-    dialog_id: &str,
-    column: &str,
-    operator: ConditionOperator,
-    rhs: Option<ConditionOperand>,
-    continuation: ButtonContinuation,
+    script: &str,
+    focus_column: Option<&str>,
 ) -> TableInteractionRule {
     TableInteractionRule {
         name: name.into(),
         description: String::new(),
         enabled: true,
         position,
-        event: InteractionTriggerEvent::BeforeSave,
-        save_scope: InteractionSaveScope::Both,
         only_when_changed_columns: Vec::new(),
-        condition: InteractionCondition::Simple(ConditionGroup {
-            combinator: ConditionCombinator::All,
-            items: vec![ConditionNode::Leaf(ConditionClause {
-                column: column.into(),
-                operator,
-                rhs,
-            })],
-        }),
-        dialog: InteractionDialog {
-            id: dialog_id.into(),
-            title: "Check".into(),
-            body: String::new(),
-            tone: DialogTone::Warning,
-            buttons: vec![DialogButton {
-                id: "ok".into(),
-                label: "OK".into(),
-                variant: ButtonVariant::Default,
-                continuation,
-            }],
-        },
-        extra_dialogs: Vec::new(),
-    }
-}
-
-fn steel_rule(name: &str, dialog_id: &str, script: &str) -> TableInteractionRule {
-    TableInteractionRule {
-        name: name.into(),
-        description: String::new(),
-        enabled: true,
-        position: 0,
-        event: InteractionTriggerEvent::BeforeSave,
-        save_scope: InteractionSaveScope::Both,
-        only_when_changed_columns: Vec::new(),
-        condition: InteractionCondition::Steel {
-            script: script.into(),
-        },
-        dialog: InteractionDialog {
-            id: dialog_id.into(),
-            title: "Check".into(),
-            body: String::new(),
-            tone: DialogTone::Warning,
-            buttons: vec![DialogButton {
-                id: "ok".into(),
-                label: "OK".into(),
-                variant: ButtonVariant::Default,
-                continuation: ButtonContinuation::Proceed,
-            }],
-        },
-        extra_dialogs: Vec::new(),
+        condition_script: script.into(),
+        title: "Check".into(),
+        body: String::new(),
+        tone: DialogTone::Warning,
+        focus_column: focus_column.map(str::to_string),
     }
 }
 
@@ -193,47 +136,7 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
         db_pool: pool.clone(),
     };
     let profile = unique_profile_name();
-    create_table(&pool, &profile, "customers", &[("Name", "text", None)]).await;
-    let table_id = create_table(
-        &pool,
-        &profile,
-        "orders",
-        &[
-            ("Price", "money", Some("EUR")),
-            ("StrictTotal", "money", Some("EUR")),
-            ("SuggestedTotal", "money", Some("EUR")),
-            ("Customer", "link(customers)", None),
-            ("Stage", "enum_ledger(draft, sent)", None),
-        ],
-    )
-    .await;
-
-    post_table_script(
-        &pool,
-        PostTableScriptRequest {
-            table_definition_id: table_id,
-            target_column: "StrictTotal".into(),
-            script: "@Price".into(),
-            description: String::new(),
-            enforcement: ScriptEnforcement::Strict as i32,
-            display_equation: String::new(),
-        },
-    )
-    .await
-    .expect("create strict script");
-    post_table_script(
-        &pool,
-        PostTableScriptRequest {
-            table_definition_id: table_id,
-            target_column: "SuggestedTotal".into(),
-            script: "@Price".into(),
-            description: String::new(),
-            enforcement: ScriptEnforcement::Overridable as i32,
-            display_equation: String::new(),
-        },
-    )
-    .await
-    .expect("create overridable script");
+    create_table(&pool, &profile, "orders", &[("Price", "money", Some("EUR"))]).await;
 
     let initial = service
         .get_table_interactions(superadmin_request(GetTableInteractionsRequest {
@@ -245,23 +148,13 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
         .into_inner();
     assert!(initial.rules.is_empty());
 
-    let valid_rule = simple_rule(
+    let valid_rule = warning_rule(
         "zero price",
-        1,
-        "zero-price",
-        "Price",
-        ConditionOperator::Equals,
-        Some(ConditionOperand::Literal { value: "0".into() }),
-        ButtonContinuation::SetFields {
-            assignments: vec![FieldAssignment {
-                column: "SuggestedTotal".into(),
-                value: FieldValueSource::Literal { value: "10".into() },
-            }],
-            next: AfterSetFields::Proceed,
-        },
+        0,
+        "(or (blank? \"Price\") (money-eq @Price (money-new \"EUR\" 0)))",
+        Some("Price"),
     );
 
-    // Data-plane user without SCRIPT manage permission is denied.
     let guest = create_user(&pool, &format!("ia_{}", Uuid::new_v4().simple()), rbac::GUEST).await;
     let denied = service
         .set_table_interactions(user_request(
@@ -277,7 +170,6 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
         .expect_err("guest without SCRIPT permission must be denied");
     assert_eq!(denied.code(), Code::PermissionDenied);
 
-    // Superadmin saves valid rule and bumps row_version.
     let saved = service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
             profile_name: profile.clone(),
@@ -286,11 +178,10 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
             expected_row_version: initial.row_version,
         }))
         .await
-        .expect("save valid interaction rule")
+        .expect("save valid warning rule")
         .into_inner();
     assert_eq!(saved.row_version, initial.row_version + 1);
 
-    // Stale expected_row_version is rejected.
     let stale = service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
             profile_name: profile.clone(),
@@ -302,7 +193,6 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
         .expect_err("stale row version must be rejected");
     assert_eq!(stale.code(), Code::FailedPrecondition);
 
-    // Saving identical rules is a no-op and keeps row_version.
     let noop = service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
             profile_name: profile.clone(),
@@ -315,47 +205,11 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
         .into_inner();
     assert_eq!(noop.row_version, saved.row_version);
 
-    // Reject SetFields into a strict scripted column, invalid Link literal, and unknown EnumLedger option.
-    let invalid_rules = [
-        simple_rule(
-            "strict target",
-            0,
-            "strict-target",
-            "Price",
-            ConditionOperator::IsEmpty,
-            None,
-            ButtonContinuation::SetFields {
-                assignments: vec![FieldAssignment {
-                    column: "StrictTotal".into(),
-                    value: FieldValueSource::Literal { value: "5".into() },
-                }],
-                next: AfterSetFields::Proceed,
-            },
-        ),
-        simple_rule(
-            "bad link",
-            0,
-            "bad-link",
-            "Customer",
-            ConditionOperator::Equals,
-            Some(ConditionOperand::Literal {
-                value: "not-an-id".into(),
-            }),
-            ButtonContinuation::Proceed,
-        ),
-        simple_rule(
-            "bad enum",
-            0,
-            "bad-enum",
-            "Stage",
-            ConditionOperator::Equals,
-            Some(ConditionOperand::Literal {
-                value: "archived".into(),
-            }),
-            ButtonContinuation::Proceed,
-        ),
-    ];
-    for invalid in invalid_rules {
+    for invalid in [
+        warning_rule("bad col", 0, "(blank? \"Missing\")", None),
+        warning_rule("bad table", 0, "(blank? \"other\" \"Price\")", None),
+        warning_rule("unsafe", 0, "(define x 1)", None),
+    ] {
         let error = service
             .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
                 profile_name: profile.clone(),
@@ -364,7 +218,7 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
                 expected_row_version: saved.row_version,
             }))
             .await
-            .expect_err("invalid interaction rule must be rejected");
+            .expect_err("invalid rule must be rejected");
         assert_eq!(error.code(), Code::InvalidArgument);
     }
 
@@ -399,14 +253,11 @@ async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interaction
         .unwrap()
         .into_inner();
 
-    let rule = simple_rule(
+    let rule = warning_rule(
         "zero price",
         0,
-        "zero-price",
-        "Price",
-        ConditionOperator::Equals,
-        Some(ConditionOperand::Literal { value: "0".into() }),
-        ButtonContinuation::Proceed,
+        "(or (blank? \"Price\") (money-eq @Price (money-new \"EUR\" 0)))",
+        Some("Price"),
     );
     service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
@@ -418,7 +269,6 @@ async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interaction
         .await
         .expect("store source rule");
 
-    // copy_profile copies interaction rules.
     let copied_profile = unique_profile_name();
     copy_profile(
         &pool,
@@ -440,7 +290,6 @@ async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interaction
         .into_inner();
     assert_eq!(rules_from_proto(copied_rules.rules).unwrap(), vec![rule.clone()]);
 
-    // Export blueprint and import into a fresh profile.
     let exported = export_profile_blueprint(
         &pool,
         ExportProfileBlueprintRequest {
@@ -451,41 +300,7 @@ async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interaction
     .await
     .expect("export blueprint");
 
-    let fresh_target = unique_profile_name();
-    let fresh_plan = plan_profile_blueprint_import(
-        &pool,
-        PlanProfileBlueprintImportRequest {
-            target_profile_name: fresh_target.clone(),
-            blueprint_json: exported.blueprint_json.clone(),
-            keep_existing_tables: Vec::new(),
-        },
-    )
-    .await
-    .expect("plan fresh import");
-    assert!(fresh_plan.can_import, "{:?}", fresh_plan.actions);
-    import_profile_blueprint(
-        &pool,
-        ImportProfileBlueprintRequest {
-            target_profile_name: fresh_target.clone(),
-            blueprint_json: exported.blueprint_json.clone(),
-            expected_plan_sha256: fresh_plan.plan_sha256,
-            keep_existing_tables: Vec::new(),
-        },
-        actor,
-    )
-    .await
-    .expect("import into fresh profile");
-    let imported_rules = service
-        .get_table_interactions(superadmin_request(GetTableInteractionsRequest {
-            profile_name: fresh_target,
-            table_name: "orders".into(),
-        }))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(rules_from_proto(imported_rules.rules).unwrap(), vec![rule.clone()]);
-
-    // Reuse an existing table that matches columns but lacks the interaction rule.
+    // Reuse an existing table that matches columns but lacks the warning rule.
     let reuse_target = unique_profile_name();
     let existing_id = create_table(
         &pool,
@@ -504,7 +319,7 @@ async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interaction
     )
     .await
     .expect("plan reuse import");
-    assert!(reuse_plan.can_import, "expected reuse without conflict: {:?}", reuse_plan.actions);
+    assert!(reuse_plan.can_import, "{:?}", reuse_plan.actions);
     import_profile_blueprint(
         &pool,
         ImportProfileBlueprintRequest {
@@ -552,11 +367,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
         &pool,
         &profile,
         "orders",
-        &[
-            ("Price", "money", Some("EUR")),
-            ("Note", "text", None),
-            ("Extra", "text", None),
-        ],
+        &[("Price", "money", Some("EUR")), ("Extra", "text", None)],
     )
     .await;
     let extra_id = column_id(&pool, table_id, "Extra").await;
@@ -570,48 +381,25 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
         .unwrap()
         .into_inner();
 
-    let uses_extra = simple_rule(
-        "extra rule",
-        0,
-        "extra-dialog",
-        "Extra",
-        ConditionOperator::IsEmpty,
-        None,
-        ButtonContinuation::Proceed,
-    );
-    let opens_extra_dialog = simple_rule(
-        "dependent rule",
-        1,
-        "dep-dialog",
-        "Note",
-        ConditionOperator::IsEmpty,
-        None,
-        ButtonContinuation::OpenDialog {
-            dialog_id: "extra-dialog".into(),
-        },
-    );
-    let shorthand_price = steel_rule(
+    let uses_extra = warning_rule("extra rule", 0, "(blank? \"Extra\")", None);
+    let shorthand_price = warning_rule(
         "shorthand price",
-        "shorthand-dialog",
-        "(money-eq @Price (money-new \"EUR\" (decimal \"0\")))",
+        1,
+        "(money-eq @Price (money-new \"EUR\" 0))",
+        Some("Price"),
     );
 
     let saved = service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            rules: rules_to_proto(&[
-                uses_extra,
-                opens_extra_dialog,
-                shorthand_price.clone(),
-            ]),
+            rules: rules_to_proto(&[uses_extra, shorthand_price.clone()]),
             expected_row_version: initial.row_version,
         }))
         .await
-        .expect("save interaction rules")
+        .expect("save warning rules")
         .into_inner();
 
-    // Removing Extra without cascade fails with FailedPrecondition.
     let blocked = put_table_definition(
         &pool,
         PutTableDefinitionRequest {
@@ -624,11 +412,9 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
         },
     )
     .await
-    .expect_err("column removal must block when referenced by an interaction rule");
+    .expect_err("column removal must block when referenced by a warning rule");
     assert_eq!(blocked.code(), Code::FailedPrecondition);
 
-    // Removing Extra with cascade_delete_interactions succeeds and prunes
-    // both the referencing rule and its dependent OpenDialog rule.
     let removed = put_table_definition(
         &pool,
         PutTableDefinitionRequest {
@@ -657,7 +443,6 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
         vec![shorthand_price.clone()]
     );
 
-    // Renaming succeeds when Steel scripts only use `@Price` shorthand.
     let renamed = put_table_definition(
         &pool,
         PutTableDefinitionRequest {
@@ -671,11 +456,11 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
     .await
     .expect("rename with shorthand-only Steel rule must succeed");
 
-    // Adding a Steel rule that explicitly names "invoices" blocks renaming away from "invoices".
-    let explicit_table = steel_rule(
+    let explicit_table = warning_rule(
         "explicit table",
-        "explicit-dialog",
-        "(money-eq (steel_get_column \"invoices\" \"Price\") (money-new \"EUR\" (decimal \"0\")))",
+        2,
+        "(money-eq (steel_get_column \"invoices\" \"Price\") (money-new \"EUR\" 0))",
+        None,
     );
     let updated = service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {

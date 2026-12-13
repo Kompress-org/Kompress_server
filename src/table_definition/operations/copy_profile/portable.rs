@@ -3606,17 +3606,9 @@ mod tests {
         expected.interactions.push(
             serde_json::from_value(serde_json::json!({
                 "name": "empty note",
-                "event": "before_save",
-                "condition": {
-                    "kind": "simple",
-                    "combinator": "all",
-                    "items": [{ "kind": "leaf", "column": "Note", "operator": "is_empty" }],
-                },
-                "dialog": {
-                    "id": "empty-note",
-                    "title": "Empty note",
-                    "buttons": [{ "id": "ok", "label": "OK", "continuation": { "kind": "proceed" } }],
-                },
+                "condition_script": "(blank? \"Note\")",
+                "title": "Empty note",
+                "tone": "warning",
             }))
             .unwrap(),
         );
@@ -3645,7 +3637,7 @@ mod tests {
         );
         actual.interactions = expected.interactions.clone();
         assert_eq!(reuse_completion(&expected, &actual), Some(Default::default()));
-        actual.interactions[0].dialog.title = "User edit".into();
+        actual.interactions[0].title = "User edit".into();
         assert!(reuse_completion(&expected, &actual).is_none());
         actual.interactions = expected.interactions.clone();
         actual.scripts[0].script = "\"user edit\"".into();
