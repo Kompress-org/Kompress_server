@@ -14,6 +14,7 @@ pub mod money_sql_semantics;
 pub mod quantity_ledger;
 pub mod search2;
 pub mod table_definition;
+pub mod table_interaction;
 pub mod table_script;
 pub mod table_structure;
 pub mod table_validation;

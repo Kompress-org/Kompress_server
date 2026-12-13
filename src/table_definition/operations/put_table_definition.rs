@@ -158,6 +158,7 @@ pub async fn put_table_definition(
         rename_requested,
         request.expected_row_version,
         request.remove_column_ids,
+        request.cascade_delete_interactions,
         prepared_additions,
         request.replacement,
     )
@@ -168,6 +169,7 @@ pub async fn put_table_definition(
     Ok(response)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_put(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -176,6 +178,7 @@ async fn execute_put(
     rename_requested: bool,
     expected_row_version: i64,
     mut remove_column_ids: Vec<i64>,
+    cascade_delete_interactions: bool,
     prepared_additions: Option<PreparedPutAdditions>,
     replacement: Option<EmptyTableDefinition>,
 ) -> Result<PutTableDefinitionResponse, Status> {
@@ -259,6 +262,7 @@ async fn execute_put(
                 &resolved.schema_name,
                 &stored_table_name,
                 &remove_column_ids,
+                cascade_delete_interactions,
             )
             .await?,
         );
@@ -349,6 +353,7 @@ async fn rename_table(
             &[("v0", format!("{}", new_name))],
         ));
     }
+    crate::table_interaction::repo::guard_table_rename(&mut **tx, table.id, old_name).await?;
 
     // Indexes are schema-scoped, so leaving their old table prefix behind
     // would prevent creating another table with the released name. Reading
@@ -461,6 +466,7 @@ async fn remove_columns(
     schema_name: &str,
     table_name: &str,
     remove_column_ids: &[i64],
+    cascade_delete_interactions: bool,
 ) -> Result<String, Status> {
     let columns = sqlx::query!(
         r#"SELECT id, physical_name, display_name, field_type, generated_from_physical_column
@@ -558,6 +564,18 @@ async fn remove_columns(
     crate::column_types::conversion::guard_column_removal(tx, remove_column_ids).await?;
     crate::ledgers::posting::guard_column_removal(tx, remove_column_ids).await?;
     let removed = remove_ids.iter().map(|id| by_id[id]).collect::<Vec<_>>();
+    let removed_names = removed
+        .iter()
+        .map(|column| column.display_name.as_str())
+        .collect::<HashSet<_>>();
+    crate::table_interaction::repo::guard_or_cascade_column_removal(
+        tx,
+        table.id,
+        table_name,
+        &removed_names,
+        cascade_delete_interactions,
+    )
+    .await?;
     let physical_names = removed
         .iter()
         .map(|column| column.physical_name.clone())
@@ -616,10 +634,6 @@ async fn remove_columns(
                 .collect::<Vec<_>>(),
         )
         .await?;
-    let removed_names = removed
-        .iter()
-        .map(|column| column.display_name.as_str())
-        .collect::<HashSet<_>>();
     let removed_physicals = removed
         .iter()
         .map(|column| column.physical_name.as_str())

@@ -46,6 +46,7 @@ enum TableImportOperation {
         id: i64,
         validations: Vec<ValidationDeclaration>,
         scripts: Vec<ScriptDeclaration>,
+        interactions: Vec<common::interaction::TableInteractionRule>,
     },
     Conflict {
         detail: String,
@@ -1791,11 +1792,12 @@ async fn plan_in_tx(
                 }
                 Err(error) => (None, error.message().to_string(), None),
             };
-            if let Some((validations, scripts)) = completion {
+            if let Some((validations, scripts, interactions)) = completion {
                 TableImportOperation::Reuse {
                     id,
                     validations,
                     scripts,
+                    interactions,
                 }
             } else if keep_requested {
                 kept = true;
@@ -1803,6 +1805,7 @@ async fn plan_in_tx(
                     id,
                     validations: Vec::new(),
                     scripts: Vec::new(),
+                    interactions: Vec::new(),
                 }
             } else {
                 TableImportOperation::Conflict {
@@ -1841,8 +1844,9 @@ async fn plan_in_tx(
             TableImportOperation::Reuse {
                 validations,
                 scripts,
+                interactions,
                 ..
-            } if !validations.is_empty() || !scripts.is_empty() => (
+            } if !validations.is_empty() || !scripts.is_empty() || !interactions.is_empty() => (
                 BlueprintActionKind::Reuse,
                 "table definition matches; missing scripts and validations will be imported",
             ),
@@ -2031,13 +2035,20 @@ fn with_resolved_currencies(
     resolved
 }
 
-/// The validations and scripts an existing table lacks, when everything else
-/// about it is what the blueprint declares. A table the blueprint creates may
-/// gain validations and scripts; one it only depends on must match exactly.
+type ReuseCompletion = (
+    Vec<ValidationDeclaration>,
+    Vec<ScriptDeclaration>,
+    Vec<common::interaction::TableInteractionRule>,
+);
+
+/// The validations, scripts, and interactions an existing table lacks, when
+/// everything else about it is what the blueprint declares. A table the
+/// blueprint creates may gain validations, scripts, and interactions; one it
+/// only depends on must match exactly.
 fn reuse_completion(
     expected: &TableDeclaration,
     actual: &TableDeclaration,
-) -> Option<(Vec<ValidationDeclaration>, Vec<ScriptDeclaration>)> {
+) -> Option<ReuseCompletion> {
     let mut completed = actual.clone();
     completed.create = expected.create;
     if expected.global || !expected.create {
@@ -2051,11 +2062,16 @@ fn reuse_completion(
             .validations
             .iter()
             .any(|validation| !expected.validations.contains(validation))
+        || actual
+            .interactions
+            .iter()
+            .any(|rule| !expected.interactions.contains(rule))
     {
         return None;
     }
     completed.scripts = expected.scripts.clone();
     completed.validations = expected.validations.clone();
+    completed.interactions = expected.interactions.clone();
     (completed == *expected).then(|| {
         (
             expected
@@ -2068,6 +2084,12 @@ fn reuse_completion(
                 .scripts
                 .iter()
                 .filter(|item| !actual.scripts.contains(item))
+                .cloned()
+                .collect(),
+            expected
+                .interactions
+                .iter()
+                .filter(|item| !actual.interactions.contains(item))
                 .cloned()
                 .collect(),
         )
@@ -2610,11 +2632,12 @@ async fn apply_blueprint(
         crate::table_interaction::repo::replace_for_table(tx, id, &table.interactions).await?;
     }
 
-    for operation in &plan.tables {
+    for (table, operation) in blueprint.tables.iter().zip(&plan.tables) {
         if let TableImportOperation::Reuse {
             id,
             validations,
             scripts,
+            interactions,
         } = operation
         {
             for validation in validations {
@@ -2625,6 +2648,16 @@ async fn apply_blueprint(
                 .await?;
             }
             store_scripts(tx, *id, scripts).await?;
+            if !interactions.is_empty() {
+                let mut merged =
+                    crate::table_interaction::repo::load_for_table(&mut **tx, *id).await?;
+                merged.extend(interactions.iter().cloned());
+                crate::table_interaction::repo::validate_rules_for_table(
+                    &mut **tx, *id, &table.name, &merged,
+                )
+                .await?;
+                crate::table_interaction::repo::replace_for_table(tx, *id, &merged).await?;
+            }
         }
     }
 
@@ -3570,18 +3603,51 @@ mod tests {
             changes: serde_json::from_value(serde_json::json!({ "required": true })).unwrap(),
             locked: false,
         });
+        expected.interactions.push(
+            serde_json::from_value(serde_json::json!({
+                "name": "empty note",
+                "event": "before_save",
+                "condition": {
+                    "kind": "simple",
+                    "combinator": "all",
+                    "items": [{ "kind": "leaf", "column": "Note", "operator": "is_empty" }],
+                },
+                "dialog": {
+                    "id": "empty-note",
+                    "title": "Empty note",
+                    "buttons": [{ "id": "ok", "label": "OK", "continuation": { "kind": "proceed" } }],
+                },
+            }))
+            .unwrap(),
+        );
         let mut actual = table("orders", false);
         assert_eq!(
             reuse_completion(&expected, &actual),
-            Some((expected.validations.clone(), expected.scripts.clone()))
+            Some((
+                expected.validations.clone(),
+                expected.scripts.clone(),
+                expected.interactions.clone(),
+            ))
         );
         actual.scripts = expected.scripts.clone();
         assert_eq!(
             reuse_completion(&expected, &actual),
-            Some((expected.validations.clone(), Vec::new()))
+            Some((
+                expected.validations.clone(),
+                Vec::new(),
+                expected.interactions.clone(),
+            ))
         );
         actual.validations = expected.validations.clone();
+        assert_eq!(
+            reuse_completion(&expected, &actual),
+            Some((Vec::new(), Vec::new(), expected.interactions.clone()))
+        );
+        actual.interactions = expected.interactions.clone();
         assert_eq!(reuse_completion(&expected, &actual), Some(Default::default()));
+        actual.interactions[0].dialog.title = "User edit".into();
+        assert!(reuse_completion(&expected, &actual).is_none());
+        actual.interactions = expected.interactions.clone();
         actual.scripts[0].script = "\"user edit\"".into();
         assert!(reuse_completion(&expected, &actual).is_none());
         actual.scripts = expected.scripts.clone();

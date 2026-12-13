@@ -1,9 +1,9 @@
 // src/table_interaction/repo.rs
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use common::field_type::FieldType;
-use common::interaction::{ColumnEvalMeta, TableInteractionRule};
+use common::interaction::{ButtonContinuation, ColumnEvalMeta, TableInteractionRule};
 use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::{Code, Status};
@@ -86,16 +86,24 @@ pub(crate) async fn copy_for_table(
     Ok(())
 }
 
-/// The table's columns by display name, as rules read them: their type and,
-/// for a money column kept in one currency, that currency. Child reference
-/// columns hold no value of their own on a form, so rules cannot name them.
+/// The table's columns by display name, as rules read them: their type,
+/// fixed money currency (when any), and whether they are read-only on forms
+/// (strict scripted columns, non-overridable lookup projections, or derived
+/// companions). Child reference columns hold no value of their own on a form,
+/// so rules cannot name them.
 pub(crate) async fn load_table_column_metas(
     executor: impl PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<HashMap<String, ColumnEvalMeta>, Status> {
-    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
-        "SELECT display_name, field_type, currency FROM table_definition_columns
-         WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool)>(
+        "SELECT tdc.display_name,
+                tdc.field_type,
+                tdc.currency,
+                tdc.generated_from_physical_column,
+                (EXISTS (SELECT 1 FROM table_scripts ts WHERE ts.table_definitions_id = tdc.table_definition_id AND ts.target_column = tdc.physical_name AND ts.enforcement = 'strict')
+                 OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = tdc.id AND NOT p.overridable)) AS is_computed
+         FROM table_definition_columns tdc
+         WHERE tdc.table_definition_id = $1 AND tdc.child_link_column_id IS NULL",
     )
     .bind(table_definition_id)
     .fetch_all(executor)
@@ -103,19 +111,139 @@ pub(crate) async fn load_table_column_metas(
     .map_err(|error| crate::error::internal(format!("Failed to read table columns: {error}")))?;
 
     rows.into_iter()
-        .map(|(display_name, field_type, currency)| {
-            let field_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
-            Ok((display_name, column_meta(field_type, currency)))
-        })
+        .map(
+            |(display_name, field_type, currency, generated_from, is_computed)| {
+                let field_type = FieldType::parse(&field_type).map_err(crate::error::internal)?;
+                let read_only = is_computed
+                    || crate::table_definition::models::column_semantics(
+                        &field_type,
+                        generated_from.as_deref(),
+                    )
+                    .read_only;
+                Ok((display_name, column_meta(field_type, currency, read_only)))
+            },
+        )
         .collect()
 }
 
-fn column_meta(field_type: FieldType, currency: Option<String>) -> ColumnEvalMeta {
+fn column_meta(field_type: FieldType, currency: Option<String>, read_only: bool) -> ColumnEvalMeta {
     let currency = currency
         .filter(|_| field_type.is_money())
         .map(|code| code.trim().to_owned())
         .filter(|code| !code.is_empty());
-    ColumnEvalMeta::new(field_type, currency)
+    ColumnEvalMeta::new(field_type, currency).with_read_only(read_only)
+}
+
+/// Checks whether removing `removed_display_names` affects any interaction rule
+/// of the table. By default, a referencing rule blocks the removal; when
+/// `cascade_delete` is true, referencing rules (and any remaining rule whose
+/// `OpenDialog` targets a dialog owned by a removed rule) are deleted instead.
+pub(crate) async fn guard_or_cascade_column_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    table_name: &str,
+    removed_display_names: &HashSet<&str>,
+    cascade_delete: bool,
+) -> Result<(), Status> {
+    if removed_display_names.is_empty() {
+        return Ok(());
+    }
+    let rules = load_for_table(&mut **tx, table_definition_id).await?;
+    if rules.is_empty() {
+        return Ok(());
+    }
+    if !cascade_delete {
+        if let Some((column, rule_name)) =
+            first_column_usage(&rules, table_name, removed_display_names)
+        {
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition,
+                "server-column-interaction-used",
+                &[("column", column), ("rule", rule_name)],
+            ));
+        }
+        return Ok(());
+    }
+    let kept = prune_for_removed_columns(rules, table_name, removed_display_names);
+    replace_for_table(tx, table_definition_id, &kept).await?;
+    Ok(())
+}
+
+/// Rejects renaming `old_table_name` when an interaction rule's Steel script
+/// explicitly hardcodes that table name.
+pub(crate) async fn guard_table_rename(
+    executor: impl PgExecutor<'_>,
+    table_definition_id: i64,
+    old_table_name: &str,
+) -> Result<(), Status> {
+    let rules = load_for_table(executor, table_definition_id).await?;
+    if let Some(rule) = rules
+        .iter()
+        .find(|rule| common::interaction_eval::rule_explicitly_names_table(rule, old_table_name))
+    {
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-table-rename-interaction-used",
+            &[
+                ("table", old_table_name.to_owned()),
+                ("rule", rule.name.clone()),
+            ],
+        ));
+    }
+    Ok(())
+}
+
+fn first_column_usage(
+    rules: &[TableInteractionRule],
+    table_name: &str,
+    removed_display_names: &HashSet<&str>,
+) -> Option<(String, String)> {
+    for rule in rules {
+        let referenced = common::interaction_eval::all_referenced_columns(rule, table_name);
+        if let Some(column) = referenced
+            .into_iter()
+            .find(|column| removed_display_names.contains(column.as_str()))
+        {
+            return Some((column, rule.name.clone()));
+        }
+    }
+    None
+}
+
+fn prune_for_removed_columns(
+    rules: Vec<TableInteractionRule>,
+    table_name: &str,
+    removed_display_names: &HashSet<&str>,
+) -> Vec<TableInteractionRule> {
+    let mut kept: Vec<TableInteractionRule> = rules
+        .into_iter()
+        .filter(|rule| {
+            !common::interaction_eval::all_referenced_columns(rule, table_name)
+                .iter()
+                .any(|column| removed_display_names.contains(column.as_str()))
+        })
+        .collect();
+    // Cascade-deleting a rule may remove a dialog opened by another rule; keep
+    // pruning until every surviving OpenDialog target still exists.
+    loop {
+        let dialog_ids: HashSet<String> = kept
+            .iter()
+            .flat_map(|rule| rule.dialogs().map(|dialog| dialog.id.clone()))
+            .collect();
+        let before = kept.len();
+        kept.retain(|rule| {
+            rule.dialogs().all(|dialog| {
+                dialog.buttons.iter().all(|button| match &button.continuation {
+                    ButtonContinuation::OpenDialog { dialog_id } => dialog_ids.contains(dialog_id),
+                    _ => true,
+                })
+            })
+        });
+        if kept.len() == before {
+            break;
+        }
+    }
+    kept
 }
 
 /// Checks rules before they are stored: their shape, the columns they name
@@ -242,11 +370,57 @@ mod tests {
     #[test]
     fn only_money_columns_keep_a_currency() {
         assert_eq!(
-            column_meta(FieldType::Money, Some(" EUR ".into())).currency.as_deref(),
+            column_meta(FieldType::Money, Some(" EUR ".into()), false).currency.as_deref(),
             Some("EUR")
         );
-        assert_eq!(column_meta(FieldType::Money, Some(String::new())).currency, None);
-        assert_eq!(column_meta(FieldType::Text, Some("EUR".into())).currency, None);
+        assert_eq!(column_meta(FieldType::Money, Some(String::new()), false).currency, None);
+        assert_eq!(column_meta(FieldType::Text, Some("EUR".into()), true).currency, None);
+        assert!(column_meta(FieldType::Text, None, true).read_only);
+    }
+
+    #[test]
+    fn pruning_removed_columns_cascades_dependent_open_dialog_rules() {
+        let mut owner = rule("owner", 0, price_is("0"));
+        owner.dialog.id = "owner-dialog".into();
+
+        let mut dependent = rule(
+            "dependent",
+            1,
+            InteractionCondition::Simple(ConditionGroup {
+                combinator: ConditionCombinator::All,
+                items: vec![ConditionNode::Leaf(ConditionClause {
+                    column: "Note".into(),
+                    operator: ConditionOperator::IsEmpty,
+                    rhs: None,
+                })],
+            }),
+        );
+        dependent.dialog.id = "dep-dialog".into();
+        dependent.dialog.buttons[0].continuation = ButtonContinuation::OpenDialog {
+            dialog_id: "owner-dialog".into(),
+        };
+
+        let independent = rule(
+            "independent",
+            2,
+            InteractionCondition::Simple(ConditionGroup {
+                combinator: ConditionCombinator::All,
+                items: vec![ConditionNode::Leaf(ConditionClause {
+                    column: "Note".into(),
+                    operator: ConditionOperator::IsEmpty,
+                    rhs: None,
+                })],
+            }),
+        );
+
+        let removed = HashSet::from(["Price"]);
+        assert_eq!(
+            first_column_usage(&[owner.clone(), dependent.clone(), independent.clone()], "orders", &removed),
+            Some(("Price".into(), "owner".into()))
+        );
+        let kept = prune_for_removed_columns(vec![owner, dependent, independent], "orders", &removed);
+        let names: Vec<&str> = kept.iter().map(|rule| rule.name.as_str()).collect();
+        assert_eq!(names, ["independent"]);
     }
 
     #[test]
