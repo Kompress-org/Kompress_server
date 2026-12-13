@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use common::alias::canonical_alias;
 pub use common::ui_helper::{TableUiHelperConfig, UiHelperDataMenuItem};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::Status;
@@ -224,7 +225,7 @@ pub(crate) async fn restore_ui_helper_in_tx(
         .map_err(crate::error::internal)?;
     let own_by_canonical: HashMap<String, String> = own_mappings
         .iter()
-        .map(|col| (col.display_name.to_lowercase(), col.physical_name.clone()))
+        .map(|col| (canonical_alias(&col.display_name), col.physical_name.clone()))
         .collect();
     let link_targets = load_link_targets(&mut **tx, &[table_definition_id]).await?;
     let mut target_columns_cache: HashMap<i64, HashMap<String, String>> = HashMap::new();
@@ -238,7 +239,7 @@ pub(crate) async fn restore_ui_helper_in_tx(
                 label,
             } => {
                 let link_physical = own_by_canonical
-                    .get(&link_column.trim().to_lowercase())
+                    .get(&canonical_alias(link_column))
                     .cloned()
                     .ok_or_else(|| {
                         Status::invalid_argument(format!(
@@ -259,12 +260,12 @@ pub(crate) async fn restore_ui_helper_in_tx(
                     target_columns_cache.insert(
                         target_id,
                         cols.into_iter()
-                            .map(|col| (col.display_name.to_lowercase(), col.physical_name))
+                            .map(|col| (canonical_alias(&col.display_name), col.physical_name))
                             .collect(),
                     );
                 }
                 let source_physical = target_columns_cache[&target_id]
-                    .get(&source_column.trim().to_lowercase())
+                    .get(&canonical_alias(source_column))
                     .cloned()
                     .ok_or_else(|| {
                         Status::invalid_argument(format!(
@@ -279,7 +280,7 @@ pub(crate) async fn restore_ui_helper_in_tx(
             }
             UiHelperDataMenuItem::Column { column, label } => {
                 let col_physical = own_by_canonical
-                    .get(&column.trim().to_lowercase())
+                    .get(&canonical_alias(column))
                     .cloned()
                     .ok_or_else(|| {
                         Status::invalid_argument(format!("Unknown ui_helper column '{column}'"))
