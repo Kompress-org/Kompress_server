@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use common::alias::canonical_alias;
 pub use common::ui_helper::{TableUiHelperConfig, UiHelperDataMenuItem};
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
@@ -114,10 +114,8 @@ fn resolve_public_items(
     TableUiHelperConfig { data_menu }.normalized()
 }
 
-/// Batch-loads non-default UI helper configs for `table_ids` and translates
-/// their physical column references into public display aliases.
-pub(crate) async fn load_table_ui_helpers_public(
-    executor: &sqlx::PgPool,
+async fn load_table_ui_helpers_public_conn(
+    conn: &mut PgConnection,
     table_ids: &[i64],
 ) -> Result<HashMap<i64, TableUiHelperConfig>, Status> {
     if table_ids.is_empty() {
@@ -129,7 +127,7 @@ pub(crate) async fn load_table_ui_helpers_public(
          WHERE id = ANY($1::bigint[]) AND deleted = FALSE AND ui_helper <> '{}'::JSONB",
     )
     .bind(table_ids)
-    .fetch_all(executor)
+    .fetch_all(&mut *conn)
     .await
     .map_err(crate::error::internal)?;
     if rows.is_empty() {
@@ -149,11 +147,11 @@ pub(crate) async fn load_table_ui_helpers_public(
         return Ok(HashMap::new());
     }
 
-    let link_targets = load_link_targets(executor, &configured_ids).await?;
+    let link_targets = load_link_targets(&mut *conn, &configured_ids).await?;
     let mut all_table_ids: HashSet<i64> = configured_ids.iter().copied().collect();
     all_table_ids.extend(link_targets.values().copied());
     let all_ids: Vec<i64> = all_table_ids.into_iter().collect();
-    let names = load_physical_to_display(executor, &all_ids).await?;
+    let names = load_physical_to_display(&mut *conn, &all_ids).await?;
 
     let mut out = HashMap::with_capacity(parsed.len());
     for (table_id, physical) in parsed {
@@ -165,26 +163,28 @@ pub(crate) async fn load_table_ui_helpers_public(
     Ok(out)
 }
 
+/// Batch-loads non-default UI helper configs for `table_ids` and translates
+/// their physical column references into public display aliases.
+pub(crate) async fn load_table_ui_helpers_public(
+    pool: &sqlx::PgPool,
+    table_ids: &[i64],
+) -> Result<HashMap<i64, TableUiHelperConfig>, Status> {
+    if table_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut conn = pool.acquire().await.map_err(crate::error::internal)?;
+    load_table_ui_helpers_public_conn(&mut conn, table_ids).await
+}
+
 /// Loads one table's UI helper inside a transaction and translates it to public display aliases.
 pub(crate) async fn load_table_ui_helper_public_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
 ) -> Result<TableUiHelperConfig, Status> {
-    let physical = load_table_ui_helper_raw(&mut **tx, table_definition_id).await?;
-    if physical.is_default() {
-        return Ok(physical);
-    }
-    let link_targets = load_link_targets(&mut **tx, &[table_definition_id]).await?;
-    let mut all_table_ids = HashSet::from([table_definition_id]);
-    all_table_ids.extend(link_targets.values().copied());
-    let all_ids: Vec<i64> = all_table_ids.into_iter().collect();
-    let names = load_physical_to_display(&mut **tx, &all_ids).await?;
-    Ok(resolve_public_items(
-        table_definition_id,
-        physical,
-        &link_targets,
-        &names,
-    ))
+    Ok(load_table_ui_helpers_public_conn(tx, &[table_definition_id])
+        .await?
+        .remove(&table_definition_id)
+        .unwrap_or_default())
 }
 
 async fn store_ui_helper(
@@ -304,12 +304,25 @@ pub(crate) async fn copy_ui_helpers(
     tx: &mut Transaction<'_, Postgres>,
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
-    for (source_id, target_id) in table_id_map {
-        let config = load_table_ui_helper_raw(&mut **tx, *source_id).await?;
-        if !config.is_default() {
-            store_ui_helper(tx, *target_id, &config).await?;
-        }
+    if table_id_map.is_empty() {
+        return Ok(());
     }
+    let (source_ids, target_ids): (Vec<i64>, Vec<i64>) =
+        table_id_map.iter().map(|(&s, &t)| (s, t)).unzip();
+    sqlx::query(
+        "UPDATE table_definitions AS dst
+         SET ui_helper = src.ui_helper
+         FROM unnest($1::bigint[], $2::bigint[]) AS mapping(source_id, target_id)
+         JOIN table_definitions AS src ON src.id = mapping.source_id
+         WHERE dst.id = mapping.target_id
+           AND src.ui_helper <> '{}'::JSONB
+           AND dst.ui_helper IS DISTINCT FROM src.ui_helper",
+    )
+    .bind(&source_ids)
+    .bind(&target_ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     Ok(())
 }
 
