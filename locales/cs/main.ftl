@@ -3387,3 +3387,4 @@ server-template-4c8a03aadf51 = jeho cíl se vede v { $v0 }; zadejte množství
 server-template-9439eb2e80e0 = jeho cíl se vede v { $v0 }; množství se neuplatňuje
 server-template-eb332186ec48 = Dotaz „{ $v0 }“: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-script-ambiguous-own-table-and-link = „{ $v0 }“ je název samotné tabulky „{ $v1 }“ i odkazu na „{ $v2 }“. Pro tuto tabulku použijte (steel_get_own_column "<sloupec>") nebo (steel_get_linked_column "{ $v3 }" "<sloupec>") pro odkaz.

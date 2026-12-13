@@ -141,7 +141,7 @@ mod tests {
             dependency.name_in_script == "delivery"
                 && matches!(
                     &dependency.dependency_type,
-                    DependencyType::ColumnAccess { column } if column == "quantity"
+                    DependencyType::ColumnAccess { column, .. } if column == "quantity"
                 )
         }));
         let quantity_dependency = dependencies
@@ -237,11 +237,25 @@ impl From<DependencyKind> for common::proto::kompress::table_script::ScriptDepen
 
 pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 
+/// How a column-read call identifies the row it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnAccessOrigin {
+    /// `(steel_get_own_column "<col>")` — always the script's own row.
+    OwnRow,
+    /// `(steel_get_linked_column "<link>" "<col>")` — always a declared link.
+    LinkOnly,
+    /// Legacy `(steel_get_column "<anchor>" "<col>")` — link or own row.
+    Anchor,
+}
+
 /// Types of dependencies that can exist between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub enum DependencyType {
-    /// Direct column access via steel_get_column
-    ColumnAccess { column: String },
+    /// Direct column access via steel_get_own_column, steel_get_linked_column, or steel_get_column
+    ColumnAccess {
+        column: String,
+        origin: ColumnAccessOrigin,
+    },
     LedgerEffect {
         operation: LedgerEffectOperation,
         column: String,
@@ -309,7 +323,7 @@ impl DependencyType {
     /// Convert this dependency into its JSON context struct.
     pub fn to_context(&self, name_in_script: &str) -> ScriptDependencyContext {
         match self {
-            DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
+            DependencyType::ColumnAccess { column, .. } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
                 name_in_script: name_in_script.to_string(),
             },
@@ -414,6 +428,36 @@ impl DatabaseDependencyExtractor {
 
     fn extract_direct_call(&mut self, list: &List, function: &str) {
         let dependency = match function {
+            "steel_get_own_column" => {
+                let column = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency::new(
+                    String::new(),
+                    DependencyType::ColumnAccess {
+                        column,
+                        origin: ColumnAccessOrigin::OwnRow,
+                    },
+                )
+            }
+            "steel_get_linked_column" => {
+                let link = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let column = match Self::literal_argument(list, 2, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency::new(
+                    link,
+                    DependencyType::ColumnAccess {
+                        column,
+                        origin: ColumnAccessOrigin::LinkOnly,
+                    },
+                )
+            }
             "steel_get_column" => {
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
@@ -423,7 +467,13 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
-                Dependency::new(table, DependencyType::ColumnAccess { column })
+                Dependency::new(
+                    table,
+                    DependencyType::ColumnAccess {
+                        column,
+                        origin: ColumnAccessOrigin::Anchor,
+                    },
+                )
             }
             "quantity-add" | "quantity-subtract" | "boolean-contribute" | "enum-push" => {
                 let table = match Self::literal_argument(list, 1, function) {
@@ -711,11 +761,26 @@ impl DependencyAnalyzer {
                 continue;
             }
 
-            dependency.resolved = Some(
-                resolver
+            dependency.resolved = Some(match &dependency.dependency_type {
+                DependencyType::ColumnAccess {
+                    origin: ColumnAccessOrigin::OwnRow,
+                    ..
+                } => resolver.own_table(),
+                DependencyType::ColumnAccess {
+                    origin: ColumnAccessOrigin::LinkOnly,
+                    ..
+                }
+                | DependencyType::LedgerEffect { .. } => resolver
+                    .resolve_stored_link(&dependency.name_in_script)
+                    .map_err(DependencyError::LinkResolution)?,
+                DependencyType::ColumnAccess {
+                    origin: ColumnAccessOrigin::Anchor,
+                    ..
+                } => resolver
                     .resolve_stored(&dependency.name_in_script)
                     .map_err(DependencyError::LinkResolution)?,
-            );
+                DependencyType::RelatedAggregate { .. } => unreachable!(),
+            });
         }
 
         Ok(())

@@ -413,7 +413,7 @@ fn generate_warnings(dependencies: &[crate::table_script::dependencies::Dependen
 #[cfg(test)]
 mod tests {
     use super::{generate_warnings, validate_script_is_read_only};
-    use crate::table_script::dependencies::{Dependency, DependencyType};
+    use crate::table_script::dependencies::{ColumnAccessOrigin, Dependency, DependencyType};
 
     #[test]
     fn supported_dependencies_do_not_generate_warnings() {
@@ -422,6 +422,7 @@ mod tests {
                 "polozka".to_string(),
                 DependencyType::ColumnAccess {
                     column: "cena".to_string(),
+                    origin: ColumnAccessOrigin::Anchor,
                 },
             ),
             Dependency::new(
@@ -446,6 +447,7 @@ mod tests {
                     "polozka".to_string(),
                     DependencyType::ColumnAccess {
                         column: format!("column_{index}"),
+                        origin: ColumnAccessOrigin::Anchor,
                     },
                 )
             })

@@ -48,6 +48,14 @@ pub enum LinkResolutionError {
         source_table: String,
         aliases: Vec<String>,
     },
+    /// The name matches both the script's own table and a link column declared
+    /// on it, so `(steel_get_column ...)` cannot tell which one the author meant.
+    AmbiguousOwnTableAndLink {
+        name_in_script: String,
+        source_table: String,
+        link_alias: String,
+        target_table: String,
+    },
     Database(String),
 }
 
@@ -77,6 +85,21 @@ impl From<LinkResolutionError> for tonic::Status {
                     ("v0", format!("{}", name_in_script)),
                     ("v1", format!("{}", source_table)),
                     ("v2", format!("{}", aliases.join(", "))),
+                ],
+            ),
+            LinkResolutionError::AmbiguousOwnTableAndLink {
+                name_in_script,
+                source_table,
+                link_alias,
+                target_table,
+            } => crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-script-ambiguous-own-table-and-link",
+                &[
+                    ("v0", name_in_script),
+                    ("v1", source_table),
+                    ("v2", target_table),
+                    ("v3", link_alias),
                 ],
             ),
             LinkResolutionError::Database(error) => {
@@ -165,14 +188,26 @@ impl LinkResolver {
         &self.source_table
     }
 
-    /// Resolve one name written in a script.
-    ///
-    /// A name is a link's alias, or the script's own table when it reads its
-    /// own row and travels no link at all. Nothing else resolves: naming a
-    /// linked table is refused even where exactly one link reaches it, because
-    /// that would make the script's meaning depend on how many links exist
-    /// rather than on what the script says.
-    pub fn resolve(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
+    pub fn own_table(&self) -> ResolvedLink {
+        ResolvedLink {
+            target_table_id: self.source_table_id,
+            target_table: self.source_table.clone(),
+            link: None,
+        }
+    }
+
+    pub fn has_alias_shadowing_source_table(&self) -> bool {
+        self.by_alias
+            .contains_key(&canonical_alias(&self.source_table))
+    }
+
+    pub fn alias_shadows_source_table(&self, alias: &str) -> bool {
+        canonical_alias(alias) == canonical_alias(&self.source_table)
+    }
+
+    /// Resolve a name that must identify a declared link, never the script's
+    /// own table.
+    pub fn resolve_link(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
         if let Some(link) = self.by_alias.get(&canonical_alias(name_in_script)) {
             return Ok(ResolvedLink {
                 target_table_id: link.target_table_id,
@@ -181,14 +216,61 @@ impl LinkResolver {
             });
         }
 
-        if name_in_script == self.source_table {
+        self.unresolved_link_error(name_in_script)
+    }
+
+    /// Resolve a stored link column's physical name, never falling back to the
+    /// script's own table.
+    pub fn resolve_stored_link(
+        &self,
+        stored_name: &str,
+    ) -> Result<ResolvedLink, LinkResolutionError> {
+        if let Some(link) = self.by_physical.get(stored_name) {
             return Ok(ResolvedLink {
-                target_table_id: self.source_table_id,
-                target_table: self.source_table.clone(),
-                link: None,
+                target_table_id: link.target_table_id,
+                target_table: link.target_table.clone(),
+                link: Some(link.column.clone()),
             });
         }
 
+        Err(LinkResolutionError::NotLinked {
+            name_in_script: stored_name.to_string(),
+            source_table: self.source_table.clone(),
+        })
+    }
+
+    /// Resolve one name written in a legacy `(steel_get_column <name> <col>)` call.
+    ///
+    /// A name is a link's alias, or the script's own table when it reads its
+    /// own row and travels no link at all. If a link's alias matches the
+    /// script's own table name, the call is ambiguous and refused so neither
+    /// silently shadows the other.
+    pub fn resolve(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
+        let link = self.by_alias.get(&canonical_alias(name_in_script));
+        if let Some(link) = link {
+            if self.alias_shadows_source_table(name_in_script) {
+                return Err(LinkResolutionError::AmbiguousOwnTableAndLink {
+                    name_in_script: name_in_script.to_string(),
+                    source_table: self.source_table.clone(),
+                    link_alias: link.column.display_name.clone(),
+                    target_table: link.target_table.clone(),
+                });
+            }
+            return Ok(ResolvedLink {
+                target_table_id: link.target_table_id,
+                target_table: link.target_table.clone(),
+                link: Some(link.column.clone()),
+            });
+        }
+
+        if name_in_script == self.source_table {
+            return Ok(self.own_table());
+        }
+
+        self.unresolved_link_error(name_in_script)
+    }
+
+    fn unresolved_link_error(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
         // Known target tables are kept only to answer this case well: the
         // author named a destination, so tell them which links go there.
         match self.by_target.get(name_in_script) {
@@ -212,6 +294,14 @@ impl LinkResolver {
     /// of [`Self::resolve`], which reads what a person wrote.
     pub fn resolve_stored(&self, stored_name: &str) -> Result<ResolvedLink, LinkResolutionError> {
         if let Some(link) = self.by_physical.get(stored_name) {
+            if stored_name == self.source_table {
+                return Err(LinkResolutionError::AmbiguousOwnTableAndLink {
+                    name_in_script: stored_name.to_string(),
+                    source_table: self.source_table.clone(),
+                    link_alias: link.column.display_name.clone(),
+                    target_table: link.target_table.clone(),
+                });
+            }
             return Ok(ResolvedLink {
                 target_table_id: link.target_table_id,
                 target_table: link.target_table.clone(),
@@ -220,11 +310,7 @@ impl LinkResolver {
         }
 
         if stored_name == self.source_table {
-            return Ok(ResolvedLink {
-                target_table_id: self.source_table_id,
-                target_table: self.source_table.clone(),
-                link: None,
-            });
+            return Ok(self.own_table());
         }
 
         Err(LinkResolutionError::NotLinked {
@@ -353,5 +439,38 @@ mod tests {
             resolver.resolve("sklad"),
             Err(LinkResolutionError::NotLinked { .. })
         ));
+    }
+
+    #[test]
+    fn link_sharing_own_table_name_is_ambiguous_in_legacy_resolve_but_unambiguous_in_resolve_link() {
+        let resolver = LinkResolver::from_links("Tovar", &[("Tovar", "Sk_Osnova", 2)]);
+
+        let error = resolver
+            .resolve("Tovar")
+            .expect_err("legacy steel_get_column must not silently shadow the own table");
+        assert!(matches!(
+            error,
+            LinkResolutionError::AmbiguousOwnTableAndLink {
+                ref source_table,
+                ref target_table,
+                ..
+            } if source_table == "Tovar" && target_table == "Sk_Osnova"
+        ));
+
+        let linked = resolver
+            .resolve_link("Tovar")
+            .expect("explicit linked resolution follows the link");
+        assert_eq!(linked.target_table, "Sk_Osnova");
+        assert!(linked.link.is_some());
+
+        // Stored own-table name does not collide with numeric physical link name "1".
+        let stored_own = resolver
+            .resolve_stored("Tovar")
+            .expect("stored own-table name remains unambiguous");
+        assert!(stored_own.link.is_none());
+        let stored_link = resolver
+            .resolve_stored_link("1")
+            .expect("stored physical link resolves strictly");
+        assert_eq!(stored_link.target_table, "Sk_Osnova");
     }
 }

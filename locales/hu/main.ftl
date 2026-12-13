@@ -3387,3 +3387,4 @@ server-template-4c8a03aadf51 = a célja { $v0 } egységben van vezetve; adja meg
 server-template-9439eb2e80e0 = a célja { $v0 } egységben van vezetve; mennyiség nem alkalmazható
 server-template-eb332186ec48 = „{ $v0 }” lekérdezés: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-script-ambiguous-own-table-and-link = A(z) „{ $v0 }” egyszerre a(z) „{ $v1 }” tábla neve és egy „{ $v2 }” táblára mutató hivatkozás. Ehhez a táblához használja a (steel_get_own_column "<oszlop>"), a hivatkozáshoz pedig a (steel_get_linked_column "{ $v3 }" "<oszlop>") alakot.

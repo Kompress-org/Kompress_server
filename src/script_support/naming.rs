@@ -120,6 +120,12 @@ impl ScriptNaming {
             .map(|(_, anchor)| anchor)
     }
 
+    /// The current alias of a stored link column physical name.
+    pub fn link_anchor_to_alias(&self, stored: &str) -> Result<String, Status> {
+        self.link_anchor(stored, Direction::ToAlias)
+            .map(|(_, anchor)| anchor)
+    }
+
     /// Rewrite a script from the aliases it was written in into the names it is
     /// stored under. An alias that names nothing is an error: this runs after
     /// validation, so by here every name is supposed to resolve.
@@ -137,6 +143,24 @@ impl ScriptNaming {
     /// currently stored for the referenced columns and links.
     pub fn to_display(&self, script: &str) -> Result<String, Status> {
         self.rewrite(script, Direction::ToDisplay)
+    }
+
+    /// The table a strict link anchor names, and the link rewritten for `direction`.
+    fn link_anchor(&self, name: &str, direction: Direction) -> Result<(String, String), Status> {
+        let resolved = match direction {
+            Direction::ToStored | Direction::ToDisplay => self.links.resolve_link(name),
+            Direction::ToAlias => self.links.resolve_stored_link(name),
+        }
+        .map_err(Status::from)?;
+
+        let link = resolved
+            .link
+            .ok_or_else(|| crate::error::internal("Strict link resolution returned no link"))?;
+        let rewritten = match direction {
+            Direction::ToStored => link.physical_name,
+            Direction::ToAlias | Direction::ToDisplay => link.display_name,
+        };
+        Ok((resolved.target_table, rewritten))
     }
 
     /// The table an anchor names, and the anchor rewritten for `direction`.
@@ -204,6 +228,14 @@ impl ScriptNaming {
     ) -> Result<String, Status> {
         match role {
             ArgumentRole::OwnColumn => self.column(self.links.source_table(), written, direction),
+            ArgumentRole::Link => self
+                .link_anchor(written, direction)
+                .map(|(_, anchor)| anchor),
+            ArgumentRole::ColumnOfLink { anchor } => {
+                let (anchor_name, _) = literal_at(list, anchor)?;
+                let (table, _) = self.link_anchor(&anchor_name, direction)?;
+                self.column(&table, written, direction)
+            }
             ArgumentRole::LinkAnchor => self.anchor(written, direction).map(|(_, anchor)| anchor),
             ArgumentRole::ColumnOfAnchor { anchor } => {
                 let (anchor_name, _) = literal_at(list, anchor)?;
@@ -241,6 +273,20 @@ impl EditCollector<'_> {
         if list.args.len() != call.argument_count {
             return;
         }
+        // When a link alias currently shadows the table's own name, a stored
+        // legacy `(steel_get_column ...)` cannot be emitted back verbatim
+        // without becoming ambiguous outside the server. Upgrade it to the
+        // unambiguous form (`steel_get_own_column` or `steel_get_linked_column`).
+        if function == "steel_get_column" && self.direction == Direction::ToAlias {
+            match self.note_legacy_column_read_to_alias(list) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    return;
+                }
+            }
+        }
         for (index, role) in &call.named_columns {
             let noted = literal_at(list, *index).and_then(|(written, (start, end))| {
                 let replacement = self.naming.rename(list, *role, &written, self.direction)?;
@@ -257,6 +303,61 @@ impl EditCollector<'_> {
                     return;
                 }
             }
+        }
+    }
+
+    fn note_legacy_column_read_to_alias(&mut self, list: &List) -> Result<bool, Status> {
+        let (anchor_written, (anchor_start, anchor_end)) = literal_at(list, 1)?;
+        let (column_written, (column_start, column_end)) = literal_at(list, 2)?;
+        let resolved = self
+            .naming
+            .links
+            .resolve_stored(&anchor_written)
+            .map_err(Status::from)?;
+        match resolved.link {
+            None if self.naming.links.has_alias_shadowing_source_table() => {
+                let (head_start, _) = head_span(list)?;
+                let column_alias =
+                    self.naming
+                        .column(&resolved.target_table, &column_written, Direction::ToAlias)?;
+                self.edits.push(SourceEdit {
+                    start: head_start,
+                    end: anchor_end,
+                    replacement: "steel_get_own_column".to_string(),
+                });
+                self.edits.push(SourceEdit {
+                    start: column_start,
+                    end: column_end,
+                    replacement: requote(self.source.get(column_start..column_end), &column_alias),
+                });
+                Ok(true)
+            }
+            Some(link) if self.naming.links.alias_shadows_source_table(&link.display_name) => {
+                let (head_start, head_end) = head_span(list)?;
+                let column_alias =
+                    self.naming
+                        .column(&resolved.target_table, &column_written, Direction::ToAlias)?;
+                self.edits.push(SourceEdit {
+                    start: head_start,
+                    end: head_end,
+                    replacement: "steel_get_linked_column".to_string(),
+                });
+                self.edits.push(SourceEdit {
+                    start: anchor_start,
+                    end: anchor_end,
+                    replacement: requote(
+                        self.source.get(anchor_start..anchor_end),
+                        &link.display_name,
+                    ),
+                });
+                self.edits.push(SourceEdit {
+                    start: column_start,
+                    end: column_end,
+                    replacement: requote(self.source.get(column_start..column_end), &column_alias),
+                });
+                Ok(true)
+            }
+            _ => Ok(false),
         }
     }
 }
@@ -300,6 +401,14 @@ enum Direction {
     ToAlias,
     /// Equivalent public spelling in, exact current display spelling out.
     ToDisplay,
+}
+
+/// The source range of a list's head identifier (its function name).
+fn head_span(list: &List) -> Result<(usize, usize), Status> {
+    let Some(ExprKind::Atom(atom)) = list.args.first() else {
+        return Err(crate::error::internal("A call head is not an atom"));
+    };
+    Ok((atom.syn.span.start as usize, atom.syn.span.end as usize))
 }
 
 /// The literal text of an argument and the source range it occupies.
@@ -622,5 +731,59 @@ mod tests {
             stored,
             r#"(if (decimal-gt (steel_get_column "faktura" "3") 0) (steel_get_column "2" "1") "")"#
         );
+    }
+
+    #[test]
+    fn link_shadowing_own_table_name_stays_unambiguous_with_explicit_builtins() {
+        let mut by_table = HashMap::new();
+        let mut tovar = ColumnNames::default();
+        for (alias, physical) in [("Tovar", "1"), ("Cena", "2"), ("Kod", "3")] {
+            tovar.insert(alias, physical).unwrap();
+        }
+        let mut sk_osnova = ColumnNames::default();
+        for (alias, physical) in [("Kod", "1"), ("Stock", "2")] {
+            sk_osnova.insert(alias, physical).unwrap();
+        }
+        by_table.insert("Tovar".to_string(), tovar);
+        by_table.insert("Sk_Osnova".to_string(), sk_osnova);
+        let naming = ScriptNaming {
+            links: LinkResolver::from_links("Tovar", &[("Tovar", "Sk_Osnova", 2)]),
+            by_table,
+        };
+
+        // Explicit own-row and linked-row calls round-trip cleanly.
+        let explicit = r#"(string-append (steel_get_own_column "Kod") "|" (steel_get_linked_column "Tovar" "Kod"))"#;
+        let stored = naming.to_stored(explicit).expect("explicit calls resolve");
+        assert_eq!(
+            stored,
+            r#"(string-append (steel_get_own_column "3") "|" (steel_get_linked_column "1" "1"))"#
+        );
+        assert_eq!(naming.to_alias(&stored).unwrap(), explicit);
+        assert_eq!(naming.to_display(explicit).unwrap(), explicit);
+
+        // Legacy 2-arg call using the shadowed name is refused on public input.
+        let error = naming
+            .to_stored(r#"(steel_get_column "Tovar" "Cena")"#)
+            .expect_err("ambiguous steel_get_column must be rejected");
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("steel_get_own_column"));
+        assert!(error.message().contains("steel_get_linked_column"));
+
+        // Pre-existing stored legacy calls upgrade to unambiguous forms on read.
+        assert_eq!(
+            naming
+                .to_alias(r#"(decimal-add (steel_get_column "Tovar" "2") (steel_get_column "1" "2"))"#)
+                .unwrap(),
+            r#"(decimal-add (steel_get_own_column "Cena") (steel_get_linked_column "Tovar" "Stock"))"#
+        );
+
+        // Ledger effects always follow links, so a shadowed link alias is unambiguous.
+        let ledger = r#"(quantity-add "Tovar" "Stock" (steel_get_own_column "Cena"))"#;
+        let stored_ledger = naming.to_stored(ledger).expect("ledger effect resolves link");
+        assert_eq!(
+            stored_ledger,
+            r#"(quantity-add "1" "2" (steel_get_own_column "2"))"#
+        );
+        assert_eq!(naming.to_alias(&stored_ledger).unwrap(), ledger);
     }
 }

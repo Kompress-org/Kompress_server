@@ -57,6 +57,35 @@ pub(crate) fn register(engine: &mut Engine) {
     steel_decimal::FunctionRegistry::register_all(engine);
 
     engine.register_fn(
+        "steel_get_own_column",
+        |column: String| -> Result<SteelVal, String> {
+            debug!("steel_get_own_column called with column: '{}'", column);
+            current_context()?
+                .steel_get_own_column(&column)
+                .map_err(|error| {
+                    error!("steel_get_own_column failed: {:?}", error);
+                    error.to_string()
+                })
+        },
+    );
+
+    engine.register_fn(
+        "steel_get_linked_column",
+        |link: String, column: String| -> Result<SteelVal, String> {
+            debug!(
+                "steel_get_linked_column called with link: '{}', column: '{}'",
+                link, column
+            );
+            current_context()?
+                .steel_get_linked_column(&link, &column)
+                .map_err(|error| {
+                    error!("steel_get_linked_column failed: {:?}", error);
+                    error.to_string()
+                })
+        },
+    );
+
+    engine.register_fn(
         "steel_get_column",
         |table: String, column: String| -> Result<SteelVal, String> {
             debug!(
@@ -166,6 +195,7 @@ pub enum FunctionError {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ScriptRead {
+    pub own_row: bool,
     pub table: String,
     pub column: String,
     pub aggregate: Option<(AggregateOperation, String)>,
@@ -174,6 +204,8 @@ pub(crate) struct ScriptRead {
 
 #[derive(Clone, Debug, Default)]
 pub struct SteelContext {
+    own_column_values: HashMap<String, ScriptValue>,
+    linked_column_values: HashMap<(String, String), ScriptValue>,
     column_values: HashMap<(String, String), ScriptValue>,
     reads: Option<Arc<Mutex<Vec<ScriptRead>>>>,
     aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
@@ -251,6 +283,8 @@ impl SteelContext {
         target_money_currency: Option<String>,
     ) -> Self {
         Self {
+            own_column_values: HashMap::new(),
+            linked_column_values: HashMap::new(),
             column_values,
             reads: None,
             aggregate_values,
@@ -259,6 +293,22 @@ impl SteelContext {
             target_money_rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             ledger_effects: Arc::new(Mutex::new(ScriptLedgerEffects::default())),
         }
+    }
+
+    pub fn with_own_column_values(
+        mut self,
+        own_column_values: HashMap<String, ScriptValue>,
+    ) -> Self {
+        self.own_column_values = own_column_values;
+        self
+    }
+
+    pub fn with_linked_column_values(
+        mut self,
+        linked_column_values: HashMap<(String, String), ScriptValue>,
+    ) -> Self {
+        self.linked_column_values = linked_column_values;
+        self
     }
 
     pub(crate) fn record_reads(&mut self) {
@@ -273,9 +323,17 @@ impl SteelContext {
         }
     }
 
-    fn record_read(&self, table: &str, column: &str, aggregate: Option<(AggregateOperation, &str)>, value: &ScriptValue) {
+    fn record_read(
+        &self,
+        own_row: bool,
+        table: &str,
+        column: &str,
+        aggregate: Option<(AggregateOperation, &str)>,
+        value: &ScriptValue,
+    ) {
         if let Some(reads) = &self.reads {
             reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ScriptRead {
+                own_row,
                 table: table.to_owned(),
                 column: column.to_owned(),
                 aggregate: aggregate.map(|(operation, anchor)| (operation, anchor.to_owned())),
@@ -377,6 +435,44 @@ impl SteelContext {
             .map_err(|_| "Script ledger effect state is unavailable".to_string())
     }
 
+    pub fn steel_get_own_column(&self, column: &str) -> Result<SteelVal, SteelVal> {
+        let value = self
+            .own_column_values
+            .get(column)
+            .cloned()
+            .ok_or_else(|| {
+                SteelVal::StringV(
+                    FunctionError::UndeclaredColumn {
+                        table: "<own>".to_string(),
+                        column: column.to_string(),
+                    }
+                    .to_string()
+                    .into(),
+                )
+            })?;
+        self.record_read(true, "", column, None, &value);
+        value.into_steel_value()
+    }
+
+    pub fn steel_get_linked_column(&self, link: &str, column: &str) -> Result<SteelVal, SteelVal> {
+        let value = self
+            .linked_column_values
+            .get(&(link.to_string(), column.to_string()))
+            .cloned()
+            .ok_or_else(|| {
+                SteelVal::StringV(
+                    FunctionError::UndeclaredColumn {
+                        table: link.to_string(),
+                        column: column.to_string(),
+                    }
+                    .to_string()
+                    .into(),
+                )
+            })?;
+        self.record_read(false, link, column, None, &value);
+        value.into_steel_value()
+    }
+
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
         let value = self
             .column_values
@@ -392,7 +488,7 @@ impl SteelContext {
                     .into(),
                 )
             })?;
-        self.record_read(table, column, None, &value);
+        self.record_read(false, table, column, None, &value);
         value.into_steel_value()
     }
 
@@ -428,6 +524,14 @@ impl SteelContext {
         self.present_variables.contains(name)
     }
 
+    pub fn available_own_columns(&self) -> impl Iterator<Item = &String> {
+        self.own_column_values.keys()
+    }
+
+    pub fn available_linked_columns(&self) -> impl Iterator<Item = &(String, String)> {
+        self.linked_column_values.keys()
+    }
+
     pub fn available_columns(&self) -> impl Iterator<Item = &(String, String)> {
         self.column_values.keys()
     }
@@ -456,7 +560,7 @@ impl SteelContext {
                 table: table.to_string(),
                 anchor: anchor.to_string(),
             })?;
-        self.record_read(table, column, Some((operation, anchor)), &value);
+        self.record_read(false, table, column, Some((operation, anchor)), &value);
         Ok(value)
     }
 }
@@ -575,6 +679,38 @@ mod tests {
         assert!(context.record_quantity_effect(
             QuantityLedgerOperation::Add, "products".to_string(), "stock".to_string(), &SteelVal::StringV("2".into()),
         ).is_err());
+    }
+
+    #[test]
+    fn own_and_linked_reads_are_isolated_and_recorded_separately() {
+        let mut context = SteelContext::new(HashMap::new(), HashMap::new(), HashSet::new(), None)
+            .with_own_column_values(HashMap::from([(
+                "1".to_string(),
+                ScriptValue::Text("own-value".to_string()),
+            )]))
+            .with_linked_column_values(HashMap::from([(
+                ("1".to_string(), "1".to_string()),
+                ScriptValue::Text("linked-value".to_string()),
+            )]));
+        context.record_reads();
+
+        assert_eq!(
+            context.steel_get_own_column("1").unwrap(),
+            SteelVal::StringV("own-value".into())
+        );
+        assert_eq!(
+            context.steel_get_linked_column("1", "1").unwrap(),
+            SteelVal::StringV("linked-value".into())
+        );
+        assert!(context.steel_get_own_column("missing").is_err());
+        assert!(context.steel_get_linked_column("missing", "1").is_err());
+
+        let reads = context.recorded_reads().unwrap();
+        assert_eq!(reads.len(), 2);
+        assert!(reads[0].own_row);
+        assert_eq!(reads[0].column, "1");
+        assert!(!reads[1].own_row);
+        assert_eq!((&*reads[1].table, &*reads[1].column), ("1", "1"));
     }
 
 }
