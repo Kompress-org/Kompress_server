@@ -313,6 +313,26 @@ pub(crate) async fn copy_ui_helpers(
     Ok(())
 }
 
+fn retain_without_target_columns(
+    config: &mut TableUiHelperConfig,
+    link_columns_to_target: &HashSet<String>,
+    removed_target_columns: &HashSet<&str>,
+) -> bool {
+    let before = config.data_menu.len();
+    config.data_menu.retain(|item| match item {
+        UiHelperDataMenuItem::LinkedColumn {
+            link_column,
+            source_column,
+            ..
+        } => {
+            !(link_columns_to_target.contains(link_column)
+                && removed_target_columns.contains(source_column.as_str()))
+        }
+        UiHelperDataMenuItem::Column { .. } => true,
+    });
+    config.data_menu.len() != before
+}
+
 pub(crate) async fn prune_removed_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
@@ -332,6 +352,35 @@ pub(crate) async fn prune_removed_columns(
     });
     if config.data_menu.len() != before {
         store_ui_helper(tx, table_definition_id, &config).await?;
+    }
+
+    let incoming: Vec<(i64, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT link.source_table_id, col.physical_name, td.ui_helper
+         FROM table_definition_links link
+         JOIN table_definition_columns col ON col.id = link.column_id
+         JOIN table_definitions td ON td.id = link.source_table_id
+         WHERE link.linked_table_id = $1
+           AND td.deleted = FALSE
+           AND td.ui_helper <> '{}'::JSONB",
+    )
+    .bind(table_definition_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+
+    let mut by_source: HashMap<i64, (HashSet<String>, serde_json::Value)> = HashMap::new();
+    for (source_table_id, link_physical, raw_ui_helper) in incoming {
+        by_source
+            .entry(source_table_id)
+            .or_insert_with(|| (HashSet::new(), raw_ui_helper))
+            .0
+            .insert(link_physical);
+    }
+    for (source_table_id, (link_cols, raw_ui_helper)) in by_source {
+        let mut source_config = read_ui_helper(raw_ui_helper)?;
+        if retain_without_target_columns(&mut source_config, &link_cols, &removed) {
+            store_ui_helper(tx, source_table_id, &source_config).await?;
+        }
     }
     Ok(())
 }
@@ -381,5 +430,42 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn prunes_removed_source_columns_for_matching_incoming_links() {
+        let mut config = TableUiHelperConfig {
+            data_menu: vec![
+                UiHelperDataMenuItem::LinkedColumn {
+                    link_column: "col_2".into(),
+                    source_column: "col_0".into(),
+                    label: Some("Dátum karty".into()),
+                },
+                UiHelperDataMenuItem::LinkedColumn {
+                    link_column: "col_2".into(),
+                    source_column: "col_1".into(),
+                    label: Some("Na sklade".into()),
+                },
+                UiHelperDataMenuItem::LinkedColumn {
+                    link_column: "col_9".into(),
+                    source_column: "col_0".into(),
+                    label: None,
+                },
+            ],
+        };
+        let links_to_target = HashSet::from(["col_2".to_owned()]);
+        let removed = HashSet::from(["col_0"]);
+        assert!(retain_without_target_columns(&mut config, &links_to_target, &removed));
+        assert_eq!(config.data_menu.len(), 2);
+        assert!(matches!(
+            &config.data_menu[0],
+            UiHelperDataMenuItem::LinkedColumn { link_column, source_column, .. }
+            if link_column == "col_2" && source_column == "col_1"
+        ));
+        assert!(matches!(
+            &config.data_menu[1],
+            UiHelperDataMenuItem::LinkedColumn { link_column, source_column, .. }
+            if link_column == "col_9" && source_column == "col_0"
+        ));
     }
 }
