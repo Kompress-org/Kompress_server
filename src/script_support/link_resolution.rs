@@ -48,6 +48,11 @@ pub enum LinkResolutionError {
         source_table: String,
         aliases: Vec<String>,
     },
+    /// The script named its own table as the link argument of a 2-arg call.
+    /// Own-row reads use 1-arg `(steel_get_column "<col>")`.
+    OwnTableNamedAsLink {
+        source_table: String,
+    },
     Database(String),
 }
 
@@ -63,7 +68,6 @@ impl From<LinkResolutionError> for tonic::Status {
                 &[
                     ("v0", format!("{}", name_in_script)),
                     ("v1", format!("{}", source_table)),
-                    ("v2", format!("{}", source_table)),
                 ],
             ),
             LinkResolutionError::TableNamedInsteadOfLink {
@@ -78,6 +82,11 @@ impl From<LinkResolutionError> for tonic::Status {
                     ("v1", format!("{}", source_table)),
                     ("v2", format!("{}", aliases.join(", "))),
                 ],
+            ),
+            LinkResolutionError::OwnTableNamedAsLink { source_table } => crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-script-own-table-named-as-link",
+                &[("v0", source_table)],
             ),
             LinkResolutionError::Database(error) => {
                 crate::error::internal(format!("Failed to resolve script links: {error}"))
@@ -165,13 +174,19 @@ impl LinkResolver {
         &self.source_table
     }
 
-    /// Resolve one name written in a script.
+    pub fn own_table(&self) -> ResolvedLink {
+        ResolvedLink {
+            target_table_id: self.source_table_id,
+            target_table: self.source_table.clone(),
+            link: None,
+        }
+    }
+
+    /// Resolve a link name written in a script, never the script's own table.
     ///
-    /// A name is a link's alias, or the script's own table when it reads its
-    /// own row and travels no link at all. Nothing else resolves: naming a
-    /// linked table is refused even where exactly one link reaches it, because
-    /// that would make the script's meaning depend on how many links exist
-    /// rather than on what the script says.
+    /// A declared link alias always resolves to its link (even when the alias
+    /// matches the script's own table name). Own-row reads use 1-argument
+    /// `(steel_get_column "<col>")` and never pass through link resolution.
     pub fn resolve(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
         if let Some(link) = self.by_alias.get(&canonical_alias(name_in_script)) {
             return Ok(ResolvedLink {
@@ -181,49 +196,40 @@ impl LinkResolver {
             });
         }
 
-        if name_in_script == self.source_table {
-            return Ok(ResolvedLink {
-                target_table_id: self.source_table_id,
-                target_table: self.source_table.clone(),
-                link: None,
-            });
-        }
-
         // Known target tables are kept only to answer this case well: the
         // author named a destination, so tell them which links go there.
-        match self.by_target.get(name_in_script) {
-            Some(links) => Err(LinkResolutionError::TableNamedInsteadOfLink {
+        if let Some(links) = self.by_target.get(name_in_script) {
+            return Err(LinkResolutionError::TableNamedInsteadOfLink {
                 name_in_script: name_in_script.to_string(),
                 source_table: self.source_table.clone(),
                 aliases: links
                     .iter()
                     .map(|link| link.column.display_name.clone())
                     .collect(),
-            }),
-            None => Err(LinkResolutionError::NotLinked {
-                name_in_script: name_in_script.to_string(),
-                source_table: self.source_table.clone(),
-            }),
+            });
         }
+
+        if canonical_alias(name_in_script) == canonical_alias(&self.source_table) {
+            return Err(LinkResolutionError::OwnTableNamedAsLink {
+                source_table: self.source_table.clone(),
+            });
+        }
+
+        Err(LinkResolutionError::NotLinked {
+            name_in_script: name_in_script.to_string(),
+            source_table: self.source_table.clone(),
+        })
     }
 
-    /// Resolve a name as it is stored: a link column's real name, or the
-    /// script's own table where no link is travelled. This is the counterpart
-    /// of [`Self::resolve`], which reads what a person wrote.
+    /// Resolve a stored link column's physical name, never falling back to the
+    /// script's own table. This is the counterpart of [`Self::resolve`], which
+    /// reads what a person wrote.
     pub fn resolve_stored(&self, stored_name: &str) -> Result<ResolvedLink, LinkResolutionError> {
         if let Some(link) = self.by_physical.get(stored_name) {
             return Ok(ResolvedLink {
                 target_table_id: link.target_table_id,
                 target_table: link.target_table.clone(),
                 link: Some(link.column.clone()),
-            });
-        }
-
-        if stored_name == self.source_table {
-            return Ok(ResolvedLink {
-                target_table_id: self.source_table_id,
-                target_table: self.source_table.clone(),
-                link: None,
             });
         }
 
@@ -332,17 +338,17 @@ mod tests {
     }
 
     #[test]
-    fn the_scripts_own_table_travels_no_link() {
+    fn own_table_is_rejected_as_two_arg_link_name() {
         let resolver = LinkResolver::from_links("faktura", &[("odberatel", "adresar", 2)]);
 
-        let resolved = resolver
-            .resolve("faktura")
-            .expect("self-reference resolves");
-
-        assert!(
-            resolved.link.is_none(),
-            "a script reading its own row follows no link"
-        );
+        assert!(matches!(
+            resolver.resolve("faktura"),
+            Err(LinkResolutionError::OwnTableNamedAsLink { ref source_table }) if source_table == "faktura"
+        ));
+        assert!(matches!(
+            resolver.resolve_stored("faktura"),
+            Err(LinkResolutionError::NotLinked { .. })
+        ));
     }
 
     #[test]
@@ -351,6 +357,26 @@ mod tests {
 
         assert!(matches!(
             resolver.resolve("sklad"),
+            Err(LinkResolutionError::NotLinked { .. })
+        ));
+    }
+
+    #[test]
+    fn link_sharing_own_table_name_resolves_as_link_while_own_table_stays_separate() {
+        let resolver = LinkResolver::from_links("Tovar", &[("Tovar", "Sk_Osnova", 2)]);
+
+        let linked = resolver
+            .resolve("Tovar")
+            .expect("2-arg steel_get_column with shadowing link alias resolves to the link");
+        assert_eq!(linked.target_table, "Sk_Osnova");
+        assert!(linked.link.is_some());
+
+        let stored_link = resolver
+            .resolve_stored("1")
+            .expect("stored physical link resolves strictly");
+        assert_eq!(stored_link.target_table, "Sk_Osnova");
+        assert!(matches!(
+            resolver.resolve_stored("Tovar"),
             Err(LinkResolutionError::NotLinked { .. })
         ));
     }

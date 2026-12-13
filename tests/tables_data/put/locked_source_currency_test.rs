@@ -274,7 +274,7 @@ async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
     ).bind(&profile_name).bind("invoices").fetch_one(&pool).await.unwrap();
     let refused = server::table_script::post_table_script(&pool, PostTableScriptRequest {
         table_definition_id: table_id, target_column: "note".to_string(),
-        script: "(steel_get_column \"invoices\" \"price\")".to_string(), description: String::new(),
+        script: "(steel_get_column \"price\")".to_string(), description: String::new(),
         enforcement: Default::default(),
         display_equation: String::new(),
     }).await.expect_err("per-row money cannot be read by scripts");

@@ -79,7 +79,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
         .create_script(
             table_id,
             "total",
-            r#"(steel_get_column "readable_orders" "amount")"#,
+            r#"(steel_get_column "amount")"#,
         )
         .await
         .expect("the scripted table must be created");

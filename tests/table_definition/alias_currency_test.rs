@@ -278,7 +278,7 @@ impl MoneyFixture {
                     table_definition_id: self.table_id,
                     target_column: self.aliases[target].clone(),
                     script: format!(
-                        "(steel_get_column \"{TABLE}\" \"{}\")",
+                        "(steel_get_column \"{}\")",
                         self.aliases[source]
                     ),
                     description: "Copy money without changing its currency".into(),
@@ -911,7 +911,7 @@ async fn money_scripts_use_the_same_current_aliases_as_public_rows() {
             PostTableScriptRequest {
                 table_definition_id: fixture.table_id,
                 target_column: fixture.aliases[4].clone(),
-                script: format!("(steel_get_column \"{TABLE}\" \"{rejected}\")"),
+                script: format!("(steel_get_column \"{rejected}\")"),
                 description: String::new(),
                 enforcement: Default::default(),
                 display_equation: String::new(),
@@ -935,7 +935,7 @@ async fn money_scripts_use_the_same_current_aliases_as_public_rows() {
             PostTableScriptRequest {
                 table_definition_id: fixture.table_id,
                 target_column: rejected,
-                script: format!("(steel_get_column \"{TABLE}\" \"{}\")", fixture.aliases[1]),
+                script: format!("(steel_get_column \"{}\")", fixture.aliases[1]),
                 description: String::new(),
                 enforcement: Default::default(),
                 display_equation: String::new(),
@@ -954,7 +954,7 @@ async fn money_scripts_use_the_same_current_aliases_as_public_rows() {
         PostTableScriptRequest {
             table_definition_id: fixture.table_id,
             target_column: "CALCULATED YEN🙂".into(),
-            script: format!("(steel_get_column \"{TABLE}\" \"TOTAL\")"),
+            script: "(steel_get_column \"TOTAL\")".to_string(),
             description: String::new(),
             enforcement: Default::default(),
             display_equation: String::new(),

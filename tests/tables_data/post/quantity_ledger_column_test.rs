@@ -396,7 +396,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
         PostTableScriptRequest {
             table_definition_id: table_id(&pool, profile, delivery_table).await,
             target_column: "processed".to_string(),
-            script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
+            script: r#"(quantity-add "product" "stock" (steel_get_column "quantity"))"#
                 .to_string(),
             description: String::new(),
             enforcement: Default::default(),
@@ -672,7 +672,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         PostTableScriptRequest {
             table_definition_id: table_id(&pool, profile, delivery_table).await,
             target_column: "processed".to_string(),
-            script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
+            script: r#"(quantity-add "product" "stock" (steel_get_column "quantity"))"#
                 .to_string(),
             description: String::new(),
             enforcement: Default::default(),

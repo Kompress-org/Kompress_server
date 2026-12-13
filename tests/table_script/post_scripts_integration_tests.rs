@@ -406,11 +406,11 @@ mod integration_tests {
         for (source_col, operation, target_col, should_succeed) in test_matrix {
             let script = match operation {
                 "decimal-sqrt" => format!(
-                    r#"(decimal-sqrt (steel_get_column "comprehensive_table" "{}"))"#,
+                    r#"(decimal-sqrt (steel_get_column "{}"))"#,
                     source_col
                 ),
                 _ => format!(
-                    r#"({} (steel_get_column "comprehensive_table" "{}") 10)"#,
+                    r#"({} (steel_get_column "{}") 10)"#,
                     operation, source_col
                 ),
             };
@@ -573,23 +573,23 @@ mod integration_tests {
         // Test that steel_decimal can handle various precision levels
         let precision_tests = vec![
             (
-                r#"(decimal-add (steel_get_column "precision_table" "low_precision") (decimal "0.01"))"#,
+                r#"(decimal-add (steel_get_column "low_precision") (decimal "0.01"))"#,
                 "Low precision addition",
             ),
             (
-                r#"(decimal-mul (steel_get_column "precision_table" "currency") (decimal "1.0001"))"#,
+                r#"(decimal-mul (steel_get_column "currency") (decimal "1.0001"))"#,
                 "Currency calculation with high precision multiplier",
             ),
             (
-                r#"(decimal-div (steel_get_column "precision_table" "high_precision") 3)"#,
+                r#"(decimal-div (steel_get_column "high_precision") 3)"#,
                 "High precision division",
             ),
             (
-                r#"(decimal-pow (steel_get_column "precision_table" "percentage") 2)"#,
+                r#"(decimal-pow (steel_get_column "percentage") 2)"#,
                 "Percentage squared",
             ),
             (
-                r#"(decimal-sqrt (steel_get_column "precision_table" "medium_precision"))"#,
+                r#"(decimal-sqrt (steel_get_column "medium_precision"))"#,
                 "Square root of medium precision number",
             ),
         ];
@@ -724,15 +724,15 @@ mod integration_tests {
         let compound_interest_script = r#"
             (decimal-sub
                 (decimal-mul
-                    (steel_get_column "financial_instruments" "principal")
+                    (steel_get_column "principal")
                     (decimal-pow
                         (decimal-add 1
-                           (decimal-div (steel_get_column "financial_instruments" "annual_rate")
-                              (steel_get_column "financial_instruments" "compounding_periods")))
-                        (decimal-mul (steel_get_column "financial_instruments" "years")
-                           (steel_get_column "financial_instruments" "compounding_periods"))))
-                (decimal-add (steel_get_column "financial_instruments" "principal")
-                   (steel_get_column "financial_instruments" "fees")))
+                           (decimal-div (steel_get_column "annual_rate")
+                              (steel_get_column "compounding_periods")))
+                        (decimal-mul (steel_get_column "years")
+                           (steel_get_column "compounding_periods"))))
+                (decimal-add (steel_get_column "principal")
+                   (steel_get_column "fees")))
         "#;
 
         let result = helper
@@ -812,8 +812,8 @@ mod integration_tests {
         // as 1.5e-10 is refused.
         let scientific_script = r#"
             (decimal-add
-                (steel_get_column "scientific_data" "large_number")
-                (decimal-mul (decimal "0.00000000015") (steel_get_column "scientific_data" "small_number")))
+                (steel_get_column "large_number")
+                (decimal-mul (decimal "0.00000000015") (steel_get_column "small_number")))
         "#;
 
         let result = helper
@@ -1046,7 +1046,7 @@ mod integration_tests {
             .await;
 
         // Script that references its own target column - this should be rejected
-        let self_referencing_script = r#"(decimal-add (steel_get_column "self_ref_table" "source_value") (steel_get_column "self_ref_table" "result_column"))"#;
+        let self_referencing_script = r#"(decimal-add (steel_get_column "source_value") (steel_get_column "result_column"))"#;
 
         println!(
             "Testing self-referencing script: {}",
@@ -1172,25 +1172,25 @@ mod integration_tests {
             ),
             (
                 "numeric_field",
-                r#"(decimal-add (steel_get_column "error_test_table" "text_field") 10)"#,
+                r#"(decimal-add (steel_get_column "text_field") 10)"#,
                 vec!["mathematical", "TEXT", "operations"],
                 "TEXT in math operations should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(decimal-mul (steel_get_column "error_test_table" "boolean_field") 5)"#,
+                r#"(decimal-mul (steel_get_column "boolean_field") 5)"#,
                 vec!["mathematical", "BOOLEAN", "operations"],
                 "BOOLEAN in math operations should give clear error",
             ),
             (
                 "numeric_field",
                 r#"(decimal-add (steel_get_column "nonexistent_table" "field") 10)"#,
-                vec!["table", "neither a link", "nonexistent_table"],
+                vec!["table", "not a link", "nonexistent_table"],
                 "Nonexistent table should give clear error",
             ),
             (
                 "numeric_field",
-                r#"(decimal-add (steel_get_column "error_test_table" "nonexistent_field") 10)"#,
+                r#"(decimal-add (steel_get_column "nonexistent_field") 10)"#,
                 vec!["column", "has no column", "nonexistent_field"],
                 "Nonexistent column should give clear error",
             ),
@@ -1316,15 +1316,15 @@ mod integration_tests {
         let complex_script = r#"
             (decimal-add
                 (decimal-mul
-                    (decimal-pow (steel_get_column "performance_table" "x") 3)
-                    (decimal-sqrt (steel_get_column "performance_table" "y")))
+                    (decimal-pow (steel_get_column "x") 3)
+                    (decimal-sqrt (steel_get_column "y")))
                 (decimal-sub
                     (decimal-div
-                        (decimal-add (steel_get_column "performance_table" "z") 100)
-                        (decimal-max (steel_get_column "performance_table" "w") 1))
+                        (decimal-add (steel_get_column "z") 100)
+                        (decimal-max (steel_get_column "w") 1))
                     (decimal-mul (decimal "0.5")
-                       (decimal-abs (decimal-sub (steel_get_column "performance_table" "x")
-                               (steel_get_column "performance_table" "y"))))))
+                       (decimal-abs (decimal-sub (steel_get_column "x")
+                               (steel_get_column "y"))))))
         "#;
 
         let start_time = std::time::Instant::now();
@@ -1441,8 +1441,8 @@ mod integration_tests {
 
         let boundary_script = r#"
             (decimal-add
-                (steel_get_column "boundary_table" "min_numeric")
-                (steel_get_column "boundary_table" "zero_scale"))
+                (steel_get_column "min_numeric")
+                (steel_get_column "zero_scale"))
         "#;
 
         let result = helper
@@ -1758,13 +1758,14 @@ mod steel_decimal_integration_tests {
         by_real_name
     }
 
-    fn script_context(table: &str, row_data: HashMap<String, String>) -> SteelContext {
+    fn script_context(_table: &str, row_data: HashMap<String, String>) -> SteelContext {
         let present_variables = row_data.keys().cloned().collect();
-        let column_values = row_data
+        let own_column_values = row_data
             .into_iter()
-            .map(|(column, value)| ((table.to_string(), column), ScriptValue::Decimal(common::decimal::parse_decimal_exact(&value).unwrap())))
+            .map(|(column, value)| (column, ScriptValue::Decimal(common::decimal::parse_decimal_exact(&value).unwrap())))
             .collect();
-        SteelContext::new(column_values, HashMap::new(), present_variables, None)
+        SteelContext::new(HashMap::new(), HashMap::new(), present_variables, None)
+            .with_own_column_values(own_column_values)
     }
 
     #[tokio::test]
@@ -1863,8 +1864,8 @@ mod steel_decimal_integration_tests {
         // Script with current-table column access
         let script = r#"
             (decimal-add
-                (decimal-mul (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "quantity"))
-                (decimal-mul (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "tax_rate")))
+                (decimal-mul (steel_get_column "amount") (steel_get_column "quantity"))
+                (decimal-mul (steel_get_column "amount") (steel_get_column "tax_rate")))
         "#;
 
         println!("Script with current-table columns: {}", script);
@@ -1995,7 +1996,7 @@ mod steel_decimal_integration_tests {
         row_data.insert("multiplier".to_string(), "2.718281828459045".to_string());
 
         // Script with current-table column access
-        let script = r#"(decimal-mul (steel_get_column "precision_test_table" "precise_value") (steel_get_column "precision_test_table" "multiplier"))"#;
+        let script = r#"(decimal-mul (steel_get_column "precise_value") (steel_get_column "multiplier"))"#;
 
         println!("Precision script with current-table columns: {}", script);
 

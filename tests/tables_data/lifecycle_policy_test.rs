@@ -692,13 +692,11 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
     for (target, script) in [
         (
             "remaining_due",
-            format!(
-                r#"(decimal-sub (steel_get_column "{invoices}" "total") (steel_get_column "{invoices}" "paid_amount"))"#
-            ),
+            r#"(decimal-sub (steel_get_column "total") (steel_get_column "paid_amount"))"#.to_string(),
         ),
         (
             "doubled_total",
-            format!(r#"(decimal-mul (steel_get_column "{invoices}" "total") 2)"#),
+            r#"(decimal-mul (steel_get_column "total") 2)"#.to_string(),
         ),
     ] {
         server::table_script::post_table_script(

@@ -11,8 +11,9 @@
 //! back in whatever aliases the columns carry at that moment.
 //!
 //! Only column positions are translated. A table has one name and no alias, so
-//! table positions -- an aggregate's table and its anchor, and the script's own
-//! table where it reads its own row -- are left alone.
+//! table positions -- an aggregate's table and its anchor -- are left alone.
+//! Own-row reads use 1-argument `(steel_get_column "column")`, while 2-argument
+//! `(steel_get_column "link" "column")` always names a declared link.
 //!
 //! Which positions those are is decided by parsing the script, never by
 //! searching its text. A comment or a string that happens to spell out a call
@@ -30,7 +31,10 @@ use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
 
-use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
+use crate::script_support::database_calls::{
+    ArgumentRole, DatabaseCallMatch, is_database_function, match_database_call,
+    nested_expressions_start_at,
+};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::source_edit::{SourceEdit, apply_edits};
 
@@ -113,10 +117,9 @@ impl ScriptNaming {
             })
     }
 
-    /// The alias for a stored first argument: a link's current alias, or the
-    /// script's own table where no link is travelled.
-    pub fn anchor_to_alias(&self, stored: &str) -> Result<String, Status> {
-        self.anchor(stored, Direction::ToAlias)
+    /// The current alias of a stored link column physical name.
+    pub fn link_anchor_to_alias(&self, stored: &str) -> Result<String, Status> {
+        self.link_anchor(stored, Direction::ToAlias)
             .map(|(_, anchor)| anchor)
     }
 
@@ -139,20 +142,20 @@ impl ScriptNaming {
         self.rewrite(script, Direction::ToDisplay)
     }
 
-    /// The table an anchor names, and the anchor rewritten for `direction`.
-    fn anchor(&self, name: &str, direction: Direction) -> Result<(String, String), Status> {
+    /// The table a strict link anchor names, and the link rewritten for `direction`.
+    fn link_anchor(&self, name: &str, direction: Direction) -> Result<(String, String), Status> {
         let resolved = match direction {
             Direction::ToStored | Direction::ToDisplay => self.links.resolve(name),
             Direction::ToAlias => self.links.resolve_stored(name),
         }
         .map_err(Status::from)?;
 
-        let rewritten = match (&resolved.link, direction) {
-            // No link travelled: the script reads its own row, and named its
-            // own table to do it. A table name is the same in both vocabularies.
-            (None, _) => resolved.target_table.clone(),
-            (Some(link), Direction::ToStored) => link.physical_name.clone(),
-            (Some(link), Direction::ToAlias | Direction::ToDisplay) => link.display_name.clone(),
+        let link = resolved
+            .link
+            .ok_or_else(|| crate::error::internal("Strict link resolution returned no link"))?;
+        let rewritten = match direction {
+            Direction::ToStored => link.physical_name,
+            Direction::ToAlias | Direction::ToDisplay => link.display_name,
         };
         Ok((resolved.target_table, rewritten))
     }
@@ -204,10 +207,12 @@ impl ScriptNaming {
     ) -> Result<String, Status> {
         match role {
             ArgumentRole::OwnColumn => self.column(self.links.source_table(), written, direction),
-            ArgumentRole::LinkAnchor => self.anchor(written, direction).map(|(_, anchor)| anchor),
-            ArgumentRole::ColumnOfAnchor { anchor } => {
+            ArgumentRole::Link => self
+                .link_anchor(written, direction)
+                .map(|(_, anchor)| anchor),
+            ArgumentRole::ColumnOfLink { anchor } => {
                 let (anchor_name, _) = literal_at(list, anchor)?;
-                let (table, _) = self.anchor(&anchor_name, direction)?;
+                let (table, _) = self.link_anchor(&anchor_name, direction)?;
                 self.column(&table, written, direction)
             }
             ArgumentRole::ColumnOfTable { table } => {
@@ -233,14 +238,13 @@ struct EditCollector<'a> {
 
 impl EditCollector<'_> {
     fn note_call(&mut self, list: &List, function: &str) {
-        let Some(call) = roles_of(function) else {
-            return;
-        };
         // A call of the wrong shape is left to the validator that owns the
         // clearer message for it.
-        if list.args.len() != call.argument_count {
+        let DatabaseCallMatch::Valid(call) =
+            match_database_call(function, list.args.len().saturating_sub(1))
+        else {
             return;
-        }
+        };
         for (index, role) in &call.named_columns {
             let noted = literal_at(list, *index).and_then(|(written, (start, end))| {
                 let replacement = self.naming.rename(list, *role, &written, self.direction)?;
@@ -277,7 +281,7 @@ impl<'a> VisitorMutUnitRef<'a> for EditCollector<'_> {
                 }
                 return;
             }
-            if roles_of(&function).is_some() {
+            if is_database_function(&function) {
                 self.note_call(list, &function);
                 return;
             }
@@ -421,10 +425,10 @@ mod tests {
         columns.insert("TOTAL🙂", "3").unwrap();
 
         let displayed = naming
-            .to_display(r#"(steel_get_column "faktura" "total")"#)
+            .to_display(r#"(steel_get_column "total")"#)
             .unwrap();
 
-        assert_eq!(displayed, r#"(steel_get_column "faktura" "TOTAL🙂")"#);
+        assert_eq!(displayed, r#"(steel_get_column "TOTAL🙂")"#);
     }
 
     #[test]
@@ -441,12 +445,17 @@ mod tests {
     }
 
     #[test]
-    fn reading_its_own_row_keeps_the_table_name() {
+    fn reading_its_own_row_uses_one_arg_and_rejects_two_arg_own_table() {
         let stored = naming()
-            .to_stored(r#"(steel_get_column "faktura" "total")"#)
-            .expect("a table reads its own row without a link");
+            .to_stored(r#"(steel_get_column "total")"#)
+            .expect("a table reads its own row with 1-arg steel_get_column");
 
-        assert_eq!(stored, r#"(steel_get_column "faktura" "3")"#);
+        assert_eq!(stored, r#"(steel_get_column "3")"#);
+
+        let error = naming()
+            .to_stored(r#"(steel_get_column "faktura" "total")"#)
+            .expect_err("2-arg steel_get_column must reject the script's own table name");
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 
     #[test]
@@ -475,8 +484,8 @@ mod tests {
         let naming = naming();
         for written in [
             r#"(steel_get_column "dodavatel" "meno")"#,
-            r#"(steel_get_column "faktura" "total")"#,
-            r#"(decimal-mul (steel_get_column "odberatel" "zlava") (steel_get_column "faktura" "total"))"#,
+            r#"(steel_get_column "total")"#,
+            r#"(decimal-mul (steel_get_column "odberatel" "zlava") (steel_get_column "total"))"#,
             r#"(steel_related_aggregate "sum" "adresar" "zlava" "adresar")"#,
             r#"(quantity-add "odberatel" "zlava" 1)"#,
         ] {
@@ -614,13 +623,58 @@ mod tests {
     /// not a plain list, and a walk that only knew about lists would miss this.
     #[test]
     fn a_call_nested_in_a_branch_is_still_rewritten() {
-        let script = r#"(if (decimal-gt (steel_get_column "faktura" "total") 0) (steel_get_column "dodavatel" "meno") "")"#;
+        let script = r#"(if (decimal-gt (steel_get_column "total") 0) (steel_get_column "dodavatel" "meno") "")"#;
 
         let stored = naming().to_stored(script).expect("both calls resolve");
 
         assert_eq!(
             stored,
-            r#"(if (decimal-gt (steel_get_column "faktura" "3") 0) (steel_get_column "2" "1") "")"#
+            r#"(if (decimal-gt (steel_get_column "3") 0) (steel_get_column "2" "1") "")"#
         );
+    }
+
+    #[test]
+    fn link_shadowing_own_table_name_stays_unambiguous_with_one_and_two_arg_reads() {
+        let mut by_table = HashMap::new();
+        let mut tovar = ColumnNames::default();
+        for (alias, physical) in [("Tovar", "1"), ("Cena", "2"), ("Kod", "3")] {
+            tovar.insert(alias, physical).unwrap();
+        }
+        let mut sk_osnova = ColumnNames::default();
+        for (alias, physical) in [("Kod", "1"), ("Stock", "2")] {
+            sk_osnova.insert(alias, physical).unwrap();
+        }
+        by_table.insert("Tovar".to_string(), tovar);
+        by_table.insert("Sk_Osnova".to_string(), sk_osnova);
+        let naming = ScriptNaming {
+            links: LinkResolver::from_links("Tovar", &[("Tovar", "Sk_Osnova", 2)]),
+            by_table,
+        };
+
+        // 1-arg own-row and 2-arg linked-row calls round-trip cleanly.
+        let combined = r#"(string-append (steel_get_column "Kod") "|" (steel_get_column "Tovar" "Kod"))"#;
+        let stored = naming.to_stored(combined).expect("both reads resolve");
+        assert_eq!(
+            stored,
+            r#"(string-append (steel_get_column "3") "|" (steel_get_column "1" "1"))"#
+        );
+        assert_eq!(naming.to_alias(&stored).unwrap(), combined);
+        assert_eq!(naming.to_display(combined).unwrap(), combined);
+
+        // 2-arg call with the shadowed name resolves to the link (`Sk_Osnova`), so
+        // an own-only column like `Cena` is not silently looked up on `Tovar`.
+        let error = naming
+            .to_stored(r#"(steel_get_column "Tovar" "Cena")"#)
+            .expect_err("2-arg call targets the link Sk_Osnova which has no Cena column");
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+
+        // Ledger effects always follow links, so a shadowed link alias is unambiguous.
+        let ledger = r#"(quantity-add "Tovar" "Stock" (steel_get_column "Cena"))"#;
+        let stored_ledger = naming.to_stored(ledger).expect("ledger effect resolves link");
+        assert_eq!(
+            stored_ledger,
+            r#"(quantity-add "1" "2" (steel_get_column "2"))"#
+        );
+        assert_eq!(naming.to_alias(&stored_ledger).unwrap(), ledger);
     }
 }

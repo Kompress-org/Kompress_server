@@ -65,7 +65,11 @@ pub async fn get_table_scripts(
                     naming.column_to_alias(&target_table, &column)?,
                     None,
                     String::new(),
-                    naming.anchor_to_alias(&name_in_script)?,
+                    if dependency.link_column.is_some() {
+                        naming.link_anchor_to_alias(&name_in_script)?
+                    } else {
+                        target_table.clone()
+                    },
                 ),
                 ScriptDependencyContext::LedgerEffect {
                     operation,
@@ -77,7 +81,7 @@ pub async fn get_table_scripts(
                         common::proto::kompress::table_script::LedgerEffectOperation::from(operation).into(),
                     )),
                     String::new(),
-                    naming.anchor_to_alias(&name_in_script)?,
+                    naming.link_anchor_to_alias(&name_in_script)?,
                 ),
                 // An aggregate names a table, which has no alias to restore.
                 ScriptDependencyContext::RelatedAggregate {

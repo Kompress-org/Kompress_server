@@ -132,7 +132,7 @@ pub async fn hydrate_script_dependencies(
             (
                 DependencyKind::ColumnAccess,
                 ScriptDependencyContext::ColumnAccess { column: _, .. },
-            ) if target_table != request.table_name => {
+            ) if link_column.is_some() => {
                 let column = physical_column.clone().ok_or_else(|| {
                     crate::i18n::status_args(
                         tonic::Code::FailedPrecondition,

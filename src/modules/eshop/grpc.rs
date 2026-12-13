@@ -31,8 +31,8 @@ const STOCK_SCRIPT_DESCRIPTION: &str =
     "Posts each shop stock movement to the variant's stock ledger";
 
 /// The starter script: add or subtract the movement's quantity on its variant.
-fn movement_script(table: &str) -> String {
-    let delta = format!(r#"(steel_get_column "{table}" "shop_delta")"#);
+fn movement_script() -> String {
+    let delta = r#"(steel_get_column "shop_delta")"#;
     format!(
         r#"(if (>= {delta} 0) (quantity-add "shop_variant_id" "{STOCK_LEDGER}" {delta}) (quantity-subtract "shop_variant_id" "{STOCK_LEDGER}" (abs {delta})))"#
     )
@@ -166,7 +166,7 @@ pub(super) async fn starter_tables(
                 common::proto::kompress::table_script::PostTableScriptRequest {
                     table_definition_id: table,
                     target_column: POSTED.into(),
-                    script: movement_script(&table_name),
+                    script: movement_script(),
                     description: STOCK_SCRIPT_DESCRIPTION.into(),
                     enforcement: Default::default(),
                     display_equation: String::new(),

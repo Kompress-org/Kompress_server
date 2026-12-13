@@ -13,7 +13,7 @@ pub use common::relationship::{
 };
 
 use crate::script_support::database_calls::{
-    is_database_function, nested_expressions_start_at, roles_of,
+    DatabaseCallMatch, is_database_function, match_database_call, nested_expressions_start_at,
 };
 use crate::script_support::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
 
@@ -141,7 +141,7 @@ mod tests {
             dependency.name_in_script == "delivery"
                 && matches!(
                     &dependency.dependency_type,
-                    DependencyType::ColumnAccess { column } if column == "quantity"
+                    DependencyType::ColumnAccess { column, .. } if column == "quantity"
                 )
         }));
         let quantity_dependency = dependencies
@@ -237,11 +237,23 @@ impl From<DependencyKind> for common::proto::kompress::table_script::ScriptDepen
 
 pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 
+/// How a column-read call identifies the row it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnAccessOrigin {
+    /// `(steel_get_column "<col>")` — always the script's own row.
+    OwnRow,
+    /// `(steel_get_column "<link>" "<col>")` — always a declared link.
+    Link,
+}
+
 /// Types of dependencies that can exist between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub enum DependencyType {
-    /// Direct column access via steel_get_column
-    ColumnAccess { column: String },
+    /// Direct column access via 1-arg or 2-arg `steel_get_column`
+    ColumnAccess {
+        column: String,
+        origin: ColumnAccessOrigin,
+    },
     LedgerEffect {
         operation: LedgerEffectOperation,
         column: String,
@@ -309,7 +321,7 @@ impl DependencyType {
     /// Convert this dependency into its JSON context struct.
     pub fn to_context(&self, name_in_script: &str) -> ScriptDependencyContext {
         match self {
-            DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
+            DependencyType::ColumnAccess { column, .. } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
                 name_in_script: name_in_script.to_string(),
             },
@@ -414,6 +426,19 @@ impl DatabaseDependencyExtractor {
 
     fn extract_direct_call(&mut self, list: &List, function: &str) {
         let dependency = match function {
+            "steel_get_column" if list.args.len() == 2 => {
+                let column = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency::new(
+                    String::new(),
+                    DependencyType::ColumnAccess {
+                        column,
+                        origin: ColumnAccessOrigin::OwnRow,
+                    },
+                )
+            }
             "steel_get_column" => {
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
@@ -423,7 +448,13 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
-                Dependency::new(table, DependencyType::ColumnAccess { column })
+                Dependency::new(
+                    table,
+                    DependencyType::ColumnAccess {
+                        column,
+                        origin: ColumnAccessOrigin::Link,
+                    },
+                )
             }
             "quantity-add" | "quantity-subtract" | "boolean-contribute" | "enum-push" => {
                 let table = match Self::literal_argument(list, 1, function) {
@@ -512,21 +543,18 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
             return;
         }
         if let Some(function) = list.first_ident().map(|identifier| identifier.resolve()) {
-            if let Some(call) = roles_of(function) {
-                if list.args.len() != call.argument_count {
-                    return self.set_error(format!(
-                        "{} requires exactly {} arguments",
-                        function,
-                        call.argument_count - 1
-                    ));
-                }
-                self.extract_direct_call(list, function);
-                if let Some(first_nested) = nested_expressions_start_at(function) {
-                    for expression in list.args.iter().skip(first_nested) {
-                        self.visit(expression);
+            match match_database_call(function, list.args.len().saturating_sub(1)) {
+                DatabaseCallMatch::Valid(_) => {
+                    self.extract_direct_call(list, function);
+                    if let Some(first_nested) = nested_expressions_start_at(function) {
+                        for expression in list.args.iter().skip(first_nested) {
+                            self.visit(expression);
+                        }
                     }
+                    return;
                 }
-                return;
+                DatabaseCallMatch::InvalidArity(error) => return self.set_error(error),
+                DatabaseCallMatch::NotDatabaseCall => {}
             }
         }
         for expression in &list.args {
@@ -711,11 +739,20 @@ impl DependencyAnalyzer {
                 continue;
             }
 
-            dependency.resolved = Some(
-                resolver
+            dependency.resolved = Some(match &dependency.dependency_type {
+                DependencyType::ColumnAccess {
+                    origin: ColumnAccessOrigin::OwnRow,
+                    ..
+                } => resolver.own_table(),
+                DependencyType::LedgerEffect { .. }
+                | DependencyType::ColumnAccess {
+                    origin: ColumnAccessOrigin::Link,
+                    ..
+                } => resolver
                     .resolve_stored(&dependency.name_in_script)
                     .map_err(DependencyError::LinkResolution)?,
-            );
+                DependencyType::RelatedAggregate { .. } => unreachable!(),
+            });
         }
 
         Ok(())

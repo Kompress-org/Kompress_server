@@ -171,7 +171,7 @@ async fn setup_quantity_tables(
         PostTableScriptRequest {
             table_definition_id: table_id(pool, DELIVERY_TABLE).await,
             target_column: "processed".to_string(),
-            script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
+            script: r#"(quantity-add "product" "stock" (steel_get_column "quantity"))"#
                 .to_string(),
             description: String::new(),
             enforcement: Default::default(),

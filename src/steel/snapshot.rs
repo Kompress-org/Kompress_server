@@ -89,6 +89,7 @@ pub async fn prepare_script_context(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load script inputs: {}", error)))?;
 
+    let mut own_column_values = HashMap::new();
     let mut column_values = HashMap::new();
     let mut aggregate_values = HashMap::new();
 
@@ -154,10 +155,11 @@ pub async fn prepare_script_context(
                     }
                 };
 
-                // The Steel runtime asks for its inputs by the text the script
-                // wrote, so that text -- not the table it resolves to -- keys
-                // the context.
-                column_values.insert((name_in_script, column), value);
+                if dependency.link_column_id.is_none() {
+                    own_column_values.insert(column, value);
+                } else {
+                    column_values.insert((name_in_script, column), value);
+                }
             }
             DependencyKind::RelatedAggregate => {
                 let ScriptDependencyContext::RelatedAggregate {
@@ -202,6 +204,7 @@ pub async fn prepare_script_context(
         row_data.keys().cloned().collect::<HashSet<_>>(),
         target_money_currency,
     )
+    .with_own_column_values(own_column_values)
     .with_money_rounding(target.rounding))
 }
 
@@ -255,9 +258,13 @@ async fn explain_script_reads(
     let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data, linked).await?;
     context.record_reads();
     if decision == common::steel::presence::DerivationDecision::Empty {
-        let reads = context.available_columns().cloned().collect::<Vec<_>>();
-        for (table, column) in reads {
-            let _ = context.steel_get_column(&table, &column);
+        let own_reads = context.available_own_columns().cloned().collect::<Vec<_>>();
+        for column in own_reads {
+            let _ = context.steel_get_own_column(&column);
+        }
+        let linked_reads = context.available_columns().cloned().collect::<Vec<_>>();
+        for (link, column) in linked_reads {
+            let _ = context.steel_get_column(&link, &column);
         }
     } else {
         // The replay's ledger effects are deliberately discarded.
@@ -282,19 +289,22 @@ async fn explain_script_reads(
             let info: ScriptDependencyContext = serde_json::from_value(info).map_err(crate::error::internal)?;
             let (column, row, aggregate, aggregated_rows) = match (&read.aggregate, info) {
                 (None, ScriptDependencyContext::ColumnAccess { column, name_in_script })
-                    if name_in_script == read.table && column == read.column => {
+                    if column == read.column
+                        && if read.own_row {
+                            dependency.link_column.is_none()
+                        } else {
+                            dependency.link_column.is_some() && name_in_script == read.table
+                        } => {
                     let column = naming.column_to_alias(&table, &column)?;
-                    let row = if table == current_table {
-                        None
-                    } else {
-                        let link = dependency.link_column.as_deref().ok_or_else(|| crate::error::internal("Missing script input link"))?;
-                        // An empty link reads as empty values from no row.
-                        match row_data.get(link).and_then(Cell::link_id) {
+                    let row = match dependency.link_column.as_deref() {
+                        None => None,
+                        Some(link) => match row_data.get(link).and_then(Cell::link_id) {
+                            // An empty link reads as empty values from no row.
                             Some(id) => Some(crate::catalog::shared::link_paths::row_reference(
                                 tx, dependency.table_id, id, &column,
                             ).await?),
                             None => None,
-                        }
+                        },
                     };
                     (column, row, String::new(), 0)
                 }

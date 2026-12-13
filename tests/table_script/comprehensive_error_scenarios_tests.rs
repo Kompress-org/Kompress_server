@@ -113,37 +113,37 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
         ),
         (
             "valid_numeric",
-            r#"(decimal-add (steel_get_column "error_table" "text_col") 10)"#,
+            r#"(decimal-add (steel_get_column "text_col") 10)"#,
             vec!["mathematical", "text", "operations"],
             "TEXT in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(decimal-mul (steel_get_column "error_table" "boolean_col") 5)"#,
+            r#"(decimal-mul (steel_get_column "boolean_col") 5)"#,
             vec!["mathematical", "boolean", "operations"],
             "BOOLEAN in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(decimal-div (steel_get_column "error_table" "bigint_col") 2)"#,
+            r#"(decimal-div (steel_get_column "bigint_col") 2)"#,
             vec!["mathematical", "bigint", "operations"],
             "BIGINT in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(decimal-sqrt (steel_get_column "error_table" "date_col"))"#,
+            r#"(decimal-sqrt (steel_get_column "date_col"))"#,
             vec!["mathematical", "date", "operations"],
             "DATE in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
             r#"(decimal-add (steel_get_column "nonexistent_table" "column") 10)"#,
-            vec!["table", "neither a link", "nonexistent_table"],
+            vec!["table", "not a link", "nonexistent_table"],
             "Nonexistent table should be rejected",
         ),
         (
             "valid_numeric",
-            r#"(decimal-add (steel_get_column "error_table" "nonexistent_column") 10)"#,
+            r#"(decimal-add (steel_get_column "nonexistent_column") 10)"#,
             vec!["column", "has no column", "nonexistent_column"],
             "Nonexistent column should be rejected",
         ),
@@ -806,18 +806,18 @@ async fn test_performance_with_deeply_nested_expressions() {
         (decimal-add
             (decimal-add
                 (decimal-add
-                    (decimal-add (steel_get_column "performance_test" "x") 1)
-                    (decimal-add (steel_get_column "performance_test" "x") 2))
+                    (decimal-add (steel_get_column "x") 1)
+                    (decimal-add (steel_get_column "x") 2))
                 (decimal-add
-                    (decimal-add (steel_get_column "performance_test" "x") 3)
-                    (decimal-add (steel_get_column "performance_test" "x") 4)))
+                    (decimal-add (steel_get_column "x") 3)
+                    (decimal-add (steel_get_column "x") 4)))
             (decimal-add
                 (decimal-add
-                    (decimal-add (steel_get_column "performance_test" "x") 5)
-                    (decimal-add (steel_get_column "performance_test" "x") 6))
+                    (decimal-add (steel_get_column "x") 5)
+                    (decimal-add (steel_get_column "x") 6))
                 (decimal-add
-                    (decimal-add (steel_get_column "performance_test" "x") 7)
-                    (decimal-add (steel_get_column "performance_test" "x") 8))))
+                    (decimal-add (steel_get_column "x") 7)
+                    (decimal-add (steel_get_column "x") 8))))
     "#;
 
     let request = PostTableScriptRequest {
@@ -927,7 +927,7 @@ async fn test_concurrent_script_creation() {
                 let request = PostTableScriptRequest {
                     table_definition_id: table_id,
                     target_column: "result1".to_string(),
-                    script: r#"(decimal-add (steel_get_column "concurrent_test" "value") 10)"#.to_string(),
+                    script: r#"(decimal-add (steel_get_column "value") 10)"#.to_string(),
                     description: "Concurrent script 1".to_string(), // Fixed: removed Some(),
                     enforcement: Default::default(),
                     display_equation: String::new(),
@@ -941,7 +941,7 @@ async fn test_concurrent_script_creation() {
                 let request = PostTableScriptRequest {
                     table_definition_id: table_id,
                     target_column: "result2".to_string(),
-                    script: r#"(decimal-mul (steel_get_column "concurrent_test" "value") 2)"#.to_string(),
+                    script: r#"(decimal-mul (steel_get_column "value") 2)"#.to_string(),
                     description: "Concurrent script 2".to_string(), // Fixed: removed Some(),
                     enforcement: Default::default(),
                     display_equation: String::new(),
@@ -955,7 +955,7 @@ async fn test_concurrent_script_creation() {
                 let request = PostTableScriptRequest {
                     table_definition_id: table_id,
                     target_column: "result3".to_string(),
-                    script: r#"(decimal-div (steel_get_column "concurrent_test" "value") 3)"#.to_string(),
+                    script: r#"(decimal-div (steel_get_column "value") 3)"#.to_string(),
                     description: "Concurrent script 3".to_string(), // Fixed: removed Some(),
                     enforcement: Default::default(),
                     display_equation: String::new(),
@@ -1024,7 +1024,7 @@ async fn test_error_message_localization_and_clarity() {
     let table_id = create_test_table(&pool, schema_id, "error_clarity_test", columns).await;
 
     // Test that error messages are clear and specific
-    let script = r#"(decimal-add (steel_get_column "error_clarity_test" "text_col") 10)"#;
+    let script = r#"(decimal-add (steel_get_column "text_col") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,

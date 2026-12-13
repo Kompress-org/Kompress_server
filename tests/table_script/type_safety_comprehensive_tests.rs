@@ -212,13 +212,13 @@ async fn test_allowed_types_in_math_operations(
     let script = match operation {
         "decimal-sqrt" | "decimal-abs" => {
             format!(
-                r#"({} (steel_get_column "math_test_table" "{}"))"#,
+                r#"({} (steel_get_column "{}"))"#,
                 operation, column_name
             )
         }
         _ => {
             format!(
-                r#"({} (steel_get_column "math_test_table" "{}") 10)"#,
+                r#"({} (steel_get_column "{}") 10)"#,
                 operation, column_name
             )
         }
@@ -299,13 +299,13 @@ async fn test_prohibited_types_in_math_operations(
     let script = match operation {
         "decimal-sqrt" | "decimal-abs" => {
             format!(
-                r#"({} (steel_get_column "prohibited_math_table" "{}"))"#,
+                r#"({} (steel_get_column "{}"))"#,
                 operation, column_name
             )
         }
         _ => {
             format!(
-                r#"({} (steel_get_column "prohibited_math_table" "{}") 10)"#,
+                r#"({} (steel_get_column "{}") 10)"#,
                 operation, column_name
             )
         }
@@ -664,7 +664,7 @@ async fn test_comprehensive_type_matrix() {
 
     for (source_col, operation, target_col, should_succeed) in test_matrix {
         let script = format!(
-            r#"({} (steel_get_column "comprehensive_table" "{}") 10)"#,
+            r#"({} (steel_get_column "{}") 10)"#,
             operation, source_col
         );
 
@@ -784,10 +784,10 @@ async fn test_complex_mathematical_expressions() {
     // Complex compound interest calculation - all using allowed types
     let complex_script = r#"
         (decimal-mul
-            (steel_get_column "financial_table" "principal")
+            (steel_get_column "principal")
             (decimal-pow
-                (decimal-add 1 (steel_get_column "financial_table" "rate"))
-                (steel_get_column "financial_table" "years")))
+                (decimal-add 1 (steel_get_column "rate"))
+                (steel_get_column "years")))
     "#;
 
     let request = PostTableScriptRequest {
@@ -851,7 +851,7 @@ async fn test_nonexistent_column_reference() {
 
     let table_id = create_test_table(&pool, schema_id, "simple_table", columns).await;
 
-    let script = r#"(decimal-add (steel_get_column "simple_table" "nonexistent_column") 10)"#;
+    let script = r#"(decimal-add (steel_get_column "nonexistent_column") 10)"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -944,7 +944,7 @@ async fn test_nonexistent_table_reference() {
     assert!(
         error_message.contains("does not exist")
             || error_message.contains("not found")
-            || error_message.contains("neither a link"),
+            || error_message.contains("not a link"),
         "Error should mention table not found: {}",
         error_message
     );
