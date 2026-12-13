@@ -8,6 +8,7 @@ pub(crate) mod managed_table;
 pub mod models;
 pub(crate) mod operations;
 pub mod qr_input_config;
+pub mod ui_helper;
 mod repo;
 pub(crate) mod recipe;
 

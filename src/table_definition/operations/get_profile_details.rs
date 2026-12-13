@@ -149,6 +149,12 @@ pub async fn get_profile_details(
         Some(&visible_table_ids),
     )
     .await?;
+    let mut ui_helper_by_table =
+        crate::table_definition::ui_helper::load_table_ui_helpers_public(
+            db_pool,
+            &visible_table_ids,
+        )
+        .await?;
     // A table its own name finds is counted from the metadata already loaded,
     // all in one query; any other is resolved by name as before.
     let mut own_sources = Vec::with_capacity(table_records.len());
@@ -659,6 +665,10 @@ pub async fn get_profile_details(
                     defaults: carry_rules_by_table.remove(&rec.id).unwrap_or_default(),
                     mine: my_carry_rules_by_table.remove(&rec.id),
                 }).into()),
+                ui_helper: ui_helper_by_table
+                    .remove(&rec.id)
+                    .filter(|config| !config.is_default())
+                    .map(|config| config.to_proto()),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
