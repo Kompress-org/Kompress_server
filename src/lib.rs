@@ -29,6 +29,7 @@ pub mod script_support;
 pub mod search;
 pub mod steel;
 pub mod table_definition;
+pub mod table_interaction;
 pub mod table_script;
 pub mod table_structure;
 pub mod table_validation;

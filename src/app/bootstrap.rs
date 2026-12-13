@@ -26,6 +26,7 @@ use crate::search::{
     SearchHealthServiceServer,
 };
 use crate::table_definition::grpc::TableDefinitionService;
+use crate::table_interaction::grpc::TableInteractionService;
 use crate::table_script::grpc::TableScriptService;
 use crate::table_structure::grpc::TableStructureHandler;
 use crate::table_validation::grpc::TableValidationSvc;
@@ -42,6 +43,7 @@ use common::proto::kompress::{
     exchange_rates::exchange_rate_service_server::ExchangeRateServiceServer,
     search2::search2_server::Search2Server,
     table_definition::table_definition_server::TableDefinitionServer,
+    table_interaction::table_interaction_server::TableInteractionServer,
     table_script::table_script_server::TableScriptServer,
     table_structure::table_structure_service_server::TableStructureServiceServer,
     table_validation::table_validation_service_server::TableValidationServiceServer,
@@ -112,6 +114,9 @@ pub async fn run_server(
     };
     let table_validation_service = TableValidationSvc {
         db: database.clone(),
+    };
+    let table_interaction_service = TableInteractionService {
+        db_pool: database.clone(),
     };
     let tables_data_service = TablesDataService {
         db_pool: database.clone(),
@@ -206,6 +211,7 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(AccountingServer::new(accounting_service)))
         .add_service(auth_layer.wrap(FinancialReportsServer::new(financial_reports_service)))
         .add_service(auth_layer.wrap(TableScriptServer::new(table_script_service)))
+        .add_service(auth_layer.wrap(TableInteractionServer::new(table_interaction_service)))
         // AuthService and ConnectionManagement have public entry points that must be
         // reachable without a token, so its authenticated calls authenticate
         // themselves. See auth::grpc.
