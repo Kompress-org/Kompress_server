@@ -13,7 +13,7 @@ pub use common::relationship::{
 };
 
 use crate::script_support::database_calls::{
-    arity_error_message, is_database_function, nested_expressions_start_at, roles_of_call,
+    DatabaseCallMatch, is_database_function, match_database_call, nested_expressions_start_at,
 };
 use crate::script_support::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
 
@@ -543,20 +543,18 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
             return;
         }
         if let Some(function) = list.first_ident().map(|identifier| identifier.resolve()) {
-            if is_database_function(function) {
-                if roles_of_call(function, list.args.len()).is_none() {
-                    return self.set_error(
-                        arity_error_message(function)
-                            .unwrap_or_else(|| format!("{function} received wrong argument count")),
-                    );
-                }
-                self.extract_direct_call(list, function);
-                if let Some(first_nested) = nested_expressions_start_at(function) {
-                    for expression in list.args.iter().skip(first_nested) {
-                        self.visit(expression);
+            match match_database_call(function, list.args.len().saturating_sub(1)) {
+                DatabaseCallMatch::Valid(_) => {
+                    self.extract_direct_call(list, function);
+                    if let Some(first_nested) = nested_expressions_start_at(function) {
+                        for expression in list.args.iter().skip(first_nested) {
+                            self.visit(expression);
+                        }
                     }
+                    return;
                 }
-                return;
+                DatabaseCallMatch::InvalidArity(error) => return self.set_error(error),
+                DatabaseCallMatch::NotDatabaseCall => {}
             }
         }
         for expression in &list.args {

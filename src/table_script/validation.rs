@@ -11,9 +11,7 @@ use steel::parser::ast::{ExprKind, List};
 use tonic::Status;
 
 use crate::column_types::money::require_iso_currency_code;
-use crate::script_support::database_calls::{
-    arity_error_message, is_database_function, roles_of_call,
-};
+use crate::script_support::database_calls::{DatabaseCallMatch, match_database_call};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::table_definition::models::{has_boolean_ledger, is_ledger_backed};
 use crate::table_script::dependencies::{ColumnAccessOrigin, Dependency, DependencyType};
@@ -924,9 +922,10 @@ fn infer_call_type(
             })
     };
 
-    if is_database_function(&function) && roles_of_call(&function, list.args.len()).is_none() {
-        return Err(arity_error_message(&function)
-            .unwrap_or_else(|| format!("{function} received wrong argument count")));
+    if let DatabaseCallMatch::InvalidArity(error) =
+        match_database_call(&function, list.args.len().saturating_sub(1))
+    {
+        return Err(error);
     }
 
     match function.as_str() {

@@ -32,7 +32,8 @@ use steel::parser::parser::Parser;
 use tonic::Status;
 
 use crate::script_support::database_calls::{
-    ArgumentRole, is_database_function, nested_expressions_start_at, roles_of_call,
+    ArgumentRole, DatabaseCallMatch, is_database_function, match_database_call,
+    nested_expressions_start_at,
 };
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::source_edit::{SourceEdit, apply_edits};
@@ -239,7 +240,9 @@ impl EditCollector<'_> {
     fn note_call(&mut self, list: &List, function: &str) {
         // A call of the wrong shape is left to the validator that owns the
         // clearer message for it.
-        let Some(call) = roles_of_call(function, list.args.len()) else {
+        let DatabaseCallMatch::Valid(call) =
+            match_database_call(function, list.args.len().saturating_sub(1))
+        else {
             return;
         };
         for (index, role) in &call.named_columns {
