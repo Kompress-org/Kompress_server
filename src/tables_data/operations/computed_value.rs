@@ -290,7 +290,7 @@ mod server_computed_tests {
                 table_definition_id: table,
                 target_column: "double".into(),
                 description: String::new(),
-                script: r#"(decimal-mul (steel_get_column "items" "quantity") 2)"#.into(),
+                script: r#"(decimal-mul (steel_get_column "quantity") 2)"#.into(),
                 enforcement: Default::default(),
                 display_equation: String::new(),
             },

@@ -90,7 +90,6 @@ pub async fn prepare_script_context(
     .map_err(|error| crate::error::internal(format!("Failed to load script inputs: {}", error)))?;
 
     let mut own_column_values = HashMap::new();
-    let mut linked_column_values = HashMap::new();
     let mut column_values = HashMap::new();
     let mut aggregate_values = HashMap::new();
 
@@ -157,12 +156,8 @@ pub async fn prepare_script_context(
                 };
 
                 if dependency.link_column_id.is_none() {
-                    own_column_values.insert(column.clone(), value.clone());
-                    if !name_in_script.is_empty() {
-                        column_values.insert((name_in_script, column), value);
-                    }
+                    own_column_values.insert(column, value);
                 } else {
-                    linked_column_values.insert((name_in_script.clone(), column.clone()), value.clone());
                     column_values.insert((name_in_script, column), value);
                 }
             }
@@ -210,7 +205,6 @@ pub async fn prepare_script_context(
         target_money_currency,
     )
     .with_own_column_values(own_column_values)
-    .with_linked_column_values(linked_column_values)
     .with_money_rounding(target.rounding))
 }
 
@@ -268,7 +262,7 @@ async fn explain_script_reads(
         for column in own_reads {
             let _ = context.steel_get_own_column(&column);
         }
-        let linked_reads = context.available_linked_columns().cloned().collect::<Vec<_>>();
+        let linked_reads = context.available_columns().cloned().collect::<Vec<_>>();
         for (link, column) in linked_reads {
             let _ = context.steel_get_column(&link, &column);
         }
@@ -299,7 +293,7 @@ async fn explain_script_reads(
                         && if read.own_row {
                             dependency.link_column.is_none()
                         } else {
-                            name_in_script == read.table
+                            dependency.link_column.is_some() && name_in_script == read.table
                         } => {
                     let column = naming.column_to_alias(&table, &column)?;
                     let row = match dependency.link_column.as_deref() {

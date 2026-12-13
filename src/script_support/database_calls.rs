@@ -22,11 +22,6 @@ pub enum ArgumentRole {
     Link,
     /// A column of whatever the link at `anchor` reaches.
     ColumnOfLink { anchor: usize },
-    /// A link on the table the script belongs to, or that table itself where
-    /// the script reads its own row (legacy `steel_get_column`).
-    LinkAnchor,
-    /// A column of whatever the anchor at `anchor` reaches.
-    ColumnOfAnchor { anchor: usize },
     /// A column of the table named literally at `table`.
     ColumnOfTable { table: usize },
 }
@@ -69,12 +64,12 @@ pub fn roles_of_call(function: &str, list_len: usize) -> Option<DatabaseCall> {
             argument_count: 2,
             named_columns: vec![(1, ArgumentRole::OwnColumn)],
         },
-        // (steel_get_column <link or legacy own table> <column>)
+        // (steel_get_column <link> <column of what the link reaches>)
         ("steel_get_column", 3) => DatabaseCall {
             argument_count: 3,
             named_columns: vec![
-                (1, ArgumentRole::LinkAnchor),
-                (2, ArgumentRole::ColumnOfAnchor { anchor: 1 }),
+                (1, ArgumentRole::Link),
+                (2, ArgumentRole::ColumnOfLink { anchor: 1 }),
             ],
         },
         // (quantity-add <link> <column of what the link reaches> <amount>)
@@ -154,8 +149,8 @@ mod tests {
         assert_eq!(
             call.named_columns,
             vec![
-                (1, ArgumentRole::LinkAnchor),
-                (2, ArgumentRole::ColumnOfAnchor { anchor: 1 }),
+                (1, ArgumentRole::Link),
+                (2, ArgumentRole::ColumnOfLink { anchor: 1 }),
             ]
         );
     }

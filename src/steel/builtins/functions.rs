@@ -196,7 +196,6 @@ pub(crate) struct ScriptRead {
 #[derive(Clone, Debug, Default)]
 pub struct SteelContext {
     own_column_values: HashMap<String, ScriptValue>,
-    linked_column_values: HashMap<(String, String), ScriptValue>,
     column_values: HashMap<(String, String), ScriptValue>,
     reads: Option<Arc<Mutex<Vec<ScriptRead>>>>,
     aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
@@ -275,7 +274,6 @@ impl SteelContext {
     ) -> Self {
         Self {
             own_column_values: HashMap::new(),
-            linked_column_values: HashMap::new(),
             column_values,
             reads: None,
             aggregate_values,
@@ -291,14 +289,6 @@ impl SteelContext {
         own_column_values: HashMap<String, ScriptValue>,
     ) -> Self {
         self.own_column_values = own_column_values;
-        self
-    }
-
-    pub fn with_linked_column_values(
-        mut self,
-        linked_column_values: HashMap<(String, String), ScriptValue>,
-    ) -> Self {
-        self.linked_column_values = linked_column_values;
         self
     }
 
@@ -446,11 +436,9 @@ impl SteelContext {
     }
 
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
-        let key = (table.to_string(), column.to_string());
         let value = self
-            .linked_column_values
-            .get(&key)
-            .or_else(|| self.column_values.get(&key))
+            .column_values
+            .get(&(table.to_string(), column.to_string()))
             .cloned()
             .ok_or_else(|| {
                 SteelVal::StringV(
@@ -500,10 +488,6 @@ impl SteelContext {
 
     pub fn available_own_columns(&self) -> impl Iterator<Item = &String> {
         self.own_column_values.keys()
-    }
-
-    pub fn available_linked_columns(&self) -> impl Iterator<Item = &(String, String)> {
-        self.linked_column_values.keys()
     }
 
     pub fn available_columns(&self) -> impl Iterator<Item = &(String, String)> {
@@ -657,15 +641,19 @@ mod tests {
 
     #[test]
     fn own_and_linked_reads_are_isolated_and_recorded_separately() {
-        let mut context = SteelContext::new(HashMap::new(), HashMap::new(), HashSet::new(), None)
-            .with_own_column_values(HashMap::from([(
-                "1".to_string(),
-                ScriptValue::Text("own-value".to_string()),
-            )]))
-            .with_linked_column_values(HashMap::from([(
+        let mut context = SteelContext::new(
+            HashMap::from([(
                 ("1".to_string(), "1".to_string()),
                 ScriptValue::Text("linked-value".to_string()),
-            )]));
+            )]),
+            HashMap::new(),
+            HashSet::new(),
+            None,
+        )
+        .with_own_column_values(HashMap::from([(
+            "1".to_string(),
+            ScriptValue::Text("own-value".to_string()),
+        )]));
         context.record_reads();
 
         assert_eq!(

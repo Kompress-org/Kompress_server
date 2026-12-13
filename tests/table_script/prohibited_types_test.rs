@@ -418,7 +418,7 @@ async fn test_reject_text_in_mathematical_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "result".to_string(),
-        script: r#"(decimal-add (steel_get_column "text_math_table" "description") 10)"#.to_string(),
+        script: r#"(decimal-add (steel_get_column "description") 10)"#.to_string(),
         description: "Script that tries to use TEXT in math".to_string(),
         enforcement: Default::default(),
         display_equation: String::new(),
@@ -508,7 +508,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "result".to_string(),
-        script: r#"(decimal-mul (steel_get_column "boolean_math_table" "is_active") 5)"#.to_string(),
+        script: r#"(decimal-mul (steel_get_column "is_active") 5)"#.to_string(),
         description: "Script that tries to use BOOLEAN in math".to_string(),
         enforcement: Default::default(),
         display_equation: String::new(),
@@ -581,7 +581,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "result".to_string(),
-        script: r#"(decimal-div (steel_get_column "bigint_math_table" "big_value") 2)"#.to_string(),
+        script: r#"(decimal-div (steel_get_column "big_value") 2)"#.to_string(),
         description: "Script that tries to use BIGINT in math".to_string(),
         enforcement: Default::default(),
         display_equation: String::new(),
@@ -688,7 +688,7 @@ async fn test_allow_valid_script_with_allowed_types() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "computed_value".to_string(), // This is TEXT (allowed as target)
-        script: r#"(steel_get_column "allowed_types_table" "name")"#.to_string(),
+        script: r#"(steel_get_column "name")"#.to_string(),
         description: "Valid script using allowed types".to_string(),
         enforcement: Default::default(),
         display_equation: String::new(),
@@ -788,8 +788,8 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
         target_column: "total".to_string(),
-        script: r#"(decimal-mul (steel_get_column "math_allowed_table" "quantity")
-                      (steel_get_column "math_allowed_table" "price"))"#
+        script: r#"(decimal-mul (steel_get_column "quantity")
+                      (steel_get_column "price"))"#
             .to_string(),
         description: "Valid mathematical operation with INTEGER and NUMERIC".to_string(),
         enforcement: Default::default(),

@@ -84,7 +84,7 @@ async fn create_text_script_table(pool: &DatabaseContext) {
         PostTableScriptRequest {
             table_definition_id,
             target_column: "computed".to_string(),
-            script: r#"(steel_get_column "documents" "source")"#.to_string(),
+            script: r#"(steel_get_column "source")"#.to_string(),
             description: "Copy source text".to_string(),
             enforcement: Default::default(),
             display_equation: String::new(),

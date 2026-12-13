@@ -242,8 +242,8 @@ pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 pub enum ColumnAccessOrigin {
     /// `(steel_get_column "<col>")` — always the script's own row.
     OwnRow,
-    /// `(steel_get_column "<anchor>" "<col>")` — link (or legacy own table).
-    Anchor,
+    /// `(steel_get_column "<link>" "<col>")` — always a declared link.
+    Link,
 }
 
 /// Types of dependencies that can exist between tables in Steel scripts.
@@ -452,7 +452,7 @@ impl DatabaseDependencyExtractor {
                     table,
                     DependencyType::ColumnAccess {
                         column,
-                        origin: ColumnAccessOrigin::Anchor,
+                        origin: ColumnAccessOrigin::Link,
                     },
                 )
             }
@@ -746,11 +746,9 @@ impl DependencyAnalyzer {
                     origin: ColumnAccessOrigin::OwnRow,
                     ..
                 } => resolver.own_table(),
-                DependencyType::LedgerEffect { .. } => resolver
-                    .resolve_stored_link(&dependency.name_in_script)
-                    .map_err(DependencyError::LinkResolution)?,
-                DependencyType::ColumnAccess {
-                    origin: ColumnAccessOrigin::Anchor,
+                DependencyType::LedgerEffect { .. }
+                | DependencyType::ColumnAccess {
+                    origin: ColumnAccessOrigin::Link,
                     ..
                 } => resolver
                     .resolve_stored(&dependency.name_in_script)

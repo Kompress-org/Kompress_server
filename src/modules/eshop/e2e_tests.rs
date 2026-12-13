@@ -506,7 +506,7 @@ async fn exchange(pool: sqlx::PgPool) {
     .await
     .unwrap();
     // The ERP's stock is a ledger fed by movement rows, as the starter tables set up.
-    let quantity = r#"(steel_get_column "movements" "Quantity")"#;
+    let quantity = r#"(steel_get_column "Quantity")"#;
     crate::table_script::post_table_script(&pool, PostTableScriptRequest {
         table_definition_id: movements, target_column: "Posted".into(), description: String::new(),
         script: format!(r#"(if (>= {quantity} 0) (quantity-add "Variant" "Stock" {quantity}) (quantity-subtract "Variant" "Stock" (abs {quantity})))"#),

@@ -2362,6 +2362,7 @@ server-final-4504aaf3e0ad = Doklad převodu je neplatný: { $detail0 }
 server-final-438040ef85d6 = Přímý kurz vyžaduje dvě měny a kladné jednotky
 server-final-66a7e14a7775 = „{ $v0 }“ není odkaz na „{ $v1 }“ ani samotná tabulka „{ $v2 }“. Pro přístup přidejte odkaz do definice tabulky.
 server-final-2c50abd9fcad = „{ $v0 }“ je tabulka, na kterou „{ $v1 }“ odkazuje, nikoli odkaz na ní. Uveďte název odkazu: { $v2 }.
+server-script-own-table-named-as-link = Pro čtení sloupce přímo v tabulce „{ $v0 }“ použijte jednoargumentové volání (steel_get_column "sloupec") místo názvu tabulky.
 server-final-23bb0a783229 = Skript požaduje nedeklarovaný sloupec „{ $v0 }.{ $v1 }“
 server-final-3fe7df9115c5 = Skript požaduje nedeklarovanou agregaci „{ $v0 }“ na „{ $v1 }“ přes „{ $v2 }“
 server-final-0ef13ea508cb = Provedení skriptu selhalo: { $detail0 }

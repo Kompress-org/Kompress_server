@@ -195,7 +195,7 @@ pub(crate) fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
 #[derive(Debug, PartialEq, Eq)]
 enum MathColumnRef {
     Own(String),
-    Anchor(String, String),
+    Link(String, String),
 }
 
 /// The column references a script reads from inside an arithmetic expression,
@@ -227,11 +227,11 @@ fn collect_math_column_references(
                         }
                     }
                     3 => {
-                        if let (Some(table), Some(column)) = (
+                        if let (Some(link), Some(column)) = (
                             list.args.get(1).and_then(ExprKind::to_string_literal),
                             list.args.get(2).and_then(ExprKind::to_string_literal),
                         ) {
-                            found.push(MathColumnRef::Anchor(table, column));
+                            found.push(MathColumnRef::Link(link, column));
                         }
                     }
                     _ => {}
@@ -317,17 +317,14 @@ pub(crate) fn validate_no_target_column_self_reference(
     target_column: &str,
 ) -> Result<(), Status> {
     for dependency in dependencies {
-        let DependencyType::ColumnAccess { column, origin } = &dependency.dependency_type else {
+        let DependencyType::ColumnAccess {
+            column,
+            origin: ColumnAccessOrigin::OwnRow,
+        } = &dependency.dependency_type
+        else {
             continue;
         };
-        let reads_own_row = match origin {
-            ColumnAccessOrigin::OwnRow => true,
-            ColumnAccessOrigin::Anchor => matches!(
-                resolver.resolve_stored(&dependency.name_in_script),
-                Ok(resolved) if resolved.link.is_none()
-            ),
-        };
-        if reads_own_row && column == target_column {
+        if column == target_column {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-e24bd9257cd1",
@@ -362,7 +359,7 @@ pub(crate) async fn validate_math_operations_column_types(
         .into_iter()
         .map(|reference| match reference {
             MathColumnRef::Own(column) => (resolver.source_table().to_string(), column),
-            MathColumnRef::Anchor(name, column) => (resolved_table_name(resolver, &name), column),
+            MathColumnRef::Link(name, column) => (resolved_table_name(resolver, &name), column),
         })
         .collect::<Vec<_>>();
 
@@ -549,7 +546,7 @@ fn resolve_column_access(
 ) -> Result<crate::script_support::link_resolution::ResolvedLink, Status> {
     match origin {
         ColumnAccessOrigin::OwnRow => Ok(resolver.own_table()),
-        ColumnAccessOrigin::Anchor => resolver
+        ColumnAccessOrigin::Link => resolver
             .resolve_stored(name_in_script)
             .map_err(Status::from),
     }
@@ -942,11 +939,9 @@ fn infer_call_type(
                 .and_then(reject_row_money);
         }
         "steel_get_column" => {
-            let key = (literal(1)?, literal(2)?);
             return column_types
                 .linked
-                .get(&key)
-                .or_else(|| column_types.by_table.get(&key))
+                .get(&(literal(1)?, literal(2)?))
                 .cloned()
                 .ok_or_else(|| "Referenced column metadata is unavailable".to_string())
                 .and_then(reject_row_money);
@@ -1128,7 +1123,7 @@ pub(crate) async fn validate_ledger_effect_targets(
         // A ledger effect always crosses a link: it projects onto another
         // table's row, so the name has to resolve to one.
         let resolved = resolver
-            .resolve_stored_link(name_in_script)
+            .resolve_stored(name_in_script)
             .map_err(Status::from)?;
         if resolved.link.is_none() {
             return Err(crate::i18n::status_args(
@@ -1361,20 +1356,18 @@ mod tests {
             .expect("the test script should parse")
     }
 
-    fn table_types(
-        by_table: HashMap<(String, String), ScriptValueType>,
-    ) -> ScriptColumnTypes {
+    fn own_types(own: HashMap<String, ScriptValueType>) -> ScriptColumnTypes {
         ScriptColumnTypes {
-            own: HashMap::new(),
+            own,
             linked: HashMap::new(),
-            by_table,
+            by_table: HashMap::new(),
         }
     }
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
         let dependencies = dependencies(
-            r#"(decimal-add (steel_get_column "orders" "amount") (steel_get_column "orders" "total"))"#,
+            r#"(decimal-add (steel_get_column "amount") (steel_get_column "total"))"#,
         );
         let result = validate_no_target_column_self_reference(
             &dependencies,
@@ -1389,7 +1382,7 @@ mod tests {
     #[test]
     fn allows_same_table_reference_to_other_columns() {
         let dependencies = dependencies(
-            r#"(decimal-add (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
+            r#"(decimal-add (steel_get_column "amount") (steel_get_column "tax"))"#,
         );
         let result = validate_no_target_column_self_reference(
             &dependencies,
@@ -1464,10 +1457,10 @@ mod tests {
     #[test]
     fn money_type_inference_accepts_scalar_math_before_money_mul() {
         let expressions =
-            SteelParser::parse(r#"(money-mul (steel_get_column "invoice" "price") (decimal-add 1 (decimal "1.5")))"#)
+            SteelParser::parse(r#"(money-mul (steel_get_column "price") (decimal-add 1 (decimal "1.5")))"#)
                 .unwrap();
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "price".to_string()),
+        let columns = own_types(HashMap::from([(
+            "price".to_string(),
             ScriptValueType::Money(Some("EUR".to_string())),
         )]));
 
@@ -1480,10 +1473,10 @@ mod tests {
     #[test]
     fn money_type_inference_rejects_generic_decimal_arithmetic() {
         let expressions =
-            SteelParser::parse(r#"(decimal-add (steel_get_column "invoice" "price") 1)"#)
+            SteelParser::parse(r#"(decimal-add (steel_get_column "price") 1)"#)
                 .unwrap();
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "price".to_string()),
+        let columns = own_types(HashMap::from([(
+            "price".to_string(),
             ScriptValueType::Money(Some("EUR".to_string())),
         )]));
 
@@ -1494,11 +1487,11 @@ mod tests {
     #[test]
     fn money_type_inference_allows_decimal_arithmetic_after_amount_extraction() {
         let expressions = SteelParser::parse(
-            r#"(decimal-add (money-amount (steel_get_column "invoice" "price") "EUR") 1)"#,
+            r#"(decimal-add (money-amount (steel_get_column "price") "EUR") 1)"#,
         )
         .unwrap();
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "price".to_string()),
+        let columns = own_types(HashMap::from([(
+            "price".to_string(),
             ScriptValueType::Money(Some("EUR".to_string())),
         )]));
 
@@ -1511,10 +1504,10 @@ mod tests {
     #[test]
     fn money_type_inference_rejects_amount_currency_mismatch() {
         let expressions =
-            SteelParser::parse(r#"(money-amount (steel_get_column "invoice" "price") "USD")"#)
+            SteelParser::parse(r#"(money-amount (steel_get_column "price") "USD")"#)
                 .unwrap();
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "price".to_string()),
+        let columns = own_types(HashMap::from([(
+            "price".to_string(),
             ScriptValueType::Money(Some("EUR".to_string())),
         )]));
 
@@ -1524,14 +1517,14 @@ mod tests {
 
     #[test]
     fn money_type_inference_rejects_non_canonical_currency_literals() {
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "price".to_string()),
+        let columns = own_types(HashMap::from([(
+            "price".to_string(),
             ScriptValueType::Money(Some("EUR".to_string())),
         )]));
 
         for script in [
             r#"(money-new "eur" 10)"#,
-            r#"(money-amount (steel_get_column "invoice" "price") "eur")"#,
+            r#"(money-amount (steel_get_column "price") "eur")"#,
         ] {
             let expressions = SteelParser::parse(script).unwrap();
             let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
@@ -1545,7 +1538,7 @@ mod tests {
     fn only_real_calls_inside_arithmetic_are_type_checked() {
         let written = r#"; (steel_get_column "duch" "nic")
 (if #true
-    (decimal-mul (steel_get_column "amount") (steel_get_column "odberatel" "zlava") (steel_get_column "faktura" "tax"))
+    (decimal-mul (steel_get_column "amount") (steel_get_column "odberatel" "zlava"))
     "(steel_get_column \"tiez\" \"nie\")")"#;
 
         let references =
@@ -1556,26 +1549,25 @@ mod tests {
             references,
             vec![
                 MathColumnRef::Own("amount".to_string()),
-                MathColumnRef::Anchor("odberatel".to_string(), "zlava".to_string()),
-                MathColumnRef::Anchor("faktura".to_string(), "tax".to_string()),
+                MathColumnRef::Link("odberatel".to_string(), "zlava".to_string()),
             ],
             "only the real calls may be found, preserving their origin and arguments"
         );
     }
     #[test]
     fn transfer_money_type_inference_keeps_dynamic_currency_tagged() {
-        let columns = table_types(HashMap::from([(
-            ("transfer".to_string(), "13".to_string()),
+        let columns = own_types(HashMap::from([(
+            "13".to_string(),
             ScriptValueType::Money(None),
         )]));
         let safe =
-            SteelParser::parse(r#"(money-mul (steel_get_column "transfer" "13") 2)"#).unwrap();
+            SteelParser::parse(r#"(money-mul (steel_get_column "13") 2)"#).unwrap();
         assert_eq!(
             infer_money_expression_type(&safe[0], &columns).unwrap(),
             ScriptValueType::Money(None)
         );
         let unsafe_math =
-            SteelParser::parse(r#"(decimal-add (steel_get_column "transfer" "13") 2)"#).unwrap();
+            SteelParser::parse(r#"(decimal-add (steel_get_column "13") 2)"#).unwrap();
         assert!(infer_money_expression_type(&unsafe_math[0], &columns).is_err());
     }
 
@@ -1586,12 +1578,12 @@ mod tests {
 
     #[test]
     fn numeric_columns_take_part_in_ordinary_arithmetic() {
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "price".to_string()),
+        let columns = own_types(HashMap::from([(
+            "price".to_string(),
             ScriptValueType::Decimal,
         )]));
 
-        let doubled = result_type(r#"(decimal-mul (steel_get_column "invoice" "price") 2)"#, &columns);
+        let doubled = result_type(r#"(decimal-mul (steel_get_column "price") 2)"#, &columns);
         assert_eq!(doubled, ScriptValueType::Decimal);
         assert!(check_result_type(&FieldType::Numeric, None, doubled).is_ok());
     }
@@ -1666,12 +1658,12 @@ mod tests {
 
     #[test]
     fn number_targets_reject_text_and_yes_no_results() {
-        let columns = table_types(HashMap::from([(
-            ("invoice".to_string(), "note".to_string()),
+        let columns = own_types(HashMap::from([(
+            "note".to_string(),
             ScriptValueType::Other,
         )]));
 
-        for script in [r#""hello""#, "#true", r#"(steel_get_column "invoice" "note")"#] {
+        for script in [r#""hello""#, "#true", r#"(steel_get_column "note")"#] {
             let result = result_type(script, &columns);
             assert!(check_result_type(&FieldType::Numeric, None, result).is_err(), "{script}");
         }

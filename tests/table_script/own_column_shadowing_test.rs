@@ -61,7 +61,7 @@ fn copied_link(name: &str, target: &str) -> ColumnDefinition {
 
 #[tokio::test]
 #[parallel(db)]
-async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_legacy_scripts() {
+async fn link_named_like_own_table_does_not_shadow_own_columns_and_rejects_two_arg_own_table() {
     let pool = setup_isolated_db().await;
     let profile = create_test_profile(&pool).await;
     let db = server::db::DatabaseContext::uncached(pool.pool().clone());
@@ -104,8 +104,8 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
     .await
     .expect("load Tovar id");
 
-    // 1. Save a legacy own-table script BEFORE a link column named `Tovar` exists.
-    post_table_script(
+    // 1. 2-arg own-table reads are rejected; own-row reads must use 1-arg `steel_get_column`.
+    let rejected_two_arg = post_table_script(
         pool.pool(),
         PostTableScriptRequest {
             table_definition_id: tovar_id,
@@ -117,7 +117,22 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
         },
     )
     .await
-    .expect("legacy own-table script saves cleanly before link exists");
+    .expect_err("2-arg steel_get_column must not fall back to the script's own table");
+    assert_eq!(rejected_two_arg.code(), Code::InvalidArgument);
+
+    post_table_script(
+        pool.pool(),
+        PostTableScriptRequest {
+            table_definition_id: tovar_id,
+            target_column: "Dvojnasobok".into(),
+            script: r#"(decimal-mul (steel_get_column "Cena") 2)"#.into(),
+            description: String::new(),
+            enforcement: Default::default(),
+            display_equation: String::new(),
+        },
+    )
+    .await
+    .expect("1-arg own-table script saves cleanly");
 
     // 2. Add a link column also named `Tovar` pointing to `Sk_Osnova` (the issue #7 trigger).
     add_table_columns(
@@ -239,7 +254,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_upgrades_lega
         "own and linked reads must return Tovar.Kod and Sk_Osnova.Kod respectively"
     );
 
-    // 6. GetTableScripts upgrades the legacy 2-arg own-row script to 1-arg steel_get_column.
+    // 6. GetTableScripts returns both scripts with their distinct own and linked reads.
     let service = TableScriptService {
         db_pool: pool.pool().clone(),
     };

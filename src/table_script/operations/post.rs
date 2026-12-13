@@ -422,7 +422,7 @@ mod tests {
                 "polozka".to_string(),
                 DependencyType::ColumnAccess {
                     column: "cena".to_string(),
-                    origin: ColumnAccessOrigin::Anchor,
+                    origin: ColumnAccessOrigin::Link,
                 },
             ),
             Dependency::new(
@@ -447,7 +447,7 @@ mod tests {
                     "polozka".to_string(),
                     DependencyType::ColumnAccess {
                         column: format!("column_{index}"),
-                        origin: ColumnAccessOrigin::Anchor,
+                        origin: ColumnAccessOrigin::Link,
                     },
                 )
             })

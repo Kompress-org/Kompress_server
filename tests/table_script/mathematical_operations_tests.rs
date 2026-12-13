@@ -249,13 +249,13 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
     let script = match operation {
         "decimal-sqrt" | "decimal-abs" => {
             format!(
-                r#"({} (steel_get_column "column_test" "test_value"))"#,
+                r#"({} (steel_get_column "test_value"))"#,
                 operation
             )
         }
         _ => {
             format!(
-                r#"({} (steel_get_column "column_test" "test_value") 10)"#,
+                r#"({} (steel_get_column "test_value") 10)"#,
                 operation
             )
         }
@@ -382,13 +382,13 @@ async fn test_complex_financial_calculation(
     // Complex compound interest formula: P * (1 + r/n)^(n*t)
     let compound_script = r#"
         (decimal-mul
-            (steel_get_column "financial_calc" "principal")
+            (steel_get_column "principal")
             (decimal-pow
                 (decimal-add 1
-                   (decimal-div (steel_get_column "financial_calc" "annual_rate")
-                      (steel_get_column "financial_calc" "compounding_periods")))
-                (decimal-mul (steel_get_column "financial_calc" "years")
-                   (steel_get_column "financial_calc" "compounding_periods"))))
+                   (decimal-div (steel_get_column "annual_rate")
+                      (steel_get_column "compounding_periods")))
+                (decimal-mul (steel_get_column "years")
+                   (steel_get_column "compounding_periods"))))
     "#;
 
     let request = PostTableScriptRequest {
@@ -489,10 +489,10 @@ async fn test_scientific_precision_calculations() {
     // Complex scientific calculation with high precision
     let scientific_script = r#"
         (decimal-add
-            (decimal-sqrt (decimal-pow (steel_get_column "scientific_data" "measurement_a") 2))
-            (decimal-mul (steel_get_column "scientific_data" "coefficient")
-               (decimal-abs (decimal-sub (steel_get_column "scientific_data" "measurement_b")
-                       (steel_get_column "scientific_data" "measurement_a")))))
+            (decimal-sqrt (decimal-pow (steel_get_column "measurement_a") 2))
+            (decimal-mul (steel_get_column "coefficient")
+               (decimal-abs (decimal-sub (steel_get_column "measurement_b")
+                       (steel_get_column "measurement_a")))))
     "#;
 
     let request = PostTableScriptRequest {
@@ -561,7 +561,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
 
     let table_id = create_test_table(&pool, schema_id, "boundary_test", columns).await;
 
-    let script = r#"(decimal-add (steel_get_column "boundary_test" "boundary_value") (decimal "0.00001"))"#;
+    let script = r#"(decimal-add (steel_get_column "boundary_value") (decimal "0.00001"))"#;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -662,9 +662,9 @@ async fn test_mixed_integer_and_numeric_operations() {
     // Calculate total with tax: (quantity * price) * (1 + tax_rate)
     let mixed_script = r#"
         (decimal-mul
-            (decimal-mul (steel_get_column "mixed_types_calc" "integer_quantity")
-               (steel_get_column "mixed_types_calc" "numeric_price"))
-            (decimal-add 1 (steel_get_column "mixed_types_calc" "numeric_tax_rate")))
+            (decimal-mul (steel_get_column "integer_quantity")
+               (steel_get_column "numeric_price"))
+            (decimal-add 1 (steel_get_column "numeric_tax_rate")))
     "#;
 
     let request = PostTableScriptRequest {
@@ -854,8 +854,8 @@ async fn test_comparison_operations_with_valid_types() {
 
     for operation in comparison_operations {
         let script = format!(
-            r#"({} (steel_get_column "comparison_test" "value_a")
-                  (steel_get_column "comparison_test" "value_b"))"#,
+            r#"({} (steel_get_column "value_a")
+                  (steel_get_column "value_b"))"#,
             operation
         );
 
@@ -961,12 +961,12 @@ async fn test_nested_mathematical_expressions() {
         (decimal-add
             (decimal-sqrt
                 (decimal-div
-                    (decimal-add (decimal-pow (steel_get_column "nested_calc" "x") 2)
-                       (decimal-pow (steel_get_column "nested_calc" "y") 2))
-                    (steel_get_column "nested_calc" "z")))
+                    (decimal-add (decimal-pow (steel_get_column "x") 2)
+                       (decimal-pow (steel_get_column "y") 2))
+                    (steel_get_column "z")))
             (decimal-abs
-                (decimal-sub (steel_get_column "nested_calc" "x")
-                   (steel_get_column "nested_calc" "y"))))
+                (decimal-sub (steel_get_column "x")
+                   (steel_get_column "y"))))
     "#;
 
     let request = PostTableScriptRequest {

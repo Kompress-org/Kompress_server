@@ -232,7 +232,7 @@ async fn resolve_target(
 ) -> Result<BooleanTarget, Status> {
     let resolved = LinkResolver::load(tx, source_table_definition_id)
         .await
-        .and_then(|resolver| resolver.resolve_stored_link(&effect.target_table))
+        .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
         .map_err(Status::from)?;
     let link = resolved.link.ok_or_else(|| {
         crate::i18n::status_args(

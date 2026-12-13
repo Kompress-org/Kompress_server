@@ -1012,7 +1012,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: copies.id,
             target_column: "calculated".into(),
-            script: r#"(decimal-add (steel_get_column "copies" "stock") 1)"#.into(),
+            script: r#"(decimal-add (steel_get_column "stock") 1)"#.into(),
             description: "Read a system-copied value".into(),
             enforcement: Default::default(),
             display_equation: String::new(),
@@ -1801,7 +1801,7 @@ async fn script_inputs_require_copied_links(
         common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: owner.id, target_column: "result".into(),
             script: if forward { r#"(steel_get_column "target" "name")"# } else {
-                r#"(steel_get_column "owners" "target_name")"#
+                r#"(steel_get_column "target_name")"#
             }.into(),
             description: String::new(),
             enforcement: Default::default(),
@@ -2087,7 +2087,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
     let delivery = details.tables.iter().find(|table| table.name == "delivery").unwrap();
     server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
         table_definition_id: delivery.id, target_column: "processed".into(),
-        script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#.into(),
+        script: r#"(quantity-add "product" "stock" (steel_get_column "quantity"))"#.into(),
         description: String::new(),
         enforcement: Default::default(),
         display_equation: String::new(),
@@ -2152,7 +2152,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
     let targets = details.tables.iter().find(|table| table.name == "targets").unwrap();
     server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
         table_definition_id: targets.id, target_column: "note".into(),
-        script: r#"(steel_get_column "targets" "ledger_value")"#.into(), description: String::new(),
+        script: r#"(steel_get_column "ledger_value")"#.into(), description: String::new(),
         enforcement: Default::default(),
         display_equation: String::new(),
     }).await.unwrap();
@@ -2174,7 +2174,7 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
             profile_name: profile.clone(),
         })).await.unwrap().into_inner();
         let owner = details.tables.iter().find(|table| table.name == "lookup_owners").unwrap();
-        for script in [r#"(steel_get_column "lookup_owners" "value")"#, r#"(steel_get_column "target" "ledger_value")"#] {
+        for script in [r#"(steel_get_column "value")"#, r#"(steel_get_column "target" "ledger_value")"#] {
             let error = server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: owner.id, target_column: "result".into(), script: script.into(),
                 description: String::new(),
@@ -2293,7 +2293,7 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
     let script = |input: &str| server::table_script::post_table_script(&pool,
         common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: items.id, target_column: "result".into(),
-            script: format!(r#"(steel_get_column "items" "{input}")"#), description: String::new(),
+            script: format!(r#"(steel_get_column "{input}")"#), description: String::new(),
             enforcement: Default::default(),
             display_equation: String::new(),
         });
@@ -2407,7 +2407,7 @@ async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
         common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: lines.id,
             target_column: "total".into(),
-            script: r#"(decimal-mul (steel_get_column "lines" "price") (decimal "2"))"#.into(),
+            script: r#"(decimal-mul (steel_get_column "price") (decimal "2"))"#.into(),
             description: "Doubles the price".into(),
             enforcement: Default::default(),
             display_equation: String::new(),

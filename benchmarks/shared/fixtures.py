@@ -69,10 +69,10 @@ class Fixture:
         catalog = self.rpc("table_definition.TableDefinition", "GetTableCatalog", {"profileName": "bench"})
         self.table_ids = {table["name"]: int(table["id"]) for table in catalog["tables"]}
         for table, target, script in (
-            ("calculated_lines", "line_total", '(money-mul (steel_get_column "calculated_lines" "unit_price") (steel_get_column "calculated_lines" "quantity"))'),
-            ("order_lines", "line_total", '(money-mul (steel_get_column "order_lines" "unit_price") (steel_get_column "order_lines" "quantity"))'),
-            ("order_lines", "processed", '(quantity-add "product" "stock" (steel_get_column "order_lines" "quantity"))'),
-            ("deliveries", "processed", '(quantity-add "product" "stock" (steel_get_column "deliveries" "quantity"))'),
+            ("calculated_lines", "line_total", '(money-mul (steel_get_column "unit_price") (steel_get_column "quantity"))'),
+            ("order_lines", "line_total", '(money-mul (steel_get_column "unit_price") (steel_get_column "quantity"))'),
+            ("order_lines", "processed", '(quantity-add "product" "stock" (steel_get_column "quantity"))'),
+            ("deliveries", "processed", '(quantity-add "product" "stock" (steel_get_column "quantity"))'),
         ):
             self.rpc("table_script.TableScript", "PostTableScript", {
                 "tableDefinitionId": str(self.table_ids[table]), "targetColumn": target,

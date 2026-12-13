@@ -239,8 +239,12 @@ TABLES: list[dict[str, Any]] = [
 ]
 
 
-def get(table: str, name: str) -> str:
-    return f'(steel_get_column "{table}" "{name}")'
+def own(name: str) -> str:
+    return f'(steel_get_column "{name}")'
+
+
+def get(link: str, name: str) -> str:
+    return f'(steel_get_column "{link}" "{name}")'
 
 
 def aggregate(operation: str, table: str, name: str, via: str) -> str:
@@ -252,14 +256,14 @@ def zero_money() -> str:
 
 
 SCRIPTS: list[tuple[str, str, str, str]] = [
-    ("lead", "weighted_value", f'(money-div (money-mul {get("lead", "expected_value")} {get("lead", "probability")}) "100")', "Probability-weighted pipeline value"),
-    ("sales_order_line", "gross", f'(money-mul {get("sales_order_line", "unit_price")} {get("sales_order_line", "quantity")})', "Gross line value"),
-    ("sales_order_line", "discount_amount", f'(money-div (money-mul {get("sales_order_line", "gross")} {get("sales_order_line", "discount_rate")}) "100")', "Line discount"),
-    ("sales_order_line", "net", f'(money-sub {get("sales_order_line", "gross")} {get("sales_order_line", "discount_amount")})', "Net line value"),
-    ("sales_order_line", "tax", f'(money-div (money-mul {get("sales_order_line", "net")} {get("sales_order_line", "tax_rate")}) "100")', "Line VAT"),
-    ("sales_order_line", "total", f'(money-add {get("sales_order_line", "net")} {get("sales_order_line", "tax")})', "Gross payable line value"),
-    ("sales_order_line", "cost_total", f'(money-mul {get("product", "purchase_price")} {get("sales_order_line", "quantity")})', "Cost from product master"),
-    ("sales_order_line", "margin", f'(money-sub {get("sales_order_line", "net")} {get("sales_order_line", "cost_total")})', "Line margin"),
+    ("lead", "weighted_value", f'(money-div (money-mul {own("expected_value")} {own("probability")}) "100")', "Probability-weighted pipeline value"),
+    ("sales_order_line", "gross", f'(money-mul {own("unit_price")} {own("quantity")})', "Gross line value"),
+    ("sales_order_line", "discount_amount", f'(money-div (money-mul {own("gross")} {own("discount_rate")}) "100")', "Line discount"),
+    ("sales_order_line", "net", f'(money-sub {own("gross")} {own("discount_amount")})', "Net line value"),
+    ("sales_order_line", "tax", f'(money-div (money-mul {own("net")} {own("tax_rate")}) "100")', "Line VAT"),
+    ("sales_order_line", "total", f'(money-add {own("net")} {own("tax")})', "Gross payable line value"),
+    ("sales_order_line", "cost_total", f'(money-mul {get("product", "purchase_price")} {own("quantity")})', "Cost from product master"),
+    ("sales_order_line", "margin", f'(money-sub {own("net")} {own("cost_total")})', "Line margin"),
     ("sales_order", "subtotal", f'(money-add {aggregate("sum", "sales_order_line", "net", "sales_order")} {zero_money()})', "Order net total"),
     ("sales_order", "tax_total", f'(money-add {aggregate("sum", "sales_order_line", "tax", "sales_order")} {zero_money()})', "Order VAT total"),
     ("sales_order", "total", f'(money-add {aggregate("sum", "sales_order_line", "total", "sales_order")} {zero_money()})', "Order payable total"),
@@ -268,10 +272,10 @@ SCRIPTS: list[tuple[str, str, str, str]] = [
     ("sales_invoice", "tax_total", get("sales_order", "tax_total"), "Copied order VAT"),
     ("sales_invoice", "total", get("sales_order", "total"), "Copied order total"),
     ("sales_invoice", "paid", f'(money-add {aggregate("sum", "customer_payment", "amount", "sales_invoice")} {zero_money()})', "Customer payments"),
-    ("sales_invoice", "due", f'(money-sub {get("sales_invoice", "total")} {get("sales_invoice", "paid")})', "Customer outstanding balance"),
-    ("purchase_order_line", "net", f'(money-mul {get("purchase_order_line", "unit_cost")} {get("purchase_order_line", "quantity")})', "Purchase line net"),
-    ("purchase_order_line", "tax", f'(money-div (money-mul {get("purchase_order_line", "net")} {get("purchase_order_line", "tax_rate")}) "100")', "Purchase VAT"),
-    ("purchase_order_line", "total", f'(money-add {get("purchase_order_line", "net")} {get("purchase_order_line", "tax")})', "Purchase line total"),
+    ("sales_invoice", "due", f'(money-sub {own("total")} {own("paid")})', "Customer outstanding balance"),
+    ("purchase_order_line", "net", f'(money-mul {own("unit_cost")} {own("quantity")})', "Purchase line net"),
+    ("purchase_order_line", "tax", f'(money-div (money-mul {own("net")} {own("tax_rate")}) "100")', "Purchase VAT"),
+    ("purchase_order_line", "total", f'(money-add {own("net")} {own("tax")})', "Purchase line total"),
     ("purchase_order", "subtotal", f'(money-add {aggregate("sum", "purchase_order_line", "net", "purchase_order")} {zero_money()})', "Purchase net total"),
     ("purchase_order", "tax_total", f'(money-add {aggregate("sum", "purchase_order_line", "tax", "purchase_order")} {zero_money()})', "Purchase VAT total"),
     ("purchase_order", "total", f'(money-add {aggregate("sum", "purchase_order_line", "total", "purchase_order")} {zero_money()})', "Purchase payable total"),
@@ -279,15 +283,15 @@ SCRIPTS: list[tuple[str, str, str, str]] = [
     ("supplier_invoice", "tax_total", get("purchase_order", "tax_total"), "Copied purchase VAT"),
     ("supplier_invoice", "total", get("purchase_order", "total"), "Copied purchase total"),
     ("supplier_invoice", "paid", f'(money-add {aggregate("sum", "supplier_payment", "amount", "supplier_invoice")} {zero_money()})', "Supplier payments"),
-    ("supplier_invoice", "due", f'(money-sub {get("supplier_invoice", "total")} {get("supplier_invoice", "paid")})', "Supplier outstanding balance"),
-    ("stock_movement", "signed_quantity", f'(* {get("stock_movement", "quantity")} {get("stock_movement", "direction")})', "Signed stock quantity"),
-    ("stock_movement", "value", f'(money-mul {get("stock_movement", "unit_cost")} {get("stock_movement", "quantity")})', "Movement value"),
-    ("stock_position", "on_hand", f'(- {get("stock_position", "incoming_quantity")} {get("stock_position", "outgoing_quantity")})', "Current stock"),
-    ("stock_position", "inventory_value", f'(money-mul {get("product", "purchase_price")} {get("stock_position", "on_hand")})', "Stock valuation"),
-    ("expense", "total", f'(money-add {get("expense", "net")} {get("expense", "tax")})', "Expense total"),
-    ("time_entry", "cost", f'(money-mul {get("employee", "hourly_cost")} {get("time_entry", "hours")})', "Labour cost"),
-    ("time_entry", "revenue", f'(money-mul {get("customer", "service_rate")} {get("time_entry", "hours")})', "Billable revenue"),
-    ("time_entry", "margin", f'(money-sub {get("time_entry", "revenue")} {get("time_entry", "cost")})', "Service margin"),
+    ("supplier_invoice", "due", f'(money-sub {own("total")} {own("paid")})', "Supplier outstanding balance"),
+    ("stock_movement", "signed_quantity", f'(* {own("quantity")} {own("direction")})', "Signed stock quantity"),
+    ("stock_movement", "value", f'(money-mul {own("unit_cost")} {own("quantity")})', "Movement value"),
+    ("stock_position", "on_hand", f'(- {own("incoming_quantity")} {own("outgoing_quantity")})', "Current stock"),
+    ("stock_position", "inventory_value", f'(money-mul {get("product", "purchase_price")} {own("on_hand")})', "Stock valuation"),
+    ("expense", "total", f'(money-add {own("net")} {own("tax")})', "Expense total"),
+    ("time_entry", "cost", f'(money-mul {get("employee", "hourly_cost")} {own("hours")})', "Labour cost"),
+    ("time_entry", "revenue", f'(money-mul {get("customer", "service_rate")} {own("hours")})', "Billable revenue"),
+    ("time_entry", "margin", f'(money-sub {own("revenue")} {own("cost")})', "Service margin"),
 ]
 
 
