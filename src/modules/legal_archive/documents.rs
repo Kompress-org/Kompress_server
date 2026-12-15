@@ -15,7 +15,7 @@ use super::{EntryKind, text};
 use crate::db::DatabaseContext;
 use crate::documents::DocumentFormat;
 
-/// Archives a document revision; a draft is finalized in the same commit.
+/// Archives the latest finalized document version.
 /// Retrying an archived revision returns its entry; different content for it
 /// is rejected as already existing.
 pub async fn store_document(
@@ -55,7 +55,7 @@ pub async fn store_document(
     let title = match request.title.trim() {
         "" => format!(
             "{} {} v{}",
-            template.template_name, snapshot.document_run_id, snapshot.version_number
+            template.template_name, snapshot.document_run_id, snapshot.document_version
         ),
         title => title.to_string(),
     };
@@ -89,7 +89,9 @@ pub async fn store_document(
             metadata: json!({
                 "document_id": snapshot.document_run_id,
                 "snapshot_id": snapshot.id,
-                "version_number": snapshot.version_number,
+                "version_number": snapshot.document_version,
+                "draft_version": snapshot.draft_version,
+                "snapshot_revision": snapshot.version_number,
                 "template_version_id": template.id,
                 "template_name": template.template_name,
                 "format": frozen.format,

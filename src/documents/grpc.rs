@@ -190,39 +190,41 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(prepared))
     }
 
-    async fn save_document(
+    async fn get_record_document(
         &self,
-        request: Request<SaveDocumentRequest>,
-    ) -> Result<Response<SaveDocumentResponse>, Status> {
+        request: Request<PrepareDocumentRequest>,
+    ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let created_by = actor(&request);
         let request = request.into_inner();
-        if !may_read_sources(&self.db_pool, &role, &request.source_records).await? {
-            return Err(crate::i18n::status(
-                tonic::Code::PermissionDenied,
-                "server-1888a4035671",
-            ));
-        }
-        let result = repo::generate_document(
-            &self.db_pool,
-            repo::GeneratedDocumentInput {
-                profile_name: request.profile_name,
-                source_records: request.source_records,
-                template_name: request.template_name,
-                expected_template_version_id: request.expected_template_version_id,
-                data: data(&request.data_json)?,
-                created_by,
-            },
-        )
-        .await
-        .map_err(repo::status)?;
-        Ok(Response::new(SaveDocumentResponse {
-            document_id: result.snapshot.document_run_id,
-            snapshot_id: result.snapshot.id,
-            version_number: result.snapshot.version_number,
-            template_version_id: result.template_version.id,
-            template_version: result.template_version.version,
-        }))
+        let profile = request.profile_name.clone();
+        let snapshot = repo::record_document(&self.db_pool, request).await.map_err(repo::status)?;
+        let document = self.visible_document(&role, &profile, snapshot).await?;
+        Ok(Response::new(GetDocumentResponse { document }))
+    }
+
+    async fn start_document_draft(
+        &self,
+        request: Request<DocumentRevisionRequest>,
+    ) -> Result<Response<GetDocumentResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = actor(&request);
+        let request = request.into_inner();
+        self.require_edit(&role, &request.profile_name, request.document_id).await?;
+        let draft = repo::start_document_draft(&self.db_pool, request.into(), actor)
+            .await.map_err(repo::status)?;
+        Ok(Response::new(GetDocumentResponse { document: Some(snapshot_to_document(draft, None)) }))
+    }
+
+    async fn discard_document_draft(
+        &self,
+        request: Request<DocumentRevisionRequest>,
+    ) -> Result<Response<GetDocumentResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        self.require_edit(&role, &request.profile_name, request.document_id).await?;
+        let issued = repo::discard_document_draft(&self.db_pool, request.into())
+            .await.map_err(repo::status)?;
+        Ok(Response::new(GetDocumentResponse { document: Some(snapshot_to_document(issued, None)) }))
     }
 
     async fn update_document(
@@ -232,7 +234,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let changed_by = actor(&request);
         let request = request.into_inner();
-        self.require_document(&role, &request.profile_name, request.document_id)
+        self.require_edit(&role, &request.profile_name, request.document_id)
             .await?;
         let snapshot = repo::save_snapshot_version(
             &self.db_pool,
@@ -278,22 +280,14 @@ impl DocumentDataService for DocumentDataServiceImpl {
 
     async fn finalize_document(
         &self,
-        request: Request<FinalizeDocumentRequest>,
+        request: Request<DocumentRevisionRequest>,
     ) -> Result<Response<FinalizeDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        self.require_document(&role, &request.profile_name, request.document_id)
+        self.require_edit(&role, &request.profile_name, request.document_id)
             .await?;
-        let finalized_at = repo::finalize_document(
-            &self.db_pool,
-            repo::FinalizeDocumentInput {
-                profile_name: request.profile_name,
-                document_run_id: request.document_id,
-                expected_version_number: request.expected_version_number,
-            },
-        )
-        .await
-        .map_err(repo::status)?;
+        let finalized_at = repo::finalize_document(&self.db_pool, request.into())
+            .await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
         }))
@@ -311,6 +305,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             request.template_name.as_deref(),
             request.source_profile_name.as_deref(),
             request.source_table_name.as_deref(),
+            request.source_record_id,
             if request.limit == 0 {
                 200
             } else {
@@ -388,10 +383,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentTemplateVersionResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let snapshot = repo::get_latest_snapshot_for_run(
+        let snapshot = repo::get_snapshot_version_for_run(
             &self.db_pool,
             &request.profile_name,
             request.document_id,
+            Some(request.version_number),
         )
         .await
         .map_err(repo::status)?;
@@ -417,8 +413,25 @@ impl DocumentDataService for DocumentDataServiceImpl {
     }
 }
 
+impl From<DocumentRevisionRequest> for repo::FinalizeDocumentInput {
+    fn from(request: DocumentRevisionRequest) -> Self {
+        Self {
+            profile_name: request.profile_name,
+            document_run_id: request.document_id,
+            expected_version_number: request.expected_version_number,
+        }
+    }
+}
+
 impl DocumentDataServiceImpl {
-    async fn require_document(&self, role: &str, profile: &str, run: i64) -> Result<(), Status> {
+    async fn require_edit(&self, role: &str, profile: &str, run: i64) -> Result<(), Status> {
+        let snapshot = self.require_document(role, profile, run).await?;
+        let root = snapshot.source_records.first()
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+        rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await
+    }
+
+    async fn require_document(&self, role: &str, profile: &str, run: i64) -> Result<repo::DocumentDataSnapshotRow, Status> {
         let snapshot = repo::get_latest_snapshot_for_run(&self.db_pool, profile, run)
             .await
             .map_err(repo::status)?
@@ -429,7 +442,7 @@ impl DocumentDataServiceImpl {
                 "server-1888a4035671",
             ));
         }
-        Ok(())
+        Ok(snapshot)
     }
 
     async fn visible_document(
@@ -501,6 +514,9 @@ fn snapshot_to_document(
         data_json: snapshot.data.to_string(),
         change_kind: DocumentDataChangeKind::from(snapshot.change_kind).into(),
         version_number: snapshot.version_number,
+        draft_version: snapshot.draft_version,
+        document_version: snapshot.document_version,
+        history: snapshot.history,
         created_at: snapshot.created_at.to_string(),
         updated_at: snapshot.updated_at.to_string(),
         template_version_id: snapshot.template_version_id,

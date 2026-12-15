@@ -15,7 +15,7 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || ["doc_templates", "doc_versions"]
+        || ["doc_templates", "doc_versions", "doc_draft_cycles"]
             .contains(&common::alias::canonical_table_name(name).as_str())
     {
         return Err(crate::i18n::status(
