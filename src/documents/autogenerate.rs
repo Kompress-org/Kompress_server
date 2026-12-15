@@ -4,7 +4,9 @@ use std::pin::Pin;
 
 use anyhow::{Result, bail, ensure};
 use common::field_type::FieldType;
-use common::proto::kompress::document_data::SourceRecord;
+use common::proto::kompress::document_data::{
+    PrepareDocumentRequest, PrepareDocumentResponse, SourceRecord,
+};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
 use tonic::Status;
@@ -22,13 +24,20 @@ struct Binding {
     scope: String,
     relative: String,
     column: i64,
-    source: Option<(i64, i64)>,
+    source: Vec<repo::SourceColumn>,
 }
 
 struct Scope {
     table: i64,
     parent: String,
     key: String,
+}
+
+impl Scope {
+    fn collection(table: i64, path: &str, parent: String) -> Result<Self> {
+        let key = relative_path(path, &parent)?.trim_end_matches("[]").to_owned();
+        Ok(Self { table, parent, key })
+    }
 }
 
 pub(crate) async fn row_written(
@@ -68,65 +77,9 @@ async fn generate(
     for enabled in enabled {
         let template_id = enabled.applied_template_version_id;
         let root = enabled.root_table_definition_id;
-        let rows = sqlx::query!(
-            "SELECT field_path, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
-            profile.schema_id,
-            template_id,
-        )
-        .fetch_all(&mut **tx)
-        .await?;
-        let mut scopes = BTreeMap::new();
-        scopes.insert(
-            String::new(),
-            Scope {
-                table: root,
-                parent: String::new(),
-                key: String::new(),
-            },
-        );
-        let mut bindings = Vec::new();
-        for row in rows {
-            let path: String = row.field_path;
-            let parts = common::typst_contract::path_segments(&path)?;
-            let depth = parts.iter().take_while(|part| part.ends_with("[]")).count();
-            ensure!(depth < parts.len(), "Binding has no field path");
-            let scope = parts[..depth].join(".");
-            let scope_table = row.table_definition_id;
-            if let Some(previous) = scopes.get(&scope) {
-                ensure!(previous.table == scope_table, "Binding scope has conflicting tables");
-            } else {
-                scopes.insert(
-                    scope.clone(),
-                    Scope {
-                        table: scope_table,
-                        parent: parts[..depth - 1].join("."),
-                        key: parts[depth - 1].trim_end_matches("[]").to_owned(),
-                    },
-                );
-            }
-            let source_table: Option<i64> = row.source_table_definition_id;
-            let source_column: Option<i64> = row.source_column_definition_id;
-            let source = match (source_table, source_column) {
-                (Some(table), Some(column)) => Some((table, column)),
-                (None, None) => None,
-                _ => bail!("Incomplete linked document binding"),
-            };
-            bindings.push(Binding {
-                scope,
-                relative: parts[depth..].join("."),
-                column: row.column_definition_id,
-                source,
-            });
-        }
-        let mut links = BTreeMap::new();
-        for (path, scope) in &scopes {
-            if path.is_empty() {
-                continue;
-            }
-            let parent = scopes.get(&scope.parent)
-                .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
-            links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
-        }
+        let plan = load_plan(tx, profile.schema_id, template_id, root, MoneyOutput::Text).await?;
+        let scopes = &plan.scopes;
+        let links = &plan.links;
         // The invoices this write touches: the one the row belongs to now and,
         // for a line moved to another invoice, the one it left.
         let mut roots = Vec::new();
@@ -144,7 +97,7 @@ async fn generate(
             ensure!(matches.len() == 1, "Written table has no unique binding scope");
             let path = matches[0].0.as_str();
             let scope = &scopes[path];
-            if let Some(root_record) = root_of(tx, &scopes, &links, path, record).await? {
+            if let Some(root_record) = root_of(tx, scopes, links, path, record).await? {
                 roots.push(root_record);
             }
             let left = context
@@ -156,7 +109,7 @@ async fn generate(
                 });
             if let Some(parent) = left
                 && let Some(root_record) =
-                    root_of(tx, &scopes, &links, &scope.parent, parent).await?
+                    root_of(tx, scopes, links, &scope.parent, parent).await?
                 && !roots.contains(&root_record)
             {
                 roots.push(root_record);
@@ -174,8 +127,7 @@ async fn generate(
             let Some(deleted) = deleted else {
                 continue;
             };
-            // Every document of this invoice, not just the oldest: a later
-            // finalized run freezes the row even while an older draft exists.
+            // A correction edits a snapshot copy. The first issue keeps the source frozen.
             let runs: Vec<(i64, bool)> = sqlx::query_as(
                 "SELECT run.id, run.finalized_at IS NOT NULL FROM doc_runs run
                  JOIN LATERAL (
@@ -183,7 +135,9 @@ async fn generate(
                      WHERE document_run_id = run.id AND schema_id = run.schema_id
                      ORDER BY version_number DESC LIMIT 1
                  ) snapshot ON TRUE
-                 WHERE run.schema_id = $1 AND snapshot.template_version_id = $2
+                 JOIN doc_versions saved ON saved.id = snapshot.template_version_id
+                 JOIN doc_versions applied ON applied.id = $2 AND applied.template_id = saved.template_id
+                 WHERE run.schema_id = $1
                    AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
                    AND (snapshot.source_records->0->>'record_id')::bigint = $4
                  ORDER BY run.id FOR UPDATE OF run",
@@ -194,7 +148,6 @@ async fn generate(
             .bind(root_record)
             .fetch_all(&mut **tx)
             .await?;
-            // An archived invoice is frozen: its row and lines can no longer change.
             if runs.iter().any(|&(_, finalized)| finalized) {
                 return Err(
                     crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
@@ -212,14 +165,9 @@ async fn generate(
             if deleted {
                 continue;
             }
-            let mut sources = Vec::new();
-            let mut seen = HashSet::new();
-            let data = hydrate(
-                tx, "", root_record, &scopes, &links, &bindings, &mut sources, &mut seen,
-            )
-            .await?;
+            let (data, sources) = prepare_data(tx, &plan, root_record).await?;
             let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
-            if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
+            if previous.as_ref().is_some_and(|snapshot| snapshot.template_version_id == template_id && snapshot.data_sha256 == hash) {
                 continue;
             }
             let template = templates::get_on(&mut **tx, template_id).await?
@@ -257,6 +205,167 @@ async fn generate(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum MoneyOutput {
+    Text,
+    WithCurrency,
+}
+
+struct DocumentPlan {
+    money: MoneyOutput,
+    scopes: BTreeMap<String, Scope>,
+    links: BTreeMap<String, String>,
+    bindings: Vec<Binding>,
+}
+
+async fn load_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    template_id: i64,
+    root: i64,
+    money: MoneyOutput,
+) -> Result<DocumentPlan> {
+    let rows = sqlx::query!(
+        r#"SELECT b.field_path, b.table_definition_id, b.column_definition_id,
+                  b.source_table_definition_id, b.source_column_definition_id, link.linked_table_id AS "linked_table_id?"
+           FROM doc_bindings b
+           LEFT JOIN table_definition_links link ON link.source_table_id = b.table_definition_id AND link.column_id = b.column_definition_id
+           WHERE b.schema_id = $1 AND b.template_version_id = $2 ORDER BY b.ordinal"#,
+        schema_id,
+        template_id,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut scopes = BTreeMap::new();
+    scopes.insert(
+        String::new(),
+        Scope {
+            table: root,
+            parent: String::new(),
+            key: String::new(),
+        },
+    );
+    let mut bindings = Vec::new();
+    for row in rows {
+        let path: String = row.field_path;
+        let collections = common::typst_contract::collection_paths(&path)?;
+        let scope = collections.last().cloned().unwrap_or_default();
+        let relative = relative_path(&path, &scope)?.to_owned();
+        if let Some(previous) = scopes.get(&scope) {
+            ensure!(previous.table == row.table_definition_id, "Binding scope has conflicting tables");
+        } else {
+            let parent = collections.iter().rev().nth(1).cloned().unwrap_or_default();
+            scopes.insert(scope.clone(), Scope::collection(row.table_definition_id, &scope, parent)?);
+        }
+        let source_table: Option<i64> = row.source_table_definition_id;
+        let source_column: Option<i64> = row.source_column_definition_id;
+        let source = match (source_table, source_column) {
+            (Some(table), Some(column)) => {
+                if row.linked_table_id != Some(table) {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition, "server-template-c84faf41eb59",
+                        &[("v0", path)],
+                    ).into());
+                }
+                repo::linked_path(tx, schema_id, &path, repo::SourceColumn { table, column }).await?
+            }
+            (None, None) => Vec::new(),
+            _ => bail!("Incomplete linked document binding"),
+        };
+        bindings.push(Binding {
+            scope,
+            relative,
+            column: row.column_definition_id,
+            source,
+        });
+    }
+    // A collection containing only subcollections has no binding of its own.
+    let mut missing = scopes.values()
+        .filter(|scope| !scopes.contains_key(&scope.parent))
+        .map(|scope| (scope.table, scope.parent.clone()))
+        .collect::<Vec<_>>();
+    while let Some((child, path)) = missing.pop() {
+        if scopes.contains_key(&path) {
+            continue;
+        }
+        let table = parent_table(tx, child, root).await?;
+        let parent = common::typst_contract::collection_paths(&path)?
+            .into_iter().rev().nth(1).unwrap_or_default();
+        if !scopes.contains_key(&parent) {
+            missing.push((table, parent.clone()));
+        }
+        scopes.insert(path.clone(), Scope::collection(table, &path, parent)?);
+    }
+    let mut links = BTreeMap::new();
+    for (path, scope) in &scopes {
+        if path.is_empty() {
+            continue;
+        }
+        let parent = scopes.get(&scope.parent)
+            .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
+        links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
+    }
+    Ok(DocumentPlan { money, scopes, links, bindings })
+}
+
+async fn prepare_data(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &DocumentPlan,
+    record: i64,
+) -> Result<(Value, Vec<SourceRecord>)> {
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    let data = hydrate(tx, "", record, plan, &mut sources, &mut seen).await?;
+    repo::validate_source_limits(&sources)?;
+    Ok((data, sources))
+}
+
+pub(super) async fn prepare_document(
+    db: &sqlx::PgPool,
+    role: &str,
+    request: PrepareDocumentRequest,
+) -> Result<PrepareDocumentResponse> {
+    if request.record_id <= 0 {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57d4f5dfa7bf").into());
+    }
+    let mut tx = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
+    let profile = repo::profile_context(&mut tx, &request.profile_name).await?;
+    let version = request.expected_template_version_id;
+    let root = repo::enabled_root(&mut tx, &profile, &request.template_name, version).await?;
+    crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
+    // The editable Typst input carries currency alongside the amount.
+    let money = match profile.format {
+        super::DocumentFormat::PlainText => MoneyOutput::Text,
+        super::DocumentFormat::Typst => MoneyOutput::WithCurrency,
+    };
+    let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
+    let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
+    let linked: HashSet<_> = plan.bindings.iter()
+        .flat_map(|binding| binding.source.iter().map(|source| source.table))
+        .collect();
+    for &table in tables.union(&linked) {
+        if table != root {
+            crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
+        }
+    }
+    let template = templates::get_on(&mut tx, version).await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
+    repo::ensure_format(&profile, &template)?;
+    let (data, source_records) = prepare_data(&mut tx, &plan, request.record_id).await?;
+    repo::validate_data(&template, &data)?;
+    let collection_rows = source_records.iter().skip(1)
+        .filter(|source| tables.contains(&source.table_def_id)).count();
+    let linked_records = source_records.len() - 1 - collection_rows;
+    tx.commit().await?;
+    Ok(PrepareDocumentResponse {
+        data_json: serde_json::to_string(&data)?,
+        source_records,
+        collection_rows: collection_rows as u32,
+        linked_records: linked_records as u32,
+    })
+}
+
 /// The root row a record of scope `path` belongs to, following each parent
 /// link without a `deleted` filter so a deleted line still finds its invoice.
 async fn root_of<'s>(
@@ -285,6 +394,33 @@ async fn root_of<'s>(
     Ok(Some(record))
 }
 
+fn relative_path<'a>(path: &'a str, scope: &str) -> Result<&'a str> {
+    if scope.is_empty() {
+        return Ok(path);
+    }
+    path.strip_prefix(scope).and_then(|tail| tail.strip_prefix('.'))
+        .ok_or_else(|| anyhow::anyhow!("Binding has no field path"))
+}
+
+async fn parent_table(
+    tx: &mut Transaction<'_, Postgres>,
+    child: i64,
+    root: i64,
+) -> Result<i64> {
+    let parents = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT parent.id FROM table_definition_links link
+         JOIN table_definitions parent ON parent.id = link.linked_table_id
+         WHERE link.source_table_id = $1 AND parent.root_table_definition_id = $2
+           AND parent.deleted = FALSE AND parent.id <> $1",
+    )
+    .bind(child)
+    .bind(root)
+    .fetch_all(&mut **tx)
+    .await?;
+    ensure!(parents.len() == 1, "Collection has no unique parent table");
+    Ok(parents[0])
+}
+
 async fn parent_link(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
@@ -302,6 +438,18 @@ async fn parent_link(
     if matches.len() == 1 {
         return Ok(matches[0].physical_name.clone());
     }
+    let required = required_columns(tx, table).await?;
+    let preferred: Vec<_> = matches.iter()
+        .filter(|column| required.contains(&column.physical_name))
+        .collect();
+    ensure!(preferred.len() == 1, "Collection has no unique required parent link");
+    Ok(preferred[0].physical_name.clone())
+}
+
+async fn required_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+) -> Result<HashSet<String>> {
     let rules = sqlx::query!(
         "SELECT data_key, config FROM table_validation_rules WHERE table_def_id = $1",
         table,
@@ -315,11 +463,7 @@ async fn parent_link(
             required.insert(validation.data_key);
         }
     }
-    let preferred: Vec<_> = matches.iter()
-        .filter(|column| required.contains(&column.physical_name))
-        .collect();
-    ensure!(preferred.len() == 1, "Collection has no unique required parent link");
-    Ok(preferred[0].physical_name.clone())
+    Ok(required)
 }
 
 async fn source_record(
@@ -330,6 +474,9 @@ async fn source_record(
     seen: &mut HashSet<(i64, i64)>,
 ) -> Result<()> {
     if seen.insert((table, record)) {
+        if sources.len() >= repo::MAX_SOURCE_RECORDS {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
+        }
         let crate::catalog::repo::tables::QualifiedName {
             schema_name: profile_name,
             table_name,
@@ -351,27 +498,33 @@ async fn read_row(
     table: i64,
     record: i64,
     columns: &[TableColumnMapping],
-) -> Result<Option<PgRow>> {
+) -> Result<PgRow> {
     let qualified = load(&mut **tx, table).await?.read_sql();
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
     let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
     let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
-    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT current_row.*{currencies} FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE"
     )))
     .bind(record)
     .fetch_optional(&mut **tx)
-    .await?)
+    .await?
+    .ok_or_else(|| crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-document-record-missing",
+        &[("record", record.to_string()), ("table", table.to_string())],
+    ).into())
 }
 
-fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
+fn cell(row: &PgRow, column: &TableColumnMapping, money: MoneyOutput) -> Result<Value> {
     let name = column.physical_name.as_str();
     let raw = row.try_get_raw(name)?;
+    let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
     if raw.is_null() {
-        return Ok(String::new());
+        return Ok(if include_currency { Value::Null } else { Value::String(String::new()) });
     }
     let currency = crate::column_types::row_currency::currency_on_row(row, &column.field_type, column.currency.as_deref(), &column.row_currency)?;
-    Ok(match raw.type_info().name() {
+    let text = match raw.type_info().name() {
         "INT8" => row.try_get::<i64, _>(name)?.to_string(),
         "INT4" => row.try_get::<i32, _>(name)?.to_string(),
         "BOOL" => row.try_get::<bool, _>(name)?.to_string(),
@@ -383,7 +536,11 @@ fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
             currency.as_deref(),
             InstantText::Canonical,
         )?,
-    })
+    };
+    if include_currency {
+        return Ok(json!({ "amount": text, "currency": currency }));
+    }
+    Ok(Value::String(text))
 }
 
 fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
@@ -391,7 +548,7 @@ fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
     let parts = common::typst_contract::path_segments(path)?;
     for part in &parts[..parts.len() - 1] {
         target = target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
-            .entry((*part).to_owned()).or_insert_with(|| json!({}));
+            .entry(part.as_str()).or_insert_with(|| json!({}));
     }
     target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
         .insert(parts[parts.len() - 1].to_owned(), value);
@@ -402,57 +559,131 @@ fn hydrate<'a>(
     tx: &'a mut Transaction<'_, Postgres>,
     path: &'a str,
     record: i64,
-    scopes: &'a BTreeMap<String, Scope>,
-    links: &'a BTreeMap<String, String>,
-    bindings: &'a [Binding],
+    plan: &'a DocumentPlan,
     sources: &'a mut Vec<SourceRecord>,
     seen: &'a mut HashSet<(i64, i64)>,
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
+        let DocumentPlan { scopes, links, bindings, money } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
-        let row = read_row(tx, scope.table, record, &columns).await?
-            .ok_or_else(|| anyhow::anyhow!("Document scope row is missing"))?;
+        let row = read_row(tx, scope.table, record, &columns).await?;
         source_record(tx, scope.table, record, sources, seen).await?;
         let mut data = json!({});
-        for binding in bindings.iter().filter(|binding| binding.scope == path) {
-            let column = columns.iter().find(|column| column.id == binding.column)
+        'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
+            let mut column = columns.iter().find(|column| column.id == binding.column)
                 .ok_or_else(|| anyhow::anyhow!("Bound document column is missing"))?;
-            let value = if let Some((table, source_column)) = binding.source {
+            let mut table = scope.table;
+            let mut current = record;
+            let mut linked_row = None;
+            let mut linked_columns;
+            for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
-                let linked: Option<i64> = row.try_get(column.physical_name.as_str())?;
-                let linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-                if let Some((record, linked_row)) = match linked {
-                    Some(record) => read_row(tx, table, record, &linked_columns).await?.map(|row| (record, row)),
-                    None => None,
-                } {
-                    let column = linked_columns.iter().find(|column| column.id == source_column)
-                        .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
-                    source_record(tx, table, record, sources, seen).await?;
-                    cell(&linked_row, column)?
-                } else {
-                    String::new()
-                }
-            } else {
-                cell(&row, column)?
-            };
-            set_path(&mut data, &binding.relative, Value::String(value))?;
+                let linked: Option<i64> = linked_row.as_ref().unwrap_or(&row).try_get(column.physical_name.as_str())?;
+                let Some(id) = linked else {
+                    if required_columns(tx, table).await?.contains(&column.physical_name) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-document-link-required",
+                            &[("column", column.display_name.clone()), ("record", current.to_string())],
+                        ).into());
+                    }
+                    set_path(&mut data, &binding.relative, Value::String(String::new()))?;
+                    continue 'fields;
+                };
+                table = source.table;
+                current = id;
+                linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
+                linked_row = Some(read_row(tx, table, current, &linked_columns).await?);
+                source_record(tx, table, current, sources, seen).await?;
+                column = linked_columns.iter().find(|column| column.id == source.column)
+                    .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
+            }
+            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money)?;
+            set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
             let qualified = load(&mut **tx, child.table).await?.read_sql();
             let records: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {qualified} WHERE {} = $1 AND deleted = FALSE ORDER BY id LIMIT 501",
+                "SELECT id FROM {qualified} WHERE {} = $1 AND deleted = FALSE ORDER BY id LIMIT $2",
                 quote(&links[child_path])
-            ))).bind(record).fetch_all(&mut **tx).await?;
-            ensure!(records.len() <= 500, "Document collection exceeds 500 rows per parent");
+            )))
+            .bind(record)
+            .bind((repo::MAX_COLLECTION_ROWS + 1) as i64)
+            .fetch_all(&mut **tx)
+            .await?;
+            repo::validate_collection_size(child_path, records.len())?;
             let mut items = Vec::new();
             for record in records {
                 items.push(
-                    hydrate(tx, child_path, record, scopes, links, bindings, sources, seen).await?,
+                    hydrate(tx, child_path, record, plan, sources, seen).await?,
                 );
             }
             set_path(&mut data, &child.key, Value::Array(items))?;
         }
         Ok(data)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn collection_limit_rejects_overflow_without_truncating() {
+        repo::validate_collection_size("items[]", 500).unwrap();
+        let error = repo::validate_collection_size("items[]", 501).unwrap_err();
+        assert_eq!(repo::status(error).code(), tonic::Code::ResourceExhausted);
+    }
+
+    #[test]
+    fn nested_collections_keep_object_prefixes_relative_to_each_parent() {
+        let path = "invoice.lines[].details.taxes[].rate";
+        let scopes = common::typst_contract::collection_paths(path).unwrap();
+        let lines = Scope::collection(2, &scopes[0], String::new()).unwrap();
+        let taxes = Scope::collection(3, &scopes[1], scopes[0].clone()).unwrap();
+        let mut line = json!({});
+        set_path(&mut line, &taxes.key, json!([{"rate": "23"}])).unwrap();
+        let mut data = json!({});
+        set_path(&mut data, &lines.key, json!([line])).unwrap();
+        assert_eq!(relative_path(path, &scopes[1]).unwrap(), "rate");
+        let source = "{{#invoice.lines}}{{#details.taxes}}{{rate}}{{/details.taxes}}{{/invoice.lines}}";
+        assert_eq!(common::text_template::render(source, &data).unwrap(), "23");
+    }
+
+    #[test]
+    fn generated_invoice_validates_dotted_fields_in_header_and_items() {
+        let template = DocumentTemplateVersionRow {
+            id: 1,
+            template_id: 1,
+            template_name: "Invoice".into(),
+            input_table_name: "invoices".into(),
+            format: DocumentFormat::PlainText,
+            version: 1,
+            source_code: concat!(
+                r#"{{ Zakazka."C.Faktury" }} {{ Zakazka.C.Faktury }} {{ adresar.tel. }} "#,
+                r#"{{ #items }}{{ Tovar.DPH % }} {{ Tovar."ref." }}{{ /items }}"#
+            ).into(),
+            source_sha256: String::new(),
+            renderer_version: common::text_template::VERSION.into(),
+            pdf_layout: None,
+            created_by: None,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+        };
+        let mut data = json!({});
+        set_path(&mut data, r#"Zakazka."C.Faktury""#, json!("1508")).unwrap();
+        set_path(&mut data, "Zakazka.C.Faktury", json!("nested")).unwrap();
+        assert_eq!(data["Zakazka"], json!({"C.Faktury": "1508", "C": {"Faktury": "nested"}}));
+        set_path(&mut data, "adresar.tel.", json!("+421 900")).unwrap();
+        let mut item = json!({});
+        set_path(&mut item, "Tovar.DPH %", json!("23")).unwrap();
+        set_path(&mut item, r#"Tovar."ref.""#, json!("A1")).unwrap();
+        data["items"] = json!([item, item]);
+        repo::validate_data(&template, &data).unwrap();
+
+        data["items"][1]["Tovar"] = json!({"DPH %": "23", "ref": "A2"});
+        let error = repo::status(repo::validate_data(&template, &data).unwrap_err());
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-ac771a1d80f8");
+    }
 }

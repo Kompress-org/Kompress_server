@@ -12,8 +12,8 @@ pub use format::DocumentFormat;
 pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "active_templates";
 pub use repo::{
     DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow, DocumentState,
-    FinalizeDocumentInput, GeneratedDocumentInput, GeneratedDocumentResult, finalize_document,
-    generate_document, get_latest_snapshot_for_run, get_snapshot_version_for_run, list_documents,
+    FinalizeDocumentInput, finalize_document, start_document_draft, discard_document_draft,
+    get_latest_snapshot_for_run, get_snapshot_version_for_run, list_documents,
     render_text_document, save_snapshot_version,
 };
 pub(crate) use repo::{freeze_document, status};
