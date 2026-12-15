@@ -31,6 +31,13 @@ struct Scope {
     key: String,
 }
 
+impl Scope {
+    fn collection(table: i64, path: &str, parent: String) -> Result<Self> {
+        let key = relative_path(path, &parent)?.trim_end_matches("[]").to_owned();
+        Ok(Self { table, parent, key })
+    }
+}
+
 pub(crate) async fn row_written(
     tx: &mut Transaction<'_, Postgres>,
     context: &RowContext<'_, ()>,
@@ -87,22 +94,14 @@ async fn generate(
         let mut bindings = Vec::new();
         for row in rows {
             let path: String = row.field_path;
-            let parts = common::typst_contract::path_segments(&path)?;
-            let depth = parts.iter().take_while(|part| part.ends_with("[]")).count();
-            ensure!(depth < parts.len(), "Binding has no field path");
-            let scope = parts[..depth].join(".");
-            let scope_table = row.table_definition_id;
+            let collections = common::typst_contract::collection_paths(&path)?;
+            let scope = collections.last().cloned().unwrap_or_default();
+            let relative = relative_path(&path, &scope)?.to_owned();
             if let Some(previous) = scopes.get(&scope) {
-                ensure!(previous.table == scope_table, "Binding scope has conflicting tables");
+                ensure!(previous.table == row.table_definition_id, "Binding scope has conflicting tables");
             } else {
-                scopes.insert(
-                    scope.clone(),
-                    Scope {
-                        table: scope_table,
-                        parent: parts[..depth - 1].join("."),
-                        key: parts[depth - 1].trim_end_matches("[]").to_owned(),
-                    },
-                );
+                let parent = collections.iter().rev().nth(1).cloned().unwrap_or_default();
+                scopes.insert(scope.clone(), Scope::collection(row.table_definition_id, &scope, parent)?);
             }
             let source_table: Option<i64> = row.source_table_definition_id;
             let source_column: Option<i64> = row.source_column_definition_id;
@@ -113,10 +112,27 @@ async fn generate(
             };
             bindings.push(Binding {
                 scope,
-                relative: parts[depth..].join("."),
+                relative,
                 column: row.column_definition_id,
                 source,
             });
+        }
+        // A collection containing only subcollections has no binding of its own.
+        let mut missing = scopes.values()
+            .filter(|scope| !scopes.contains_key(&scope.parent))
+            .map(|scope| (scope.table, scope.parent.clone()))
+            .collect::<Vec<_>>();
+        while let Some((child, path)) = missing.pop() {
+            if scopes.contains_key(&path) {
+                continue;
+            }
+            let table = parent_table(tx, child, root).await?;
+            let parent = common::typst_contract::collection_paths(&path)?
+                .into_iter().rev().nth(1).unwrap_or_default();
+            if !scopes.contains_key(&parent) {
+                missing.push((table, parent.clone()));
+            }
+            scopes.insert(path.clone(), Scope::collection(table, &path, parent)?);
         }
         let mut links = BTreeMap::new();
         for (path, scope) in &scopes {
@@ -283,6 +299,33 @@ async fn root_of<'s>(
         path = &scope.parent;
     }
     Ok(Some(record))
+}
+
+fn relative_path<'a>(path: &'a str, scope: &str) -> Result<&'a str> {
+    if scope.is_empty() {
+        return Ok(path);
+    }
+    path.strip_prefix(scope).and_then(|tail| tail.strip_prefix('.'))
+        .ok_or_else(|| anyhow::anyhow!("Binding has no field path"))
+}
+
+async fn parent_table(
+    tx: &mut Transaction<'_, Postgres>,
+    child: i64,
+    root: i64,
+) -> Result<i64> {
+    let parents = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT parent.id FROM table_definition_links link
+         JOIN table_definitions parent ON parent.id = link.linked_table_id
+         WHERE link.source_table_id = $1 AND parent.root_table_definition_id = $2
+           AND parent.deleted = FALSE AND parent.id <> $1",
+    )
+    .bind(child)
+    .bind(root)
+    .fetch_all(&mut **tx)
+    .await?;
+    ensure!(parents.len() == 1, "Collection has no unique parent table");
+    Ok(parents[0])
 }
 
 async fn parent_link(
@@ -461,6 +504,21 @@ fn hydrate<'a>(
 mod tests {
     use super::*;
     use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn nested_collections_keep_object_prefixes_relative_to_each_parent() {
+        let path = "invoice.lines[].details.taxes[].rate";
+        let scopes = common::typst_contract::collection_paths(path).unwrap();
+        let lines = Scope::collection(2, &scopes[0], String::new()).unwrap();
+        let taxes = Scope::collection(3, &scopes[1], scopes[0].clone()).unwrap();
+        let mut line = json!({});
+        set_path(&mut line, &taxes.key, json!([{"rate": "23"}])).unwrap();
+        let mut data = json!({});
+        set_path(&mut data, &lines.key, json!([line])).unwrap();
+        assert_eq!(relative_path(path, &scopes[1]).unwrap(), "rate");
+        let source = "{{#invoice.lines}}{{#details.taxes}}{{rate}}{{/details.taxes}}{{/invoice.lines}}";
+        assert_eq!(common::text_template::render(source, &data).unwrap(), "23");
+    }
 
     #[test]
     fn generated_invoice_validates_dotted_fields_in_header_and_items() {
