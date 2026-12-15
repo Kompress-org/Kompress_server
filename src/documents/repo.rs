@@ -656,8 +656,8 @@ pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value)
     Ok(())
 }
 
-fn validate_field(data: &Value, path: &[&str]) -> Result<()> {
-    let Some((&segment, remaining)) = path.split_first() else {
+fn validate_field(data: &Value, path: &[String]) -> Result<()> {
+    let Some((segment, remaining)) = path.split_first() else {
         return Ok(());
     };
     let key = segment.strip_suffix("[]").unwrap_or(segment);

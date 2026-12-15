@@ -536,7 +536,7 @@ fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
     let parts = common::typst_contract::path_segments(path)?;
     for part in &parts[..parts.len() - 1] {
         target = target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
-            .entry((*part).to_owned()).or_insert_with(|| json!({}));
+            .entry(part.as_str()).or_insert_with(|| json!({}));
     }
     target.as_object_mut().ok_or_else(|| anyhow::anyhow!("Conflicting binding paths"))?
         .insert(parts[parts.len() - 1].to_owned(), value);
@@ -646,8 +646,8 @@ mod tests {
             format: DocumentFormat::PlainText,
             version: 1,
             source_code: concat!(
-                "{{ Zakazka.C.Faktury }} {{ adresar.tel. }} ",
-                "{{ #items }}{{ Tovar.DPH % }} {{ Tovar.ref. }}{{ /items }}"
+                r#"{{ Zakazka."C.Faktury" }} {{ Zakazka.C.Faktury }} {{ adresar.tel. }} "#,
+                r#"{{ #items }}{{ Tovar.DPH % }} {{ Tovar."ref." }}{{ /items }}"#
             ).into(),
             source_sha256: String::new(),
             renderer_version: common::text_template::VERSION.into(),
@@ -656,11 +656,13 @@ mod tests {
             created_at: jiff::Timestamp::UNIX_EPOCH,
         };
         let mut data = json!({});
-        set_path(&mut data, "Zakazka.C.Faktury", json!("1508")).unwrap();
+        set_path(&mut data, r#"Zakazka."C.Faktury""#, json!("1508")).unwrap();
+        set_path(&mut data, "Zakazka.C.Faktury", json!("nested")).unwrap();
+        assert_eq!(data["Zakazka"], json!({"C.Faktury": "1508", "C": {"Faktury": "nested"}}));
         set_path(&mut data, "adresar.tel.", json!("+421 900")).unwrap();
         let mut item = json!({});
         set_path(&mut item, "Tovar.DPH %", json!("23")).unwrap();
-        set_path(&mut item, "Tovar.ref.", json!("A1")).unwrap();
+        set_path(&mut item, r#"Tovar."ref.""#, json!("A1")).unwrap();
         data["items"] = json!([item, item]);
         repo::validate_data(&template, &data).unwrap();
 
