@@ -143,6 +143,27 @@ BEFORE UPDATE OR DELETE ON doc_snapshots
 FOR EACH ROW
 EXECUTE FUNCTION reject_document_snapshot_mutation();
 
+-- A stable run owns one draft history per issued version. Discarded attempts
+-- retain their revision range so stale requests can never target a later draft.
+CREATE TABLE doc_draft_cycles (
+    schema_id BIGINT NOT NULL,
+    document_run_id BIGINT NOT NULL,
+    document_version INTEGER NOT NULL,
+    first_revision INTEGER NOT NULL,
+    last_revision INTEGER NOT NULL,
+    finalized_at TIMESTAMPTZ,
+    discarded_at TIMESTAMPTZ,
+    PRIMARY KEY (schema_id, document_run_id, first_revision),
+    FOREIGN KEY (schema_id, document_run_id) REFERENCES doc_runs(schema_id, id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX doc_active_edition ON doc_draft_cycles (schema_id, document_run_id, document_version)
+    WHERE discarded_at IS NULL;
+
+CREATE TRIGGER reject_finalized_draft_mutation
+BEFORE UPDATE OR DELETE ON doc_draft_cycles
+FOR EACH ROW EXECUTE FUNCTION reject_finalized_document_run_mutation();
+
 CREATE TABLE doc_bindings (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,

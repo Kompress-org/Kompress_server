@@ -127,8 +127,7 @@ async fn generate(
             let Some(deleted) = deleted else {
                 continue;
             };
-            // Every document of this invoice, not just the oldest: a later
-            // finalized run freezes the row even while an older draft exists.
+            // A correction edits a snapshot copy. The first issue keeps the source frozen.
             let runs: Vec<(i64, bool)> = sqlx::query_as(
                 "SELECT run.id, run.finalized_at IS NOT NULL FROM doc_runs run
                  JOIN LATERAL (
@@ -136,7 +135,9 @@ async fn generate(
                      WHERE document_run_id = run.id AND schema_id = run.schema_id
                      ORDER BY version_number DESC LIMIT 1
                  ) snapshot ON TRUE
-                 WHERE run.schema_id = $1 AND snapshot.template_version_id = $2
+                 JOIN doc_versions saved ON saved.id = snapshot.template_version_id
+                 JOIN doc_versions applied ON applied.id = $2 AND applied.template_id = saved.template_id
+                 WHERE run.schema_id = $1
                    AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
                    AND (snapshot.source_records->0->>'record_id')::bigint = $4
                  ORDER BY run.id FOR UPDATE OF run",
@@ -147,7 +148,6 @@ async fn generate(
             .bind(root_record)
             .fetch_all(&mut **tx)
             .await?;
-            // An archived invoice is frozen: its row and lines can no longer change.
             if runs.iter().any(|&(_, finalized)| finalized) {
                 return Err(
                     crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
@@ -167,7 +167,7 @@ async fn generate(
             }
             let (data, sources) = prepare_data(tx, &plan, root_record).await?;
             let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
-            if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
+            if previous.as_ref().is_some_and(|snapshot| snapshot.template_version_id == template_id && snapshot.data_sha256 == hash) {
                 continue;
             }
             let template = templates::get_on(&mut **tx, template_id).await?
