@@ -3220,6 +3220,91 @@ async fn insert_source_row(
 }
 
 #[tokio::test]
+async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
+    use common::proto::kompress::document_data::{
+        PrepareDocumentRequest, document_data_service_server::DocumentDataService,
+    };
+    use common::proto::kompress::table_definition::LinkMode;
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    let column = |name: &str, kind: &str| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), required: true, ..Default::default()
+    };
+    let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: name.into(),
+        row_display_columns: vec![columns[0].name.clone()],
+        columns,
+        ..Default::default()
+    };
+    post_table_definition(&db, table("countries", vec![column("C.Name", "text")])).await.unwrap();
+    post_table_definition(&db, table("customers", vec![
+        column("Name", "text"), column("Country", "link(countries)"),
+    ])).await.unwrap();
+    post_table_definition(&db, table("orders", vec![
+        column("Number", "text"), column("Buyer", "link(customers)"),
+    ])).await.unwrap();
+    let link = |id| Kind::Link(LinkValue { id, version: None });
+    let country = insert_source_row(&db, &profile, "countries", &[("C.Name", Kind::Text("Slovensko".into()))]).await;
+    let customer = insert_source_row(&db, &profile, "customers", &[
+        ("Name", Kind::Text("ABC".into())), ("Country", link(country.record_id)),
+    ]).await;
+    let order = insert_source_row(&db, &profile, "orders", &[
+        ("Number", Kind::Text("123".into())), ("Buyer", link(customer.record_id)),
+    ]).await;
+    for (path, valid) in [("orders.Buyer.Name.country", false), (r#"orders.Buyer.Country."C.Name""#, true)] {
+        let template = register_document_template_version(&db, DocumentTemplateVersionInput {
+            template_name: format!("links_{}", uuid::Uuid::new_v4().simple()),
+            input_table_name: "invoices".into(),
+            format: DocumentFormat::PlainText,
+            source_code: format!("{{{{ {path} }}}}"),
+            renderer_version: common::text_template::VERSION.into(),
+            pdf_layout: None,
+            created_by: None,
+        }).await.unwrap();
+        let mut binding = regular_binding(path, "", "Order");
+        binding.source_table_name = "orders".into();
+        binding.source_column_name = "Buyer".into();
+        let result = apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(),
+            template_name: template.template_name.clone(),
+            template_version_id: template.id,
+            tables: vec![InvoiceTemplateTableDefinition {
+                collection_path: String::new(),
+                definition: Some(table("invoices", vec![column("Number", "text"), ColumnDefinition {
+                    link_mode: LinkMode::Copied as i32, ..column("Order", "link(orders)")
+                }])),
+            }],
+            field_bindings: vec![binding],
+        }).await;
+        if !valid {
+            let error = result.unwrap_err();
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-c84faf41eb59");
+            continue;
+        }
+        result.unwrap();
+        let invoice = insert_source_row(&db, &profile, "invoices", &[
+            ("Number", Kind::Text("1508".into())), ("Order", link(order.record_id)),
+        ]).await;
+        let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() };
+        let prepared = service.prepare_document(test_support::superadmin_request(PrepareDocumentRequest {
+            profile_name: profile.clone(),
+            template_name: template.template_name,
+            expected_template_version_id: template.id,
+            record_id: invoice.record_id,
+        })).await.unwrap().into_inner();
+        let expected = json!({"orders": {"Buyer": {"Country": {"C.Name": "Slovensko"}}}});
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&prepared.data_json).unwrap(), expected);
+        assert_eq!(prepared.source_records, vec![invoice, order.clone(), customer.clone(), country.clone()]);
+        let drafts = server::documents::list_documents(&db, &profile, None, None, None, 10).await.unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].data, expected);
+    }
+}
+
+#[tokio::test]
 async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run() {
     use common::proto::kompress::document_data::{
         PrepareDocumentRequest, document_data_service_server::DocumentDataService,

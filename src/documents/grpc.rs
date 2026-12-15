@@ -148,12 +148,13 @@ impl DocumentDataService for DocumentDataServiceImpl {
             .await
             .map_err(repo::status)?;
             let mut readable = true;
-            for binding in &bindings {
-                if let Some(id) = binding.source_table_definition_id {
-                    if !rbac::may_read_table_definition(&self.db_pool, &role, id).await? {
-                        readable = false;
-                        break;
-                    }
+            let sources: std::collections::HashSet<_> = bindings.iter()
+                .flat_map(|binding| binding.source_tables.iter().copied())
+                .collect();
+            for id in sources {
+                if !rbac::may_read_table_definition(&self.db_pool, &role, id).await? {
+                    readable = false;
+                    break;
                 }
             }
             if !readable {

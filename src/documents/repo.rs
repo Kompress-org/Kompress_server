@@ -702,6 +702,70 @@ pub(crate) struct ResolvedTemplateBinding<'a> {
     pub module_role: Option<crate::capabilities::contracts::ModuleColumnRole>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SourceColumn {
+    pub table: i64,
+    pub column: i64,
+}
+
+// A binding identifies the first source column by ID. Only a qualified field
+// on that source continues through its named links. Other paths are document
+// structure chosen by the author of an explicit mapping.
+pub(super) async fn linked_path(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    path: &str,
+    first: SourceColumn,
+) -> Result<Vec<SourceColumn>, Status> {
+    use common::alias::{canonical_alias, canonical_table_name};
+
+    let segments = common::typst_contract::path_segments(path)
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    let start = segments.iter().rposition(|part| part.ends_with("[]")).map_or(0, |i| i + 1);
+    let mut route = vec![first];
+    let relative = &segments[start..];
+    if relative.len() < 3 {
+        return Ok(route);
+    }
+    let qualified = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM table_definitions t
+         JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE t.id = $1 AND c.id = $2 AND t.canonical_table_name = $3 AND c.canonical_display_name = $4)",
+    )
+    .bind(first.table).bind(first.column)
+    .bind(canonical_table_name(&relative[0])).bind(canonical_alias(&relative[1]))
+    .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !qualified {
+        return Ok(route);
+    }
+    let mut current = first;
+    for pair in relative[1..].windows(2) {
+        let name = &pair[1];
+        let target = sqlx::query_as::<_, (i64, String, Option<i64>)>(
+            "SELECT target.id, target.table_name, c.id
+             FROM table_definition_links link
+             JOIN table_definitions target ON target.id = link.linked_table_id
+             LEFT JOIN table_definition_columns c ON c.table_definition_id = target.id
+               AND c.child_link_column_id IS NULL AND c.canonical_display_name = $3
+             WHERE link.source_table_id = $1 AND link.column_id = $2 AND target.deleted = FALSE
+               AND (target.schema_id = $4 OR target.is_global = TRUE)",
+        )
+        .bind(current.table).bind(current.column).bind(canonical_alias(name)).bind(schema)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        let (table, target_name, column) = target.ok_or_else(|| crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-template-c84faf41eb59",
+            &[("v0", pair[0].clone())],
+        ))?;
+        let column = column.ok_or_else(|| crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-template-88cb172e1f43",
+            &[("v0", target_name), ("v1", name.clone())],
+        ))?;
+        current = SourceColumn { table, column };
+        route.push(current);
+    }
+    Ok(route)
+}
+
 pub(crate) async fn store_template_binding(
     tx: &mut Transaction<'_, Postgres>,
     binding: ResolvedTemplateBinding<'_>,
@@ -712,10 +776,13 @@ pub(crate) async fn store_template_binding(
             "server-e4136314fb1f",
         ));
     }
-    if let Some(source_column) = binding.source_column_id {
-        crate::table_definition::operations::link_column_projection::validate_ledger_input(
-            &mut **tx, source_column, true,
-        ).await?;
+    if let (Some(table), Some(column)) = (binding.source_table_id, binding.source_column_id) {
+        let route = linked_path(tx, binding.schema_id, binding.field_path, SourceColumn { table, column }).await?;
+        for source in route {
+            crate::table_definition::operations::link_column_projection::validate_ledger_input(
+                &mut **tx, source.column, true,
+            ).await?;
+        }
     }
     crate::table_definition::operations::link_column_projection::require_copied_input(
         &mut **tx, binding.column_id, binding.source_table_id.is_some(), binding.field_path,

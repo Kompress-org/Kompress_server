@@ -41,6 +41,7 @@ pub struct DocumentTemplateFieldBindingRow {
     pub source_column_name: String,
     pub source_profile_name: String,
     pub source_table_definition_id: Option<i64>,
+    pub(crate) source_tables: Vec<i64>,
 }
 
 pub(crate) async fn require_available(
@@ -260,7 +261,8 @@ pub async fn list_document_template_field_bindings(
         r#"SELECT binding.field_path, invoice_column.display_name,
                   COALESCE(source_table.table_name, '') AS "source_table!",
                   COALESCE(source_column.display_name, '') AS "source_column!",
-                  COALESCE(source_profile.name, '') AS "source_profile!", binding.source_table_definition_id
+                  COALESCE(source_profile.name, '') AS "source_profile!", binding.source_table_definition_id,
+                  binding.source_column_definition_id
            FROM doc_bindings binding
            JOIN table_definition_columns invoice_column ON invoice_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
@@ -270,24 +272,29 @@ pub async fn list_document_template_field_bindings(
         version,
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
-    let bindings = rows
-        .into_iter()
-        .map(|row| {
-            let field_path: String = row.field_path;
-            let collection_path = common::typst_contract::collection_paths(&field_path)?
-                .pop()
-                .unwrap_or_default();
-            Ok(DocumentTemplateFieldBindingRow {
-                field_path,
-                collection_path,
-                column_name: row.display_name,
-                source_table_name: row.source_table,
-                source_column_name: row.source_column,
-                source_profile_name: row.source_profile,
-                source_table_definition_id: row.source_table_definition_id,
-            })
-        })
-        .collect::<Result<_>>()?;
+    let mut bindings = Vec::with_capacity(rows.len());
+    for row in rows {
+        let field_path: String = row.field_path;
+        let collection_path = common::typst_contract::collection_paths(&field_path)?
+            .pop()
+            .unwrap_or_default();
+        let mut source_tables = Vec::new();
+        if let (Some(table), Some(column)) = (row.source_table_definition_id, row.source_column_definition_id) {
+            let first = super::repo::SourceColumn { table, column };
+            let route = super::repo::linked_path(&mut tx, context.schema_id, &field_path, first).await?;
+            source_tables.extend(route.iter().map(|source| source.table));
+        }
+        bindings.push(DocumentTemplateFieldBindingRow {
+            field_path,
+            collection_path,
+            column_name: row.display_name,
+            source_table_name: row.source_table,
+            source_column_name: row.source_column,
+            source_profile_name: row.source_profile,
+            source_table_definition_id: row.source_table_definition_id,
+            source_tables,
+        });
+    }
     tx.commit().await?;
     Ok(bindings)
 }
