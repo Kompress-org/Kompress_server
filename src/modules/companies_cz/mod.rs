@@ -29,6 +29,23 @@ pub(crate) async fn detail(pool: &sqlx::PgPool, ico: &str) -> Result<Option<Comp
         .bind(ico).fetch_optional(pool).await.map_err(unavailable)?;
     Ok(row.as_ref().map(suggestion).transpose()?.and_then(|suggestion| suggestion.details))
 }
+/// ARES change records carry DIČ. The ČSÚ full export has no such field.
+pub(crate) async fn refresh_details(pool: &sqlx::PgPool, ids: &[String]) -> Result<Vec<(CompanyDetails, Option<String>)>, Status> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT local.*, CASE WHEN raw.payload ? 'ico' THEN COALESCE(raw.payload->>'dic', '') END AS vat_id
+         FROM ({SELECT}) local JOIN cz_registry raw ON raw.ico = local.ico
+         WHERE raw.ico = ANY($1) AND raw.removed_on IS NULL"
+    )))
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(unavailable)?;
+    rows.iter().map(|row| {
+        let company = suggestion(row)?.details.ok_or_else(|| crate::error::internal("Missing Czech details"))?;
+        Ok((company, row.try_get("vat_id").map_err(crate::error::internal)?))
+    }).collect()
+}
+
 pub(crate) async fn ready(pool: &sqlx::PgPool) -> Result<bool, Status> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM cz_sync WHERE feed = 'file' AND applied_through IS NOT NULL)")
         .fetch_one(pool).await.map_err(unavailable)

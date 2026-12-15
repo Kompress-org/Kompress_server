@@ -44,14 +44,15 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
     ).await.unwrap();
     set_modules(&db, actor, "directories", &["companies"])
         .await.unwrap();
-    let disabled_service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    let disabled_service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
     assert_eq!(disabled_service.list_company_sources(request(actor, ListCompanySourcesRequest {
         profile_name: "directories".into(),
     })).await.unwrap_err().code(), Code::FailedPrecondition);
     set_modules(&db, actor, "directories", &["company_directory"])
         .await
         .unwrap();
-    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
     let list = || ListCompanySourcesRequest { profile_name: "directories".into() };
     assert_eq!(
         service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
@@ -95,7 +96,6 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
         vec![CompanyDirectory::Sk as i32, CompanyDirectory::Cz as i32, CompanyDirectory::International as i32, CompanyDirectory::Manual as i32]
     );
-    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
     for country in ["CZ", "DE"] {
         server::tables_data::post_table_data(
             &db,
@@ -216,7 +216,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
     .await
     .unwrap()
     .inserted_id;
-    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
     let search = |profile: &str| SearchCompaniesRequest {
         profile_name: profile.into(),
         query: "Manual".into(),
@@ -503,7 +503,7 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
     )
     .await
     .unwrap();
-    let service = CompaniesService::new(pool.clone(), pool.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
     let found = service
         .search_companies(request(actor, SearchCompaniesRequest {
             profile_name: "global".into(),
@@ -654,4 +654,132 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
     .await
     .unwrap();
     assert_eq!(target, "company_directory");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    let sk = include_str!("../../migrations/data/20261110114837_companies_sk.sql")
+        .replacen("CREATE FUNCTION company_search_fold", "CREATE OR REPLACE FUNCTION company_search_fold", 1);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sk)).execute(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO sk_sync (feed, full_export_on) VALUES ('rpo', DATE '2026-10-31');
+         INSERT INTO sk_registry (rpo_id, ico, name, address, street, postal_code, city, legal_form,
+                                  registration_authority, exported_on, payload)
+         VALUES (42, '12345678', 'Original', '', '', '', 'Town', '', '', DATE '2026-10-31', '{}')",
+    ).execute(&pool).await.unwrap();
+    set_modules(&db, actor, "global", &["company_directory", "companies_sk"]).await.unwrap();
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "global".into(), global: true, table_name: "partners".into(),
+        columns: vec![
+            td::ColumnDefinition { name: "Supplier".into(), field_type: "link(company_directory)".into(), ..Default::default() },
+            td::ColumnDefinition { name: "Contact".into(), field_type: "text".into(), ..Default::default() },
+            td::ColumnDefinition {
+                name: "Company name".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Supplier".into(), source_column: "name".into(), ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
+    let original = service.select_company(request(actor, SelectCompanyRequest {
+        profile_name: "global".into(), directory: CompanyDirectory::Sk.into(),
+        key: Some(CompanyKey { source: CompanySource::SlovakRpo.into(), id: "42".into() }),
+        preview: Some(CompanyDetails {
+            name: "Original".into(), registration_number: "12345678".into(), country_code: "SK".into(),
+            city: "Town".into(), status: CompanyStatus::Active.into(), ..Default::default()
+        }),
+    })).await.unwrap().into_inner();
+    assert!(original.id > 0);
+    let mut ids = Vec::new();
+    for contact in ["Anna", "Martin"] {
+        let saved = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: "global".into(), table_name: "partners".into(),
+            data: HashMap::from([
+                ("Supplier".into(), crate::test_support::link_cell(original.id)),
+                ("Contact".into(), text(contact)),
+            ]),
+        }, &indexer).await.unwrap();
+        ids.push(saved.inserted_id);
+    }
+    let target = CompanyLinkTarget {
+        profile_name: "global".into(), table_name: "partners".into(), link_column: "Supplier".into(),
+    };
+    let admin = actor;
+    let actor: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('reviewer', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES
+         ('accountant', 'data:global/*', 'read'), ('accountant', 'data:global/partners', 'update')",
+    ).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let check = |after_row_id, page_size| request(actor, ListCompanyUpdatesRequest {
+        target: Some(target.clone()), after_row_id, page_size,
+    });
+    let apply = |approvals| request(actor, ApplyCompanyUpdatesRequest {
+        target: Some(target.clone()), approvals,
+    });
+    let approval = |change: &CompanyUpdate| CompanyUpdateApproval {
+        proposal: change.proposal.clone(), ..Default::default()
+    };
+    service.reconcile().await.unwrap();
+    assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    sqlx::query("UPDATE sk_registry SET name = 'Renamed' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    service.reconcile().await.unwrap();
+    let mut read_only = service.watch_company_updates(request(admin, WatchCompanyUpdatesRequest {}))
+        .await.unwrap().into_inner();
+    assert!(futures::StreamExt::next(&mut read_only).await.unwrap().unwrap().groups.is_empty());
+    drop(read_only);
+    let mut notifications = service.watch_company_updates(request(actor, WatchCompanyUpdatesRequest {}))
+        .await.unwrap().into_inner();
+    let summary = futures::StreamExt::next(&mut notifications).await.unwrap().unwrap();
+    assert_eq!(summary.groups.len(), 1);
+    assert_eq!(summary.groups[0].target.as_ref(), Some(&target));
+    assert_eq!(summary.groups[0].count, 2);
+    drop(notifications);
+    let first = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();
+    assert_eq!(first.next_after_row_id, ids[0]);
+    assert_eq!(first.updates[0].changed_fields, vec![CompanyField::Name as i32]);
+    assert_eq!(first.updates[0].current.as_ref().unwrap().name, "Original");
+    assert_eq!(first.updates[0].proposed.as_ref().unwrap().name, "Renamed");
+    sqlx::query("UPDATE sk_registry SET city = 'Elsewhere' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    let stale = service.apply_company_updates(apply(vec![approval(&first.updates[0])])).await.unwrap().into_inner();
+    assert_eq!(stale.results[0].outcome(), CompanyApplyOutcome::Stale);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company_directory WHERE source_id = '42'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
+    service.reconcile().await.unwrap();
+    let changes = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    assert_eq!(changes.len(), 2);
+    let saved = service.apply_company_updates(apply(vec![approval(&changes[0])])).await.unwrap().into_inner();
+    assert_eq!(saved.results[0].outcome(), CompanyApplyOutcome::Applied, "{saved:?}");
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    for (id, name, contact) in [(ids[0], "Renamed", "Anna"), (ids[1], "Original", "Martin")] {
+        let row = rows.get_table_data(request(actor, data::GetTableDataRequest {
+            profile_name: "global".into(), table_name: "partners".into(), id,
+        })).await.unwrap().into_inner();
+        assert_eq!(row.data["Company name"], name);
+        assert_eq!(row.data["Contact"], contact);
+    }
+    service.reconcile().await.unwrap();
+    let page = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();
+    assert_eq!(page.updates[0].row_id, ids[1]);
+    assert_eq!(page.next_after_row_id, 0);
+    let batch = service.apply_company_updates(apply(changes.iter().map(approval).collect())).await.unwrap().into_inner();
+    assert_eq!(batch.results[0].outcome(), CompanyApplyOutcome::Stale);
+    assert_eq!(batch.results[1].outcome(), CompanyApplyOutcome::Applied);
+    assert_eq!(batch.results[1].snapshot_id, saved.results[0].snapshot_id);
+    service.reconcile().await.unwrap();
+    assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    sqlx::query("UPDATE sk_registry SET removed_on = DATE '2026-11-01' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    service.reconcile().await.unwrap();
+    let missing = service.list_company_updates(check(0, 0)).await.unwrap().into_inner();
+    assert_eq!(missing.updates.len(), 2);
+    assert!(missing.updates.iter().all(|u| u.outcome() == CompanyCheckOutcome::NotFound && u.proposal.is_none()));
 }

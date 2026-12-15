@@ -62,6 +62,29 @@ pub(crate) async fn detail(
     row.as_ref().map(suggestion).transpose()
 }
 
+/// A missing tax list must not look like a revoked identifier.
+pub(crate) async fn tax_feeds_ready(pool: &sqlx::PgPool) -> Result<(bool, bool), Status> {
+    sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM sk_sync WHERE feed = 'tax' AND succeeded_at IS NOT NULL),
+                EXISTS (SELECT 1 FROM sk_sync WHERE feed = 'vat' AND succeeded_at IS NOT NULL)",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(unavailable)
+}
+
+pub(crate) async fn refresh_details(pool: &sqlx::PgPool, ids: &[i64]) -> Result<Vec<CompanySuggestion>, Status> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{SELECT} WHERE r.rpo_id = ANY($1) AND r.removed_on IS NULL AND r.parse_error IS NULL
+            AND r.name IS NOT NULL AND r.ico IS NOT NULL"
+    )))
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(unavailable)?;
+    rows.iter().map(suggestion).collect()
+}
+
 /// The data database could not be read; the company field shows it as unavailable.
 fn unavailable(error: sqlx::Error) -> Status {
     tracing::error!(%error, "Slovak company register cannot be read");

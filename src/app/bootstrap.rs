@@ -146,7 +146,7 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
     };
     let companies_service =
-        crate::modules::companies::grpc::CompaniesService::new(db_pool.clone(), data_pool.clone())?;
+        crate::modules::companies::grpc::CompaniesService::new(database.clone(), data_pool.clone(), indexer_tx.clone())?;
     let pricing_service = crate::modules::pricing::grpc::PricingService {
         db_pool: database.clone(),
         indexer_tx: indexer_tx.clone(),
@@ -180,15 +180,16 @@ pub async fn run_server(
     } else {
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
+    let company_updates = companies_service.start_reconciliation();
     let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
         None
     } else {
-        Some(crate::modules::companies_cz::sync::spawn(db_pool.clone(), data_pool.clone()))
+        Some(crate::modules::companies_cz::sync::spawn(db_pool.clone(), data_pool.clone(), companies_service.wake.clone()))
     };
     let _sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
         None
     } else {
-        Some(crate::modules::companies_sk::sync::spawn(db_pool.clone(), data_pool.clone()))
+        Some(crate::modules::companies_sk::sync::spawn(db_pool.clone(), data_pool.clone(), companies_service.wake.clone()))
     };
 
     let server = Server::builder()
@@ -287,6 +288,7 @@ pub async fn run_server(
         .serve_with_shutdown(addr, shutdown_signal())
         .await;
 
+    company_updates.abort();
     drop(indexer_tx);
     #[cfg(feature = "tantivy")]
     if let Err(error) = indexer_worker.await {

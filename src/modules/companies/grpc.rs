@@ -18,22 +18,35 @@ use crate::auth::rbac::{
     objects::{action, table_object},
 };
 
+#[path = "refresh.rs"]
+mod refresh;
+
 #[derive(Clone)]
 pub struct CompaniesService {
-    pool: PgPool,
+    pool: crate::db::DatabaseContext,
+    indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     /// The data database holding the Slovak register.
     data: PgPool,
     registry: RegistryClient,
+    pending: tokio::sync::watch::Sender<Arc<Vec<refresh::Pending>>>,
+    pub(crate) wake: Arc<tokio::sync::Notify>,
     recent: Arc<Mutex<VecDeque<(Instant, RegistryRecord)>>>,
     requests: Arc<tokio::sync::Semaphore>,
 }
 
 impl CompaniesService {
-    pub fn new(pool: PgPool, data: PgPool) -> Result<Self, Status> {
+    pub fn new(
+        pool: crate::db::DatabaseContext,
+        data: PgPool,
+        indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    ) -> Result<Self, Status> {
         Ok(Self {
             pool,
+            indexer,
             data,
             registry: RegistryClient::new(Duration::from_secs(6)).map_err(Status::internal)?,
+            pending: tokio::sync::watch::channel(Arc::new(Vec::new())).0,
+            wake: Arc::new(tokio::sync::Notify::new()),
             recent: Arc::new(Mutex::new(VecDeque::new())),
             requests: Arc::new(tokio::sync::Semaphore::new(8)),
         })
@@ -43,6 +56,21 @@ impl CompaniesService {
         crate::capabilities::runtime::selection::for_profile(&self.pool, profile)
             .await?
             .require_modules(required_modules(directory))
+    }
+
+    async fn czech_details(
+        &self,
+        local: CompanyDetails,
+        mut ares: CompanyDetails,
+    ) -> Result<(CompanyDetails, Option<CompanyDetails>), Status> {
+        if ares.name == local.name {
+            let company = CompanyDetails { vat_id: ares.vat_id, ..local.clone() };
+            return Ok((company, Some(local)));
+        }
+        if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &ares.legal_form).await? {
+            ares.legal_form = name;
+        }
+        Ok((ares, None))
     }
 
     async fn detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
@@ -57,6 +85,10 @@ impl CompaniesService {
                 return Ok(record.clone());
             }
         }
+        self.fresh_detail(key).await
+    }
+
+    async fn fresh_detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
         let _permit = self.requests.try_acquire().map_err(|_| {
             crate::i18n::status(tonic::Code::ResourceExhausted, "server-4e34b4dc6267")
         })?;
@@ -217,6 +249,29 @@ impl Companies for CompaniesService {
         }))
     }
 
+    type WatchCompanyUpdatesStream = tokio_stream::wrappers::ReceiverStream<Result<CompanyUpdateSummary, Status>>;
+
+    async fn watch_company_updates(
+        &self,
+        request: Request<WatchCompanyUpdatesRequest>,
+    ) -> Result<Response<Self::WatchCompanyUpdatesStream>, Status> {
+        refresh::watch(self, request).await.map(Response::new)
+    }
+
+    async fn list_company_updates(
+        &self,
+        request: Request<ListCompanyUpdatesRequest>,
+    ) -> Result<Response<ListCompanyUpdatesResponse>, Status> {
+        refresh::list(self, request).await.map(Response::new)
+    }
+
+    async fn apply_company_updates(
+        &self,
+        request: Request<ApplyCompanyUpdatesRequest>,
+    ) -> Result<Response<ApplyCompanyUpdatesResponse>, Status> {
+        refresh::apply(self, request).await.map(Response::new)
+    }
+
     async fn select_company(
         &self,
         request: Request<SelectCompanyRequest>,
@@ -257,16 +312,10 @@ impl Companies for CompaniesService {
             let local = crate::modules::companies_cz::detail(&self.data, &key.id)
                 .await?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
-            let mut ares = self.detail(key).await?.details;
-            Some(if ares.name == local.name {
-                searched = Some(local.clone());
-                CompanyDetails { vat_id: ares.vat_id, ..local }
-            } else {
-                if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &ares.legal_form).await? {
-                    ares.legal_form = name;
-                }
-                ares
-            })
+            let ares = self.detail(key).await?.details;
+            let (company, preview) = self.czech_details(local, ares).await?;
+            searched = preview;
+            Some(company)
         } else {
             None
         };
@@ -342,11 +391,11 @@ impl Companies for CompaniesService {
                 preview_changed: false,
             }));
         }
-        let status = CompanyStatus::try_from(company.status)
-            .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
-        let established_on = date_param(&company.established_on)?;
-        let terminated_on = date_param(&company.terminated_on)?;
         if let Some(record) = remote {
+            let status = CompanyStatus::try_from(company.status)
+                .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
+            let established_on = date_param(&company.established_on)?;
+            let terminated_on = date_param(&company.terminated_on)?;
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {} (source, source_id, name, registration_number, country_code, address, street, postal_code, city,
                     vat_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, payload)
@@ -364,46 +413,7 @@ impl Companies for CompaniesService {
                 .bind(&company.headquarters_address).bind(&company.registration_authority).bind(record.payload)
                 .execute(&mut *tx).await.map_err(db)?;
         }
-        let hash = crate::digest::sha256_hex(
-            &serde_json::to_vec(&[
-                &company.name,
-                &company.registration_number,
-                &company.country_code,
-                &company.address,
-                &company.street,
-                &company.postal_code,
-                &company.city,
-                &company.vat_id,
-                &company.tax_id,
-                &company.legal_form,
-                &company.status.to_string(),
-                &company.established_on,
-                &company.terminated_on,
-                &company.headquarters_address,
-                &company.registration_authority,
-            ])
-            .map_err(crate::error::internal)?,
-        );
-        let inserted: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
-                city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-             ON CONFLICT (schema_id, source, source_id, content_hash) WHERE source <> 2 DO NOTHING RETURNING id",
-            DIRECTORY_TABLE,
-        ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
-            .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
-            .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
-            .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&hash).fetch_optional(&mut *tx).await.map_err(db)?;
-        // A concurrent selector can win the unique index. Read again in a new statement
-        // so its committed snapshot is visible without updating an immutable row.
-        let id = if let Some(id) = inserted {
-            id
-        } else {
-            sqlx::query_scalar!(
-                "SELECT id FROM company_directory WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND content_hash = $4",
-                schema_id, source as i32, &key.id, &hash)
-                .fetch_one(&mut *tx).await.map_err(db)?
-        };
+        let id = store_snapshot(&mut tx, schema_id, key, &company).await?;
         tx.commit().await.map_err(db)?;
         Ok(Response::new(SelectCompanyResponse {
             id,
@@ -411,6 +421,64 @@ impl Companies for CompaniesService {
             preview_changed: false,
         }))
     }
+}
+
+fn content_hash(company: &CompanyDetails) -> Result<String, Status> {
+    Ok(crate::digest::sha256_hex(
+        &serde_json::to_vec(&[
+            &company.name,
+            &company.registration_number,
+            &company.country_code,
+            &company.address,
+            &company.street,
+            &company.postal_code,
+            &company.city,
+            &company.vat_id,
+            &company.tax_id,
+            &company.legal_form,
+            &company.status.to_string(),
+            &company.established_on,
+            &company.terminated_on,
+            &company.headquarters_address,
+            &company.registration_authority,
+        ])
+        .map_err(crate::error::internal)?,
+    ))
+}
+
+async fn store_snapshot(
+    connection: &mut sqlx::PgConnection,
+    schema_id: i64,
+    key: &CompanyKey,
+    company: &CompanyDetails,
+) -> Result<i64, Status> {
+    let source = validate_key(key).map_err(Status::invalid_argument)?;
+    let status = CompanyStatus::try_from(company.status)
+        .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
+    let established_on = date_param(&company.established_on)?;
+    let terminated_on = date_param(&company.terminated_on)?;
+    let hash = content_hash(company)?;
+    let inserted: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
+            city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+         ON CONFLICT (schema_id, source, source_id, content_hash) WHERE source <> 2 DO NOTHING RETURNING id",
+        DIRECTORY_TABLE,
+    ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
+        .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
+        .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
+        .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&hash).fetch_optional(&mut *connection).await.map_err(db)?;
+    // A concurrent selector can win the unique index. Read again in a new statement
+    // so its committed snapshot is visible without updating an immutable row.
+    let id = if let Some(id) = inserted {
+        id
+    } else {
+        sqlx::query_scalar!(
+            "SELECT id FROM company_directory WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND content_hash = $4",
+            schema_id, source as i32, &key.id, &hash)
+            .fetch_one(&mut *connection).await.map_err(db)?
+    };
+    Ok(id)
 }
 
 fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {
