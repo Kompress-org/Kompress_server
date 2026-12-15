@@ -19,7 +19,7 @@ use server::table_definition::post_table_definition;
 use server::tables_data::{
     save_row_version, delete_table_data, get_table_data, get_table_data_by_position,
     get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,
-    post_table_data, put_table_data, put_table_data_confirmed_for_timezone, table_update_impact,
+    post_table_data, put_table_data, table_update_impact,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1065,27 +1065,6 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         [first_profile.clone(), second_profile.clone()]
     );
 
-    let refused = put_table_data(
-        &pool,
-        PutTableDataRequest {
-            profile_name: first_profile.clone(),
-            table_name: global_table.clone(),
-            id: current.inserted_id,
-            data: HashMap::from([("name".to_string(), text("New name"))]),
-            expected_revision: current.row_revision,
-        },
-        &indexer_tx,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        refused
-            .metadata()
-            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-            .unwrap(),
-        common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
-    );
-
     let late_profile = unique_profile_name();
     post_table_definition(
         &pool,
@@ -1112,30 +1091,6 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
     .await
     .unwrap();
     referencing_documents.push((late_profile.clone(), late_document.inserted_id));
-
-    let changed_impact = put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: first_profile.clone(),
-            table_name: global_table.clone(),
-            id: current.inserted_id,
-            data: HashMap::from([("name".to_string(), text("New name"))]),
-            expected_revision: current.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![first_profile.clone(), second_profile.clone()],
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        changed_impact
-            .metadata()
-            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-            .unwrap(),
-        common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
-    );
 
     let saved_version = save_row_version(
         &pool,
@@ -1290,7 +1245,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
 }
 
 #[tokio::test]
-async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
+async fn editing_a_copied_target_automatically_keeps_the_old_version() {
     let pool = setup_isolated_db().await;
     let pool = server::db::DatabaseContext::new(pool.pool().clone());
     let profile = test_profile_name(&pool).await;
@@ -1364,7 +1319,7 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     .await
     .unwrap();
 
-    let refused = put_table_data(
+    let updated_company = put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -1376,29 +1331,8 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
         &indexer_tx,
     )
     .await
-    .unwrap_err();
-    assert_eq!(
-        refused
-            .metadata()
-            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-            .unwrap(),
-        common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
-    );
-
-    let saved_version = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            expected_revision: company.row_revision,
-        },
-        Uuid::nil(),
-    )
-    .await
     .unwrap();
-    assert_eq!(saved_version.affected_profiles, [profile.clone()]);
-    assert_eq!(saved_version.current_version, 2);
+    assert!(updated_company.row_revision > company.row_revision);
 
     let customer = resolve_db_column_name(&pool, &profile, &documents, "customer").await;
     let supplier = resolve_db_column_name(&pool, &profile, &documents, "supplier").await;
@@ -1409,21 +1343,6 @@ async fn profile_table_links_are_versioned_and_require_saving_versions_too() {
     .await
     .unwrap();
     assert_eq!(old_versions, (1, 1));
-
-    let updated_company = put_table_data(
-        &pool,
-        PutTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: companies.clone(),
-            id: company.inserted_id,
-            data: HashMap::from([("name".to_string(), text("New name"))]),
-            expected_revision: saved_version.row_revision,
-        },
-        &indexer_tx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(updated_company.row_revision, saved_version.row_revision + 1);
 
     let stored_document = get_table_data(
         &pool,

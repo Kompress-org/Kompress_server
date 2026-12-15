@@ -4370,23 +4370,26 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         .affected_profiles
         .is_empty()
     );
-    assert_eq!(
-        server::tables_data::put_table_data(
-            &pool,
-            data::PutTableDataRequest {
-                profile_name: "first".into(),
-                table_name: "targets".into(),
-                id: targets[0].inserted_id,
-                expected_revision: targets[0].row_revision,
-                data: HashMap::from([("Target label".into(), text("Changed"))]),
-            },
-            &indexer
-        )
-        .await
-        .unwrap_err()
-        .code(),
-        Code::FailedPrecondition
-    );
+    server::tables_data::put_table_data(
+        &pool,
+        data::PutTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "targets".into(),
+            id: targets[0].inserted_id,
+            expected_revision: targets[0].row_revision,
+            data: HashMap::from([("Target label".into(), text("Changed"))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap();
+    let imported = rows.get_table_data(request(
+        admin,
+        data::GetTableDataRequest {
+            profile_name: "first".into(), table_name: "entries".into(), id: stored.0,
+        },
+    )).await.unwrap().into_inner();
+    assert_eq!(imported.data["Linked label"], "first");
     assert!(
         rows.get_table_data(request(
             admin,
@@ -4462,7 +4465,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(backfilled.data["Stored label"], "first");
+    assert_eq!(backfilled.data["Stored label"], "Changed");
     let queued: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT profile_name FROM search_index_outbox WHERE table_name = 'entries' AND row_id = $1",
     ).bind(stored.0).fetch_all(&pool).await.unwrap();

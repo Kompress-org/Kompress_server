@@ -97,6 +97,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         .unwrap()
         .into_inner();
     let default = initial.policy.unwrap();
+    assert_eq!(default.versioning_mode(), TableVersioningMode::AutoOnCopiedImpact);
     assert_eq!(default.freeze_mode(), TableFreezeMode::Manual);
     assert!(default.parent_freeze_link_column.is_none());
 
@@ -129,6 +130,14 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         None,
         Some(TableLifecyclePolicy {
             versioning_mode: 0,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            versioning_mode: 1,
+            ..policy.clone()
+        }),
+        Some(TableLifecyclePolicy {
+            versioning_mode: 3,
             ..policy.clone()
         }),
         Some(TableLifecyclePolicy {

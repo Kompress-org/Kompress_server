@@ -100,7 +100,9 @@ pub async fn save_row_version(
     .await?;
     guard_locked_row(&mut tx, &request.profile_name, &target, &source, &loaded.columns, request.id, loaded.revision, actor_id)
         .await?;
-    let saved = store_row_snapshot(&mut tx, &target, &source, request.id, loaded, actor_id).await?;
+    let mut saved = store_row_snapshot(&mut tx, &target, &source, request.id, loaded, actor_id).await?;
+    saved.affected_profiles = profiles_using_version(&mut tx, &target, request.id, saved.saved_version)
+        .await?.into_iter().collect();
     if source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
@@ -322,13 +324,28 @@ async fn store_row_snapshot(
         ..
     } = loaded;
     let snapshot_sha256 = canonical_json_sha256(&snapshot);
+    // Historical reads freeze every stored link, including a live LOOKUP.
+    // Index their targets even if the referencing row later changes or disappears.
     let saved_at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
-        "INSERT INTO table_row_versions
-             (table_definition_id, source_row_id, version_number, source_row_revision,
-              snapshot, saved_by, snapshot_sha256)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (table_definition_id, source_row_id, version_number) DO NOTHING
-         RETURNING saved_at",
+        "WITH saved AS (
+             INSERT INTO table_row_versions
+                 (table_definition_id, source_row_id, version_number, source_row_revision,
+                  snapshot, saved_by, snapshot_sha256)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (table_definition_id, source_row_id, version_number) DO NOTHING
+             RETURNING table_definition_id, snapshot, saved_at
+         ), pins AS (
+             INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
+             SELECT link.linked_table_id, (saved.snapshot ->> col.physical_name)::BIGINT,
+                    (saved.snapshot ->> link.version_column_name)::BIGINT
+             FROM saved
+             JOIN table_definition_links link ON link.source_table_id = saved.table_definition_id
+             JOIN table_definition_columns col ON col.id = link.column_id
+             WHERE saved.snapshot ->> col.physical_name IS NOT NULL
+               AND saved.snapshot ->> link.version_column_name IS NOT NULL
+             ON CONFLICT DO NOTHING
+         )
+         SELECT saved_at FROM saved",
     )
     .bind(target.table_definition_id)
     .bind(row_id)
@@ -341,7 +358,6 @@ async fn store_row_snapshot(
     .await
     .map_err(internal("store row version"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::AlreadyExists, "server-6315c7c6fee2"))?;
-    let affected_profiles = profiles_using_version(tx, target, row_id, version).await?;
     let advance_sql = format!(
         "UPDATE {} SET version = version + 1 WHERE id = $1 AND {} RETURNING version, row_revision",
         source.physical_relation(),
@@ -373,7 +389,7 @@ async fn store_row_snapshot(
     Ok(SavedRowVersion {
         saved_version: version,
         saved_at: saved_at.to_jiff(),
-        affected_profiles: affected_profiles.into_iter().collect(),
+        affected_profiles: Vec::new(),
         current_version: advanced.try_get("version").map_err(row_error)?,
         row_revision: advanced.try_get("row_revision").map_err(row_error)?,
     })
@@ -479,25 +495,50 @@ pub async fn row_version_has_references(
 ) -> Result<bool, Status> {
     Ok(!profiles_using_version(tx, target, row_id, version)
         .await?
-        .is_empty())
+        .is_empty()
+        || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version]).await?)
 }
 
-/// Whether any live row currently pins `(table_definition_id, row_id, version)`
-/// through a `COPIED` link (regardless of display columns or projections).
+async fn saved_rows_reference(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    ids: &[i64],
+    versions: &[i64],
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM table_row_version_links saved
+             JOIN UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
+               ON target.id = saved.target_row_id AND target.version = saved.target_version
+             WHERE saved.target_table_id = $1
+         )",
+    )
+    .bind(table_id)
+    .bind(ids)
+    .bind(versions)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal("check saved row links"))
+}
+
+/// Stop at the first saved read. A direct COPIED link pins the entire row,
+/// even if this particular edit changes none of the displayed columns.
 pub(crate) async fn version_has_copied_references(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     row_id: i64,
     version: i64,
+    changed: BTreeSet<String>,
 ) -> Result<bool, Status> {
-    let links = load_incoming_links(tx, table_definition_id)
-        .await?
-        .into_iter()
-        .filter(|link| link.mode == common::proto::kompress::table_definition::LinkMode::Copied)
-        .collect();
-    Ok(!profiles_using_incoming_links(tx, links, row_id, version)
-        .await?
-        .is_empty())
+    walk_impact(
+        tx,
+        table_definition_id,
+        vec![(row_id, version)],
+        changed,
+        &mut BTreeSet::new(),
+        None,
+    )
+    .await
 }
 
 async fn profiles_using_version(
@@ -553,7 +594,7 @@ pub(crate) async fn update_impact(
         .collect(),
     };
     let mut impact = UpdateImpact::default();
-    walk_impact(tx, table_definition_id, vec![(row_id, version)], changed, &mut BTreeSet::new(), &mut impact).await?;
+    walk_impact(tx, table_definition_id, vec![(row_id, version)], changed, &mut BTreeSet::new(), Some(&mut impact)).await?;
     Ok(impact)
 }
 
@@ -561,6 +602,7 @@ pub(crate) async fn update_impact(
 /// link's label and a changed source changes its linked values. A COPIED hop is
 /// a saved record and decides; a LOOKUP hop is live and only passes it on,
 /// except that its COPIED linked values are saved records too.
+/// With no impact report requested, return as soon as a version must be saved.
 /// `seen` ends cycles.
 fn walk_impact<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
@@ -568,9 +610,10 @@ fn walk_impact<'a, 'c: 'a>(
     rows: Vec<(i64, i64)>,
     changed: BTreeSet<String>,
     seen: &'a mut BTreeSet<(i64, i64, i64, Vec<String>)>,
-    impact: &'a mut UpdateImpact,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Status>> + Send + 'a>> {
+    mut report: Option<&'a mut UpdateImpact>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Status>> + Send + 'a>> {
     Box::pin(async move {
+        let direct = seen.is_empty();
         let changed = crate::catalog::shared::link_reads::with_generated(&mut **tx, table_definition_id, changed)
             .await
             .map_err(internal("load generated columns"))?;
@@ -579,10 +622,39 @@ fn walk_impact<'a, 'c: 'a>(
             .filter(|(id, version)| seen.insert((table_definition_id, *id, *version, key.clone())))
             .collect::<Vec<_>>();
         if rows.is_empty() || changed.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let (ids, versions): (Vec<i64>, Vec<i64>) = rows.into_iter().unzip();
+        if saved_rows_reference(tx, table_definition_id, &ids, &versions).await? {
+            let Some(impact) = report.as_deref_mut() else {
+                return Ok(true);
+            };
+            impact.refused = true;
+        }
         for link in load_incoming_links(tx, table_definition_id).await? {
+            let copied = link.mode == common::proto::kompress::table_definition::LinkMode::Copied;
+            let references = format!(
+                "FROM {} referencing_rows JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) target(id, version)
+                   ON referencing_rows.{} = target.id AND referencing_rows.{} = target.version
+                 WHERE NOT referencing_rows.deleted",
+                link.read_source,
+                quote(&link.link_column),
+                quote(&link.version_column),
+            );
+            if direct && copied && report.is_none() {
+                let pinned = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                    "SELECT EXISTS (SELECT 1 {references})"
+                )))
+                .bind(&ids)
+                .bind(&versions)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(internal("check copied row links"))?;
+                if pinned {
+                    return Ok(true);
+                }
+                continue;
+            }
             let reads = crate::catalog::shared::link_reads::load(&mut **tx, link.column_id)
                 .await
                 .map_err(internal("load what a link shows"))?;
@@ -593,13 +665,7 @@ fn walk_impact<'a, 'c: 'a>(
                 continue;
             }
             let referencing = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
-                "SELECT DISTINCT referencing_rows.id, referencing_rows.version
-                 FROM {} referencing_rows JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) target(id, version)
-                   ON referencing_rows.{} = target.id AND referencing_rows.{} = target.version
-                 WHERE NOT referencing_rows.deleted",
-                link.read_source,
-                quote(&link.link_column),
-                quote(&link.version_column),
+                "SELECT DISTINCT referencing_rows.id, referencing_rows.version {references}"
             )))
             .bind(&ids)
             .bind(&versions)
@@ -609,8 +675,10 @@ fn walk_impact<'a, 'c: 'a>(
             if referencing.is_empty() {
                 continue;
             }
-            let copied = link.mode == common::proto::kompress::table_definition::LinkMode::Copied;
             if copied || !copied_values.is_empty() {
+                let Some(impact) = report.as_deref_mut() else {
+                    return Ok(true);
+                };
                 if link.source_is_global {
                     impact.profiles.extend(
                         crate::catalog::repo::profiles::data_profile_names(&mut **tx)
@@ -624,19 +692,18 @@ fn walk_impact<'a, 'c: 'a>(
                 // link carries only COPIED values, so these are all the pinned ones.
                 if !copied_values.is_empty() {
                     impact.refused = true;
-                    return Ok(());
+                    return Ok(true);
                 }
             }
             let mut next = values;
             if label {
                 next.insert(link.link_column.clone());
             }
-            walk_impact(tx, link.source_table_id, referencing, next, seen, impact).await?;
-            if impact.refused {
-                return Ok(());
+            if walk_impact(tx, link.source_table_id, referencing, next, seen, report.as_deref_mut()).await? {
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(report.is_some_and(|impact| impact.refused))
     })
 }
 
