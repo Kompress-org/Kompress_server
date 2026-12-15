@@ -69,7 +69,7 @@ async fn idle(pool: &PgPool, feed: Feed) {
     }
 }
 /// `accounting` says whether any profile enables the module; everything else is in `data`.
-pub(crate) fn spawn(accounting: PgPool, data: PgPool) -> tokio::task::JoinHandle<()> {
+pub(crate) fn spawn(accounting: PgPool, data: PgPool, updates: std::sync::Arc<tokio::sync::Notify>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let client = match Client::builder()
             .connect_timeout(Duration::from_secs(30))
@@ -88,7 +88,10 @@ pub(crate) fn spawn(accounting: PgPool, data: PgPool) -> tokio::task::JoinHandle
         loop {
             if last_run.is_none_or(|at| at.elapsed() >= SYNC_EVERY) {
                 match run(&accounting, &data, &client).await {
-                    Ok(true) => last_run = Some(Instant::now()),
+                    Ok(true) => {
+                        updates.notify_one();
+                        last_run = Some(Instant::now());
+                    }
                     Ok(false) => {}
                     Err(error) => tracing::error!(%error, "Company synchronization failed"),
                 }

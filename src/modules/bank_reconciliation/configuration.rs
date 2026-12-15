@@ -640,7 +640,7 @@ async fn save_batch_attempt(
                 data,
                 expected_revision: model::id(&draft.revision)?,
             }, actor, &preferences.timezone, Some(&preferences.phone_country),
-            true, affected_profiles,
+            true, affected_profiles, ComputedValues::Supplied,
         ).await?;
         id
     };
@@ -674,7 +674,7 @@ async fn save_batch_attempt(
                     profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
                     id: model::id(&source.id)?, data, expected_revision: model::id(&source.revision)?,
                 }, actor, &preferences.timezone, Some(&preferences.phone_country),
-                false, &[],
+                false, &[], ComputedValues::Supplied,
             ).await?;
         }
     }

@@ -9,6 +9,18 @@ pub(crate) const CAPABILITY: super::companies::CompaniesCapability =
     super::companies::CompaniesCapability(super::companies::RegistryProvider::Cz);
 pub(crate) const MODULE: &str = "companies_cz";
 
+/// Sync and interactive lookups share the same ARES company request budget.
+pub(crate) async fn wait_for_ares() {
+    use tokio::time::{Duration, Instant, sleep_until};
+
+    static NEXT: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+    let mut next = NEXT.lock().await;
+    if let Some(deadline) = *next {
+        sleep_until(deadline).await;
+    }
+    *next = Some(Instant::now() + Duration::from_millis(250));
+}
+
 const SELECT: &str = "SELECT r.ico, r.name, r.address, r.street, r.postal_code, r.city,
         COALESCE(f.name, r.legal_form) AS legal_form, r.established_on, r.terminated_on
         FROM cz_registry r LEFT JOIN cz_legal_forms f ON f.code = r.legal_form";
@@ -29,6 +41,30 @@ pub(crate) async fn detail(pool: &sqlx::PgPool, ico: &str) -> Result<Option<Comp
         .bind(ico).fetch_optional(pool).await.map_err(unavailable)?;
     Ok(row.as_ref().map(suggestion).transpose()?.and_then(|suggestion| suggestion.details))
 }
+/// ARES change records carry DIČ. The ČSÚ full export has no such field.
+pub(crate) async fn refresh_details(pool: &sqlx::PgPool, ids: &[String]) -> Result<Vec<(CompanyDetails, Option<String>)>, Status> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT local.*, CASE WHEN raw.payload ? 'ico' THEN raw.payload END AS ares
+         FROM ({SELECT}) local JOIN cz_registry raw ON raw.ico = local.ico
+         WHERE raw.ico = ANY($1) AND raw.removed_on IS NULL"
+    )))
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(unavailable)?;
+    rows.iter().map(|row| {
+        let mut company = suggestion(row)?.details.ok_or_else(|| crate::error::internal("Missing Czech details"))?;
+        let payload: Option<serde_json::Value> = row.try_get("ares").map_err(crate::error::internal)?;
+        let Some(payload) = payload else { return Ok((company, None)) };
+        // Termination dates alone do not distinguish inactive companies from active ones.
+        let record = common::company_registry::parse_ares(payload).map_err(crate::error::internal)?;
+        if record.details.status() != CompanyStatus::Unspecified {
+            company.status = record.details.status;
+        }
+        Ok((company, Some(record.details.vat_id)))
+    }).collect()
+}
+
 pub(crate) async fn ready(pool: &sqlx::PgPool) -> Result<bool, Status> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM cz_sync WHERE feed = 'file' AND applied_through IS NOT NULL)")
         .fetch_one(pool).await.map_err(unavailable)
