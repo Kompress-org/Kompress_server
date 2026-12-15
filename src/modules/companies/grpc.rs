@@ -468,8 +468,8 @@ async fn store_snapshot(
         .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
         .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
         .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&hash).fetch_optional(&mut *connection).await.map_err(db)?;
-    // A concurrent selector can win the unique index. Read again in a new statement
-    // so its committed snapshot is visible without updating an immutable row.
+    // At READ COMMITTED a new statement can see a concurrent winner. A serializable
+    // writer retries the entire transaction on a serialization conflict.
     let id = if let Some(id) = inserted {
         id
     } else {

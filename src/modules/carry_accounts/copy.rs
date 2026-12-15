@@ -91,6 +91,7 @@ pub async fn copy_closing_rules(
             Some(&preferences.phone_country),
             true,
             std::slice::from_ref(&profile),
+            ComputedValues::Supplied,
         )
         .await?;
     let count = rules.len() as u32;

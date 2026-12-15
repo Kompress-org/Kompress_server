@@ -214,12 +214,13 @@ pub(super) async fn update_row_in_transaction(
     phone_country: Option<&str>,
     confirmed: bool,
     affected_profiles: &[String],
+    computed: ComputedValues,
     options: crate::capabilities::RowOptions,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        ComputedValues::Supplied, Some(transaction),
+        computed, Some(transaction),
     ))
     .await
 }

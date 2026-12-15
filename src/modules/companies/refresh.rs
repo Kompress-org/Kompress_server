@@ -9,7 +9,8 @@ use crate::catalog::shared::{
 use crate::modules::{companies_cz, companies_sk, company_directory::is_company_link};
 use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
-    operations::row_batch::RowBatch,
+    operations::{computed_value::ComputedValues, row_batch::RowBatch},
+    retry::{TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry},
 };
 use common::proto::kompress::{
     common::{CellValue, LinkValue, cell_value},
@@ -393,7 +394,28 @@ impl Writer<'_> {
         row: &Saved,
         company: &CompanyDetails,
         column_id: i64,
-    ) -> Result<i64, Status> {
+    ) -> Result<Option<i64>, Status> {
+        let mut attempt = 1;
+        loop {
+            match self.save_attempt(approval, row, company, column_id).await {
+                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && is_retryable_transaction_failure(&error) => {
+                    wait_before_transaction_retry(attempt).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    // A competing snapshot insert can invalidate the serializable snapshot.
+    // Reopen the transaction and recheck the link and revision on every attempt.
+    async fn save_attempt(
+        &self,
+        approval: &CompanyUpdateApproval,
+        row: &Saved,
+        company: &CompanyDetails,
+        column_id: i64,
+    ) -> Result<Option<i64>, Status> {
         let mut batch = RowBatch::begin(
             &self.service.pool,
             &self.service.indexer,
@@ -402,7 +424,7 @@ impl Writer<'_> {
         .await?;
         let link = resolve(batch.connection(), self.target).await?;
         if link.column_id != column_id || !link.sources.contains(&row.key.source) {
-            return Err(Status::aborted("The company link definition changed"));
+            return Ok(None);
         }
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {} r WHERE r.id = $1 AND NOT r.deleted AND r.row_revision = $2 AND r.{} = $3)",
@@ -416,7 +438,7 @@ impl Writer<'_> {
             .await
             .map_err(db)?;
         if !matches {
-            return Err(Status::aborted("The company link changed"));
+            return Ok(None);
         }
         let id = store_snapshot(batch.connection(), link.schema_id, &row.key, company).await?;
         let value = CellValue {
@@ -437,10 +459,22 @@ impl Writer<'_> {
                 Some(&self.preferences.phone_country),
                 !approval.expected_affected_profiles.is_empty(),
                 &approval.expected_affected_profiles,
+                ComputedValues::Server,
             )
             .await?;
         batch.commit().await?;
-        Ok(id)
+        Ok(Some(id))
+    }
+}
+
+fn save_failure(error: &Status) -> CompanyApplyOutcome {
+    use common::grpc_error::{ERROR_REASON_METADATA_KEY, ROW_STALE_REASON};
+    if error.metadata().get(ERROR_REASON_METADATA_KEY).is_some_and(|reason| reason == ROW_STALE_REASON) {
+        CompanyApplyOutcome::Stale
+    } else if is_retryable_transaction_failure(error) {
+        CompanyApplyOutcome::Unavailable
+    } else {
+        CompanyApplyOutcome::Rejected
     }
 }
 
@@ -513,18 +547,15 @@ pub(super) async fn apply(
                     continue;
                 }
                 match writer.save(approval, row, company, link.column_id).await {
-                    Ok(id) => {
+                    Ok(None) => CompanyApplyOutcome::Stale,
+                    Ok(Some(id)) => {
                         result.snapshot_id = id;
                         CompanyApplyOutcome::Applied
                     }
                     Err(error) => {
                         result.error_message = error.message().to_owned();
                         result.error_details = error.details().to_vec();
-                        if error.code() == tonic::Code::Aborted {
-                            CompanyApplyOutcome::Stale
-                        } else {
-                            CompanyApplyOutcome::Rejected
-                        }
+                        save_failure(&error)
                     }
                 }
             }
@@ -541,6 +572,14 @@ pub(super) async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_conflicts_are_distinct_from_stale_rows_and_validation_errors() {
+        let stale = crate::tables_data::status::row_stale("server-detail-fcc3736dc10b", &[("v0", "42".into())]);
+        assert_eq!(save_failure(&stale), CompanyApplyOutcome::Stale);
+        assert_eq!(save_failure(&Status::aborted("serialization conflict")), CompanyApplyOutcome::Unavailable);
+        assert_eq!(save_failure(&Status::failed_precondition("locked")), CompanyApplyOutcome::Rejected);
+    }
 
     #[test]
     fn czech_preview_covers_tax_and_termination_and_skips_unavailable_records() {
