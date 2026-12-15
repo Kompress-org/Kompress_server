@@ -77,7 +77,7 @@ async fn generate(
     for enabled in enabled {
         let template_id = enabled.applied_template_version_id;
         let root = enabled.root_table_definition_id;
-        let plan = load_plan(tx, profile.schema_id, template_id, root).await?;
+        let plan = load_plan(tx, profile.schema_id, template_id, root, MoneyOutput::Text).await?;
         let scopes = &plan.scopes;
         let links = &plan.links;
         // The invoices this write touches: the one the row belongs to now and,
@@ -205,7 +205,14 @@ async fn generate(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum MoneyOutput {
+    Text,
+    WithCurrency,
+}
+
 struct DocumentPlan {
+    money: MoneyOutput,
     scopes: BTreeMap<String, Scope>,
     links: BTreeMap<String, String>,
     bindings: Vec<Binding>,
@@ -216,6 +223,7 @@ async fn load_plan(
     schema_id: i64,
     template_id: i64,
     root: i64,
+    money: MoneyOutput,
 ) -> Result<DocumentPlan> {
     let rows = sqlx::query!(
         "SELECT field_path, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
@@ -285,7 +293,7 @@ async fn load_plan(
             .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
         links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
     }
-    Ok(DocumentPlan { scopes, links, bindings })
+    Ok(DocumentPlan { money, scopes, links, bindings })
 }
 
 async fn prepare_data(
@@ -314,7 +322,12 @@ pub(super) async fn prepare_document(
     let version = request.expected_template_version_id;
     let root = repo::enabled_root(&mut tx, &profile, &request.template_name, version).await?;
     crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
-    let plan = load_plan(&mut tx, profile.schema_id, version, root).await?;
+    // The editable Typst input carries currency alongside the amount.
+    let money = match profile.format {
+        super::DocumentFormat::PlainText => MoneyOutput::Text,
+        super::DocumentFormat::Typst => MoneyOutput::WithCurrency,
+    };
+    let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
     let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
     let linked: HashSet<_> = plan.bindings.iter()
         .filter_map(|binding| binding.source.map(|(table, _)| table))
@@ -491,14 +504,15 @@ async fn read_row(
     ).into())
 }
 
-fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
+fn cell(row: &PgRow, column: &TableColumnMapping, money: MoneyOutput) -> Result<Value> {
     let name = column.physical_name.as_str();
     let raw = row.try_get_raw(name)?;
+    let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
     if raw.is_null() {
-        return Ok(String::new());
+        return Ok(if include_currency { Value::Null } else { Value::String(String::new()) });
     }
     let currency = crate::column_types::row_currency::currency_on_row(row, &column.field_type, column.currency.as_deref(), &column.row_currency)?;
-    Ok(match raw.type_info().name() {
+    let text = match raw.type_info().name() {
         "INT8" => row.try_get::<i64, _>(name)?.to_string(),
         "INT4" => row.try_get::<i32, _>(name)?.to_string(),
         "BOOL" => row.try_get::<bool, _>(name)?.to_string(),
@@ -510,7 +524,11 @@ fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
             currency.as_deref(),
             InstantText::Canonical,
         )?,
-    })
+    };
+    if include_currency {
+        return Ok(json!({ "amount": text, "currency": currency }));
+    }
+    Ok(Value::String(text))
 }
 
 fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
@@ -534,7 +552,7 @@ fn hydrate<'a>(
     seen: &'a mut HashSet<(i64, i64)>,
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
-        let DocumentPlan { scopes, links, bindings } = plan;
+        let DocumentPlan { scopes, links, bindings, money } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let row = read_row(tx, scope.table, record, &columns).await?;
@@ -552,7 +570,7 @@ fn hydrate<'a>(
                     let column = linked_columns.iter().find(|column| column.id == source_column)
                         .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
                     source_record(tx, table, record, sources, seen).await?;
-                    cell(&linked_row, column)?
+                    cell(&linked_row, column, *money)?
                 } else {
                     if required_columns(tx, scope.table).await?.contains(&column.physical_name) {
                         return Err(crate::i18n::status_args(
@@ -561,12 +579,12 @@ fn hydrate<'a>(
                             &[("column", column.display_name.clone()), ("record", record.to_string())],
                         ).into());
                     }
-                    String::new()
+                    Value::String(String::new())
                 }
             } else {
-                cell(&row, column)?
+                cell(&row, column, *money)?
             };
-            set_path(&mut data, &binding.relative, Value::String(value))?;
+            set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
             let qualified = load(&mut **tx, child.table).await?.read_sql();

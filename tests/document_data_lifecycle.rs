@@ -3218,7 +3218,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
             format: DocumentFormat::PlainText,
             source_code: concat!(
                 "{{invoice.number}} {{#invoice.lines}}",
-                "{{#details.taxes}}{{label}}{{/details.taxes}}{{/invoice.lines}}"
+                "{{#details.taxes}}{{label}} {{price}}{{/details.taxes}}{{/invoice.lines}}"
             ).into(),
             renderer_version: common::text_template::VERSION.into(),
             pdf_layout: None,
@@ -3241,6 +3241,10 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
             ..Default::default()
         }),
     };
+    let price = ColumnDefinition {
+        currency: "EUR".into(),
+        ..column("price", "money")
+    };
     let lines = "invoice.lines[]";
     let taxes = "invoice.lines[].details.taxes[]";
     apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
@@ -3250,18 +3254,23 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
         tables: vec![
             table("invoices", "", vec![column("number", "text")]),
             table("positions", lines, vec![column("invoice", "link(invoices)")]),
-            table("taxes", taxes, vec![column("line", "link(positions)"), column("label", "text")]),
+            table("taxes", taxes, vec![column("line", "link(positions)"), column("label", "text"), price]),
         ],
         field_bindings: vec![
             regular_binding("invoice.number", "", "number"),
             regular_binding("invoice.lines[].details.taxes[].label", taxes, "label"),
+            regular_binding("invoice.lines[].details.taxes[].price", taxes, "price"),
         ],
     }).await.unwrap();
     let invoice = insert_source_row(&db, &profile, "invoices", &[("number", Kind::Text("1508".into()))]).await;
     let link = |id| Kind::Link(LinkValue { id, version: None });
     let line = insert_source_row(&db, &profile, "positions", &[("invoice", link(invoice.record_id))]).await;
     let tax = insert_source_row(&db, &profile, "taxes", &[
-        ("line", link(line.record_id)), ("label", Kind::Text("VAT".into())),
+        ("line", link(line.record_id)),
+        ("label", Kind::Text("VAT".into())),
+        ("price", Kind::Money(common::proto::kompress::common::Money {
+            amount: "10.5".into(), currency: "EUR".into(),
+        })),
     ]).await;
     let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
     let request = PrepareDocumentRequest {
@@ -3280,7 +3289,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
         .await.unwrap().into_inner();
     let data: serde_json::Value = serde_json::from_str(&prepared.data_json).unwrap();
     assert_eq!(data, json!({"invoice": {"number": "1508", "lines": [
-        {"details": {"taxes": [{"label": "VAT"}]}}
+        {"details": {"taxes": [{"label": "VAT", "price": "10.50"}]}}
     ]}}));
     assert_eq!(prepared.collection_rows, 2);
     assert_eq!(prepared.source_records, vec![invoice, line, tax]);
