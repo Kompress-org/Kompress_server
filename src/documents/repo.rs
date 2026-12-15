@@ -42,6 +42,7 @@ pub struct DocumentDataSnapshotRow {
     pub source_records: Vec<SourceRecord>,
     pub template_version_id: i64,
     pub data: Value,
+    pub(super) source_data: Option<Value>,
     pub data_sha256: String,
     pub change_kind: DocumentDataChangeKind,
     pub version_number: i32,
@@ -83,6 +84,7 @@ pub(crate) struct ProfileContext {
     pub schema_id: i64,
     pub profile_name: String,
     pub format: DocumentFormat,
+    archive_enabled: bool,
 }
 
 pub(crate) async fn profile_context(
@@ -102,6 +104,7 @@ pub(crate) async fn profile_context(
         schema_id: id,
         profile_name: name,
         format,
+        archive_enabled: selected.contains(crate::modules::legal_archive::ID),
     })
 }
 
@@ -159,12 +162,20 @@ pub(super) async fn enabled_root(
     Ok(root_id)
 }
 
-/// Print always opens the last issued snapshot, even during a correction.
+/// A normal open follows the current issue. Writes always target the working head.
+#[derive(Clone, Copy)]
+pub(super) enum SnapshotSelection {
+    Current,
+    Working,
+    Revision(i32),
+}
+
 pub(super) async fn record_document(
     db: &PgPool,
     request: PrepareDocumentRequest,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
     let mut tx = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
     let context = profile_context(&mut tx, &request.profile_name).await?;
     let template = request.expected_template_version_id;
     let root = enabled_root(&mut tx, &context, &request.template_name, template).await?;
@@ -183,7 +194,7 @@ pub(super) async fn record_document(
     .bind(context.schema_id).bind(template).bind(root).bind(request.record_id)
     .fetch_optional(&mut *tx).await?;
     let snapshot = match selected {
-        Some((run, revision)) => snapshot_on(&mut tx, &context, run, Some(revision)).await?,
+        Some((run, revision)) => snapshot_on(&mut tx, &context, run, SnapshotSelection::Revision(revision)).await?,
         None => None,
     };
     tx.commit().await?;
@@ -216,6 +227,7 @@ pub async fn save_snapshot_version(
         template.id,
         &previous.source_records,
         &input.data,
+        previous.source_data.as_ref().unwrap_or(&previous.data),
         DocumentDataChangeKind::UserAdjustment,
         input.changed_by,
     )
@@ -234,7 +246,7 @@ async fn lock_latest(
 ) -> Result<DocumentDataSnapshotRow> {
     sqlx::query("SELECT id FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE")
         .bind(run).bind(context.schema_id).execute(&mut **tx).await?;
-    let snapshot = snapshot_on(tx, context, run, None).await?
+    let snapshot = snapshot_on(tx, context, run, SnapshotSelection::Working).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_version(&snapshot, expected)?;
     Ok(snapshot)
@@ -259,23 +271,47 @@ pub async fn start_document_draft(
     if issued.state != DocumentState::Finalized {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eaf7a715ee6a").into());
     }
-    // Archive visibility is permission-dependent. The lock applies to every caller.
-    if !crate::modules::legal_archive::documents::find_for_snapshots(
-        &mut tx, context.schema_id, &[issued.id],
-    ).await?.is_empty() {
+    if is_archived(&mut tx, &context, &issued).await? {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-archived").into());
     }
-    let last: i32 = sqlx::query_scalar(
-        "SELECT MAX(version_number) FROM doc_snapshots WHERE schema_id = $1 AND document_run_id = $2",
-    ).bind(context.schema_id).bind(run).fetch_one(&mut *tx).await?;
-    let revision = next_number(last)?;
-    begin_cycle(&mut tx, &context, run, next_number(issued.document_version)?, revision).await?;
+    let revision = next_draft_revision(&mut tx, &context, &issued).await?;
     let draft = insert_snapshot(
         &mut tx, &context, run, revision, issued.template_version_id, &issued.source_records,
-        &issued.data, DocumentDataChangeKind::Generated, actor,
+        &issued.data, issued.source_data.as_ref().unwrap_or(&issued.data),
+        DocumentDataChangeKind::UserAdjustment, actor,
     ).await?;
     tx.commit().await?;
     Ok(draft)
+}
+
+pub(super) async fn is_archived(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    snapshot: &DocumentDataSnapshotRow,
+) -> Result<bool> {
+    // Archive visibility depends on permissions, but its effect on writes does not.
+    Ok(context.archive_enabled && snapshot.state == DocumentState::Finalized
+        && !crate::modules::legal_archive::documents::find_for_snapshots(
+            tx, context.schema_id, &[snapshot.id],
+        ).await?.is_empty())
+}
+
+/// Caller holds the run lock. Discarded attempts still own their revision numbers.
+pub(super) async fn next_draft_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    head: &DocumentDataSnapshotRow,
+) -> Result<i32> {
+    if head.state == DocumentState::Draft {
+        return next_number(head.version_number);
+    }
+    let run = head.document_run_id;
+    let last: i32 = sqlx::query_scalar(
+        "SELECT MAX(version_number) FROM doc_snapshots WHERE schema_id = $1 AND document_run_id = $2",
+    ).bind(context.schema_id).bind(run).fetch_one(&mut **tx).await?;
+    let revision = next_number(last)?;
+    begin_cycle(tx, context, run, next_number(head.document_version)?, revision).await?;
+    Ok(revision)
 }
 
 pub async fn discard_document_draft(
@@ -294,7 +330,7 @@ pub async fn discard_document_draft(
         "UPDATE doc_draft_cycles SET discarded_at = CURRENT_TIMESTAMP
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3 AND discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(draft.version_number).execute(&mut *tx).await?;
-    let issued = snapshot_on(&mut tx, &context, run, None).await?
+    let issued = snapshot_on(&mut tx, &context, run, SnapshotSelection::Current).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     tx.commit().await?;
     Ok(issued)
@@ -336,7 +372,7 @@ pub async fn render_text_document(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-f10d8f9861e6").into(),
         );
     }
-    let snapshot = snapshot_on(&mut tx, &context, run, Some(expected))
+    let snapshot = snapshot_on(&mut tx, &context, run, SnapshotSelection::Revision(expected))
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_finalized(&snapshot)?;
@@ -358,13 +394,13 @@ fn require_finalized(snapshot: &DocumentDataSnapshotRow) -> Result<()> {
 }
 
 /// Publish only the latest revision of the active draft.
-pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Result<Timestamp> {
+pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput, actor: Uuid) -> Result<Timestamp> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
-    let finalized_at = mark_finalized(&mut tx, &context, &draft).await?;
+    let finalized_at = mark_finalized(&mut tx, &context, &draft, actor).await?;
     tx.commit().await?;
     Ok(finalized_at)
 }
@@ -373,6 +409,7 @@ async fn mark_finalized(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     draft: &DocumentDataSnapshotRow,
+    actor: Uuid,
 ) -> Result<Timestamp> {
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP
@@ -380,12 +417,21 @@ async fn mark_finalized(
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
         .fetch_one(&mut **tx).await?;
-    // The first issue permanently freezes the source, including during corrections.
+    // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
         sqlx::query(
             "UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
              WHERE schema_id = $1 AND id = $2",
         ).bind(context.schema_id).bind(draft.document_run_id).execute(&mut **tx).await?;
+    } else {
+        let target = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &mut **tx, &context.profile_name, super::tables::RUNS,
+        ).await?;
+        let source = crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?;
+        let saved = crate::tables_data::operations::row_versioning::save_row_version_in_tx(
+            tx, &target, &source, draft.document_run_id, actor,
+        ).await?;
+        anyhow::ensure!(saved.current_version == i64::from(draft.document_version), "Document issue and row version differ");
     }
     Ok(at.to_jiff())
 }
@@ -466,7 +512,8 @@ pub async fn get_snapshot_version_for_run(
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
     let context = profile_context(&mut tx, profile).await?;
-    let snapshot = snapshot_on(&mut tx, &context, run, version).await?;
+    let selection = version.map_or(SnapshotSelection::Current, SnapshotSelection::Revision);
+    let snapshot = snapshot_on(&mut tx, &context, run, selection).await?;
     tx.commit().await?;
     Ok(snapshot)
 }
@@ -481,16 +528,17 @@ pub async fn list_documents(
     limit: i64,
 ) -> Result<Vec<DocumentDataSnapshotRow>> {
     let mut tx = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
     let context = profile_context(&mut tx, profile).await?;
     let rows = sqlx::query_as::<_, SnapshotRecord>(
         "SELECT snapshot.id, snapshot.document_run_id, snapshot.source_records, snapshot.template_version_id,
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
-                cycle.document_version, cycle.first_revision, cycle.finalized_at
+                cycle.document_version, cycle.first_revision, cycle.finalized_at, NULL::JSONB AS source_data
          FROM doc_runs run
          JOIN LATERAL (
              SELECT * FROM doc_draft_cycles
              WHERE schema_id = run.schema_id AND document_run_id = run.id AND discarded_at IS NULL
-             ORDER BY document_version DESC LIMIT 1
+             ORDER BY (finalized_at IS NOT NULL) DESC, document_version DESC LIMIT 1
          ) cycle ON TRUE
          JOIN doc_snapshots snapshot ON snapshot.schema_id = run.schema_id
            AND snapshot.document_run_id = run.id AND snapshot.version_number = cycle.last_revision
@@ -507,10 +555,11 @@ pub async fn list_documents(
     .bind(template_name).bind(source_profile).bind(source_table).bind(source_record)
     .bind(limit.clamp(1, 1000)).bind(context.schema_id)
     .fetch_all(&mut *tx).await?;
-    let result = rows
+    let mut result = rows
         .into_iter()
         .map(|row| decode_snapshot(row, &context))
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    load_history(&mut tx, &context, &mut result).await?;
     tx.commit().await?;
     Ok(result)
 }
@@ -519,31 +568,54 @@ pub(super) async fn snapshot_on(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     run: i64,
-    version: Option<i32>,
+    selection: SnapshotSelection,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
+    let version = match selection {
+        SnapshotSelection::Revision(number) => Some(number),
+        SnapshotSelection::Current | SnapshotSelection::Working => None,
+    };
     let row = sqlx::query_as::<_, SnapshotRecord>(
         "SELECT snapshot.id, snapshot.document_run_id, snapshot.source_records, snapshot.template_version_id,
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
                 cycle.document_version, cycle.first_revision,
+                CASE WHEN snapshot.version_number = cycle.last_revision THEN cycle.source_data END AS source_data,
                 CASE WHEN snapshot.version_number = cycle.last_revision THEN cycle.finalized_at END AS finalized_at
          FROM doc_draft_cycles cycle
          JOIN doc_snapshots snapshot ON snapshot.document_run_id = cycle.document_run_id
            AND snapshot.schema_id = cycle.schema_id AND snapshot.version_number = COALESCE($2, cycle.last_revision)
          WHERE cycle.schema_id = $3 AND cycle.document_run_id = $1 AND cycle.discarded_at IS NULL
            AND snapshot.version_number BETWEEN cycle.first_revision AND cycle.last_revision
-         ORDER BY cycle.document_version DESC LIMIT 1",
-    ).bind(run).bind(version).bind(context.schema_id).fetch_optional(&mut **tx).await?;
+         ORDER BY ($4 AND cycle.finalized_at IS NOT NULL) DESC, cycle.document_version DESC LIMIT 1",
+    ).bind(run).bind(version).bind(context.schema_id).bind(matches!(selection, SnapshotSelection::Current))
+        .fetch_optional(&mut **tx).await?;
     let Some(row) = row else { return Ok(None) };
     let mut snapshot = decode_snapshot(row, context)?;
-    let cycles = sqlx::query_as::<_, (i32, i32, i32, bool)>(
-        "SELECT document_version, first_revision, last_revision, finalized_at IS NOT NULL
-         FROM doc_draft_cycles WHERE schema_id = $1 AND document_run_id = $2 AND discarded_at IS NULL
-         ORDER BY document_version",
-    ).bind(context.schema_id).bind(run).fetch_all(&mut **tx).await?;
-    snapshot.history = cycles.into_iter().map(|(document_version, first_revision, last_revision, finalized)| {
-        DocumentEdition { document_version, first_revision, last_revision, finalized }
-    }).collect();
+    load_history(tx, context, std::slice::from_mut(&mut snapshot)).await?;
     Ok(Some(snapshot))
+}
+
+async fn load_history(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    snapshots: &mut [DocumentDataSnapshotRow],
+) -> Result<()> {
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let mut histories: std::collections::HashMap<_, _> = snapshots.iter_mut()
+        .map(|snapshot| (snapshot.document_run_id, &mut snapshot.history)).collect();
+    let runs: Vec<_> = histories.keys().copied().collect();
+    let cycles = sqlx::query_as::<_, (i64, i32, i32, i32, bool)>(
+        "SELECT document_run_id, document_version, first_revision, last_revision, finalized_at IS NOT NULL
+         FROM doc_draft_cycles WHERE schema_id = $1 AND document_run_id = ANY($2) AND discarded_at IS NULL
+         ORDER BY document_run_id, document_version",
+    ).bind(context.schema_id).bind(&runs).fetch_all(&mut **tx).await?;
+    for (run, document_version, first_revision, last_revision, finalized) in cycles {
+        if let Some(history) = histories.get_mut(&run) {
+            history.push(DocumentEdition { document_version, first_revision, last_revision, finalized });
+        }
+    }
+    Ok(())
 }
 
 async fn begin_cycle(
@@ -568,6 +640,7 @@ pub(super) async fn insert_snapshot(
     template: i64,
     sources: &[SourceRecord],
     data: &Value,
+    source_data: &Value,
     change: DocumentDataChangeKind,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
@@ -582,15 +655,16 @@ pub(super) async fn insert_snapshot(
     )
         .fetch_one(&mut **tx).await?;
     let edition: i32 = sqlx::query_scalar(
-        "UPDATE doc_draft_cycles SET last_revision = $3
+        "UPDATE doc_draft_cycles SET last_revision = $3, source_data = $4
          WHERE schema_id = $1 AND document_run_id = $2 AND finalized_at IS NULL AND discarded_at IS NULL
            AND last_revision IN ($3, $3 - 1) RETURNING document_version",
-    ).bind(context.schema_id).bind(run).bind(version).fetch_one(&mut **tx).await?;
+    ).bind(context.schema_id).bind(run).bind(version).bind((data != source_data).then_some(source_data))
+        .fetch_one(&mut **tx).await?;
     if edition == 1 {
         sqlx::query("UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2")
             .bind(run).bind(context.schema_id).execute(&mut **tx).await?;
     }
-    snapshot_on(tx, context, run, Some(version))
+    snapshot_on(tx, context, run, SnapshotSelection::Revision(version))
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted snapshot not found"))
 }
@@ -604,6 +678,7 @@ struct SnapshotRecord {
     source_records: Value,
     template_version_id: i64,
     data: Value,
+    source_data: Option<Value>,
     data_sha256: String,
     change_kind: DocumentDataChangeKind,
     version_number: i32,
@@ -625,6 +700,7 @@ fn decode_snapshot(
         source_records: serde_json::from_value(row.source_records)?,
         template_version_id: row.template_version_id,
         data: row.data,
+        source_data: row.source_data,
         data_sha256: row.data_sha256,
         change_kind: row.change_kind,
         version_number: row.version_number,

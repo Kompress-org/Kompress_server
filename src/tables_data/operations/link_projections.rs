@@ -349,6 +349,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         )
                     })?;
                 let version: i64 = row.try_get("version").map_err(row_error)?;
+                crate::documents::tables::require_issued_link(tx, &source, row_id, version).await?;
                 if accepted_versions
                     .get(&link.physical_name)
                     .is_some_and(|expected| *expected != version)

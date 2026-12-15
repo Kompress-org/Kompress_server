@@ -124,12 +124,11 @@ async fn generate(
             .bind(root_record)
             .fetch_optional(&mut **tx)
             .await?;
-            let Some(deleted) = deleted else {
+            if deleted != Some(false) {
                 continue;
-            };
-            // A correction edits a snapshot copy. The first issue keeps the source frozen.
-            let runs: Vec<(i64, bool)> = sqlx::query_as(
-                "SELECT run.id, run.finalized_at IS NOT NULL FROM doc_runs run
+            }
+            let run: Option<i64> = sqlx::query_scalar(
+                "SELECT run.id FROM doc_runs run
                  JOIN LATERAL (
                      SELECT template_version_id, source_records FROM doc_snapshots
                      WHERE document_run_id = run.id AND schema_id = run.schema_id
@@ -140,44 +139,47 @@ async fn generate(
                  WHERE run.schema_id = $1
                    AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
                    AND (snapshot.source_records->0->>'record_id')::bigint = $4
-                 ORDER BY run.id FOR UPDATE OF run",
+                 ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
             )
             .bind(profile.schema_id)
             .bind(template_id)
             .bind(root)
             .bind(root_record)
-            .fetch_all(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await?;
-            if runs.iter().any(|&(_, finalized)| finalized) {
-                return Err(
-                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
-                        .into(),
-                );
-            }
-            let previous = match runs.first() {
-                Some(&(run, _)) => Some(
-                    repo::snapshot_on(tx, &profile, run, None)
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?,
-                ),
-                None => None,
+            let previous = if let Some(run) = run {
+                let head = repo::snapshot_on(tx, &profile, run, repo::SnapshotSelection::Working)
+                    .await?.ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?;
+                if repo::is_archived(tx, &profile, &head).await? {
+                    continue;
+                }
+                Some(head)
+            } else {
+                None
             };
-            if deleted {
-                continue;
+            let (source_data, sources) = prepare_data(tx, &plan, root_record).await?;
+            let mut adjusted = None;
+            if let Some(head) = &previous
+                && head.template_version_id == template_id && head.source_records == sources
+            {
+                let baseline = head.source_data.as_ref().unwrap_or(&head.data);
+                if *baseline == source_data {
+                    continue;
+                }
+                if head.source_data.is_some() {
+                    let mut merged = source_data.clone();
+                    retain_adjustments(baseline, &head.data, &mut merged);
+                    adjusted = Some(merged);
+                }
             }
-            let (data, sources) = prepare_data(tx, &plan, root_record).await?;
-            let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
-            if previous.as_ref().is_some_and(|snapshot| snapshot.template_version_id == template_id && snapshot.data_sha256 == hash) {
-                continue;
-            }
+            let data = adjusted.as_ref().unwrap_or(&source_data);
             let template = templates::get_on(&mut **tx, template_id).await?
                 .ok_or_else(|| anyhow::anyhow!("Document template is missing"))?;
-            repo::validate_data(&template, &data)?;
+            repo::validate_data(&template, data)?;
             let (run, version) = match previous {
                 Some(snapshot) => (
                     snapshot.document_run_id,
-                    snapshot.version_number.checked_add(1)
-                        .ok_or_else(|| anyhow::anyhow!("Document version overflow"))?,
+                    repo::next_draft_revision(tx, &profile, &snapshot).await?,
                 ),
                 None => {
                     let run = sqlx::query_scalar!(
@@ -195,7 +197,8 @@ async fn generate(
                 version,
                 template_id,
                 &sources,
-                &data,
+                data,
+                &source_data,
                 DocumentDataChangeKind::Generated,
                 context.actor_id,
             )
@@ -203,6 +206,35 @@ async fn generate(
         }
     }
     Ok(())
+}
+
+// Only merge a matching template and the same ordered set of source rows.
+// The record wins when both editors have changed the same field.
+fn retain_adjustments(before: &Value, edited: &Value, after: &mut Value) {
+    if before == edited {
+        return;
+    }
+    if *before == *after {
+        after.clone_from(edited);
+        return;
+    }
+    match (before, edited, after) {
+        (Value::Object(old), Value::Object(draft), Value::Object(new)) => {
+            for (key, value) in new {
+                if let (Some(original), Some(adjustment)) = (old.get(key), draft.get(key)) {
+                    retain_adjustments(original, adjustment, value);
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(draft), Value::Array(new))
+            if old.len() == draft.len() && old.len() == new.len() =>
+        {
+            for ((original, adjustment), value) in old.iter().zip(draft).zip(new) {
+                retain_adjustments(original, adjustment, value);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -629,6 +661,15 @@ fn hydrate<'a>(
 mod tests {
     use super::*;
     use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn source_changes_preserve_unrelated_manual_draft_edits() {
+        let before = json!({"number": "1", "lines": [{"quantity": "3", "label": "Item"}]});
+        let edited = json!({"number": "custom", "lines": [{"quantity": "5", "label": "Edited"}]});
+        let mut after = json!({"number": "1", "lines": [{"quantity": "4", "label": "Item"}]});
+        retain_adjustments(&before, &edited, &mut after);
+        assert_eq!(after, json!({"number": "custom", "lines": [{"quantity": "4", "label": "Edited"}]}));
+    }
 
     #[test]
     fn collection_limit_rejects_overflow_without_truncating() {

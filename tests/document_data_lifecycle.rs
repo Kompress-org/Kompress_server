@@ -9,13 +9,19 @@ use common::proto::kompress::table_definition::{
 use serde_json::json;
 use server::documents::{
     DocumentDataSnapshotInput, DocumentFormat, DocumentState, DocumentTemplateVersionInput,
-    FinalizeDocumentInput, discard_document_draft, finalize_document, start_document_draft,
+    FinalizeDocumentInput, discard_document_draft, start_document_draft,
     get_latest_snapshot_for_run, get_snapshot_version_for_run, list_enabled_document_templates,
     register_document_template_version, save_snapshot_version,
 };
 use server::table_definition::{apply_invoice_template_table, post_table_definition};
 
 use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_name};
+
+async fn finalize_document(pool: &sqlx::PgPool, input: FinalizeDocumentInput) -> anyhow::Result<jiff::Timestamp> {
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(pool).await?;
+    server::documents::finalize_document(pool, input, actor).await
+}
 
 async fn automatic_document(
     db: &server::db::DatabaseContext,
@@ -2743,8 +2749,9 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
 }
 
 #[tokio::test]
-async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
-    use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
+async fn source_edits_preserve_issued_documents_and_versioned_links() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest};
 
     let pool = setup_isolated_db().await;
     server::db::migrate(pool.pool()).await.unwrap();
@@ -2789,7 +2796,7 @@ async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
     )
     .await
     .unwrap();
-    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     let inserted = server::tables_data::post_table_data(
         &pool,
         common::proto::kompress::tables_data::PostTableDataRequest {
@@ -2827,6 +2834,36 @@ async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
         document_run_id: draft.document_run_id,
         expected_version_number,
     };
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "references_to_documents".into(),
+        columns: vec![
+            ColumnDefinition {
+                name: "Issued document".into(),
+                field_type: "link(doc_runs)".into(),
+                link_mode: LinkMode::Copied as i32,
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "Snapshot".into(),
+                field_type: "link(doc_snapshots)".into(),
+                link_mode: LinkMode::Copied as i32,
+                ..Default::default()
+            },
+        ],
+        row_display_columns: vec!["Issued document".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let reference = || PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "references_to_documents".into(),
+        data: std::collections::HashMap::from([("Issued document".into(), CellValue {
+            kind: Some(Kind::Link(LinkValue { id: draft.document_run_id, version: None })),
+        })]),
+    };
+    let rejected = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap_err();
+    assert_eq!(rejected.metadata().get("kompress-message-key").unwrap(), "server-document-link-draft");
+
     assert!(discard_document_draft(&pool, revision(1)).await.is_err());
     finalize_document(&pool, revision(1)).await.unwrap();
     let copy = start_document_draft(&pool, revision(1), None).await.unwrap();
@@ -2868,41 +2905,20 @@ async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
     assert_eq!(output.0, "Invoice F-1");
     assert!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, edited.version_number).await.is_err());
 
-    let error = server::tables_data::put_table_data(
-        &pool,
-        PutTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: "invoices".into(),
-            id: inserted.inserted_id,
-            expected_revision: inserted.row_revision,
-            data: std::collections::HashMap::from([(
-                "Number".into(),
-                CellValue {
-                    kind: Some(Kind::Text("F-2".into())),
-                },
-            )]),
-        },
-        &indexer,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-row-frozen");
-    let error = server::tables_data::delete_table_data(
-        &pool,
-        DeleteTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: "invoices".into(),
-            record_id: inserted.inserted_id,
-            expected_revision: inserted.row_revision,
-        },
-        &indexer,
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-row-frozen");
+    let with_snapshot = |id| {
+        let mut request = reference();
+        request.data.insert("Snapshot".into(), CellValue {
+            kind: Some(Kind::Link(LinkValue { id, version: None })),
+        });
+        request
+    };
+    let rejected = server::tables_data::post_table_data(&pool, with_snapshot(edited.id), &indexer).await.unwrap_err();
+    assert_eq!(rejected.metadata().get("kompress-message-key").unwrap(), "server-document-link-draft");
+    let first_link = server::tables_data::post_table_data(&pool, with_snapshot(draft.id), &indexer).await.unwrap();
+    let during = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(during.id, draft.id);
+    assert_eq!(during.history.last().unwrap().last_revision, edited.version_number);
+    assert!(!during.history.last().unwrap().finalized);
 
     finalize_document(&pool, revision(edited.version_number)).await.unwrap();
     let printable = service.get_record_document(lookup()).await.unwrap().into_inner().document.unwrap();
@@ -2916,9 +2932,65 @@ async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
     let original = get_snapshot_version_for_run(&pool, &profile, draft.document_run_id, Some(1)).await.unwrap().unwrap();
     assert_eq!(original.state, DocumentState::Finalized);
     assert_eq!(original.data, draft.data);
-    let next = start_document_draft(&pool, revision(edited.version_number), None).await.unwrap();
-    assert_eq!((next.document_version, next.draft_version), (3, 1));
-    assert_eq!(next.data, edited.data);
+    let second_link = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap();
+    let update = |expected_revision, number: &str| PutTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "invoices".into(),
+        id: inserted.inserted_id,
+        expected_revision,
+        data: std::collections::HashMap::from([("Number".into(), CellValue {
+            kind: Some(Kind::Text(number.into())),
+        })]),
+    };
+    let changed = server::tables_data::put_table_data(&pool, update(inserted.row_revision, "F-3"), &indexer).await.unwrap();
+    let current = service.get_record_document(lookup()).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(current.snapshot_id, edited.id);
+    let pending = current.history.last().unwrap();
+    assert_eq!(pending.document_version, 3);
+    assert!(!pending.finalized);
+    assert_eq!(pending.first_revision, pending.last_revision);
+    assert!(start_document_draft(&pool, revision(edited.version_number), None).await.is_err());
+    let latest = server::tables_data::put_table_data(&pool, update(changed.row_revision, "F-4"), &indexer).await.unwrap();
+    let rows = server::documents::list_documents(&pool, &profile, None, None, None, None, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, edited.id);
+    assert_eq!(rows[0].history.len(), 3);
+    let head = rows[0].history.last().unwrap();
+    assert_eq!(head.last_revision, pending.last_revision + 1);
+    let next = get_snapshot_version_for_run(&pool, &profile, draft.document_run_id, Some(head.last_revision))
+        .await.unwrap().unwrap();
+    assert_eq!((next.document_version, next.draft_version), (3, 2));
+    assert_eq!(next.data["invoice"]["number"], "F-4");
+    assert!(finalize_document(&pool, revision(pending.last_revision)).await.is_err());
+    assert!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, next.version_number).await.is_err());
+    finalize_document(&pool, revision(next.version_number)).await.unwrap();
+    let published = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(published.id, next.id);
+    assert_eq!(published.state, DocumentState::Finalized);
+    assert_eq!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, edited.version_number)
+        .await.unwrap().0, "Invoice F-2");
+
+    let new_link = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap();
+    for (row, issue) in [(first_link, 1), (second_link, 2), (new_link, 3)] {
+        let linked = server::tables_data::get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "references_to_documents".into(), id: row.inserted_id,
+        }).await.unwrap();
+        let link = &linked.resolved_links["Issued document"];
+        assert_eq!(link.saved.as_ref().unwrap().version, issue);
+        assert_eq!(link.newer.as_ref().map(|value| value.version), (issue < 3).then_some(3));
+    }
+
+    let changed = server::tables_data::put_table_data(&pool, update(latest.row_revision, "F-5"), &indexer).await.unwrap();
+    let active = service.get_record_document(lookup()).await.unwrap().into_inner().document.unwrap();
+    let discarded = active.history.last().unwrap().last_revision;
+    discard_document_draft(&pool, revision(discarded)).await.unwrap();
+    server::tables_data::put_table_data(&pool, update(changed.row_revision, "F-6"), &indexer).await.unwrap();
+    let fresh = service.get_record_document(lookup()).await.unwrap().into_inner().document.unwrap();
+    assert_eq!(fresh.snapshot_id, next.id);
+    let replacement = fresh.history.last().unwrap();
+    assert_eq!(replacement.document_version, 4);
+    assert!(replacement.last_revision > discarded);
+    assert!(finalize_document(&pool, revision(discarded)).await.is_err());
 }
 
 #[tokio::test]
@@ -3025,6 +3097,23 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         let again = store_document(&db, request(b"%PDF-1.7 first"), None).await.unwrap();
         assert_eq!(again, first);
         assert_eq!(archived(&db, &profile).await, 1);
+        let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+        server::tables_data::put_table_data(
+            &pool,
+            common::proto::kompress::tables_data::PutTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: "invoices".into(),
+                id: invoice.record_id,
+                expected_revision: 1,
+                data: std::collections::HashMap::from([("Number".into(), CellValue {
+                    kind: Some(Kind::Text("Changed after archiving".into())),
+                })]),
+            },
+            &indexer,
+        ).await.unwrap();
+        let closed = get_latest_snapshot_for_run(&pool, &profile, generated.document_run_id).await.unwrap().unwrap();
+        assert_eq!(closed.id, generated.id);
+        assert_eq!(closed.history.len(), 1);
         if format == DocumentFormat::Typst {
             assert_eq!(first.content, b"%PDF-1.7 first");
             let error = store_document(&db, request(b"%PDF-1.7 second"), None)
@@ -3176,6 +3265,7 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
     .unwrap();
     for statement in [
         "UPDATE doc_runs SET finalized_at = NULL WHERE id = $1 AND schema_id = $2",
+        "UPDATE doc_runs SET version = version + 1 WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
         "DELETE FROM doc_runs WHERE id = $1 AND schema_id = $2",
     ] {
@@ -3414,11 +3504,36 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
         {"details": {"taxes": [{"label": "VAT", "price": "10.50"}]}}
     ]}}));
     assert_eq!(prepared.collection_rows, 2);
-    assert_eq!(prepared.source_records, vec![invoice, line, tax]);
+    assert_eq!(prepared.source_records, vec![invoice, line, tax.clone()]);
     let drafts = server::documents::list_documents(&db, &profile, None, None, None, None, 10).await.unwrap();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].version_number, 3);
     assert_eq!(drafts[0].data, data);
+
+    let run = drafts[0].document_run_id;
+    finalize_document(&db, FinalizeDocumentInput {
+        profile_name: profile.clone(), document_run_id: run, expected_version_number: 3,
+    }).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::put_table_data(
+        &db,
+        common::proto::kompress::tables_data::PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "taxes".into(),
+            id: tax.record_id,
+            expected_revision: 1,
+            data: std::collections::HashMap::from([("label".into(), CellValue {
+                kind: Some(Kind::Text("Changed".into())),
+            })]),
+        },
+        &indexer,
+    ).await.unwrap();
+    let issued = get_latest_snapshot_for_run(&db, &profile, run).await.unwrap().unwrap();
+    assert_eq!(issued.data, data);
+    assert_eq!(issued.version_number, 3);
+    let draft = get_snapshot_version_for_run(&db, &profile, run, Some(4)).await.unwrap().unwrap();
+    assert_eq!((draft.document_version, draft.draft_version), (2, 1));
+    assert_eq!(draft.data["invoice"]["lines"][0]["details"]["taxes"][0]["label"], "Changed");
 
     let stale = PrepareDocumentRequest { expected_template_version_id: template.id + 1, ..request.clone() };
     let error = service.prepare_document(test_support::superadmin_request(stale)).await.unwrap_err();
