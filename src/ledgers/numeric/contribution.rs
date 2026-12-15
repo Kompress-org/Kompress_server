@@ -672,9 +672,8 @@ async fn apply_delta(
     )
     .await?;
     touched.insert((target.table_definition_id, target.row_id));
-    let name = format!(
-        "column:{}:{}:{}",
-        target.table_definition_id, target.row_id, target.physical_column
+    let name = super::column_ledger_name(
+        target.table_definition_id, target.row_id, &target.physical_column,
     );
     let (entry_id, balance) = match delta {
         Contribution::Money(amount) => {

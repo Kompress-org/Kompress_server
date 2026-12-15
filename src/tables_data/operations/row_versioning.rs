@@ -1,8 +1,12 @@
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::column_mapping::TableColumnMapping;
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use common::proto::kompress::table_definition::ColumnDefinition;
 use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, TableUpdateImpactRequest,
     TableUpdateImpactResponse,
@@ -135,8 +139,12 @@ struct RowSnapshot {
     snapshot: Value,
     revision: i64,
     version: i64,
-    columns: Vec<crate::catalog::shared::column_mapping::TableColumnMapping>,
+    columns: Vec<TableColumnMapping>,
 }
+
+// '$' cannot occur in a physical identifier. The digest covers this metadata
+// while jsonb_populate_record exposes only the row's actual columns.
+const LEDGER_ENTRY_IDS: &str = "$ledger_entry_ids";
 
 /// Saves the live row as its current version and advances the row to the
 /// next version, inside the caller's transaction. The caller has already
@@ -267,12 +275,95 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    let balances = ledger_balances(tx, target.table_definition_id, &columns, &row).await?;
+    if !balances.is_empty() {
+        let ids = crate::ledgers::numeric::ledger::column_entry_ids(
+            tx, target.schema_id, target.table_definition_id, row_id, &balances,
+        )
+        .await?;
+        snapshot[LEDGER_ENTRY_IDS] = serde_json::to_value(ids).map_err(crate::error::internal)?;
+    }
     Ok(RowSnapshot {
         snapshot,
         revision,
         version,
         columns,
     })
+}
+
+async fn ledger_balances(
+    conn: &mut sqlx::PgConnection,
+    table_id: i64,
+    columns: &[TableColumnMapping],
+    row: &sqlx::postgres::PgRow,
+) -> Result<PhysicalRow<Cell>, Status> {
+    let mut balances = PhysicalRow::from_storage(std::collections::HashMap::new());
+    if !columns.iter().any(|column| column.field_type.is_numeric()) {
+        return Ok(balances);
+    }
+    let stored = crate::catalog::repo::tables::columns_by_id(conn, table_id)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(internal("load saved row ledger declarations"))?;
+    let declarations: Vec<ColumnDefinition> =
+        serde_json::from_value(stored).map_err(crate::error::internal)?;
+    if !declarations.iter().any(|column| column.quantity_ledger) {
+        return Ok(balances);
+    }
+    let names = ColumnNames::from_mappings(columns)?;
+    let physical = declarations
+        .iter()
+        .filter(|column| column.quantity_ledger)
+        .map(|column| names.physical(&column.name))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    for column in columns {
+        let name = column.physical_name.as_str();
+        if !physical.contains(name) {
+            continue;
+        }
+        // source_string_select reads integers as text and decimals natively.
+        let value = if column.field_type.is_integer() {
+            let text: &str = row.try_get(name).map_err(row_error)?;
+            Cell::Integer(text.parse().map_err(crate::error::data_loss)?)
+        } else {
+            let currency = crate::column_types::row_currency::currency_on_row(
+                row, &column.field_type, column.currency.as_deref(), &column.row_currency,
+            )?;
+            Cell::read(row, name, &column.field_type, currency.as_deref())?
+        };
+        balances.insert(name.to_owned(), value);
+    }
+    Ok(balances)
+}
+
+/// Movement IDs by stable physical column. A present key with `None` means
+/// the stream had not started. An absent key makes no claim about that column.
+/// Pass an ID to [`crate::ledgers::numeric::get_column_ledger_entry`] to read
+/// the exact movement even after further postings or an alias change.
+pub async fn row_version_ledger_entry_ids(
+    conn: &mut sqlx::PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    source_row_id: i64,
+    version_number: i64,
+) -> Result<BTreeMap<String, Option<i64>>, Status> {
+    let ids: Value = sqlx::query_scalar(
+        "SELECT COALESCE(saved.snapshot -> $5::TEXT, '{}'::JSONB)
+         FROM table_row_versions saved
+         JOIN table_definitions owner ON owner.id = saved.table_definition_id
+         WHERE owner.schema_id = $1 AND saved.table_definition_id = $2
+           AND saved.source_row_id = $3 AND saved.version_number = $4",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(source_row_id)
+    .bind(version_number)
+    .bind(LEDGER_ENTRY_IDS)
+    .fetch_optional(conn)
+    .await
+    .map_err(internal("load row version ledger entries"))?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-004fac34ae2c"))?;
+    serde_json::from_value(ids).map_err(crate::error::data_loss)
 }
 
 pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {

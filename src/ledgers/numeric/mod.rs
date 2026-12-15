@@ -7,7 +7,10 @@ mod provisioning;
 mod relations;
 
 pub(crate) use contribution::{reconcile_effects, reverse_row_effects};
-pub use ledger::{get_current_money, get_current_quantity, post_money_entry, post_quantity_entry};
+pub use ledger::{
+    ColumnLedgerEntry, get_column_ledger_entry, get_current_money, get_current_quantity,
+    post_money_entry, post_quantity_entry,
+};
 pub use model::{
     LedgerSource, MoneyChange, MoneyEntry, MoneyLedgerEntry, QuantityChange, QuantityEntry, QuantityKind,
     QuantityLedgerEntry,
@@ -15,6 +18,10 @@ pub use model::{
 pub use provisioning::provision_quantity_ledger_system_table;
 pub use relations::QUANTITY_LEDGER_TABLE_NAME;
 pub(crate) use relations::resolve_quantity_ledger_relation_in_transaction;
+
+pub(crate) fn column_ledger_name(table_id: i64, row_id: i64, physical: &str) -> String {
+    format!("column:{table_id}:{row_id}:{physical}")
+}
 
 pub(crate) async fn has_source_contribution(
     connection: &mut sqlx::PgConnection,

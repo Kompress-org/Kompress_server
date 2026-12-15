@@ -4,10 +4,12 @@ use common::proto::kompress::table_definition::{
     LinkMode, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::{
-    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, PostTableDataRequest,
-    PutTableDataRequest, ResolvedTableLinkStatus,
+    SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, GetTableDataVersionRequest,
+    PostTableDataRequest, PutTableDataRequest, ResolvedTableLinkStatus,
 };
+use server::catalog::shared::table_resolution::{ResolvedTable, resolve_visible_table};
 use server::db::DatabaseContext;
+use server::ledgers::numeric::{ColumnLedgerEntry, get_column_ledger_entry, get_current_quantity};
 use server::table_definition::lifecycle_policy::{
     FreezeMode, ProfileApprovalPolicy, TableLifecyclePolicy, TableLifecyclePreset, UnfreezePolicy,
 };
@@ -17,7 +19,7 @@ use server::table_definition::{
 use server::tables_data::row_locks::FreezeState;
 use server::tables_data::{
     delete_table_data, freeze_row, get_table_data, post_table_data, put_table_data,
-    save_row_version, unfreeze_row,
+    row_version_ledger_entry_ids, save_row_version, unfreeze_row,
 };
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -594,6 +596,237 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
     assert_eq!(saved, ["Original", "Third"]);
 }
 
+async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
+    use common::proto::kompress::table_definition::BooleanLedgerOperator;
+
+    let goods = suffixed("goods");
+    let moves = suffixed("moves");
+    let money = |name: &str| ColumnDefinition { currency: "EUR".into(), ..column(name, "money") };
+    let ledger = |item: ColumnDefinition| ColumnDefinition { quantity_ledger: true, ..item };
+    let posting = |item: ColumnDefinition, target: &str| ColumnDefinition {
+        ledger_postings: vec![LedgerPostingDefinition {
+            link_column: "goods".into(),
+            target_column: target.into(),
+            date_column: String::new(),
+            direction: LedgerPostingDirection::Add.into(),
+        }],
+        ..item
+    };
+    fixture.define(&goods, vec![
+        column("name", "text"),
+        ledger(column("stock", "int")),
+        ledger(column("weight", "numeric")),
+        ledger(money("cost")),
+        column("ordinary", "int"),
+        ColumnDefinition {
+            boolean_ledger: BooleanLedgerOperator::Any.into(),
+            ..column("ready", "boolean")
+        },
+        column("state", "enum_ledger(expected, received)"),
+    ]).await;
+    fixture.define(&moves, vec![
+        column("goods", &format!("link({goods})")),
+        posting(column("count", "int"), "stock"),
+        posting(column("mass", "numeric"), "weight"),
+        posting(money("amount"), "cost"),
+    ]).await;
+    let id = fixture.post(&goods, vec![("name", text("Chair"))]).await.unwrap();
+    let target = resolve_visible_table(&*fixture.pool, &fixture.profile, &goods).await.unwrap();
+    (target, moves, id)
+}
+
+#[tokio::test]
+async fn versions_pin_each_numeric_stream_through_alias_changes_and_corrections() {
+    use rust_decimal_macros::dec;
+    use server::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind, post_quantity_entry};
+
+    let fixture = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&fixture).await;
+    let goods = &target.table_name;
+    let schema = target.schema_id;
+    let table = target.table_definition_id;
+    let stock = fixture.physical(goods, "stock").await;
+    let weight = fixture.physical(goods, "weight").await;
+    let cost = fixture.physical(goods, "cost").await;
+    let stream = format!("column:{table}:{id}:{stock}");
+    fixture.snapshot(goods, id).await.unwrap();
+    let movement = fixture.post(&moves, vec![
+        ("goods", link_cell(id)),
+        ("count", integer(5)),
+        ("mass", crate::common::decimal_cell("1.125")),
+        ("amount", crate::common::money_cell("10.50", "EUR")),
+    ]).await.unwrap();
+    let original = get_current_quantity(&fixture.pool, &fixture.profile, &stream).await.unwrap();
+    fixture.snapshot(goods, id).await.unwrap();
+    set_single_column_alias(&fixture.pool, SingleColumnAliasChange {
+        profile_name: fixture.profile.clone(),
+        table_name: goods.clone(),
+        old_column_name: "stock".into(),
+        // Even an alias that looks like another stream's physical name is still an alias.
+        new_column_name: weight.clone(),
+    }).await.unwrap();
+    for count in [7, 5] {
+        fixture.put(&moves, movement, vec![("count", integer(count))]).await.unwrap();
+    }
+    let corrected = get_current_quantity(&fixture.pool, &fixture.profile, &stream).await.unwrap();
+    assert_eq!(corrected.balance, original.balance);
+    assert_ne!(corrected.id, original.id);
+    assert_eq!(corrected.corrects_entry_id, Some(original.id));
+    assert_eq!(fixture.saved_versions(goods, id).await, [1, 2]);
+
+    // A newer movement under exactly the same stream name belongs to another profile.
+    let other = suffixed("other");
+    let other_schema = server::table_definition::create_profile(&fixture.pool, &other, Some("EUR"))
+        .await.unwrap();
+    let foreign = post_quantity_entry(&fixture.pool, QuantityEntry {
+        source: None, corrects_entry_id: None, profile_name: other, name: stream.clone(),
+        kind: QuantityKind::Integer, unit: "unit".into(), change: QuantityChange::Add(dec!(5)),
+    }).await.unwrap();
+
+    // A copied reference makes the next ordinary edit save version 3 automatically.
+    let orders = suffixed("orders");
+    fixture.define(&orders, vec![copied("item", goods)]).await;
+    fixture.post(&orders, vec![("item", link_cell(id))]).await.unwrap();
+    fixture.put(goods, id, vec![("name", text("Seat"))]).await.unwrap();
+    fixture.delete(&moves, movement).await.unwrap();
+    assert_eq!(fixture.saved_versions(goods, id).await, [1, 2, 3]);
+    fixture.snapshot(goods, id).await.unwrap();
+
+    let mut conn = fixture.pool.acquire().await.unwrap();
+    let empty = row_version_ledger_entry_ids(&mut conn, schema, table, id, 1).await.unwrap();
+    assert_eq!(empty, std::collections::BTreeMap::from([
+        (stock.clone(), None), (weight.clone(), None), (cost.clone(), None),
+    ]));
+    let first = row_version_ledger_entry_ids(&mut conn, schema, table, id, 2).await.unwrap();
+    let third = row_version_ledger_entry_ids(&mut conn, schema, table, id, 3).await.unwrap();
+    assert_eq!(first[&stock], Some(original.id));
+    assert_eq!(third[&stock], Some(corrected.id));
+    assert_eq!(first[&weight], third[&weight]);
+    assert_eq!(first[&cost], third[&cost]);
+    let reversed = row_version_ledger_entry_ids(&mut conn, schema, table, id, 4).await.unwrap();
+    let last = get_current_quantity(&fixture.pool, &fixture.profile, &stream).await.unwrap();
+    assert_eq!(last.balance, dec!(0));
+    assert_eq!(reversed[&stock], Some(last.id));
+    assert_eq!(
+        get_column_ledger_entry(&mut conn, schema, table, id, &stock, corrected.id).await.unwrap(),
+        ColumnLedgerEntry::Quantity(corrected),
+    );
+    let ColumnLedgerEntry::Quantity(mass) =
+        get_column_ledger_entry(&mut conn, schema, table, id, &weight, first[&weight].unwrap())
+            .await.unwrap() else { panic!("expected a decimal movement") };
+    assert_eq!(mass.balance, dec!(1.125));
+    let ColumnLedgerEntry::Money(amount) =
+        get_column_ledger_entry(&mut conn, schema, table, id, &cost, first[&cost].unwrap())
+            .await.unwrap() else { panic!("expected a money movement") };
+    assert_eq!(amount.balance, server::column_types::money_from_decimal(dec!(10.50), "EUR").unwrap());
+    assert_code(
+        row_version_ledger_entry_ids(&mut conn, other_schema, table, id, 3).await,
+        Code::NotFound,
+    );
+    for (owner, physical, entry) in [
+        (schema, &stock, foreign.id),
+        (other_schema, &stock, foreign.id),
+        (schema, &weight, original.id),
+    ] {
+        assert_code(
+            get_column_ledger_entry(&mut conn, owner, table, id, physical, entry).await,
+            Code::NotFound,
+        );
+    }
+    server::tables_data::verify_row_version_digest(&mut conn, table, id, 3).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_mismatched_movement_cannot_be_saved_with_an_earlier_balance() {
+    use server::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind, post_quantity_entry};
+
+    let fixture = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&fixture).await;
+    let goods = &target.table_name;
+    fixture.post(&moves, vec![("goods", link_cell(id)), ("count", integer(2))]).await.unwrap();
+    let stock = fixture.physical(goods, "stock").await;
+    // Simulate an inconsistent stream by appending outside the column projection.
+    post_quantity_entry(&fixture.pool, QuantityEntry {
+        source: None,
+        corrects_entry_id: None,
+        profile_name: fixture.profile.clone(),
+        name: format!("column:{}:{id}:{stock}", target.table_definition_id),
+        kind: QuantityKind::Integer,
+        unit: "unit".into(),
+        change: QuantityChange::Add(rust_decimal::Decimal::ONE),
+    }).await.unwrap();
+    assert_code(fixture.snapshot(goods, id).await, Code::DataLoss);
+    assert!(fixture.saved_versions(goods, id).await.is_empty());
+    assert_eq!(fixture.version(goods, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_concurrent_posting_cannot_move_the_saved_balance_or_its_entry_id() {
+    use std::time::Duration;
+
+    async fn waiter(pool: &sqlx::PgPool, blocker: i32) -> i32 {
+        loop {
+            if let Some(pid) = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(blocker)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    let fixture = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&fixture).await;
+    let goods = &target.table_name;
+    let stock = fixture.physical(goods, "stock").await;
+    let stream = format!("column:{}:{id}:{stock}", target.table_definition_id);
+    let data = || vec![("goods", link_cell(id)), ("count", integer(2))];
+    fixture.post(&moves, data()).await.unwrap();
+    let first = get_current_quantity(&fixture.pool, &fixture.profile, &stream).await.unwrap();
+
+    // Pause the snapshot at INSERT, then wait for a real posting to queue
+    // behind its row lock before letting either transaction finish.
+    let mut gate = fixture.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE table_row_versions IN SHARE MODE")
+        .execute(&mut *gate).await.unwrap();
+    let gate_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let posting = async {
+            let saver = waiter(&fixture.pool, gate_pid).await;
+            let release = async {
+                waiter(&fixture.pool, saver).await;
+                gate.commit().await.unwrap();
+            };
+            let (posted, ()) = tokio::join!(fixture.post(&moves, data()), release);
+            posted.unwrap();
+        };
+        let (saved, ()) = tokio::join!(fixture.snapshot(goods, id), posting);
+        saved.unwrap();
+    }).await.expect("snapshot and posting must serialize on the target row");
+
+    assert_eq!(fixture.read(goods, id, "stock").await, "4");
+    let saved = server::tables_data::get_table_data_version_for_timezone(
+        &fixture.pool,
+        GetTableDataVersionRequest {
+            profile_name: fixture.profile.clone(), table_name: goods.clone(), id, version: 1,
+        },
+        "UTC",
+    ).await.unwrap();
+    assert_eq!(saved.data["stock"], "2");
+    assert!(!saved.data.contains_key("$ledger_entry_ids"));
+    let mut conn = fixture.pool.acquire().await.unwrap();
+    let ids = row_version_ledger_entry_ids(&mut conn, target.schema_id, target.table_definition_id, id, 1)
+        .await.unwrap();
+    assert_eq!(ids[&stock], Some(first.id));
+}
+
 #[tokio::test]
 async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_allows() {
     let fixture = Fixture::new().await;
@@ -702,6 +935,14 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
     // The audited unfreeze preserves the frozen state before amendment.
     assert_eq!(fixture.saved_versions(&goods, id).await, [1]);
     assert_eq!(fixture.version(&goods, id).await, 2);
+    let target = resolve_visible_table(&*fixture.pool, &fixture.profile, &goods).await.unwrap();
+    let stock = fixture.physical(&goods, "stock").await;
+    let stream = format!("column:{}:{id}:{stock}", target.table_definition_id);
+    let movement = get_current_quantity(&fixture.pool, &fixture.profile, &stream).await.unwrap();
+    let mut conn = fixture.pool.acquire().await.unwrap();
+    let ids = row_version_ledger_entry_ids(&mut conn, target.schema_id, target.table_definition_id, id, 1)
+        .await.unwrap();
+    assert_eq!(ids[&stock], Some(movement.id));
     let queued_for_search: bool = sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM search_index_outbox
