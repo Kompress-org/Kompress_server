@@ -509,7 +509,7 @@ pub async fn get_column_ledger_entry(
                 entry.subtracted_amount, entry.added_amount, entry.balance, entry.created_at
          FROM quantity_ledger entry
          JOIN schemas profile ON profile.id = entry.schema_id
-         JOIN table_definitions owner ON owner.schema_id = entry.schema_id AND owner.id = $2
+         JOIN active_table_definitions owner ON owner.schema_id = entry.schema_id AND owner.id = $2
          WHERE entry.schema_id = $1 AND entry.name = $3 AND entry.id = $4",
     )
     .bind(schema_id)
