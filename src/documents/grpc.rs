@@ -305,6 +305,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             request.template_name.as_deref(),
             request.source_profile_name.as_deref(),
             request.source_table_name.as_deref(),
+            request.source_record_id,
             if request.limit == 0 {
                 200
             } else {

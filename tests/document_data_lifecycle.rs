@@ -23,9 +23,9 @@ async fn automatic_document(
     template: &str,
     record: i64,
 ) -> server::documents::DocumentDataSnapshotRow {
-    server::documents::list_documents(db, profile, Some(template), None, None, 100)
+    server::documents::list_documents(db, profile, Some(template), None, None, Some(record), 1)
         .await.unwrap().into_iter()
-        .find(|row| row.source_records[0].record_id == record)
+        .next()
         .expect("record save should create a draft")
 }
 
@@ -1656,6 +1656,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         Some(&template_name),
         None,
         None,
+        None,
         10,
     )
     .await
@@ -2028,7 +2029,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
     )
     .await
     .unwrap();
-    let document_id = server::documents::list_documents(&pool, &profile_name, None, None, None, 10)
+    let document_id = server::documents::list_documents(&pool, &profile_name, None, None, None, None, 10)
         .await
         .unwrap()
         .into_iter()
@@ -2357,7 +2358,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             );
             assert_eq!(bindings[1].source_profile_name, "global");
             assert!(
-                server::documents::list_documents(&pool, &target, None, None, None, 10)
+                server::documents::list_documents(&pool, &target, None, None, None, None, 10)
                     .await
                     .unwrap()
                     .is_empty()
@@ -2497,6 +2498,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
             Some(&template.template_name),
             None,
             None,
+            None,
             10,
         )
         .await
@@ -2526,6 +2528,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
             &pool,
             profile,
             Some(&template.template_name),
+            None,
             None,
             None,
             10,
@@ -2809,6 +2812,7 @@ async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
         Some(&template.template_name),
         None,
         None,
+        None,
         10,
     )
     .await
@@ -2906,7 +2910,7 @@ async fn corrections_keep_one_document_and_freeze_the_original_invoice() {
     assert_eq!(printable.document_id, draft.document_run_id);
     assert_eq!(printable.document_version, 2);
     assert_eq!(printable.history.len(), 2);
-    let rows = server::documents::list_documents(&pool, &profile, None, None, None, 10).await.unwrap();
+    let rows = server::documents::list_documents(&pool, &profile, None, None, None, None, 10).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].data["invoice"]["number"], "F-2");
     let original = get_snapshot_version_for_run(&pool, &profile, draft.document_run_id, Some(1)).await.unwrap().unwrap();
@@ -3050,6 +3054,10 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
             document_run_id: other.document_run_id,
             expected_version_number: other.version_number,
         }).await.unwrap();
+        let matches = server::documents::list_documents(
+            &pool, &profile, None, Some(&profile), Some("invoices"), Some(invoice.record_id), 1,
+        ).await.unwrap();
+        assert_eq!(matches[0].id, generated.id);
         let supplied = store_document(
             &db,
             StoreDocumentRequest {
@@ -3308,7 +3316,7 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         let expected = json!({"orders": {"Buyer": {"Country": {"C.Name": "Slovensko"}}}});
         assert_eq!(serde_json::from_str::<serde_json::Value>(&prepared.data_json).unwrap(), expected);
         assert_eq!(prepared.source_records, vec![invoice, order.clone(), customer.clone(), country.clone()]);
-        let drafts = server::documents::list_documents(&db, &profile, None, None, None, 10).await.unwrap();
+        let drafts = server::documents::list_documents(&db, &profile, None, None, None, None, 10).await.unwrap();
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].data, expected);
     }
@@ -3407,7 +3415,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     ]}}));
     assert_eq!(prepared.collection_rows, 2);
     assert_eq!(prepared.source_records, vec![invoice, line, tax]);
-    let drafts = server::documents::list_documents(&db, &profile, None, None, None, 10).await.unwrap();
+    let drafts = server::documents::list_documents(&db, &profile, None, None, None, None, 10).await.unwrap();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].version_number, 3);
     assert_eq!(drafts[0].data, data);

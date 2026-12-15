@@ -477,6 +477,7 @@ pub async fn list_documents(
     template_name: Option<&str>,
     source_profile: Option<&str>,
     source_table: Option<&str>,
+    source_record: Option<i64>,
     limit: i64,
 ) -> Result<Vec<DocumentDataSnapshotRow>> {
     let mut tx = db.begin().await?;
@@ -495,14 +496,15 @@ pub async fn list_documents(
            AND snapshot.document_run_id = run.id AND snapshot.version_number = cycle.last_revision
          JOIN doc_versions version ON version.id = snapshot.template_version_id
          JOIN doc_templates template ON template.id = version.template_id
-         WHERE run.schema_id = $5 AND ($1::text IS NULL OR template.template_name = $1)
-           AND ($2::text IS NULL AND $3::text IS NULL OR EXISTS (
+         WHERE run.schema_id = $6 AND ($1::text IS NULL OR template.template_name = $1)
+           AND ($2::text IS NULL AND $3::text IS NULL AND $4::bigint IS NULL OR EXISTS (
                SELECT 1 FROM jsonb_array_elements(snapshot.source_records) source
                WHERE ($2::text IS NULL OR source->>'profile_name' = $2)
-                 AND ($3::text IS NULL OR source->>'table_name' = $3)))
-         ORDER BY COALESCE(cycle.finalized_at, snapshot.created_at) DESC, run.id DESC LIMIT $4",
+                 AND ($3::text IS NULL OR source->>'table_name' = $3)
+                 AND ($4::bigint IS NULL OR (source->>'record_id')::bigint = $4)))
+         ORDER BY COALESCE(cycle.finalized_at, snapshot.created_at) DESC, run.id DESC LIMIT $5",
     )
-    .bind(template_name).bind(source_profile).bind(source_table)
+    .bind(template_name).bind(source_profile).bind(source_table).bind(source_record)
     .bind(limit.clamp(1, 1000)).bind(context.schema_id)
     .fetch_all(&mut *tx).await?;
     let result = rows
