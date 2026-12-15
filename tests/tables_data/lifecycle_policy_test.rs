@@ -10,7 +10,6 @@ use common::proto::kompress::tables_data::{
 use server::db::DatabaseContext;
 use server::table_definition::lifecycle_policy::{
     FreezeMode, ProfileApprovalPolicy, TableLifecyclePolicy, TableLifecyclePreset, UnfreezePolicy,
-    VersioningMode,
 };
 use server::table_definition::{
     copy_profile, load_table_lifecycle_policy, post_table_definition, set_table_lifecycle_policy,
@@ -360,7 +359,6 @@ async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically()
         policy,
         TableLifecyclePolicy::from_preset(TableLifecyclePreset::Record)
     );
-    assert_eq!(policy.versioning_mode, VersioningMode::Manual);
     assert_eq!(policy.freeze_mode, FreezeMode::Manual);
     assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Allowed);
     assert_eq!(
@@ -435,7 +433,7 @@ async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically()
 }
 
 #[tokio::test]
-async fn master_data_saves_a_version_when_a_copied_record_would_change() {
+async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
     let fixture = Fixture::new().await;
     let customers = suffixed("customers");
     let invoices = suffixed("invoices");
@@ -445,13 +443,6 @@ async fn master_data_saves_a_version_when_a_copied_record_would_change() {
     fixture
         .define(&invoices, vec![copied("customer", &customers)])
         .await;
-    fixture
-        .set_policy(
-            &customers,
-            TableLifecyclePolicy::from_preset(TableLifecyclePreset::MasterData),
-        )
-        .await
-        .unwrap();
     let customer = fixture
         .post(&customers, vec![("name", text("Old name"))])
         .await
@@ -521,7 +512,90 @@ async fn master_data_saves_a_version_when_a_copied_record_would_change() {
 }
 
 #[tokio::test]
-async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
+async fn history_ages_from_creation_and_then_from_each_real_edit() {
+    let fixture = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&fixture).await;
+    let invoice = fixture
+        .post(&invoices, vec![("title", text("Invoice"))])
+        .await
+        .unwrap();
+    let id = fixture
+        .post(&lines, vec![("invoice", link_cell(invoice)), ("memo", text("Original"))])
+        .await
+        .unwrap();
+    let table_id = fixture.table_id(&fixture.profile, &lines).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET created_at = CURRENT_TIMESTAMP - INTERVAL '24 hours' WHERE id = $1",
+        fixture.relation(&lines)
+    )))
+    .bind(id)
+    .execute(&*fixture.pool)
+    .await
+    .unwrap();
+
+    // Re-selecting the same link at the same version and changing lock state
+    // leave the original data old enough for the next edit to preserve it.
+    let same_link = Value {
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
+            id: invoice,
+            version: Some(1),
+        })),
+    };
+    fixture.put(&lines, id, vec![("invoice", same_link)]).await.unwrap();
+    fixture.freeze(&lines, id).await.unwrap();
+    fixture.unfreeze(&lines, id, "reopen").await.unwrap();
+    assert_refused(
+        put_table_data(
+            &fixture.pool,
+            PutTableDataRequest {
+                profile_name: fixture.profile.clone(),
+                table_name: lines.clone(),
+                id,
+                expected_revision: 1,
+                data: [("memo".to_string(), text("Stale"))].into(),
+            },
+            &fixture.indexer,
+        )
+        .await,
+    );
+    assert!(fixture.saved_versions(&lines, id).await.is_empty());
+
+    fixture.put(&lines, id, vec![("memo", text("First"))]).await.unwrap();
+    fixture.put(&lines, id, vec![("memo", text("Second"))]).await.unwrap();
+    assert_eq!(fixture.saved_versions(&lines, id).await, [1]);
+
+    for (hours, memo, version) in [(23, "Third", 2), (24, "Fourth", 3)] {
+        sqlx::query(
+            "UPDATE table_row_data_changes SET changed_at = CURRENT_TIMESTAMP - make_interval(hours => $3)
+             WHERE table_definition_id = $1 AND row_id = $2",
+        )
+        .bind(table_id)
+        .bind(id)
+        .bind(hours)
+        .execute(&*fixture.pool)
+        .await
+        .unwrap();
+        let unchanged = fixture.read(&lines, id, "memo").await;
+        fixture.put(&lines, id, vec![("memo", text(&unchanged))]).await.unwrap();
+        assert_eq!(fixture.version(&lines, id).await, 2);
+        fixture.put(&lines, id, vec![("memo", text(memo))]).await.unwrap();
+        assert_eq!(fixture.version(&lines, id).await, version);
+    }
+    let saved: Vec<String> = sqlx::query_scalar(
+        "SELECT snapshot ->> $3::TEXT FROM table_row_versions
+         WHERE table_definition_id = $1 AND source_row_id = $2 ORDER BY version_number",
+    )
+    .bind(table_id)
+    .bind(id)
+    .bind(fixture.physical(&lines, "memo").await)
+    .fetch_all(&*fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, ["Original", "Third"]);
+}
+
+#[tokio::test]
+async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_allows() {
     let fixture = Fixture::new().await;
     let goods = suffixed("goods");
     let moves = suffixed("moves");
@@ -574,8 +648,8 @@ async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
         .put(&goods, id, vec![("name", text("Chair v3"))])
         .await
         .unwrap();
-    assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2]);
-    assert_eq!(fixture.version(&goods, id).await, 3);
+    assert!(fixture.saved_versions(&goods, id).await.is_empty());
+    assert_eq!(fixture.version(&goods, id).await, 1);
 
     assert_eq!(
         fixture.freeze(&goods, id).await.unwrap(),
@@ -625,9 +699,9 @@ async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
         fixture.unfreeze(&goods, id, "typo in name").await.unwrap(),
         FreezeState::Open
     );
-    // The frozen state is kept as version 3; the amendment edits version 4.
-    assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2, 3]);
-    assert_eq!(fixture.version(&goods, id).await, 4);
+    // The audited unfreeze preserves the frozen state before amendment.
+    assert_eq!(fixture.saved_versions(&goods, id).await, [1]);
+    assert_eq!(fixture.version(&goods, id).await, 2);
     let queued_for_search: bool = sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM search_index_outbox
@@ -648,7 +722,7 @@ async fn documents_version_every_edit_and_unfreeze_only_as_the_policy_allows() {
         .put(&goods, id, vec![("name", text("Chair, amended"))])
         .await
         .unwrap();
-    assert_eq!(fixture.saved_versions(&goods, id).await, [1, 2, 3, 4]);
+    assert_eq!(fixture.saved_versions(&goods, id).await, [1]);
     assert_eq!(fixture.read(&goods, id, "name").await, "Chair, amended");
 }
 

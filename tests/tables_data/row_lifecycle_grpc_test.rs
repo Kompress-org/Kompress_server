@@ -1,7 +1,7 @@
 use common::proto::kompress::table_definition::{
     GetTableLifecyclePolicyRequest, PostTableDefinitionRequest, SetTableLifecyclePolicyRequest,
     TableFreezeMode, TableLifecyclePolicy, TableProfileApprovalPolicy, TableRetirementPolicy,
-    TableUnfreezePolicy, TableVersioningMode, table_definition_server::TableDefinition,
+    TableUnfreezePolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
     ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, PostTableDataRequest,
@@ -101,7 +101,6 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     assert!(default.parent_freeze_link_column.is_none());
 
     let policy = TableLifecyclePolicy {
-        versioning_mode: TableVersioningMode::AutoOnCopiedImpact.into(),
         freeze_mode: TableFreezeMode::WorkflowOrModule.into(),
         unfreeze_policy: TableUnfreezePolicy::AuditedWithReason.into(),
         allow_ledger_projections_when_frozen: false,
@@ -127,10 +126,6 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
 
     for invalid in [
         None,
-        Some(TableLifecyclePolicy {
-            versioning_mode: 0,
-            ..policy.clone()
-        }),
         Some(TableLifecyclePolicy {
             freeze_mode: 0,
             ..policy.clone()

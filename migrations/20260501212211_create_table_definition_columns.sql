@@ -92,6 +92,14 @@ CREATE INDEX idx_table_definition_columns_scope_schema
     ON table_definition_columns (scope_schema_id)
     WHERE scope_schema_id IS NOT NULL;
 
+-- Until the first data edit the row's own created_at starts its current state.
+CREATE TABLE table_row_data_changes (
+    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    row_id BIGINT NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (table_definition_id, row_id)
+);
+
 CREATE TABLE table_row_versions (
     id BIGSERIAL PRIMARY KEY,
     table_definition_id BIGINT NOT NULL
@@ -108,6 +116,15 @@ CREATE TABLE table_row_versions (
 
 CREATE INDEX table_row_versions_source
     ON table_row_versions (table_definition_id, source_row_id, saved_at DESC);
+
+-- A saved row reads each of its links at a fixed version, even when the
+-- live row is later edited or deleted. All snapshots sharing a target use one entry.
+CREATE TABLE table_row_version_links (
+    target_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
+    target_row_id BIGINT NOT NULL,
+    target_version BIGINT NOT NULL,
+    PRIMARY KEY (target_table_id, target_row_id, target_version)
+);
 
 -- Saved versions are append-only history; the trigger enforces that for
 -- every writer. Profile and table deletion refuse while versions exist.

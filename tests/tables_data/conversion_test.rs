@@ -798,9 +798,8 @@ async fn nobody_writes_the_generated_value_or_proof() {
 
 #[tokio::test]
 #[serial(db)]
-async fn empty_save_settlement_requires_confirmation_when_copied_link_shows_converted_value() {
+async fn empty_save_settlement_preserves_a_copied_conversion_automatically() {
     use common::proto::kompress::table_definition::LinkMode;
-    use common::proto::kompress::tables_data::PutTableDataConfirmedRequest;
 
     let f = Fixture::new().await;
     post_table_definition(
@@ -837,38 +836,16 @@ async fn empty_save_settlement_requires_confirmation_when_copied_link_shows_conv
 
     // Once the rate arrives, settling via an empty save would change the copied link's label.
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
-    let refused = f.put("quotes", quote_id, revision, Vec::new()).await.unwrap_err();
-    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
-    assert_eq!(
-        refused
-            .metadata()
-            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-            .and_then(|value| value.to_str().ok()),
-        Some(common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON),
-    );
-    assert_eq!(f.stored("quotes", quote_id).await, (None, None));
-    assert_eq!(f.conversion_count().await, 0);
-
-    // With explicit confirmation for the affected profile, the empty save settles the conversion.
-    let confirmed = f
-        .service
-        .put_table_data_confirmed(authorized(
-            f.actor,
-            PutTableDataConfirmedRequest {
-                update: Some(PutTableDataRequest {
-                    profile_name: f.profile.clone(),
-                    table_name: "quotes".into(),
-                    id: quote_id,
-                    expected_revision: revision,
-                    data: HashMap::new(),
-                }),
-                expected_affected_profiles: vec![f.profile.clone()],
-            },
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(confirmed.row_revision > revision);
+    let saved = f.put("quotes", quote_id, revision, Vec::new()).await.unwrap();
+    assert!(saved > revision);
+    let old = server::tables_data::get_table_data_version_for_timezone(
+        &f.pool,
+        common::proto::kompress::tables_data::GetTableDataVersionRequest {
+            profile_name: f.profile.clone(), table_name: "quotes".into(), id: quote_id, version: 1,
+        },
+        "UTC",
+    ).await.unwrap();
+    assert_eq!(old.data["Price in EUR"], "");
     assert_eq!(f.stored("quotes", quote_id).await.0.as_deref(), Some("100"));
     assert_eq!(f.conversion_count().await, 1);
 }

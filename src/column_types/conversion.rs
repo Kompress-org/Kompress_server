@@ -631,6 +631,11 @@ impl SettlementPlan<'_> {
     pub(crate) fn changed_columns(&self) -> &std::collections::BTreeSet<String> {
         &self.changed_columns
     }
+
+    /// Saving a version between planning and settlement advances the live row.
+    pub(crate) fn after_snapshot(&mut self, row_revision: i64) {
+        self.revision = row_revision + 1;
+    }
 }
 
 /// Computes which generated conversion columns a save will actually write,

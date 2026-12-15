@@ -1,5 +1,4 @@
-//! Per-table lifecycle policy: how a table's rows are versioned, frozen and
-//! sealed.
+//! Per-table rules for freezing, sealing and retiring rows.
 //!
 //! The policy lives in `table_definitions.lifecycle_policy`; `{}` is the
 //! default [`TableLifecyclePreset::Record`] policy. Its parent freeze link is
@@ -10,11 +9,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use common::lifecycle_policy::{
     FreezeMode, ProfileApprovalPolicy, RetirementPolicy, TableLifecyclePolicy,
-    TableLifecyclePreset, UnfreezePolicy, VersioningMode,
+    TableLifecyclePreset, UnfreezePolicy,
 };
 use common::proto::kompress::table_definition::{
     self as proto, TableFreezeMode, TableProfileApprovalPolicy, TableRetirementPolicy,
-    TableUnfreezePolicy, TableVersioningMode,
+    TableUnfreezePolicy,
 };
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::{Code, Status};
@@ -214,7 +213,7 @@ pub(crate) async fn validate_lifecycle_policy_in_tx(
             ));
         }
     }
-    if policy.auto_versioning() || policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason {
+    if policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason {
         crate::catalog::shared::features::require(
             &mut **tx,
             table_definition_id,
@@ -550,12 +549,6 @@ pub(crate) fn lifecycle_policy_from_proto(
     policy: Option<proto::TableLifecyclePolicy>,
 ) -> Result<TableLifecyclePolicy, Status> {
     let policy = policy.ok_or_else(|| invalid_policy("policy is required"))?;
-    let versioning_mode = match TableVersioningMode::try_from(policy.versioning_mode) {
-        Ok(TableVersioningMode::Manual) => VersioningMode::Manual,
-        Ok(TableVersioningMode::AutoOnCopiedImpact) => VersioningMode::AutoOnCopiedImpact,
-        Ok(TableVersioningMode::AutoOnEveryEdit) => VersioningMode::AutoOnEveryEdit,
-        _ => return Err(invalid_policy("versioning_mode must be a known, specified value")),
-    };
     let freeze_mode = match TableFreezeMode::try_from(policy.freeze_mode) {
         Ok(TableFreezeMode::None) => FreezeMode::None,
         Ok(TableFreezeMode::Manual) => FreezeMode::Manual,
@@ -587,7 +580,6 @@ pub(crate) fn lifecycle_policy_from_proto(
         return Err(invalid_policy("parent_freeze_link_column must not be blank"));
     }
     Ok(TableLifecyclePolicy {
-        versioning_mode,
         freeze_mode,
         unfreeze_policy,
         allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
@@ -598,11 +590,6 @@ pub(crate) fn lifecycle_policy_from_proto(
 }
 
 pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::TableLifecyclePolicy {
-    let versioning_mode = match policy.versioning_mode {
-        VersioningMode::Manual => TableVersioningMode::Manual,
-        VersioningMode::AutoOnCopiedImpact => TableVersioningMode::AutoOnCopiedImpact,
-        VersioningMode::AutoOnEveryEdit => TableVersioningMode::AutoOnEveryEdit,
-    };
     let freeze_mode = match policy.freeze_mode {
         FreezeMode::None => TableFreezeMode::None,
         FreezeMode::Manual => TableFreezeMode::Manual,
@@ -623,7 +610,6 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
         ProfileApprovalPolicy::KeepOpen => TableProfileApprovalPolicy::KeepOpen,
     };
     proto::TableLifecyclePolicy {
-        versioning_mode: versioning_mode.into(),
         freeze_mode: freeze_mode.into(),
         unfreeze_policy: unfreeze_policy.into(),
         allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
@@ -659,7 +645,6 @@ mod tests {
             ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document)
         };
         let value = serde_json::to_value(&policy).unwrap();
-        assert_eq!(value["versioning_mode"], "auto_on_every_edit");
         assert_eq!(value["freeze_mode"], "workflow_or_module");
         assert_eq!(value["unfreeze_policy"], "forbidden");
         assert_eq!(
@@ -679,6 +664,5 @@ mod tests {
         assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Forbidden);
         assert!(!policy.allow_ledger_projections_when_frozen);
         assert_eq!(policy.retirement, RetirementPolicy::Disabled);
-        assert!(!policy.auto_versioning());
     }
 }

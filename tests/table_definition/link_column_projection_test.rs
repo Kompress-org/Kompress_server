@@ -16,7 +16,6 @@ use server::table_definition::{
 };
 use server::tables_data::{
     save_row_version, get_table_data, post_table_data, put_table_data,
-    put_table_data_confirmed_for_timezone,
 };
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -326,44 +325,13 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .await
     .unwrap();
 
-    let confirmed = put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: "warehouses".into(),
-            id: source.inserted_id,
-            expected_revision: source.row_revision,
-            data: HashMap::from([("address.v2".into(), text("Must archive first"))]),
-        },
-        &indexer,
-        "UTC",
-        None,
-        vec![profile.clone()],
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(confirmed.code(), tonic::Code::FailedPrecondition);
-    assert!(confirmed.message().contains("Save the version before editing"));
-
-    let archived = save_row_version(
-        &pool,
-        SaveRowVersionRequest {
-            profile_name: profile.clone(),
-            table_name: "warehouses".into(),
-            id: source.inserted_id,
-            expected_revision: source.row_revision,
-        },
-        uuid::Uuid::nil(),
-    )
-    .await
-    .unwrap();
     let updated_source = put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
             id: source.inserted_id,
-            expected_revision: archived.row_revision,
+            expected_revision: source.row_revision,
             data: HashMap::from([("address.v2".into(), text("New address"))]),
         },
         &indexer,
@@ -1551,13 +1519,9 @@ async fn link_mode_controls_values_resolution_and_labels(
         profile_name: profile.clone(), table_name: "owners".into(),
         data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
     }, &indexer).await.unwrap();
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
-        expected_revision: target.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
-        expected_revision: archived.row_revision,
+        expected_revision: target.row_revision,
         data: HashMap::from([("name".into(), text("New name"))]),
     }, &indexer).await.unwrap();
     let owner = get_table_data(&pool, GetTableDataRequest {
@@ -1572,11 +1536,12 @@ async fn link_mode_controls_values_resolution_and_labels(
     assert_eq!(saved.row_display_values, vec![expected]);
     match mode {
         LinkMode::Lookup => {
-            assert_eq!(saved.version, 2);
+            assert_eq!(saved.version, 1);
             assert!(resolved.newer.is_none());
         }
         LinkMode::Copied => {
             assert_eq!(saved.version, 1);
+            assert_eq!(resolved.newer.as_ref().unwrap().version, 2);
             assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
         }
     }
@@ -2187,14 +2152,13 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
 }
 
 #[rstest]
-#[case::label_only("", "confirm")]
-#[case::unrelated_linked_value("street", "confirm")]
-#[case::linked_value_through_the_chain("country_name", "refuse")]
+#[case::label_only("")]
+#[case::unrelated_linked_value("street")]
+#[case::linked_value_through_the_chain("country_name")]
 #[tokio::test]
-async fn saved_records_decide_by_what_they_show(
+async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     #[future] pool: DatabaseContext,
     #[case] invoice_value: &str,
-    #[case] rename: &str,
 ) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
@@ -2221,35 +2185,78 @@ async fn saved_records_decide_by_what_they_show(
     let address = post_table_data(&pool, insert("addresses", HashMap::from([
         ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main")),
     ])), &indexer).await.unwrap();
-    post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
+    let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
     let put = |name: &str, id: i64, revision: i64, column: &str, value: &str| PutTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), id, expected_revision: revision,
         data: HashMap::from([(column.into(), text(value))]),
     };
 
-    // Nothing the saved invoice shows changes: no question.
     put_table_data(&pool, put("addresses", address.inserted_id, address.row_revision, "note", "Back door"), &indexer)
         .await.unwrap();
-
-    // The rename reaches the saved invoice through the address it froze.
-    let error = put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"), &indexer)
-        .await.unwrap_err();
-    match rename {
-        "confirm" => {
-            assert_eq!(
-                error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
-                common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
-            );
-            put_table_data_confirmed_for_timezone(
-                &pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"),
-                &indexer, "UTC", None, vec![profile.clone()],
-            ).await.unwrap();
-        }
-        _ => {
-            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-a8f87ed39a56");
-        }
+    put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"), &indexer)
+        .await.unwrap();
+    let saved = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
+    }).await.unwrap();
+    assert_eq!(saved.row_display_values, ["Oldland"]);
+    if invoice_value == "country_name" {
+        assert_eq!(saved.data["shown_value"], "Oldland");
     }
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_historical_order_keeps_its_price_after_the_live_order_switches_product(
+    #[future] pool: DatabaseContext,
+) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "products".into(),
+        columns: vec![column("price", "text")], ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        columns: vec![
+            copied_link("product", "link(products)"),
+            linked_value_as("price", "product", "price", LinkMode::Copied),
+        ], ..Default::default()
+    }).await.unwrap();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(32);
+    let insert = |table: &str, name: &str, value: Value| PostTableDataRequest {
+        profile_name: profile.clone(), table_name: table.into(), data: HashMap::from([(name.into(), value)]),
+    };
+    let chair = post_table_data(&pool, insert("products", "price", text("150")), &indexer).await.unwrap();
+    let desk = post_table_data(&pool, insert("products", "price", text("200")), &indexer).await.unwrap();
+    let order = post_table_data(&pool, insert("orders", "product", row_id(chair.inserted_id)), &indexer).await.unwrap();
+    let saved = save_row_version(&pool, SaveRowVersionRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        id: order.inserted_id, expected_revision: order.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        id: order.inserted_id, expected_revision: saved.row_revision,
+        data: HashMap::from([("product".into(), row_id(desk.inserted_id))]),
+    }, &indexer).await.unwrap();
+
+    // Only the saved order still names the chair.
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "products".into(),
+        id: chair.inserted_id, expected_revision: chair.row_revision,
+        data: HashMap::from([("price".into(), text("300"))]),
+    }, &indexer).await.unwrap();
+    let old = server::tables_data::get_table_data_version_for_timezone(
+        &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
+            profile_name: profile.clone(), table_name: "orders".into(),
+            id: order.inserted_id, version: saved.saved_version,
+        }, "UTC",
+    ).await.unwrap();
+    let current = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: order.inserted_id,
+    }).await.unwrap();
+    assert_eq!(old.data["price"], "150");
+    assert_eq!(old.resolved_links["product"].newer.as_ref().unwrap().data["price"], "300");
+    assert_eq!(current.data["price"], "200");
 }
 
 #[rstest]
@@ -2316,17 +2323,8 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
         expected_revision: revision, data: HashMap::from([(column.into(), text(value))]),
     };
 
-    // The live value may change in place; the pinned one may not.
     let renamed = put_table_data(&pool, put(card.row_revision, "name", "New name"), &indexer).await.unwrap();
-    let error = put_table_data(&pool, put(renamed.row_revision, "price", "20"), &indexer).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-a8f87ed39a56");
-
-    let archived = save_row_version(&pool, SaveRowVersionRequest {
-        profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
-        expected_revision: renamed.row_revision,
-    }, uuid::Uuid::nil()).await.unwrap();
-    let repriced = put_table_data(&pool, put(archived.row_revision, "price", "20"), &indexer).await.unwrap();
+    let repriced = put_table_data(&pool, put(renamed.row_revision, "price", "20"), &indexer).await.unwrap();
     put_table_data(&pool, put(repriced.row_revision, "name", "Newest name"), &indexer).await.unwrap();
     let item = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "items".into(), id: item.inserted_id,
