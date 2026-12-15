@@ -295,6 +295,31 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
             .unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
+    let local = crate::modules::companies_cz::detail(&pool, "00000123").await.unwrap().unwrap();
+    let moved = CompanyDetails {
+        city: "New town".into(),
+        address: "New address".into(),
+        status: CompanyStatus::Inactive.into(),
+        legal_form: "121".into(),
+        ..local.clone()
+    };
+    let (fresh, searched) = service.czech_details(local, moved).await.unwrap();
+    assert!(searched.is_none());
+    assert_eq!(fresh.city, "New town");
+    assert_eq!(fresh.address, "New address");
+    assert_eq!(fresh.status(), CompanyStatus::Inactive);
+    assert_eq!(fresh.legal_form, "Akciová společnost");
+
+    let payload = serde_json::json!({
+        "ico": "00000123", "obchodniJmeno": "Verified provider", "dic": "CZ00000123",
+        "seznamRegistraci": { "stavZdrojeRos": "NEAKTIVNI" },
+    });
+    sqlx::query("UPDATE cz_registry SET payload = $1 WHERE ico = '00000123'")
+        .bind(payload).execute(&pool).await.unwrap();
+    let mirror = crate::modules::companies_cz::refresh_details(&pool, &["00000123".into()]).await.unwrap();
+    assert_eq!(mirror[0].0.status(), CompanyStatus::Inactive);
+    assert_eq!(mirror[0].1.as_deref(), Some("CZ00000123"));
+
     // Renamed in ARES since the last sync: the ARES details are shown and saved once confirmed.
     let renamed = RegistryRecord {
         key: CompanyKey { source: CompanySource::CzechAres.into(), id: "00000999".into() },

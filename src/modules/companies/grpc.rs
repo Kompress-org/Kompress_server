@@ -63,14 +63,23 @@ impl CompaniesService {
         local: CompanyDetails,
         mut ares: CompanyDetails,
     ) -> Result<(CompanyDetails, Option<CompanyDetails>), Status> {
-        if ares.name == local.name {
-            let company = CompanyDetails { vat_id: ares.vat_id, ..local.clone() };
-            return Ok((company, Some(local)));
-        }
-        if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &ares.legal_form).await? {
+        if ares.legal_form.is_empty() {
+            ares.legal_form.clone_from(&local.legal_form);
+        } else if let Some(name) = crate::modules::companies_cz::legal_form_name(&self.data, &ares.legal_form).await? {
             ares.legal_form = name;
         }
-        Ok((ares, None))
+        if ares.status() == CompanyStatus::Unspecified {
+            ares.status = local.status;
+        }
+        if ares.status() == CompanyStatus::Terminated && ares.terminated_on.is_empty() {
+            ares.terminated_on.clone_from(&local.terminated_on);
+        }
+        // Only DIČ can be added without reconfirming the local search result.
+        let mut searched = local;
+        searched.vat_id.clone_from(&ares.vat_id);
+        let same = searched == ares;
+        searched.vat_id.clear();
+        Ok((ares, same.then_some(searched)))
     }
 
     async fn detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
@@ -92,6 +101,9 @@ impl CompaniesService {
         let _permit = self.requests.try_acquire().map_err(|_| {
             crate::i18n::status(tonic::Code::ResourceExhausted, "server-4e34b4dc6267")
         })?;
+        if key.source() == CompanySource::CzechAres {
+            crate::modules::companies_cz::wait_for_ares().await;
+        }
         let record = self.registry.detail(key).await.map_err(|error| {
             tracing::warn!("Company registry detail lookup failed: {error}");
             crate::i18n::status(tonic::Code::Unavailable, "server-4c1f36d79936")
@@ -303,10 +315,7 @@ impl Companies for CompaniesService {
             CompanyDirectory::Cz | CompanyDirectory::Sk | CompanyDirectory::Manual => None,
             CompanyDirectory::Unspecified => unreachable!("scope validated at boundary"),
         };
-        // Czech suggestions come from the local copy, which has no DIČ: keep what the user saw
-        // and take the DIČ from ARES. A different name in ARES means the company was renamed
-        // since the last sync, so its ARES details are shown for confirmation instead.
-        // `searched` is what the search showed for a same-name company: the local copy, no DIČ.
+        // ARES can change any field since the local suggestion was shown.
         let mut searched = None;
         let czech = if directory == CompanyDirectory::Cz {
             let local = crate::modules::companies_cz::detail(&self.data, &key.id)

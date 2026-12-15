@@ -9,7 +9,6 @@ use jiff_sqlx::ToSqlx;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sqlx::{Connection, PgConnection, PgPool};
-use std::time::Duration;
 
 #[derive(Clone, Debug, Deserialize)]
 struct Batch {
@@ -125,12 +124,11 @@ pub(super) async fn sync(
             let company = if change.kind == ChangeType::Delete {
                 None
             } else {
+                super::super::wait_for_ares().await;
                 let response = client
                     .get(format!("{ARES}/ekonomicke-subjekty/{}", change.ico))
                     .send()
                     .await?;
-                // Space all company requests, including 404 responses, by at least 250 ms.
-                tokio::time::sleep(Duration::from_millis(250)).await;
                 if response.status() == StatusCode::NOT_FOUND {
                     None
                 } else {
