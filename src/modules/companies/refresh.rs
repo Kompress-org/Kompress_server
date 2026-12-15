@@ -69,7 +69,7 @@ async fn resolve(
         schema_id: table.schema_id,
         table_id: id,
         relation: table_source::load(connection, id).await?.read_sql(),
-        column: quote_identifier(physical),
+        column: physical.to_owned(),
         column_id: column.id,
         sources,
     })
@@ -132,8 +132,13 @@ async fn read_page(
         FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
         WHERE NOT r.deleted AND NOT d.deleted AND d.source = ANY($2)
           AND r.id > $3 AND ($4::bigint[] IS NULL OR r.id = ANY($4))
+          AND NOT EXISTS (
+              SELECT 1 FROM table_row_locks held
+              WHERE held.schema_id = $1 AND held.table_definition_id = $6 AND held.row_id = r.id
+                AND (held.lock_level IN ('frozen', 'sealed') OR $7 = ANY(held.locked_columns))
+          )
         ORDER BY r.id LIMIT $5",
-        link.relation, link.column
+        link.relation, quote_identifier(&link.column)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(link.schema_id)
@@ -141,6 +146,8 @@ async fn read_page(
         .bind(after)
         .bind(ids)
         .bind(limit as i64)
+        .bind(link.table_id)
+        .bind(&link.column)
         .fetch_all(connection)
         .await
         .map_err(db)?;
@@ -185,12 +192,37 @@ enum LookupMode {
     Review,
 }
 
+#[derive(Default)]
+struct RegistryPage {
+    companies: HashMap<CompanyKey, Lookup>,
+    tax_ready: bool,
+    vat_ready: bool,
+}
+
+impl RegistryPage {
+    // The same registry key can have several saved snapshots with different tax data.
+    fn lookup(&self, row: &Saved) -> Option<&Lookup> {
+        let value = self.companies.get(&row.key)?;
+        if let Lookup::Found(company) = value {
+            if row.key.source() == CompanySource::SlovakRpo {
+                let lost_tax = !row.current.tax_id.is_empty() && company.tax_id.is_empty();
+                let lost_vat = !row.current.vat_id.is_empty() && company.vat_id.is_empty();
+                if (lost_tax && !self.tax_ready) || (lost_vat && !self.vat_ready) {
+                    return None;
+                }
+            }
+        }
+        Some(value)
+    }
+}
+
 async fn latest(
     service: &CompaniesService,
     rows: &[Saved],
     mode: LookupMode,
-) -> Result<HashMap<CompanyKey, Lookup>, Status> {
-    let mut found = HashMap::new();
+) -> Result<RegistryPage, Status> {
+    let mut page = RegistryPage::default();
+    let found = &mut page.companies;
     let mut sk = HashMap::new();
     let mut cz = HashSet::new();
     for row in rows {
@@ -208,7 +240,7 @@ async fn latest(
         }
     }
     if !sk.is_empty() && matches!(companies_sk::ready(&service.data).await, Ok(true)) {
-        let (tax_ready, vat_ready) = companies_sk::tax_feeds_ready(&service.data)
+        (page.tax_ready, page.vat_ready) = companies_sk::tax_feeds_ready(&service.data)
             .await
             .unwrap_or_default();
         let ids = sk.keys().copied().collect::<Vec<_>>();
@@ -219,15 +251,6 @@ async fn latest(
             for item in records {
                 if let (Some(key), Some(company)) = (item.key, item.details) {
                     found.insert(key, Lookup::Found(company));
-                }
-            }
-            for row in rows {
-                if let Some(Lookup::Found(company)) = found.get(&row.key) {
-                    let lost_tax = !row.current.tax_id.is_empty() && company.tax_id.is_empty();
-                    let lost_vat = !row.current.vat_id.is_empty() && company.vat_id.is_empty();
-                    if (lost_tax && !tax_ready) || (lost_vat && !vat_ready) {
-                        found.insert(row.key.clone(), Lookup::Unavailable);
-                    }
                 }
             }
         }
@@ -253,7 +276,7 @@ async fn latest(
                     found.insert(key, result);
                 }
             }
-            return Ok(found);
+            return Ok(page);
         }
         let results = stream::iter(cz)
             .map(|key| async move {
@@ -265,7 +288,7 @@ async fn latest(
             .await;
         found.extend(results);
     }
-    Ok(found)
+    Ok(page)
 }
 
 fn changed_fields(old: &CompanyDetails, new: &CompanyDetails) -> Vec<i32> {
@@ -373,7 +396,7 @@ pub(super) async fn list(
     let (link, rows) = load(service, &request, target, 0, Some(&ids), limit).await?;
     let registry = latest(service, &rows, LookupMode::Review).await?;
     for row in rows {
-        if let Some(update) = preview(link.column_id, &row, registry.get(&row.key))? {
+        if let Some(update) = preview(link.column_id, &row, registry.lookup(&row))? {
             response.updates.push(update);
         }
     }
@@ -428,7 +451,7 @@ impl Writer<'_> {
         }
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {} r WHERE r.id = $1 AND NOT r.deleted AND r.row_revision = $2 AND r.{} = $3)",
-            link.relation, link.column
+            link.relation, quote_identifier(&link.column)
         );
         let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(row.id)
@@ -538,7 +561,7 @@ pub(super) async fn apply(
             results.push(result);
             continue;
         };
-        let lookup = registry.get(&row.key);
+        let lookup = registry.lookup(row);
         let outcome = match lookup {
             Some(Lookup::Found(company)) => {
                 let current = preview(link.column_id, row, lookup)?.and_then(|u| u.proposal);
@@ -572,6 +595,27 @@ pub(super) async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_feeds_only_block_snapshots_that_would_lose_identifiers() {
+        let key = CompanyKey { source: CompanySource::SlovakRpo.into(), id: "42".into() };
+        let mut page = RegistryPage::default();
+        page.companies.insert(key.clone(), Lookup::Found(CompanyDetails::default()));
+        let plain = Saved {
+            id: 1, revision: 1, snapshot: 1, key, hash: String::new(), current: CompanyDetails::default(),
+        };
+        let mut saved = plain.clone();
+        saved.current.tax_id = "123".into();
+        assert!(page.lookup(&saved).is_none());
+        assert!(page.lookup(&plain).is_some());
+        page.tax_ready = true;
+        assert!(page.lookup(&saved).is_some());
+        saved.current.vat_id = "SK123".into();
+        assert!(page.lookup(&saved).is_none());
+        assert!(page.lookup(&plain).is_some());
+        page.vat_ready = true;
+        assert!(page.lookup(&saved).is_some());
+    }
 
     #[test]
     fn write_conflicts_are_distinct_from_stale_rows_and_validation_errors() {

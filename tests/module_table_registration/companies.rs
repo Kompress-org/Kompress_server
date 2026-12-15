@@ -782,4 +782,23 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
     let missing = service.list_company_updates(check(0, 0)).await.unwrap().into_inner();
     assert_eq!(missing.updates.len(), 2);
     assert!(missing.updates.iter().all(|u| u.outcome() == CompanyCheckOutcome::NotFound && u.proposal.is_none()));
+
+    for (id, level) in [(ids[0], "frozen"), (ids[1], "sealed")] {
+        sqlx::query(
+            "INSERT INTO table_row_locks (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level)
+             SELECT schema_id, id, $1, 'test', 'review', $2 FROM table_definitions
+             WHERE is_global AND table_name = 'partners'",
+        ).bind(id).bind(level).execute(&pool).await.unwrap();
+    }
+    service.reconcile().await.unwrap();
+    let mut notifications = service.watch_company_updates(request(actor, WatchCompanyUpdatesRequest {}))
+        .await.unwrap().into_inner();
+    assert!(futures::StreamExt::next(&mut notifications).await.unwrap().unwrap().groups.is_empty());
+    drop(notifications);
+    sqlx::query("DELETE FROM table_row_locks WHERE owner_module = 'test' AND lock_level = 'frozen'")
+        .execute(&pool).await.unwrap();
+    service.reconcile().await.unwrap();
+    let reopened = service.list_company_updates(check(0, 0)).await.unwrap().into_inner();
+    assert_eq!(reopened.updates.len(), 1);
+    assert_eq!(reopened.updates[0].row_id, ids[0]);
 }

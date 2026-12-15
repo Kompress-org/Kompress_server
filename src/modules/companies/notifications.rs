@@ -1,6 +1,7 @@
 use super::*;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[derive(Clone)]
 pub(crate) struct Pending {
     pub(super) target: CompanyLinkTarget,
     pub(super) ids: Vec<i64>,
@@ -46,74 +47,91 @@ impl CompaniesService {
                 table_name,
                 link_column,
             };
-            let mut tx = self.pool.begin().await.map_err(db)?;
-            let link = resolve(&mut tx, &target).await?;
-            tx.commit().await.map_err(db)?;
-            if link.sources.is_empty() {
-                continue;
-            }
             let prior = previous.iter().find(|group| group.target == target);
-            let mut after = 0;
-            let mut changes = Vec::new();
-            loop {
-                let rows = {
-                    let mut connection = self.pool.acquire().await.map_err(db)?;
-                    read_page(&mut connection, &link, after, None, 1000).await?
-                };
-                let Some(last) = rows.last() else { break };
-                after = last.id;
-                let unknown = rows
-                    .iter()
-                    .filter(|r| !hashes.contains_key(&identity(r)))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let registry = latest(self, &unknown, LookupMode::Background).await?;
-                for row in unknown {
-                    let key = identity(&row);
-                    if hashes.contains_key(&key) {
-                        continue;
-                    }
-                    let hash = match registry.get(&row.key) {
-                        Some(Lookup::Found(company)) => Some(content_hash(company)?),
-                        Some(Lookup::WithoutVat(company)) => {
-                            // The full Czech export cannot tell us whether DIČ changed.
-                            let mut company = company.clone();
-                            company.vat_id = row.current.vat_id;
-                            Some(content_hash(&company)?)
-                        }
-                        Some(Lookup::Missing) => None,
-                        _ => continue,
-                    };
-                    hashes.insert(key, hash);
+            match self.scan_target(&target, prior, &mut hashes).await {
+                Ok(Some(group)) => pending.push(group),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(?target, %error, "Company link reconciliation failed");
+                    pending.extend(prior.cloned());
                 }
-                for row in &rows {
-                    let hash = hashes.get(&identity(row));
-                    let changed = match hash {
-                        Some(value) => value.as_ref() != Some(&row.hash),
-                        // A feed outage cannot establish that a previous difference disappeared.
-                        None => prior.is_some_and(|group| group.ids.binary_search(&row.id).is_ok()),
-                    };
-                    if changed {
-                        changes.push((row.id, row.snapshot, row.revision, hash.cloned()));
-                    }
-                }
-                if rows.len() < 1000 {
-                    break;
-                }
-            }
-            if !changes.is_empty() {
-                let fingerprint = crate::digest::sha256_hex(
-                    &serde_json::to_vec(&changes).map_err(crate::error::internal)?,
-                );
-                pending.push(Pending {
-                    target,
-                    ids: changes.into_iter().map(|change| change.0).collect(),
-                    fingerprint,
-                });
             }
         }
         self.pending.send_replace(Arc::new(pending));
         Ok(())
+    }
+
+    async fn scan_target(
+        &self,
+        target: &CompanyLinkTarget,
+        prior: Option<&Pending>,
+        hashes: &mut HashMap<(CompanyKey, String, String), Option<String>>,
+    ) -> Result<Option<Pending>, Status> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let link = resolve(&mut tx, target).await?;
+        tx.commit().await.map_err(db)?;
+        if link.sources.is_empty() {
+            return Ok(None);
+        }
+        let mut after = 0;
+        let mut changes = Vec::new();
+        loop {
+            let rows = {
+                let mut connection = self.pool.acquire().await.map_err(db)?;
+                read_page(&mut connection, &link, after, None, 1000).await?
+            };
+            let Some(last) = rows.last() else { break };
+            after = last.id;
+            let unknown = rows
+                .iter()
+                .filter(|r| !hashes.contains_key(&identity(r)))
+                .cloned()
+                .collect::<Vec<_>>();
+            let registry = latest(self, &unknown, LookupMode::Background).await?;
+            for row in unknown {
+                let key = identity(&row);
+                if hashes.contains_key(&key) {
+                    continue;
+                }
+                let hash = match registry.lookup(&row) {
+                    Some(Lookup::Found(company)) => Some(content_hash(company)?),
+                    Some(Lookup::WithoutVat(company)) => {
+                        // The full Czech export cannot tell us whether DIČ changed.
+                        let mut company = company.clone();
+                        company.vat_id = row.current.vat_id;
+                        Some(content_hash(&company)?)
+                    }
+                    Some(Lookup::Missing) => None,
+                    _ => continue,
+                };
+                hashes.insert(key, hash);
+            }
+            for row in &rows {
+                let hash = hashes.get(&identity(row));
+                let changed = match hash {
+                    Some(value) => value.as_ref() != Some(&row.hash),
+                    // A feed outage cannot establish that a previous difference disappeared.
+                    None => prior.is_some_and(|group| group.ids.binary_search(&row.id).is_ok()),
+                };
+                if changed {
+                    changes.push((row.id, row.snapshot, row.revision, hash.cloned()));
+                }
+            }
+            if rows.len() < 1000 {
+                break;
+            }
+        }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let fingerprint = crate::digest::sha256_hex(
+            &serde_json::to_vec(&changes).map_err(crate::error::internal)?,
+        );
+        Ok(Some(Pending {
+            target: target.clone(),
+            ids: changes.into_iter().map(|change| change.0).collect(),
+            fingerprint,
+        }))
     }
 }
 
