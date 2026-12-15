@@ -1,5 +1,4 @@
-//! Per-table lifecycle policy: how a table's rows are versioned, frozen and
-//! sealed.
+//! Per-table rules for freezing, sealing and retiring rows.
 //!
 //! The policy lives in `table_definitions.lifecycle_policy`; `{}` is the
 //! default [`TableLifecyclePreset::Record`] policy. Its parent freeze link is
@@ -10,11 +9,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use common::lifecycle_policy::{
     FreezeMode, ProfileApprovalPolicy, RetirementPolicy, TableLifecyclePolicy,
-    TableLifecyclePreset, UnfreezePolicy, VersioningMode,
+    TableLifecyclePreset, UnfreezePolicy,
 };
 use common::proto::kompress::table_definition::{
     self as proto, TableFreezeMode, TableProfileApprovalPolicy, TableRetirementPolicy,
-    TableUnfreezePolicy, TableVersioningMode,
+    TableUnfreezePolicy,
 };
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::{Code, Status};
@@ -550,9 +549,6 @@ pub(crate) fn lifecycle_policy_from_proto(
     policy: Option<proto::TableLifecyclePolicy>,
 ) -> Result<TableLifecyclePolicy, Status> {
     let policy = policy.ok_or_else(|| invalid_policy("policy is required"))?;
-    if policy.versioning_mode != TableVersioningMode::AutoOnCopiedImpact as i32 {
-        return Err(invalid_policy("versioning_mode must be AUTO_ON_COPIED_IMPACT"));
-    }
     let freeze_mode = match TableFreezeMode::try_from(policy.freeze_mode) {
         Ok(TableFreezeMode::None) => FreezeMode::None,
         Ok(TableFreezeMode::Manual) => FreezeMode::Manual,
@@ -584,7 +580,6 @@ pub(crate) fn lifecycle_policy_from_proto(
         return Err(invalid_policy("parent_freeze_link_column must not be blank"));
     }
     Ok(TableLifecyclePolicy {
-        versioning_mode: VersioningMode::AutoOnCopiedImpact,
         freeze_mode,
         unfreeze_policy,
         allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
@@ -615,7 +610,6 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
         ProfileApprovalPolicy::KeepOpen => TableProfileApprovalPolicy::KeepOpen,
     };
     proto::TableLifecyclePolicy {
-        versioning_mode: TableVersioningMode::AutoOnCopiedImpact.into(),
         freeze_mode: freeze_mode.into(),
         unfreeze_policy: unfreeze_policy.into(),
         allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
@@ -647,12 +641,10 @@ mod tests {
     #[test]
     fn policies_round_trip_in_snake_case_and_reject_unknown_fields() {
         let policy = TableLifecyclePolicy {
-            versioning_mode: VersioningMode::AutoOnEveryEdit,
             parent_freeze_link_column: Some("col_3".into()),
             ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document)
         };
         let value = serde_json::to_value(&policy).unwrap();
-        assert_eq!(value["versioning_mode"], "auto_on_every_edit");
         assert_eq!(value["freeze_mode"], "workflow_or_module");
         assert_eq!(value["unfreeze_policy"], "forbidden");
         assert_eq!(

@@ -433,7 +433,7 @@ async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically()
 }
 
 #[tokio::test]
-async fn master_data_saves_a_version_when_a_copied_record_would_change() {
+async fn ordinary_records_save_a_version_when_a_copied_record_would_change() {
     let fixture = Fixture::new().await;
     let customers = suffixed("customers");
     let invoices = suffixed("invoices");
@@ -443,13 +443,6 @@ async fn master_data_saves_a_version_when_a_copied_record_would_change() {
     fixture
         .define(&invoices, vec![copied("customer", &customers)])
         .await;
-    fixture
-        .set_policy(
-            &customers,
-            TableLifecyclePolicy::from_preset(TableLifecyclePreset::MasterData),
-        )
-        .await
-        .unwrap();
     let customer = fixture
         .post(&customers, vec![("name", text("Old name"))])
         .await

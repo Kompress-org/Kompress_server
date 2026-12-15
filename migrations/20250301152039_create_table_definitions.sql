@@ -73,7 +73,7 @@ CREATE TABLE table_definitions (
     row_display_columns TEXT[] NOT NULL DEFAULT '{}'
         CHECK (NOT ('id' = ANY (row_display_columns))),
     module_row_display_columns_override TEXT[],
-    -- How rows are versioned, frozen and sealed; `{}` is the default policy.
+    -- Rules for freezing, sealing and retiring rows. `{}` is the default policy.
     -- A parent freeze link is stored by its physical column name.
     lifecycle_policy JSONB NOT NULL DEFAULT '{}'::JSONB,
     -- Client-side QR scanning config; `{}` is disabled with no field mappings.
