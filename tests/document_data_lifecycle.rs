@@ -2079,6 +2079,9 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
 
 #[tokio::test]
 async fn both_formats_copy_template_configuration_and_shared_sources_without_history() {
+    use common::proto::kompress::document_data::{
+        PrepareDocumentRequest, document_data_service_server::DocumentDataService,
+    };
     use common::proto::kompress::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         ModuleScope, PlanProfileBlueprintImportRequest, SetModuleConfigurationRequest,
@@ -2199,14 +2202,30 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             ],
         )
         .await;
+        let service = server::documents::grpc::DocumentDataServiceImpl {
+            db_pool: pool.pool().clone(),
+        };
+        let prepared = service.prepare_document(test_support::superadmin_request(PrepareDocumentRequest {
+            profile_name: profile.clone(),
+            template_name: template_name.clone(),
+            expected_template_version_id: template.id,
+            record_id: invoice.record_id,
+        })).await.unwrap().into_inner();
+        assert_eq!(prepared.linked_records, 1);
+        assert_eq!(prepared.source_records, vec![invoice, shared.clone()]);
+        let prepared_data: serde_json::Value = serde_json::from_str(&prepared.data_json).unwrap();
+        assert_eq!(
+            prepared_data,
+            json!({"invoice": {"number": "D-001"}, "buyer": {"name": "Shared customer"}})
+        );
         let generated = generate_document(
             &pool,
             GeneratedDocumentInput {
                 profile_name: profile.clone(),
                 template_name: template_name.clone(),
                 expected_template_version_id: template.id,
-                source_records: vec![invoice, shared.clone()],
-                data: json!({"invoice": {"number": "D-001"}, "buyer": {"name": "Shared customer"}}),
+                source_records: prepared.source_records,
+                data: prepared_data,
                 created_by: None,
             },
         )
