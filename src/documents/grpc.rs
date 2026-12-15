@@ -178,6 +178,17 @@ impl DocumentDataService for DocumentDataServiceImpl {
         }))
     }
 
+    async fn prepare_document(
+        &self,
+        request: Request<PrepareDocumentRequest>,
+    ) -> Result<Response<PrepareDocumentResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let prepared = super::autogenerate::prepare_document(&self.db_pool, &role, request.into_inner())
+            .await
+            .map_err(repo::status)?;
+        Ok(Response::new(prepared))
+    }
+
     async fn save_document(
         &self,
         request: Request<SaveDocumentRequest>,

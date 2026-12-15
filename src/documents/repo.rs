@@ -143,6 +143,35 @@ pub(super) fn validate_collection_size(key: &str, count: usize) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn enabled_root(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    name: &str,
+    expected_version: i64,
+) -> Result<i64> {
+    if expected_version <= 0 {
+        return Err(
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-18a8417bf4b0").into(),
+        );
+    }
+    let selected = sqlx::query!(
+        "SELECT applied_template_version_id, root_table_definition_id FROM active_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
+        name.trim(),
+        context.schema_id,
+    ).fetch_optional(&mut **tx).await?;
+    let selected = selected.ok_or_else(|| {
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4")
+    })?;
+    let version_id = selected.applied_template_version_id;
+    let root_id = selected.root_table_definition_id;
+    if version_id != expected_version {
+        return Err(
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62").into(),
+        );
+    }
+    Ok(root_id)
+}
+
 pub async fn generate_document(
     db: &PgPool,
     input: GeneratedDocumentInput,
@@ -154,26 +183,8 @@ pub async fn generate_document(
         .source_records
         .first()
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b76d2a8f96ea"))?;
-    if input.expected_template_version_id <= 0 {
-        return Err(
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-18a8417bf4b0").into(),
-        );
-    }
-    let selected = sqlx::query!(
-        "SELECT applied_template_version_id, root_table_definition_id FROM active_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
-        input.template_name.trim(),
-        context.schema_id,
-    ).fetch_optional(&mut *tx).await?;
-    let selected = selected.ok_or_else(|| {
-        crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4")
-    })?;
-    let version_id = selected.applied_template_version_id;
-    let root_id = selected.root_table_definition_id;
-    if version_id != input.expected_template_version_id {
-        return Err(
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62").into(),
-        );
-    }
+    let version_id = input.expected_template_version_id;
+    let root_id = enabled_root(&mut tx, &context, &input.template_name, version_id).await?;
     let belongs: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM table_definitions WHERE deleted = FALSE AND id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3)) AS "belongs!""#,
         primary.table_def_id,
@@ -283,7 +294,7 @@ fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<
     Ok(())
 }
 
-fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
+pub(super) fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
     if context.format != template.format {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into(),

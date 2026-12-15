@@ -3201,6 +3201,103 @@ async fn insert_source_row(
 }
 
 #[tokio::test]
+async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run() {
+    use common::proto::kompress::document_data::{
+        PrepareDocumentRequest, document_data_service_server::DocumentDataService,
+    };
+    use server::documents::grpc::DocumentDataServiceImpl;
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    let template = register_document_template_version(
+        &db,
+        DocumentTemplateVersionInput {
+            template_name: format!("nested_{}", uuid::Uuid::new_v4().simple()),
+            input_table_name: "invoices".into(),
+            format: DocumentFormat::PlainText,
+            source_code: concat!(
+                "{{invoice.number}} {{#invoice.lines}}",
+                "{{#details.taxes}}{{label}}{{/details.taxes}}{{/invoice.lines}}"
+            ).into(),
+            renderer_version: common::text_template::VERSION.into(),
+            pdf_layout: None,
+            created_by: None,
+        },
+    ).await.unwrap();
+    let column = |name: &str, kind: &str| ColumnDefinition {
+        name: name.into(),
+        field_type: kind.into(),
+        required: true,
+        ..Default::default()
+    };
+    let table = |name: &str, path: &str, columns: Vec<ColumnDefinition>| InvoiceTemplateTableDefinition {
+        collection_path: path.into(),
+        definition: Some(PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: name.into(),
+            row_display_columns: vec![columns.last().unwrap().name.clone()],
+            columns,
+            ..Default::default()
+        }),
+    };
+    let lines = "invoice.lines[]";
+    let taxes = "invoice.lines[].details.taxes[]";
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(),
+        template_name: template.template_name.clone(),
+        template_version_id: template.id,
+        tables: vec![
+            table("invoices", "", vec![column("number", "text")]),
+            table("positions", lines, vec![column("invoice", "link(invoices)")]),
+            table("taxes", taxes, vec![column("line", "link(positions)"), column("label", "text")]),
+        ],
+        field_bindings: vec![
+            regular_binding("invoice.number", "", "number"),
+            regular_binding("invoice.lines[].details.taxes[].label", taxes, "label"),
+        ],
+    }).await.unwrap();
+    let invoice = insert_source_row(&db, &profile, "invoices", &[("number", Kind::Text("1508".into()))]).await;
+    let link = |id| Kind::Link(LinkValue { id, version: None });
+    let line = insert_source_row(&db, &profile, "positions", &[("invoice", link(invoice.record_id))]).await;
+    let tax = insert_source_row(&db, &profile, "taxes", &[
+        ("line", link(line.record_id)), ("label", Kind::Text("VAT".into())),
+    ]).await;
+    let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    let request = PrepareDocumentRequest {
+        profile_name: profile.clone(),
+        template_name: template.template_name.clone(),
+        expected_template_version_id: template.id,
+        record_id: invoice.record_id,
+    };
+    let mut denied = test_support::superadmin_request(request.clone());
+    denied.extensions_mut().get_mut::<server::auth::middleware::AuthenticatedUser>()
+        .unwrap().role = "no_invoice_access".into();
+    let error = service.prepare_document(denied).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+
+    let prepared = service.prepare_document(test_support::superadmin_request(request.clone()))
+        .await.unwrap().into_inner();
+    let data: serde_json::Value = serde_json::from_str(&prepared.data_json).unwrap();
+    assert_eq!(data, json!({"invoice": {"number": "1508", "lines": [
+        {"details": {"taxes": [{"label": "VAT"}]}}
+    ]}}));
+    assert_eq!(prepared.collection_rows, 2);
+    assert_eq!(prepared.source_records, vec![invoice, line, tax]);
+    let drafts = server::documents::list_documents(&db, &profile, None, None, None, 10).await.unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].version_number, 3);
+    assert_eq!(drafts[0].data, data);
+
+    let stale = PrepareDocumentRequest { expected_template_version_id: template.id + 1, ..request.clone() };
+    let error = service.prepare_document(test_support::superadmin_request(stale)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let missing = PrepareDocumentRequest { record_id: i64::MAX, ..request };
+    let error = service.prepare_document(test_support::superadmin_request(missing)).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-record-missing");
+}
+
+#[tokio::test]
 async fn admin_applies_typed_template_tables_and_order_independent_accounting_bindings() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name();

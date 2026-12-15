@@ -4,7 +4,9 @@ use std::pin::Pin;
 
 use anyhow::{Result, bail, ensure};
 use common::field_type::FieldType;
-use common::proto::kompress::document_data::SourceRecord;
+use common::proto::kompress::document_data::{
+    PrepareDocumentRequest, PrepareDocumentResponse, SourceRecord,
+};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
 use tonic::Status;
@@ -75,74 +77,9 @@ async fn generate(
     for enabled in enabled {
         let template_id = enabled.applied_template_version_id;
         let root = enabled.root_table_definition_id;
-        let rows = sqlx::query!(
-            "SELECT field_path, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
-            profile.schema_id,
-            template_id,
-        )
-        .fetch_all(&mut **tx)
-        .await?;
-        let mut scopes = BTreeMap::new();
-        scopes.insert(
-            String::new(),
-            Scope {
-                table: root,
-                parent: String::new(),
-                key: String::new(),
-            },
-        );
-        let mut bindings = Vec::new();
-        for row in rows {
-            let path: String = row.field_path;
-            let collections = common::typst_contract::collection_paths(&path)?;
-            let scope = collections.last().cloned().unwrap_or_default();
-            let relative = relative_path(&path, &scope)?.to_owned();
-            if let Some(previous) = scopes.get(&scope) {
-                ensure!(previous.table == row.table_definition_id, "Binding scope has conflicting tables");
-            } else {
-                let parent = collections.iter().rev().nth(1).cloned().unwrap_or_default();
-                scopes.insert(scope.clone(), Scope::collection(row.table_definition_id, &scope, parent)?);
-            }
-            let source_table: Option<i64> = row.source_table_definition_id;
-            let source_column: Option<i64> = row.source_column_definition_id;
-            let source = match (source_table, source_column) {
-                (Some(table), Some(column)) => Some((table, column)),
-                (None, None) => None,
-                _ => bail!("Incomplete linked document binding"),
-            };
-            bindings.push(Binding {
-                scope,
-                relative,
-                column: row.column_definition_id,
-                source,
-            });
-        }
-        // A collection containing only subcollections has no binding of its own.
-        let mut missing = scopes.values()
-            .filter(|scope| !scopes.contains_key(&scope.parent))
-            .map(|scope| (scope.table, scope.parent.clone()))
-            .collect::<Vec<_>>();
-        while let Some((child, path)) = missing.pop() {
-            if scopes.contains_key(&path) {
-                continue;
-            }
-            let table = parent_table(tx, child, root).await?;
-            let parent = common::typst_contract::collection_paths(&path)?
-                .into_iter().rev().nth(1).unwrap_or_default();
-            if !scopes.contains_key(&parent) {
-                missing.push((table, parent.clone()));
-            }
-            scopes.insert(path.clone(), Scope::collection(table, &path, parent)?);
-        }
-        let mut links = BTreeMap::new();
-        for (path, scope) in &scopes {
-            if path.is_empty() {
-                continue;
-            }
-            let parent = scopes.get(&scope.parent)
-                .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
-            links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
-        }
+        let plan = load_plan(tx, profile.schema_id, template_id, root).await?;
+        let scopes = &plan.scopes;
+        let links = &plan.links;
         // The invoices this write touches: the one the row belongs to now and,
         // for a line moved to another invoice, the one it left.
         let mut roots = Vec::new();
@@ -160,7 +97,7 @@ async fn generate(
             ensure!(matches.len() == 1, "Written table has no unique binding scope");
             let path = matches[0].0.as_str();
             let scope = &scopes[path];
-            if let Some(root_record) = root_of(tx, &scopes, &links, path, record).await? {
+            if let Some(root_record) = root_of(tx, scopes, links, path, record).await? {
                 roots.push(root_record);
             }
             let left = context
@@ -172,7 +109,7 @@ async fn generate(
                 });
             if let Some(parent) = left
                 && let Some(root_record) =
-                    root_of(tx, &scopes, &links, &scope.parent, parent).await?
+                    root_of(tx, scopes, links, &scope.parent, parent).await?
                 && !roots.contains(&root_record)
             {
                 roots.push(root_record);
@@ -228,13 +165,7 @@ async fn generate(
             if deleted {
                 continue;
             }
-            let mut sources = Vec::new();
-            let mut seen = HashSet::new();
-            let data = hydrate(
-                tx, "", root_record, &scopes, &links, &bindings, &mut sources, &mut seen,
-            )
-            .await?;
-            repo::validate_source_limits(&sources)?;
+            let (data, sources) = prepare_data(tx, &plan, root_record).await?;
             let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
             if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
                 continue;
@@ -272,6 +203,142 @@ async fn generate(
         }
     }
     Ok(())
+}
+
+struct DocumentPlan {
+    scopes: BTreeMap<String, Scope>,
+    links: BTreeMap<String, String>,
+    bindings: Vec<Binding>,
+}
+
+async fn load_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    template_id: i64,
+    root: i64,
+) -> Result<DocumentPlan> {
+    let rows = sqlx::query!(
+        "SELECT field_path, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
+        schema_id,
+        template_id,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut scopes = BTreeMap::new();
+    scopes.insert(
+        String::new(),
+        Scope {
+            table: root,
+            parent: String::new(),
+            key: String::new(),
+        },
+    );
+    let mut bindings = Vec::new();
+    for row in rows {
+        let path: String = row.field_path;
+        let collections = common::typst_contract::collection_paths(&path)?;
+        let scope = collections.last().cloned().unwrap_or_default();
+        let relative = relative_path(&path, &scope)?.to_owned();
+        if let Some(previous) = scopes.get(&scope) {
+            ensure!(previous.table == row.table_definition_id, "Binding scope has conflicting tables");
+        } else {
+            let parent = collections.iter().rev().nth(1).cloned().unwrap_or_default();
+            scopes.insert(scope.clone(), Scope::collection(row.table_definition_id, &scope, parent)?);
+        }
+        let source_table: Option<i64> = row.source_table_definition_id;
+        let source_column: Option<i64> = row.source_column_definition_id;
+        let source = match (source_table, source_column) {
+            (Some(table), Some(column)) => Some((table, column)),
+            (None, None) => None,
+            _ => bail!("Incomplete linked document binding"),
+        };
+        bindings.push(Binding {
+            scope,
+            relative,
+            column: row.column_definition_id,
+            source,
+        });
+    }
+    // A collection containing only subcollections has no binding of its own.
+    let mut missing = scopes.values()
+        .filter(|scope| !scopes.contains_key(&scope.parent))
+        .map(|scope| (scope.table, scope.parent.clone()))
+        .collect::<Vec<_>>();
+    while let Some((child, path)) = missing.pop() {
+        if scopes.contains_key(&path) {
+            continue;
+        }
+        let table = parent_table(tx, child, root).await?;
+        let parent = common::typst_contract::collection_paths(&path)?
+            .into_iter().rev().nth(1).unwrap_or_default();
+        if !scopes.contains_key(&parent) {
+            missing.push((table, parent.clone()));
+        }
+        scopes.insert(path.clone(), Scope::collection(table, &path, parent)?);
+    }
+    let mut links = BTreeMap::new();
+    for (path, scope) in &scopes {
+        if path.is_empty() {
+            continue;
+        }
+        let parent = scopes.get(&scope.parent)
+            .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
+        links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
+    }
+    Ok(DocumentPlan { scopes, links, bindings })
+}
+
+async fn prepare_data(
+    tx: &mut Transaction<'_, Postgres>,
+    plan: &DocumentPlan,
+    record: i64,
+) -> Result<(Value, Vec<SourceRecord>)> {
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    let data = hydrate(tx, "", record, plan, &mut sources, &mut seen).await?;
+    repo::validate_source_limits(&sources)?;
+    Ok((data, sources))
+}
+
+pub(super) async fn prepare_document(
+    db: &sqlx::PgPool,
+    role: &str,
+    request: PrepareDocumentRequest,
+) -> Result<PrepareDocumentResponse> {
+    if request.record_id <= 0 {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57d4f5dfa7bf").into());
+    }
+    let mut tx = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
+    let profile = repo::profile_context(&mut tx, &request.profile_name).await?;
+    let version = request.expected_template_version_id;
+    let root = repo::enabled_root(&mut tx, &profile, &request.template_name, version).await?;
+    crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, root).await?;
+    let plan = load_plan(&mut tx, profile.schema_id, version, root).await?;
+    let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
+    let linked: HashSet<_> = plan.bindings.iter()
+        .filter_map(|binding| binding.source.map(|(table, _)| table))
+        .collect();
+    for &table in tables.union(&linked) {
+        if table != root {
+            crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
+        }
+    }
+    let template = templates::get_on(&mut tx, version).await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
+    repo::ensure_format(&profile, &template)?;
+    let (data, source_records) = prepare_data(&mut tx, &plan, request.record_id).await?;
+    repo::validate_data(&template, &data)?;
+    let collection_rows = source_records.iter().skip(1)
+        .filter(|source| tables.contains(&source.table_def_id)).count();
+    let linked_records = source_records.len() - 1 - collection_rows;
+    tx.commit().await?;
+    Ok(PrepareDocumentResponse {
+        data_json: serde_json::to_string(&data)?,
+        source_records,
+        collection_rows: collection_rows as u32,
+        linked_records: linked_records as u32,
+    })
 }
 
 /// The root row a record of scope `path` belongs to, following each parent
@@ -462,13 +529,12 @@ fn hydrate<'a>(
     tx: &'a mut Transaction<'_, Postgres>,
     path: &'a str,
     record: i64,
-    scopes: &'a BTreeMap<String, Scope>,
-    links: &'a BTreeMap<String, String>,
-    bindings: &'a [Binding],
+    plan: &'a DocumentPlan,
     sources: &'a mut Vec<SourceRecord>,
     seen: &'a mut HashSet<(i64, i64)>,
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
+        let DocumentPlan { scopes, links, bindings } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let row = read_row(tx, scope.table, record, &columns).await?;
@@ -516,7 +582,7 @@ fn hydrate<'a>(
             let mut items = Vec::new();
             for record in records {
                 items.push(
-                    hydrate(tx, child_path, record, scopes, links, bindings, sources, seen).await?,
+                    hydrate(tx, child_path, record, plan, sources, seen).await?,
                 );
             }
             set_path(&mut data, &child.key, Value::Array(items))?;
