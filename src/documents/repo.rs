@@ -617,7 +617,8 @@ pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value)
         );
     }
     for path in template.format.fields(&template.source_code)? {
-        validate_field(data, &path)?;
+        let segments = common::typst_contract::path_segments(&path)?;
+        validate_field(data, &segments)?;
     }
     if template.format == DocumentFormat::PlainText {
         crate::modules::documents_text::template::render(&template.source_code, data)?;
@@ -625,17 +626,16 @@ pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value)
     Ok(())
 }
 
-fn validate_field(data: &Value, path: &str) -> Result<()> {
-    let (segment, remaining) = path
-        .split_once('.')
-        .map(|(head, tail)| (head, Some(tail)))
-        .unwrap_or((path, None));
+fn validate_field(data: &Value, path: &[&str]) -> Result<()> {
+    let Some((&segment, remaining)) = path.split_first() else {
+        return Ok(());
+    };
     let key = segment.strip_suffix("[]").unwrap_or(segment);
     let value = data.get(key).ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-ac771a1d80f8",
-            &[("v0", format!("{}", path))],
+            &[("v0", path.join("."))],
         )
     })?;
     if segment.ends_with("[]") {
@@ -646,12 +646,10 @@ fn validate_field(data: &Value, path: &str) -> Result<()> {
                 &[("v0", format!("{}", key))],
             )
         })?;
-        if let Some(remaining) = remaining {
-            for value in values {
-                validate_field(value, remaining)?;
-            }
+        for value in values {
+            validate_field(value, remaining)?;
         }
-    } else if let Some(remaining) = remaining {
+    } else {
         validate_field(value, remaining)?;
     }
     Ok(())

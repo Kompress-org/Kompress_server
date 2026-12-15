@@ -456,3 +456,42 @@ fn hydrate<'a>(
         Ok(data)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn generated_invoice_validates_dotted_fields_in_header_and_items() {
+        let template = DocumentTemplateVersionRow {
+            id: 1,
+            template_id: 1,
+            template_name: "Invoice".into(),
+            input_table_name: "invoices".into(),
+            format: DocumentFormat::PlainText,
+            version: 1,
+            source_code: concat!(
+                "{{ Zakazka.C.Faktury }} {{ adresar.tel. }} ",
+                "{{ #items }}{{ Tovar.DPH % }} {{ Tovar.ref. }}{{ /items }}"
+            ).into(),
+            source_sha256: String::new(),
+            renderer_version: common::text_template::VERSION.into(),
+            pdf_layout: None,
+            created_by: None,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+        };
+        let mut data = json!({});
+        set_path(&mut data, "Zakazka.C.Faktury", json!("1508")).unwrap();
+        set_path(&mut data, "adresar.tel.", json!("+421 900")).unwrap();
+        let mut item = json!({});
+        set_path(&mut item, "Tovar.DPH %", json!("23")).unwrap();
+        set_path(&mut item, "Tovar.ref.", json!("A1")).unwrap();
+        data["items"] = json!([item, item]);
+        repo::validate_data(&template, &data).unwrap();
+
+        data["items"][1]["Tovar"] = json!({"DPH %": "23", "ref": "A2"});
+        let error = repo::status(repo::validate_data(&template, &data).unwrap_err());
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-ac771a1d80f8");
+    }
+}
