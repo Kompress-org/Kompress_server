@@ -234,6 +234,7 @@ async fn generate(
                 tx, "", root_record, &scopes, &links, &bindings, &mut sources, &mut seen,
             )
             .await?;
+            repo::validate_source_limits(&sources)?;
             let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
             if previous.as_ref().is_some_and(|snapshot| snapshot.data_sha256 == hash) {
                 continue;
@@ -345,6 +346,18 @@ async fn parent_link(
     if matches.len() == 1 {
         return Ok(matches[0].physical_name.clone());
     }
+    let required = required_columns(tx, table).await?;
+    let preferred: Vec<_> = matches.iter()
+        .filter(|column| required.contains(&column.physical_name))
+        .collect();
+    ensure!(preferred.len() == 1, "Collection has no unique required parent link");
+    Ok(preferred[0].physical_name.clone())
+}
+
+async fn required_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+) -> Result<HashSet<String>> {
     let rules = sqlx::query!(
         "SELECT data_key, config FROM table_validation_rules WHERE table_def_id = $1",
         table,
@@ -358,11 +371,7 @@ async fn parent_link(
             required.insert(validation.data_key);
         }
     }
-    let preferred: Vec<_> = matches.iter()
-        .filter(|column| required.contains(&column.physical_name))
-        .collect();
-    ensure!(preferred.len() == 1, "Collection has no unique required parent link");
-    Ok(preferred[0].physical_name.clone())
+    Ok(required)
 }
 
 async fn source_record(
@@ -373,6 +382,9 @@ async fn source_record(
     seen: &mut HashSet<(i64, i64)>,
 ) -> Result<()> {
     if seen.insert((table, record)) {
+        if sources.len() >= repo::MAX_SOURCE_RECORDS {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
+        }
         let crate::catalog::repo::tables::QualifiedName {
             schema_name: profile_name,
             table_name,
@@ -394,17 +406,22 @@ async fn read_row(
     table: i64,
     record: i64,
     columns: &[TableColumnMapping],
-) -> Result<Option<PgRow>> {
+) -> Result<PgRow> {
     let qualified = load(&mut **tx, table).await?.read_sql();
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
     let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
     let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
-    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT current_row.*{currencies} FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE"
     )))
     .bind(record)
     .fetch_optional(&mut **tx)
-    .await?)
+    .await?
+    .ok_or_else(|| crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-document-record-missing",
+        &[("record", record.to_string()), ("table", table.to_string())],
+    ).into())
 }
 
 fn cell(row: &PgRow, column: &TableColumnMapping) -> Result<String> {
@@ -454,8 +471,7 @@ fn hydrate<'a>(
     Box::pin(async move {
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
-        let row = read_row(tx, scope.table, record, &columns).await?
-            .ok_or_else(|| anyhow::anyhow!("Document scope row is missing"))?;
+        let row = read_row(tx, scope.table, record, &columns).await?;
         source_record(tx, scope.table, record, sources, seen).await?;
         let mut data = json!({});
         for binding in bindings.iter().filter(|binding| binding.scope == path) {
@@ -464,16 +480,21 @@ fn hydrate<'a>(
             let value = if let Some((table, source_column)) = binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
                 let linked: Option<i64> = row.try_get(column.physical_name.as_str())?;
-                let linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-                if let Some((record, linked_row)) = match linked {
-                    Some(record) => read_row(tx, table, record, &linked_columns).await?.map(|row| (record, row)),
-                    None => None,
-                } {
+                if let Some(record) = linked {
+                    let linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
+                    let linked_row = read_row(tx, table, record, &linked_columns).await?;
                     let column = linked_columns.iter().find(|column| column.id == source_column)
                         .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
                     source_record(tx, table, record, sources, seen).await?;
                     cell(&linked_row, column)?
                 } else {
+                    if required_columns(tx, scope.table).await?.contains(&column.physical_name) {
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition,
+                            "server-document-link-required",
+                            &[("column", column.display_name.clone()), ("record", record.to_string())],
+                        ).into());
+                    }
                     String::new()
                 }
             } else {
@@ -484,10 +505,14 @@ fn hydrate<'a>(
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
             let qualified = load(&mut **tx, child.table).await?.read_sql();
             let records: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {qualified} WHERE {} = $1 AND deleted = FALSE ORDER BY id LIMIT 501",
+                "SELECT id FROM {qualified} WHERE {} = $1 AND deleted = FALSE ORDER BY id LIMIT $2",
                 quote(&links[child_path])
-            ))).bind(record).fetch_all(&mut **tx).await?;
-            ensure!(records.len() <= 500, "Document collection exceeds 500 rows per parent");
+            )))
+            .bind(record)
+            .bind((repo::MAX_COLLECTION_ROWS + 1) as i64)
+            .fetch_all(&mut **tx)
+            .await?;
+            repo::validate_collection_size(child_path, records.len())?;
             let mut items = Vec::new();
             for record in records {
                 items.push(
@@ -504,6 +529,13 @@ fn hydrate<'a>(
 mod tests {
     use super::*;
     use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+
+    #[test]
+    fn collection_limit_rejects_overflow_without_truncating() {
+        repo::validate_collection_size("items[]", 500).unwrap();
+        let error = repo::validate_collection_size("items[]", 501).unwrap_err();
+        assert_eq!(repo::status(error).code(), tonic::Code::ResourceExhausted);
+    }
 
     #[test]
     fn nested_collections_keep_object_prefixes_relative_to_each_parent() {

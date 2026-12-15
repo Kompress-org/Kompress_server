@@ -118,19 +118,38 @@ pub(crate) async fn profile_context(
     })
 }
 
+pub(super) const MAX_SOURCE_RECORDS: usize = 4096;
+pub(super) const MAX_COLLECTION_ROWS: usize = 500;
+
+pub(super) fn validate_source_limits(sources: &[SourceRecord]) -> Result<()> {
+    if sources.len() > MAX_SOURCE_RECORDS
+        || serde_json::to_vec(sources)?.len() > 4 * 1024 * 1024
+    {
+        return Err(
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn validate_collection_size(key: &str, count: usize) -> Result<()> {
+    if count > MAX_COLLECTION_ROWS {
+        return Err(crate::i18n::status_args(
+            tonic::Code::ResourceExhausted,
+            "server-document-collection-limit",
+            &[("collection", key.to_owned()), ("limit", MAX_COLLECTION_ROWS.to_string())],
+        ).into());
+    }
+    Ok(())
+}
+
 pub async fn generate_document(
     db: &PgPool,
     input: GeneratedDocumentInput,
 ) -> Result<GeneratedDocumentResult> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
-    if input.source_records.len() > 4096
-        || serde_json::to_vec(&input.source_records)?.len() > 4 * 1024 * 1024
-    {
-        return Err(
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into(),
-        );
-    }
+    validate_source_limits(&input.source_records)?;
     let primary = input
         .source_records
         .first()
@@ -646,6 +665,7 @@ fn validate_field(data: &Value, path: &[&str]) -> Result<()> {
                 &[("v0", format!("{}", key))],
             )
         })?;
+        validate_collection_size(key, values.len())?;
         for value in values {
             validate_field(value, remaining)?;
         }
