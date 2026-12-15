@@ -2,6 +2,7 @@ use super::{
     model::{self, Binding, Conversion, FieldBinding, Fields, Resource},
     storage, tables,
 };
+use crate::capabilities::RowOptions;
 use crate::catalog::shared::{
     column_mapping::{TableColumnMapping, load_table_column_mappings},
     table_source,
@@ -243,6 +244,7 @@ impl Mapping {
         key: uuid::Uuid,
         data: &Fields,
         indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        options: Option<RowOptions>,
     ) -> Result<(i64, i64), Status> {
         // The exchange has no script runtime; the server fills computed columns.
         let row = crate::tables_data::operations::post_table_data_server_computed(
@@ -255,6 +257,7 @@ impl Mapping {
             actor,
             key,
             indexer,
+            options,
         )
         .await?;
         Ok((row.inserted_id, row.row_revision))
@@ -269,6 +272,7 @@ impl Mapping {
         revision: i64,
         data: &Fields,
         indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        options: Option<RowOptions>,
     ) -> Result<i64, Status> {
         let request = PutTableDataRequest {
             profile_name: profile.into(),
@@ -277,7 +281,7 @@ impl Mapping {
             expected_revision: revision,
             data: self.incoming(db, data).await?,
         };
-        Ok(put_confirming(db, request, actor, indexer)
+        Ok(put_confirming(db, request, actor, indexer, options)
             .await?
             .row_revision)
     }
@@ -480,9 +484,10 @@ pub(super) async fn put_confirming(
     request: PutTableDataRequest,
     actor: uuid::Uuid,
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    options: Option<RowOptions>,
 ) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, Status> {
     use crate::tables_data::operations::put_table_data_server_computed as put;
-    match put(db, request.clone(), actor, indexer, false, Vec::new()).await {
+    match put(db, request.clone(), actor, indexer, false, Vec::new(), options.clone()).await {
         Err(error)
             if error
                 .metadata()
@@ -500,7 +505,7 @@ pub(super) async fn put_confirming(
                 .filter(|profile| !profile.is_empty())
                 .map(str::to_string)
                 .collect();
-            put(db, request, actor, indexer, true, affected).await
+            put(db, request, actor, indexer, true, affected, options).await
         }
         result => result,
     }
@@ -707,11 +712,11 @@ mod tests {
         let actor = uuid::Uuid::new_v4();
         let request = uuid::Uuid::new_v4();
         let first = map
-            .insert(&db, "eshop_mapping", actor, request, &data, &sender)
+            .insert(&db, "eshop_mapping", actor, request, &data, &sender, None)
             .await
             .unwrap();
         let retry = map
-            .insert(&db, "eshop_mapping", actor, request, &data, &sender)
+            .insert(&db, "eshop_mapping", actor, request, &data, &sender, None)
             .await
             .unwrap();
         assert_eq!(first, retry);
@@ -731,6 +736,7 @@ mod tests {
                 revision,
                 &patch,
                 &sender,
+                None,
             )
             .await
             .unwrap();
@@ -743,7 +749,8 @@ mod tests {
                 first.0,
                 revision,
                 &patch,
-                &sender
+                &sender,
+                None
             )
             .await
             .is_err()

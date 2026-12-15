@@ -189,6 +189,7 @@ pub(crate) async fn put_table_data_server_computed(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
+    options: Option<crate::capabilities::RowOptions>,
 ) -> Result<PutTableDataResponse, Status> {
     put_table_data_attempt(
         db_pool,
@@ -198,7 +199,7 @@ pub(crate) async fn put_table_data_server_computed(
         None,
         confirmed,
         &expected_affected_profiles,
-        None,
+        options,
         Some(actor_id),
         ComputedValues::Server,
     )
@@ -299,6 +300,7 @@ struct EditHistory<'a> {
     source: &'a TableSource,
     record_id: i64,
     row_version: i64,
+    shared: bool,
     data_since: Option<jiff::Timestamp>,
     actor: Uuid,
     confirmed: bool,
@@ -344,6 +346,7 @@ impl EditHistory<'_> {
             changed_at.duration_since(since) >= jiff::SignedDuration::from_hours(24)
         });
         if !stable
+            && !self.shared
             && !super::row_versioning::version_has_copied_references(
                 tx,
                 table_id,
@@ -757,7 +760,14 @@ async fn put_table_data_attempt_with_transaction(
         ));
     }
 
+    #[cfg(feature = "custom_eshop")]
+    let shared = source.history() == HistoryPolicy::ManagedVersions
+        && capability_state.iter().any(|state| matches!(state, crate::capabilities::ModuleWriteState::Eshop(..)))
+        && crate::modules::eshop::shared_revision(&mut tx, table_def.id, record_id, current_revision).await?;
+    #[cfg(not(feature = "custom_eshop"))]
+    let shared = false;
     let history = EditHistory {
+        shared,
         target: &resolved,
         source: &source,
         record_id,
@@ -1413,6 +1423,8 @@ async fn put_table_data_attempt_with_transaction(
         }
     };
 
+    #[cfg(feature = "custom_eshop")]
+    let stock = crate::modules::eshop::StockTarget::lock(&mut tx, capability_values).await?;
     let mut touched_ledger_targets = std::collections::BTreeSet::new();
     for (script_id, effects) in ledger_effects_by_script {
         let origin = crate::ledgers::ContributionOrigin::Script(script_id);
@@ -1476,6 +1488,10 @@ async fn put_table_data_attempt_with_transaction(
     }
     crate::ledgers::refresh::recompute_targets(&mut tx, &profile_name, &touched_ledger_targets)
         .await?;
+    #[cfg(feature = "custom_eshop")]
+    if let Some(stock) = stock {
+        stock.finish(&mut tx, &touched_ledger_targets).await?;
+    }
     let script_overrides =
         super::script_overrides::warnings(&mut **tx, table_def.id, updated_id).await?;
 
@@ -1528,6 +1544,12 @@ async fn put_table_data_attempt_with_transaction(
         Some(&saved_conversions),
     )
     .await?;
+    #[cfg(feature = "custom_eshop")]
+    if shared && !wrote_data && settlement_plan.changed_columns().is_empty() {
+        crate::modules::eshop::unchanged(
+            &mut tx, schema_id, table_def.id, record_id, current_revision, source_row_revision,
+        ).await?;
+    }
     history.before_settlement(&mut tx, &mut settlement_plan, wrote_data).await?;
     crate::column_types::conversion::apply_settlement(&mut tx, settlement_plan, &save_context)
         .await?;

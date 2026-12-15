@@ -199,8 +199,9 @@ pub(crate) async fn post_table_data_server_computed(
     actor_id: Uuid,
     idempotency_key: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
+    options: Option<crate::capabilities::RowOptions>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, None);
+    let request_hash = post_request_hash(&request, options.as_ref());
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -208,7 +209,7 @@ pub(crate) async fn post_table_data_server_computed(
         true,
         "UTC",
         None,
-        None,
+        options,
         Some(actor_id),
         Some(PostIdempotency {
             actor_id,
@@ -1190,6 +1191,8 @@ async fn post_table_data_attempt(
     };
 
     let quantity_reconciliation_started = Instant::now();
+    #[cfg(feature = "custom_eshop")]
+    let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
     let mut touched_ledger_targets = std::collections::BTreeSet::new();
     for (script_id, effects) in ledger_effects_by_script {
         let origin = crate::ledgers::ContributionOrigin::Script(script_id);
@@ -1242,6 +1245,10 @@ async fn post_table_data_attempt(
     .await?;
     crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
         .await?;
+    #[cfg(feature = "custom_eshop")]
+    if let Some(stock) = stock {
+        stock.finish(&mut **tx, &touched_ledger_targets).await?;
+    }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_values {
@@ -1497,5 +1504,6 @@ fn insert_futures_are_send(
         Uuid::nil(),
         Uuid::nil(),
         indexer_tx,
+        None,
     ));
 }

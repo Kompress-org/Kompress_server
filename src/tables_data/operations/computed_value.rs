@@ -331,6 +331,7 @@ mod server_computed_tests {
             actor,
             uuid::Uuid::new_v4(),
             &indexer,
+            None,
         )
         .await
         .unwrap()
@@ -346,6 +347,7 @@ mod server_computed_tests {
             actor,
             uuid::Uuid::new_v4(),
             &indexer,
+            None,
         )
         .await;
         // A sent value that differs from the script's result is a mismatch.
@@ -379,6 +381,7 @@ mod server_computed_tests {
             &indexer,
             false,
             Vec::new(),
+            None,
         )
         .await
         .unwrap();
