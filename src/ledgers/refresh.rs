@@ -290,12 +290,13 @@ async fn recompute_table_rows(
         if owner.as_ref().is_some_and(|column| changed_targets.contains(column)) {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
         }
-        crate::tables_data::row_locks::with_allowed_frozen_projection_columns(
+        crate::tables_data::row_locks::guard_row_mutation(
             tx,
             source.schema_id,
             table_id,
             row_id,
             &changed_targets,
+            crate::tables_data::row_locks::RowMutationKind::Update,
         )
         .await?;
 

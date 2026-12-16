@@ -402,6 +402,102 @@ async fn nested_owners_use_live_ids_even_when_copied_links_pin_an_earlier_versio
 }
 
 #[tokio::test]
+async fn an_owner_lock_protects_grandchildren_and_both_sides_of_moves() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("parts", vec![column("line", "link(lines)"), column("note", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("parts", owned_by("line")).await.unwrap();
+    let a = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let b = f.post("orders", vec![("title", text("B"))]).await.unwrap();
+    let first = f.post("lines", vec![("order", link_cell(a))]).await.unwrap();
+    let second = f.post("lines", vec![("order", link_cell(b))]).await.unwrap();
+    let part = f.post("parts", vec![("line", link_cell(first))]).await.unwrap();
+    let other = f.post("parts", vec![("line", link_cell(second))]).await.unwrap();
+    let separate = f.post("parts", vec![("line", link_cell(first))]).await.unwrap();
+    f.freeze("parts", separate).await.unwrap();
+    f.freeze("orders", a).await.unwrap();
+
+    assert_refused(f.post("parts", vec![("line", link_cell(first))]).await);
+    assert_refused(f.put("parts", part, vec![("note", text("edit"))]).await);
+    assert_refused(f.delete("parts", part).await);
+    assert_refused(f.put("parts", part, vec![("line", link_cell(second))]).await);
+    assert_refused(f.put("parts", other, vec![("line", link_cell(first))]).await);
+    assert_refused(f.snapshot("parts", part).await);
+    assert_refused(f.freeze("parts", part).await);
+    assert_refused(f.unfreeze("parts", separate, "reopen").await);
+    f.put("parts", other, vec![("note", text("unrelated"))]).await.unwrap();
+    assert!(f.saved_versions("parts", part).await.is_empty());
+
+    f.unfreeze("orders", a, "reopen").await.unwrap();
+    f.put("parts", part, vec![("note", text("allowed"))]).await.unwrap();
+    assert_refused(f.put("parts", separate, vec![("note", text("still locked"))]).await);
+    f.unfreeze("parts", separate, "independent").await.unwrap();
+    server::tables_data::seal_row(
+        &f.pool, &f.profile, "orders", a, f.revision("orders", a).await, None, "final",
+    ).await.unwrap();
+    assert_refused(f.put("parts", part, vec![("note", text("sealed"))]).await);
+    assert_refused(f.put("parts", part, vec![("line", link_cell(second))]).await);
+}
+
+#[tokio::test]
+async fn delivery_can_reference_a_locked_line_but_cannot_post_into_its_owned_stock() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("ordered", "int")]).await;
+    f.define("materials", vec![
+        column("line", "link(lines)"),
+        ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("materials", owned_by("line")).await.unwrap();
+    f.define("deliveries", vec![
+        column("line", "link(lines)"),
+        ColumnDefinition { quantity_ledger: true, ..column("delivered", "int") },
+    ]).await;
+    for (table, link, target, balance) in [
+        ("moves", "material", "materials", "stock"),
+        ("receipts", "delivery", "deliveries", "delivered"),
+    ] {
+        f.define(table, vec![
+            column(link, &format!("link({target})")),
+            ColumnDefinition {
+                ledger_postings: vec![LedgerPostingDefinition {
+                    link_column: link.into(),
+                    target_column: balance.into(),
+                    date_column: String::new(),
+                    direction: LedgerPostingDirection::Add.into(),
+                }],
+                ..column("quantity", "int")
+            },
+        ]).await;
+    }
+    let order = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let line = f.post("lines", vec![
+        ("order", link_cell(order)), ("ordered", integer(100)),
+    ]).await.unwrap();
+    let material = f.post("materials", vec![("line", link_cell(line))]).await.unwrap();
+    let posting = |n| vec![("material", link_cell(material)), ("quantity", integer(n))];
+    let original = f.post("moves", posting(100)).await.unwrap();
+    let revision = f.revision("materials", material).await;
+    f.freeze("orders", order).await.unwrap();
+    assert_refused(f.post("moves", posting(30)).await);
+    assert_refused(f.put("moves", original, vec![("quantity", integer(90))]).await);
+    assert_eq!(f.read("moves", original, "quantity").await, "100");
+
+    let delivery = f.post("deliveries", vec![("line", link_cell(line))]).await.unwrap();
+    f.post("receipts", vec![("delivery", link_cell(delivery)), ("quantity", integer(30))]).await.unwrap();
+    assert_eq!(f.read("deliveries", delivery, "delivered").await, "30");
+    assert_eq!(f.read("lines", line, "ordered").await, "100");
+    assert_eq!(f.revision("materials", material).await, revision);
+    assert_eq!(f.read("materials", material, "stock").await, "100");
+    f.unfreeze("orders", order, "reopen").await.unwrap();
+    f.post("moves", posting(5)).await.unwrap();
+    assert_eq!(f.read("materials", material, "stock").await, "105");
+}
+
+#[tokio::test]
 async fn the_catalog_rejects_virtual_owners_and_cycles_only_on_explicit_edges() {
     use common::proto::kompress::table_definition::{AddTableColumnsRequest, LinkedValueDefinition};
 
@@ -1207,6 +1303,14 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
     assert!(fixture.saved_versions(&goods, id).await.is_empty());
     assert_eq!(fixture.version(&goods, id).await, 1);
 
+    fixture
+        .post(
+            &moves,
+            vec![("goods", link_cell(id)), ("quantity", integer(3))],
+        )
+        .await
+        .unwrap();
+
     assert_eq!(
         fixture.freeze(&goods, id).await.unwrap(),
         FreezeState::Frozen
@@ -1216,13 +1320,9 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
             .put(&goods, id, vec![("name", text("Edited"))])
             .await,
     );
-    fixture
-        .post(
-            &moves,
-            vec![("goods", link_cell(id)), ("quantity", integer(3))],
-        )
-        .await
-        .unwrap();
+    assert_refused(
+        fixture.post(&moves, vec![("goods", link_cell(id)), ("quantity", integer(1))]).await,
+    );
     assert_eq!(fixture.read(&goods, id, "stock").await, "3");
     assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
     assert_refused(fixture.unfreeze(&goods, id, "typo").await);
@@ -1291,7 +1391,7 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
 }
 
 #[tokio::test]
-async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_them() {
+async fn locked_documents_reject_postings_and_keep_derived_values() {
     let fixture = Fixture::new().await;
     let invoices = suffixed("ledger_invoices");
     let payments = suffixed("ledger_payments");
@@ -1369,27 +1469,6 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
         )
         .await
         .unwrap();
-    assert_eq!(fixture.freeze(&invoices, id).await.unwrap(), FreezeState::Frozen);
-
-    // Only the ledger column and what reads it stay open to projections.
-    let mut allowed: Vec<String> = sqlx::query_scalar(
-        "SELECT allow_projection_columns FROM table_row_locks
-         WHERE schema_id = (SELECT schema_id FROM table_definitions WHERE id = $1)
-           AND table_definition_id = $1 AND row_id = $2 AND owner_module = 'manual' AND owner_ref = 'freeze'",
-    )
-    .bind(invoice_table_id)
-    .bind(id)
-    .fetch_one(&*fixture.pool)
-    .await
-    .unwrap();
-    allowed.sort();
-    let mut expected = vec![
-        fixture.physical(&invoices, "paid_amount").await,
-        fixture.physical(&invoices, "remaining_due").await,
-    ];
-    expected.sort();
-    assert_eq!(allowed, expected);
-
     fixture
         .post(
             &payments,
@@ -1400,6 +1479,10 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
     assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
     assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
     assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
+    assert_eq!(fixture.freeze(&invoices, id).await.unwrap(), FreezeState::Frozen);
+    assert_refused(
+        fixture.post(&payments, vec![("invoice", link_cell(id)), ("amount", integer(10))]).await,
+    );
     assert_eq!(fixture.freeze_state(&invoices, id).await, "frozen");
 
     assert_refused(
@@ -1415,26 +1498,8 @@ async fn a_frozen_document_accepts_ledger_postings_and_recomputes_what_reads_the
             )
             .await,
     );
-    // The projection allowlist does not reach a column outside it.
-    let doubled = fixture.physical(&invoices, "doubled_total").await;
-    let schema_id: i64 =
-        sqlx::query_scalar("SELECT schema_id FROM table_definitions WHERE id = $1")
-            .bind(invoice_table_id)
-            .fetch_one(&*fixture.pool)
-            .await
-            .unwrap();
-    let mut tx = fixture.pool.begin().await.unwrap();
-    assert_refused(
-        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
-            &mut tx,
-            schema_id,
-            invoice_table_id,
-            id,
-            std::slice::from_ref(&doubled),
-        )
-        .await,
-    );
-    tx.rollback().await.unwrap();
+    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
+    assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
     assert_eq!(fixture.read(&invoices, id, "total").await, "100");
     assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
 }

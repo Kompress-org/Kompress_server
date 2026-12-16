@@ -229,6 +229,11 @@ pub(crate) async fn resolve_writes_with_versions(
                             &[("v0", link.display_name.clone())],
                         ));
                     }
+                    if retired == Some(false) {
+                        crate::tables_data::row_locks::guard_reference_owners(
+                            tx, &source, link.target_table_id, row_id,
+                        ).await?;
+                    }
                 }
                 let history = source.history()
                     == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;

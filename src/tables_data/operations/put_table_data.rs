@@ -296,7 +296,7 @@ async fn enforce_version_impact(
 }
 
 struct EditHistory<'a> {
-    owners: Option<crate::tables_data::row_locks::OwnerRows>,
+    owners: Option<crate::tables_data::row_locks::OwnerChain>,
     target: &'a ResolvedTable,
     source: &'a TableSource,
     record_id: i64,

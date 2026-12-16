@@ -1,12 +1,10 @@
 //! Row lifecycle locks.
 //!
 //! A module freezes, seals or column-locks one managed row by holding a lock
-//! in `table_row_locks`. Several owners may hold locks on the same row; the
-//! row's effective state is the strongest lock (`Sealed` > `Frozen` > open)
-//! and is mirrored into the row's physical `freeze_state` column. The
-//! `enforce_row_immutability` trigger makes `Sealed` rows permanently
-//! immutable at the database level; `Frozen` locks, column locks, retirement,
-//! and projection allowlists are enforced here in Rust.
+//! in `table_row_locks`. The strongest local lock is mirrored in
+//! `freeze_state`. Writes also check each owner without overwriting the
+//! child's own locks. The `enforce_row_immutability` trigger additionally
+//! protects locally sealed rows at the database level.
 //!
 //! Every query here binds `schema_id`: `table_row_locks` is shared by all
 //! profiles.
@@ -101,7 +99,6 @@ pub struct RowLockSpec {
     pub owner_ref: String,
     pub lock_level: RowLockLevel,
     pub locked_columns: Vec<String>,
-    pub allow_projection_columns: Vec<String>,
     pub locked_by: Option<Uuid>,
     pub reason: String,
 }
@@ -118,16 +115,9 @@ impl RowLockSpec {
             RowLockLevel::Frozen | RowLockLevel::Sealed if !self.locked_columns.is_empty() => {
                 return Err(invalid_lock("only a column lock names locked columns"));
             }
-            RowLockLevel::Sealed if !self.allow_projection_columns.is_empty() => {
-                return Err(invalid_lock("a sealed row accepts no projection"));
-            }
             _ => {}
         }
-        for column in self
-            .locked_columns
-            .iter()
-            .chain(&self.allow_projection_columns)
-        {
+        for column in &self.locked_columns {
             if !physical_columns.contains(column) || is_system_column(column) {
                 return Err(invalid_lock(&format!("unknown column '{column}'")));
             }
@@ -146,7 +136,6 @@ pub struct RowLockRecord {
     pub owner_ref: String,
     pub lock_level: RowLockLevel,
     pub locked_columns: Vec<String>,
-    pub allow_projection_columns: Vec<String>,
     pub locked_by: Option<Uuid>,
     pub locked_at: jiff::Timestamp,
     pub reason: String,
@@ -176,9 +165,6 @@ impl RowLockRecord {
             locked_columns: row
                 .try_get("locked_columns")
                 .map_err(crate::error::internal)?,
-            allow_projection_columns: row
-                .try_get("allow_projection_columns")
-                .map_err(crate::error::internal)?,
             locked_by: row.try_get("locked_by").map_err(crate::error::internal)?,
             locked_at: locked_at.to_jiff(),
             reason: row.try_get("reason").map_err(crate::error::internal)?,
@@ -202,7 +188,7 @@ pub enum RetirementChange {
 }
 
 const LOCK_COLUMNS: &str = "id, schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, \
-     locked_columns, allow_projection_columns, locked_by, locked_at, reason";
+     locked_columns, locked_by, locked_at, reason";
 
 /// Takes or replaces `spec.owner_module`/`spec.owner_ref`'s lock on the row
 /// and moves the row's `freeze_state` to the strongest remaining lock.
@@ -289,12 +275,11 @@ async fn acquire_row_lock_changing(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO table_row_locks
              (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
-              locked_columns, allow_projection_columns, locked_by, reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              locked_columns, locked_by, reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
              lock_level = EXCLUDED.lock_level,
              locked_columns = EXCLUDED.locked_columns,
-             allow_projection_columns = EXCLUDED.allow_projection_columns,
              locked_by = EXCLUDED.locked_by,
              locked_at = CURRENT_TIMESTAMP,
              reason = EXCLUDED.reason
@@ -307,7 +292,6 @@ async fn acquire_row_lock_changing(
     .bind(&spec.owner_ref)
     .bind(spec.lock_level.as_str())
     .bind(&spec.locked_columns)
-    .bind(&spec.allow_projection_columns)
     .bind(spec.locked_by)
     .bind(&spec.reason)
     .fetch_one(&mut **tx)
@@ -530,14 +514,13 @@ pub async fn acquire_row_locks_batch_in_tx(
     sqlx::query(
         "INSERT INTO table_row_locks
              (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
-              locked_columns, allow_projection_columns, locked_by, reason)
-         SELECT $1, $2, target.row_id, $4, $5, $6, $7, $8, $9, $10
+              locked_columns, locked_by, reason)
+         SELECT $1, $2, target.row_id, $4, $5, $6, $7, $8, $9
          FROM unnest($3::BIGINT[]) AS target(row_id)
          ORDER BY target.row_id
          ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
              lock_level = EXCLUDED.lock_level,
              locked_columns = EXCLUDED.locked_columns,
-             allow_projection_columns = EXCLUDED.allow_projection_columns,
              locked_by = EXCLUDED.locked_by,
              locked_at = CURRENT_TIMESTAMP,
              reason = EXCLUDED.reason
@@ -550,7 +533,6 @@ pub async fn acquire_row_locks_batch_in_tx(
     .bind(&spec.owner_ref)
     .bind(spec.lock_level.as_str())
     .bind(&spec.locked_columns)
-    .bind(&spec.allow_projection_columns)
     .bind(spec.locked_by)
     .bind(&spec.reason)
     .execute(&mut *tx)
@@ -566,9 +548,7 @@ pub async fn acquire_row_locks_batch_in_tx(
 
 /// Freezes rows a module recorded, table by table in id order: a closed
 /// period freezes the rows it posted. Tables outside the profile, deleted
-/// tables and tables without row locks are skipped. A table whose policy lets
-/// frozen rows take ledger projections keeps its declared ledger columns open
-/// to them.
+/// tables and tables without row locks are skipped.
 pub async fn freeze_rows_in_tx(
     tx: &mut PgConnection,
     schema_id: i64,
@@ -589,12 +569,6 @@ pub async fn freeze_rows_in_tx(
         if !table_in_schema(tx, schema_id, table_definition_id).await? {
             continue;
         }
-        let allow_projection_columns =
-            crate::table_definition::lifecycle_policy::frozen_projection_columns_in_tx(
-                tx,
-                table_definition_id,
-            )
-            .await?;
         acquire_row_locks_batch_in_tx(
             tx,
             schema_id,
@@ -605,7 +579,6 @@ pub async fn freeze_rows_in_tx(
                 owner_ref: owner_ref.into(),
                 lock_level: RowLockLevel::Frozen,
                 locked_columns: Vec::new(),
-                allow_projection_columns,
                 locked_by,
                 reason: reason.into(),
             },
@@ -654,7 +627,6 @@ pub async fn seal_all_live_rows_in_table(
             owner_ref: owner_ref.into(),
             lock_level: RowLockLevel::Sealed,
             locked_columns: Vec::new(),
-            allow_projection_columns: Vec::new(),
             locked_by,
             reason: reason.into(),
         },
@@ -865,64 +837,8 @@ pub async fn guard_row_mutation(
     Ok(())
 }
 
-/// Checks that a ledger projection may write `target_physical_columns` on the
-/// row. Refuses sealed rows, locked columns, and frozen rows whose lock
-/// allowlist does not cover every target column.
-pub async fn with_allowed_frozen_projection_columns(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    table_definition_id: i64,
-    row_id: i64,
-    target_physical_columns: &[String],
-) -> Result<(), Status> {
-    let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
-    if let Some(lock) = locks
-        .iter()
-        .find(|lock| lock.lock_level == RowLockLevel::Sealed)
-    {
-        return Err(crate::i18n::status_args(
-            Code::FailedPrecondition,
-            "server-row-lock-sealed",
-            &[("owner", lock.owner())],
-        ));
-    }
-    for lock in &locks {
-        if lock.lock_level != RowLockLevel::Columns {
-            continue;
-        }
-        if let Some(column) = target_physical_columns
-            .iter()
-            .find(|column| lock.locked_columns.contains(column))
-        {
-            return Err(column_locked(tx, table_definition_id, lock, column).await);
-        }
-    }
-    let frozen = locks
-        .iter()
-        .filter(|lock| lock.lock_level == RowLockLevel::Frozen)
-        .collect::<Vec<_>>();
-    if frozen.is_empty() || target_physical_columns.is_empty() {
-        return Ok(());
-    }
-    for lock in &frozen {
-        if let Some(column) = target_physical_columns
-            .iter()
-            .find(|column| !lock.allow_projection_columns.contains(column))
-        {
-            let column = column_label(tx, table_definition_id, column).await;
-            return Err(crate::i18n::status_args(
-                Code::FailedPrecondition,
-                "server-row-lock-projection",
-                &[("owner", lock.owner()), ("column", column)],
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// [`with_allowed_frozen_projection_columns`] for a ledger target known only
-/// by its table definition.
-pub(crate) async fn allow_ledger_projection(
+/// A projection is a row update, including when a module posts it.
+pub(crate) async fn guard_ledger_projection(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     row_id: i64,
@@ -934,12 +850,8 @@ pub(crate) async fn allow_ledger_projection(
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-    with_allowed_frozen_projection_columns(
-        tx,
-        schema_id,
-        table_definition_id,
-        row_id,
-        target_physical_columns,
+    guard_row_mutation(
+        tx, schema_id, table_definition_id, row_id, target_physical_columns, RowMutationKind::Update,
     )
     .await
 }
@@ -1129,9 +1041,191 @@ fn missing_owner() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-owner-required")
 }
 
-pub(crate) struct OwnerRows {
+/// Locked once, before history or data writes. Both sides of a transfer
+/// share one chain, so a common ancestor is considered only once.
+pub(crate) struct OwnerChain {
+    pub levels: Vec<OwnerLevel>,
+}
+
+pub(crate) struct OwnerLevel {
     pub table_id: i64,
-    pub ids: Vec<i64>,
+    pub source: TableSource,
+    pub rows: Vec<OwnerRow>,
+}
+
+pub(crate) struct OwnerRow {
+    pub id: i64,
+    pub version: i64,
+    #[cfg(feature = "custom_eshop")]
+    pub revision: i64,
+    pub since: jiff::Timestamp,
+}
+
+/// Resolve only declared ownership. A deleted or broken owner definition
+/// must not turn a restricted child into a freely writable row.
+pub(crate) async fn owner_link(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<Option<(i64, String)>, Status> {
+    let (column, parent): (Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT child.lifecycle_policy->>'owner_link_column', parent.id
+         FROM active_table_definitions child
+         LEFT JOIN table_definition_columns col ON col.table_definition_id = child.id
+           AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
+           AND col.child_link_column_id IS NULL
+         LEFT JOIN table_definition_links link ON link.column_id = col.id AND link.source_table_id = child.id
+         LEFT JOIN active_table_definitions parent ON parent.id = link.linked_table_id
+           AND parent.schema_id = child.schema_id
+         WHERE child.id = $1 FOR SHARE OF child",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    match column {
+        Some(column) => Ok(Some((parent.ok_or_else(missing_owner)?, column))),
+        None => Ok(None),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerAccess {
+    Change,
+    Reference,
+}
+
+/// Walk live owner IDs even when the link's display values are COPIED.
+/// Row locks serialize the decision with ancestor moves and state changes.
+async fn lock_owners(
+    tx: &mut Transaction<'_, Postgres>,
+    mut table_id: i64,
+    mut ids: BTreeSet<i64>,
+    access: OwnerAccess,
+) -> Result<OwnerChain, Status> {
+    let mut levels = Vec::new();
+    let mut seen = BTreeSet::new();
+    loop {
+        if !seen.insert(table_id) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+        if source.storage.is_some() {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let parent = owner_link(tx, table_id).await?;
+        let owner = parent.as_ref().map_or_else(
+            || "NULL::bigint".to_owned(),
+            |(_, column)| format!("live.{}", quote(column)),
+        );
+        // Edits, moves and lifecycle actions lock the affected row FOR UPDATE.
+        // Serialize changes to the same tree, but allow independent references
+        // to coexist with each other and with ledger balance updates.
+        let lock = match access {
+            OwnerAccess::Change => "NO KEY UPDATE",
+            OwnerAccess::Reference => "KEY SHARE",
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT live.id, live.version, live.row_revision, live.freeze_state,
+                    live.retired_at IS NOT NULL AS retired, {owner} AS owner_id,
+                    COALESCE(changes.changed_at, live.created_at) AS data_since
+             FROM {} live
+             LEFT JOIN table_row_data_changes changes
+               ON changes.table_definition_id = $1 AND changes.row_id = live.id
+             WHERE live.id = ANY($2) AND NOT live.deleted AND {}
+             ORDER BY live.id FOR {lock} OF live",
+            source.physical_relation(), source.scope_predicate(),
+        )))
+        .bind(table_id)
+        .bind(ids.iter().copied().collect::<Vec<_>>())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if rows.len() != ids.len() {
+            return Err(missing_owner());
+        }
+        let mut next = BTreeSet::new();
+        let mut members = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+            let retired: bool = row.try_get("retired").map_err(crate::error::internal)?;
+            let state = FreezeState::parse(
+                row.try_get("freeze_state").map_err(crate::error::internal)?,
+            )?;
+            if retired || (access == OwnerAccess::Change && state != FreezeState::Open) {
+                let key = if retired {
+                    "server-owner-retired"
+                } else if state == FreezeState::Sealed {
+                    "server-owner-sealed"
+                } else {
+                    "server-owner-locked"
+                };
+                return Err(crate::i18n::status_args(
+                    Code::FailedPrecondition, key,
+                    &[("table", source.relation.clone()), ("row", id.to_string())],
+                ));
+            }
+            if parent.is_some() {
+                let parent_id: Option<i64> = row.try_get("owner_id").map_err(crate::error::internal)?;
+                next.insert(parent_id.ok_or_else(missing_owner)?);
+            }
+            if access == OwnerAccess::Change {
+                members.push(OwnerRow {
+                    id,
+                    version: row.try_get("version").map_err(crate::error::internal)?,
+                    #[cfg(feature = "custom_eshop")]
+                    revision: row.try_get("row_revision").map_err(crate::error::internal)?,
+                    since: row.try_get::<jiff_sqlx::Timestamp, _>("data_since")
+                        .map_err(crate::error::internal)?.to_jiff(),
+                });
+            }
+        }
+        if access == OwnerAccess::Change {
+            levels.push(OwnerLevel { table_id, source, rows: members });
+        }
+        let Some((parent_table, _)) = parent else {
+            return Ok(OwnerChain { levels });
+        };
+        table_id = parent_table;
+        ids = next;
+    }
+}
+
+pub(crate) async fn guard_owner_chain(
+    tx: &mut Transaction<'_, Postgres>,
+    parent: i64,
+    ids: BTreeSet<i64>,
+) -> Result<OwnerChain, Status> {
+    lock_owners(tx, parent, ids, OwnerAccess::Change).await
+}
+
+/// A new reference may point at a locked row but not a retired one.
+/// Existing references are not re-selected when an unrelated field changes.
+pub(crate) async fn guard_reference_owners(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_id: i64,
+    row_id: i64,
+) -> Result<(), Status> {
+    if source.storage.is_none() && let Some((parent, column)) = owner_link(tx, table_id).await? {
+        let id = stored_parent(tx, source, &column, row_id).await?.ok_or_else(missing_owner)?;
+        lock_owners(tx, parent, BTreeSet::from([id]), OwnerAccess::Reference).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn guard_stored_owners(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_id: i64,
+    policy: &TableLifecyclePolicy,
+    row_id: i64,
+) -> Result<Option<OwnerChain>, Status> {
+    let Some(column) = &policy.owner_link_column else {
+        return Ok(None);
+    };
+    let id = stored_parent(tx, source, column, row_id).await?.ok_or_else(missing_owner)?;
+    let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
+    guard_owner_chain(tx, parent, BTreeSet::from([id])).await.map(Some)
 }
 
 /// Check the final physical cells, including imports and script results. A
@@ -1142,15 +1236,16 @@ pub(crate) async fn guard_write_parents(
     policy: &TableLifecyclePolicy,
     previous: Option<&PhysicalRow<Cell>>,
     changes: &PhysicalRow<Cell>,
-) -> Result<Option<OwnerRows>, Status> {
+) -> Result<Option<OwnerChain>, Status> {
     let owners = if let Some(column) = &policy.owner_link_column {
         let old = previous.and_then(|row| row.get(column));
         let next = changes.get(column).or(old).and_then(linked_row_id).ok_or_else(missing_owner)?;
-        let mut ids = vec![next];
+        let mut ids = BTreeSet::from([next]);
         if let Some(id) = old.and_then(linked_row_id) {
-            ids.push(id);
+            ids.insert(id);
         }
-        guard_parent_rows(tx, table_id, column, &ids, ParentRule::Owner).await?
+        let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
+        Some(guard_owner_chain(tx, parent, ids).await?)
     } else {
         None
     };
@@ -1162,12 +1257,6 @@ pub(crate) async fn guard_write_parents(
         guard_parent_freeze_in_tx(tx, table_id, policy, &ids).await?;
     }
     Ok(owners)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParentRule {
-    Freeze,
-    Owner,
 }
 
 /// Refuses a write on a row whose parent, the row its policy's parent freeze
@@ -1184,16 +1273,6 @@ pub async fn guard_parent_freeze_in_tx(
     let Some(link_column) = &policy.parent_freeze_link_column else {
         return Ok(());
     };
-    guard_parent_rows(tx, table_definition_id, link_column, parent_row_ids, ParentRule::Freeze).await.map(|_| ())
-}
-
-async fn guard_parent_rows(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    link_column: &str,
-    parent_row_ids: &[i64],
-    rule: ParentRule,
-) -> Result<Option<OwnerRows>, Status> {
     let parents = parent_row_ids
         .iter()
         .copied()
@@ -1201,7 +1280,7 @@ async fn guard_parent_rows(
         .into_iter()
         .collect::<Vec<_>>();
     if parents.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
     let link = crate::table_definition::lifecycle_policy::parent_freeze_link(
         tx,
@@ -1218,12 +1297,9 @@ async fn guard_parent_rows(
     let parent_source =
         crate::catalog::shared::table_source::load(&mut **tx, link.parent_table_definition_id)
             .await?;
-    if rule == ParentRule::Owner || supports_row_locks(tx, &parent_source).await? {
-        let live = if rule == ParentRule::Owner { " AND NOT deleted" } else { "" };
-        // Avoid upgrading two simultaneous owner locks when tracking a change.
-        let lock = if rule == ParentRule::Owner { "UPDATE" } else { "SHARE" };
+    if supports_row_locks(tx, &parent_source).await? {
         let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id, freeze_state FROM {} WHERE id = ANY($1) AND {}{live} ORDER BY id FOR {lock}",
+            "SELECT id, freeze_state FROM {} WHERE id = ANY($1) AND {} ORDER BY id FOR SHARE",
             parent_source.physical_relation(),
             parent_source.scope_predicate()
         )))
@@ -1231,9 +1307,6 @@ async fn guard_parent_rows(
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        if rule == ParentRule::Owner && rows.len() != parents.len() {
-            return Err(missing_owner());
-        }
         for (id, state) in rows {
             let state = FreezeState::parse(&state)?;
             if state != FreezeState::Open {
@@ -1256,7 +1329,7 @@ async fn guard_parent_rows(
     if let Some((id, level)) = locked {
         return Err(parent_frozen(id, RowLockLevel::parse(&level)?.freeze_state()));
     }
-    Ok(Some(OwnerRows { table_id: link.parent_table_definition_id, ids: parents }))
+    Ok(())
 }
 
 /// The owner of a deleted child must also allow removing it.
@@ -1266,13 +1339,8 @@ pub(crate) async fn guard_owner_on_delete(
     table_id: i64,
     policy: &TableLifecyclePolicy,
     row_id: i64,
-) -> Result<Option<OwnerRows>, Status> {
-    let owners = if let Some(column) = &policy.owner_link_column {
-        let id = stored_parent(tx, source, column, row_id).await?.ok_or_else(missing_owner)?;
-        guard_parent_rows(tx, table_id, column, &[id], ParentRule::Owner).await?
-    } else {
-        None
-    };
+) -> Result<Option<OwnerChain>, Status> {
+    let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
     if policy.parent_freeze_link_column != policy.owner_link_column {
         guard_parent_freeze_of_row(tx, source, table_id, policy, row_id).await?;
     }
@@ -1341,7 +1409,7 @@ async fn stored_parent(
     row_id: i64,
 ) -> Result<Option<i64>, Status> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT {} FROM {} WHERE id = $1 AND {}",
+        "SELECT {} FROM {} WHERE id = $1 AND {} FOR KEY SHARE",
         quote(link_column),
         source.physical_relation(),
         source.scope_predicate()

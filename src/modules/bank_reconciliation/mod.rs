@@ -142,7 +142,6 @@ async fn hold_matched_records(
             owner_ref: match_lock_ref(match_id),
             lock_level: RowLockLevel::Columns,
             locked_columns: locked.into_iter().collect(),
-            allow_projection_columns: Vec::new(),
             locked_by: Some(actor),
             reason: "bank_match_confirmed".into(),
         };

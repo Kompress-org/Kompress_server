@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::row_versioning::{self, SnapshotPurpose};
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
-use crate::tables_data::row_locks::{OwnerRows, owned_child_links};
+use crate::tables_data::row_locks::{self, OwnerChain, owned_child_links};
 
 const CHILDREN: &str = "$owned_children";
 
@@ -124,90 +124,34 @@ pub(crate) async fn read(
     Ok((!groups.is_empty()).then_some(OwnedChildren { groups }))
 }
 
-/// Walk both sides of a move together. Each level can have only one owner
-/// table. A shared ancestor must see the complete pre-move tree exactly once.
+/// Use the same locked rows that passed the ownership checks. Preserve
+/// descendants first so their owners can reuse those exact snapshots.
 pub(crate) async fn before_change(
     tx: &mut Transaction<'_, Postgres>,
-    owners: &OwnerRows,
+    owners: &OwnerChain,
     actor: Uuid,
 ) -> Result<bool, Status> {
-    let mut table_id = owners.table_id;
-    let mut ids = owners.ids.clone();
     let mut saved = false;
-    let mut seen = BTreeSet::new();
-    loop {
-        if !seen.insert(table_id) {
-            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
-        }
-        let source = table_source::load(&mut **tx, table_id).await?;
-        let target = dynamic_table(&source, table_id)?;
-        let parent = owner_link(tx, table_id).await?;
-        let owner = parent.as_ref().map_or_else(
-            || "NULL::bigint".to_owned(),
-            |(_, column)| format!("live.{}", quote(column)),
-        );
-        let rows: Vec<(i64, i64, i64, jiff_sqlx::Timestamp, Option<i64>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT live.id, live.version, live.row_revision,
-                        COALESCE(changes.changed_at, live.created_at), {owner}
-                 FROM {} live
-                 LEFT JOIN table_row_data_changes changes
-                   ON changes.table_definition_id = $1 AND changes.row_id = live.id
-                 WHERE live.id = ANY($2) AND NOT live.deleted AND {}
-                 ORDER BY live.id FOR UPDATE OF live",
-                source.physical_relation(), source.scope_predicate(),
-            )))
-            .bind(table_id)
-            .bind(&ids)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
-        if rows.len() != ids.len() {
-            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
-        }
-        let mut next = BTreeSet::new();
-        for (id, version, _revision, since, parent_id) in rows {
+    for level in &owners.levels {
+        let table_id = level.table_id;
+        let target = dynamic_table(&level.source, table_id)?;
+        for row in &level.rows {
             #[cfg(feature = "custom_eshop")]
-            let shared = crate::modules::eshop::shared_revision(tx, table_id, id, _revision).await?;
+            let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision).await?;
             #[cfg(not(feature = "custom_eshop"))]
             let shared = false;
-            // This changes membership, not a projected scalar. Direct COPIED
-            // reads and previously saved references still protect the row.
             if row_versioning::needs_snapshot_before_change(
-                tx, table_id, id, version, Some(since.to_jiff()), shared,
+                tx, table_id, row.id, row.version, Some(row.since), shared,
                 BTreeSet::from([CHILDREN.to_owned()]),
             ).await? {
-                row_versioning::preserve(tx, &target, &source, id, actor, SnapshotPurpose::BeforeChange).await?;
+                row_versioning::preserve(
+                    tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,
+                ).await?;
                 saved = true;
             }
-            if parent.is_some() {
-                next.insert(parent_id.ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?);
-            }
         }
-        let Some((parent_table, _)) = parent else {
-            return Ok(saved);
-        };
-        table_id = parent_table;
-        ids = next.into_iter().collect();
     }
-}
-
-async fn owner_link(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-) -> Result<Option<(i64, String)>, Status> {
-    sqlx::query_as(
-        "SELECT link.linked_table_id, col.physical_name
-         FROM table_definitions child
-         JOIN table_definition_columns col ON col.table_definition_id = child.id
-           AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
-         JOIN table_definition_links link ON link.column_id = col.id AND link.source_table_id = child.id
-         WHERE child.id = $1 AND NOT child.deleted FOR SHARE OF child",
-    )
-    .bind(table_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)
+    Ok(saved)
 }
 
 /// A ledger writes directly to a locked row. A nonzero movement and a
@@ -225,28 +169,31 @@ pub(crate) async fn before_projection(
     row_id: i64,
     projection: Projection<'_>,
 ) -> Result<(), Status> {
-    let Some((parent, column)) = owner_link(tx, table_id).await? else {
+    let Some((parent, column)) = row_locks::owner_link(tx, table_id).await? else {
         return Ok(());
     };
     let source = table_source::load(&mut **tx, table_id).await?;
-    let condition = match projection {
-        Projection::Changed => String::new(),
+    let changed = match projection {
+        Projection::Changed => "TRUE".to_owned(),
         Projection::Boolean(name, _) | Projection::Enumeration(name, _) => {
-            format!(" AND {} IS DISTINCT FROM $2", quote(name))
+            format!("{} IS DISTINCT FROM $2", quote(name))
         }
     };
     let sql = format!(
-        "SELECT {} FROM {} WHERE id = $1 AND {} AND NOT deleted{condition}",
+        "SELECT {}, {changed} FROM {} WHERE id = $1 AND {} AND NOT deleted",
         quote(&column), source.physical_relation(), source.scope_predicate(),
     );
-    let query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql)).bind(row_id);
+    let query = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(sql)).bind(row_id);
     let query = match projection {
         Projection::Changed => query,
         Projection::Boolean(_, value) => query.bind(value),
         Projection::Enumeration(_, value) => query.bind(value),
     };
-    if let Some(id) = query.fetch_optional(&mut **tx).await.map_err(crate::error::internal)? {
-        let owners = OwnerRows { table_id: parent, ids: vec![id] };
+    let (id, changed) = query.fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    // An additional contribution can leave a Boolean or enum aggregate
+    // unchanged. It still needs permission, but creates no history.
+    let owners = row_locks::guard_owner_chain(tx, parent, BTreeSet::from([id])).await?;
+    if changed {
         before_change(tx, &owners, Uuid::nil()).await?;
     }
     Ok(())

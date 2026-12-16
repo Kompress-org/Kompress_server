@@ -1328,7 +1328,6 @@ async fn post_table_data_attempt(
                 owner_ref: "append_only".into(),
                 lock_level: crate::tables_data::row_locks::RowLockLevel::Sealed,
                 locked_columns: Vec::new(),
-                allow_projection_columns: Vec::new(),
                 locked_by: None,
                 reason: "append_only_table".into(),
             },

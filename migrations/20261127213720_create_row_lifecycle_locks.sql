@@ -12,7 +12,6 @@ CREATE TABLE table_row_locks (
     owner_ref TEXT NOT NULL CHECK (btrim(owner_ref) <> ''),
     lock_level TEXT NOT NULL CHECK (lock_level IN ('columns', 'frozen', 'sealed')),
     locked_columns TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
-    allow_projection_columns TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
     locked_by UUID REFERENCES users(id) ON DELETE RESTRICT,
     locked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     reason TEXT NOT NULL DEFAULT '',
@@ -20,7 +19,6 @@ CREATE TABLE table_row_locks (
         (lock_level = 'columns' AND cardinality(locked_columns) > 0)
         OR (lock_level <> 'columns' AND cardinality(locked_columns) = 0)
     ),
-    CHECK (lock_level <> 'sealed' OR cardinality(allow_projection_columns) = 0),
     UNIQUE (schema_id, table_definition_id, row_id, owner_module, owner_ref)
 );
 
@@ -55,7 +53,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION public.protect_table_row_locks();
 
 -- Attached to every managed table carrying `freeze_state`. Enforces the hard
 -- database invariant that `sealed` rows are permanently immutable. `frozen`
--- locks, column locks, retirement, and projection allowlists are enforced in
+-- locks, column locks, retirement, and inherited locks are enforced in
 -- Rust so lifecycle transitions do not depend on session GUC flags or trigger
 -- firing order.
 CREATE FUNCTION public.enforce_row_immutability()
