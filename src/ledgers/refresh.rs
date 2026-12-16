@@ -14,6 +14,7 @@ use sqlx::{Arguments, Postgres, Transaction, postgres::PgArguments};
 use tonic::Status;
 
 use super::TouchedTarget;
+use crate::tables_data::operations::owned_history;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
@@ -289,15 +290,19 @@ async fn recompute_table_rows(
         if owner.as_ref().is_some_and(|column| changed_targets.contains(column)) {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
         }
-        crate::tables_data::row_locks::with_allowed_frozen_projection_columns(
+        crate::tables_data::row_locks::guard_row_mutation(
             tx,
             source.schema_id,
             table_id,
             row_id,
             &changed_targets,
+            crate::tables_data::row_locks::RowMutationKind::Update,
         )
         .await?;
 
+        owned_history::before_projection(
+            tx, table_id, row_id, owned_history::Projection::Changed,
+        ).await?;
         let mut params = PgArguments::default();
         let mut set_clauses = Vec::with_capacity(updates.len());
         for (index, (physical_column, cell)) in updates.into_iter().enumerate() {

@@ -25,7 +25,7 @@ use crate::tables_data::operations::get_last_table_data::{
 use crate::tables_data::operations::get_table_data::load_table_data_version_with_resolved;
 use crate::tables_data::operations::get_table_data_by_position::get_table_data_by_position_with_resolved;
 use crate::tables_data::operations::get_table_data_count::get_table_data_count_with_resolved;
-use crate::tables_data::operations::row_versioning;
+use crate::tables_data::operations::{owned_history, row_versioning};
 use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
     put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
@@ -996,17 +996,20 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let request = request.into_inner();
-        let response = load_table_data_version_with_resolved(
+        let mut response = load_table_data_version_with_resolved(
             &self.db_pool,
             &read_plans,
             request.profile_name,
-            resolved,
+            resolved.clone(),
             request.id,
             request.version,
             &preferences.timezone,
             Some(&readable_link_targets),
         )
         .await?;
+        response.owned_children = owned_history::read(
+            &self.db_pool, &resolved, request.id, request.version, owned_history::ReadAccess::Role(&role),
+        ).await?;
         Ok(Response::new(response))
     }
 

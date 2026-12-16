@@ -1050,10 +1050,16 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    crate::tables_data::row_locks::guard_write_parents(
+    let owners = crate::tables_data::row_locks::guard_write_parents(
         &mut *tx, table_def.id, &lifecycle, None, &data,
     )
     .await?;
+
+    if let Some(owners) = owners {
+        super::owned_history::before_change(
+            tx, &owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
+        ).await?;
+    }
 
     for (col, cell) in data.into_inner() {
         let column_label = column_names.alias(&col)?;
@@ -1322,7 +1328,6 @@ async fn post_table_data_attempt(
                 owner_ref: "append_only".into(),
                 lock_level: crate::tables_data::row_locks::RowLockLevel::Sealed,
                 locked_columns: Vec::new(),
-                allow_projection_columns: Vec::new(),
                 locked_by: None,
                 reason: "append_only_table".into(),
             },

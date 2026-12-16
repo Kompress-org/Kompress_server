@@ -47,7 +47,7 @@ pub async fn load_table_lifecycle_policy(
 }
 
 fn read_lifecycle_policy(value: serde_json::Value) -> Result<TableLifecyclePolicy, Status> {
-    serde_json::from_value(value).map_err(|error| {
+    TableLifecyclePolicy::deserialize_stored(value).map_err(|error| {
         crate::error::internal(format!("Stored lifecycle policy is invalid: {error}"))
     })
 }
@@ -145,22 +145,6 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
         .into_iter()
         .filter(|column| physical.contains(column.as_str()))
         .collect())
-}
-
-/// The columns a module's frozen lock leaves open to ledger projections: the
-/// declared ledger columns when the table's policy allows it, else none.
-pub(crate) async fn frozen_projection_columns_in_tx(
-    tx: &mut sqlx::PgConnection,
-    table_definition_id: i64,
-) -> Result<Vec<String>, Status> {
-    if load_table_lifecycle_policy(&mut *tx, table_definition_id)
-        .await?
-        .allow_ledger_projections_when_frozen
-    {
-        declared_ledger_projection_columns_in_tx(tx, table_definition_id).await
-    } else {
-        Ok(Vec::new())
-    }
 }
 
 /// The link `physical` declares on the table, when it is a stored link.
@@ -720,7 +704,6 @@ pub(crate) fn lifecycle_policy_from_proto(
     Ok(TableLifecyclePolicy {
         freeze_mode,
         unfreeze_policy,
-        allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
         parent_freeze_link_column: policy.parent_freeze_link_column,
         owner_link_column: policy.owner_link_column,
         retirement,
@@ -751,7 +734,6 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
     proto::TableLifecyclePolicy {
         freeze_mode: freeze_mode.into(),
         unfreeze_policy: unfreeze_policy.into(),
-        allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
         parent_freeze_link_column: policy.parent_freeze_link_column,
         owner_link_column: policy.owner_link_column,
         retirement: retirement.into(),
@@ -771,7 +753,6 @@ mod tests {
             serde_json::from_value::<TableLifecyclePolicy>(serde_json::json!({})).unwrap(),
             record
         );
-        assert!(record.allow_ledger_projections_when_frozen);
         assert_eq!(
             record.on_profile_approval,
             ProfileApprovalPolicy::SealAllRows
@@ -802,7 +783,6 @@ mod tests {
         let policy = TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly);
         assert_eq!(policy.freeze_mode, FreezeMode::OnInsert);
         assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Forbidden);
-        assert!(!policy.allow_ledger_projections_when_frozen);
         assert_eq!(policy.retirement, RetirementPolicy::Disabled);
     }
 }
