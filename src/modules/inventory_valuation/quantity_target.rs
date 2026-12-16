@@ -113,9 +113,8 @@ impl Projection {
     }
 
     pub fn ledger_name(&self) -> String {
-        format!(
-            "column:{}:{}:{}",
-            self.identity.row.table_id, self.identity.row.row_id, self.physical
+        crate::ledgers::numeric::column_ledger_name(
+            self.identity.row.table_id, self.identity.row.row_id, &self.physical,
         )
     }
 

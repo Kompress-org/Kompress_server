@@ -1,3 +1,5 @@
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::IsoMoney;
 use crate::column_types::stored_money::{read_money, read_optional_money};
 use rust_decimal::Decimal;
@@ -413,6 +415,119 @@ pub async fn get_current_money(
     Ok(get_current::<IsoMoney>(pool, profile_name, name)
         .await?
         .into())
+}
+
+/// The caller holds the saved row FOR UPDATE. Column postings lock that same
+/// row before appending and projecting, so a separate statement after the lock
+/// sees the movements included in the projection even at READ COMMITTED.
+pub(crate) async fn column_entry_ids(
+    conn: &mut sqlx::PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+    balances: &PhysicalRow<Cell>,
+) -> Result<std::collections::BTreeMap<String, Option<i64>>, Status> {
+    let columns = balances.iter().collect::<Vec<_>>();
+    let names = columns
+        .iter()
+        .map(|(physical, _)| super::column_ledger_name(table_id, row_id, physical))
+        .collect::<Vec<_>>();
+    // Take the last entry first, then verify its balance. Earlier entries
+    // with an equal balance and the original entries of corrections are stale.
+    let heads = sqlx::query(
+        "SELECT latest.id, latest.quantity_type::SMALLINT AS quantity_type, latest.unit, latest.balance
+         FROM UNNEST($2::TEXT[]) WITH ORDINALITY AS stream(name, pos)
+         LEFT JOIN LATERAL (
+             SELECT id, quantity_type, unit, balance FROM quantity_ledger entry
+             WHERE entry.schema_id = $1 AND entry.name = stream.name ORDER BY id DESC LIMIT 1
+         ) latest ON TRUE
+         ORDER BY stream.pos",
+    )
+    .bind(schema_id)
+    .bind(names)
+    .fetch_all(conn)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut ids = std::collections::BTreeMap::new();
+    for ((physical, value), head) in columns.into_iter().zip(heads) {
+        let id: Option<i64> = head.try_get("id").map_err(crate::error::internal)?;
+        let matches = match value {
+            Cell::Money(money) => matches_projection(
+                &head, QuantityType::Money, money.currency().iso_alpha_code, *money,
+            )?,
+            Cell::Integer(count) => {
+                matches_projection(&head, QuantityType::Integer, "unit", Decimal::from(*count))?
+            }
+            Cell::Decimal(amount) => matches_projection(&head, QuantityType::Decimal, "unit", *amount)?,
+            _ => false,
+        };
+        if !matches {
+            return Err(crate::error::data_loss(format!(
+                "Ledger balance disagrees with saved column {table_id}/{row_id}/{physical}"
+            )));
+        }
+        ids.insert(physical.clone(), id);
+    }
+    Ok(ids)
+}
+
+fn matches_projection<A: LedgerValue + PartialEq>(
+    head: &sqlx::postgres::PgRow,
+    kind: QuantityType,
+    unit: &str,
+    projected: A,
+) -> Result<bool, Status> {
+    let code: Option<i16> = head.try_get("quantity_type").map_err(crate::error::internal)?;
+    let Some(code) = code else {
+        return Ok(projected == projected.zero());
+    };
+    Ok(QuantityType::from_code(code)? == kind
+        && head.try_get::<&str, _>("unit").map_err(crate::error::internal)? == unit
+        && A::read(head, "balance", unit)? == projected)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColumnLedgerEntry {
+    Quantity(QuantityLedgerEntry),
+    Money(MoneyLedgerEntry),
+}
+
+/// Resolve an exact saved movement, scoped to its owner and column stream.
+pub async fn get_column_ledger_entry(
+    conn: &mut sqlx::PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+    physical: &str,
+    entry_id: i64,
+) -> Result<ColumnLedgerEntry, Status> {
+    let row = sqlx::query(
+        "SELECT profile.name AS profile_name, entry.id, entry.corrects_entry_id,
+                entry.source_table_definition_id, entry.source_row_id, entry.source_row_revision,
+                entry.source_script_id, entry.source_effect_index, entry.name,
+                entry.quantity_type::SMALLINT AS quantity_type, entry.unit,
+                entry.subtracted_amount, entry.added_amount, entry.balance, entry.created_at
+         FROM quantity_ledger entry
+         JOIN schemas profile ON profile.id = entry.schema_id
+         JOIN active_table_definitions owner ON owner.schema_id = entry.schema_id AND owner.id = $2
+         WHERE entry.schema_id = $1 AND entry.name = $3 AND entry.id = $4",
+    )
+    .bind(schema_id)
+    .bind(table_id)
+    .bind(super::column_ledger_name(table_id, row_id, physical))
+    .bind(entry_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
+    let profile: &str = row.try_get("profile_name").map_err(crate::error::internal)?;
+    let code = row.try_get("quantity_type").map_err(crate::error::internal)?;
+    Ok(match QuantityType::from_code(code)? {
+        QuantityType::Money => ColumnLedgerEntry::Money(entry_from_row::<IsoMoney>(profile, &row)?.into()),
+        QuantityType::Integer | QuantityType::Decimal => {
+            ColumnLedgerEntry::Quantity(entry_from_row::<Decimal>(profile, &row)?.try_into()?)
+        }
+    })
 }
 
 async fn read_current_in_transaction<A: LedgerValue>(

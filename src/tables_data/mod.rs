@@ -14,7 +14,7 @@ pub(crate) mod retry;
 pub mod row_locks;
 pub(crate) mod status;
 
-pub use operations::row_versioning::verify_row_version_digest;
+pub use operations::row_versioning::{row_version_ledger_entry_ids, verify_row_version_digest};
 pub use operations::{
     RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row,
     save_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
