@@ -76,6 +76,38 @@ async fn at_position(fixture: &Fixture, table: &str, position: i32) -> String {
 }
 
 #[tokio::test]
+async fn retirement_restricts_descendants_and_new_references_until_restored() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("parts", vec![column("line", "link(lines)"), column("name", "text")]).await;
+    f.define("deliveries", vec![column("part", "link(parts)"), column("note", "text")]).await;
+    for (table, owner) in [("lines", "order"), ("parts", "line")] {
+        f.set_policy(table, TableLifecyclePolicy {
+            owner_link_column: Some(owner.into()), ..Default::default()
+        }).await.unwrap();
+    }
+    let order = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(order))]).await.unwrap();
+    let part = f.post("parts", vec![("line", link_cell(line))]).await.unwrap();
+    let separate = f.post("parts", vec![("line", link_cell(line))]).await.unwrap();
+    let delivery = f.post("deliveries", vec![("part", link_cell(part))]).await.unwrap();
+    retire(&f, "parts", separate).await.unwrap();
+    retire(&f, "orders", order).await.unwrap();
+    assert_refused(f.put("parts", part, vec![("name", text("edit"))]).await);
+    assert_refused(f.post("deliveries", vec![("part", link_cell(part))]).await);
+    assert_refused(restore(&f, "parts", separate).await);
+    f.put("deliveries", delivery, vec![("note", text("existing link"))]).await.unwrap();
+    assert_eq!(f.read("deliveries", delivery, "part").await, part.to_string());
+
+    restore(&f, "orders", order).await.unwrap();
+    f.put("parts", part, vec![("name", text("active"))]).await.unwrap();
+    f.post("deliveries", vec![("part", link_cell(part))]).await.unwrap();
+    assert_refused(f.post("deliveries", vec![("part", link_cell(separate))]).await);
+    restore(&f, "parts", separate).await.unwrap();
+}
+
+#[tokio::test]
 async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks() {
     let fixture = Fixture::new().await;
     let table = suffixed("retirement");

@@ -18,6 +18,7 @@ use crate::table_definition::operations::post_table_definition::validate_profile
 struct TableRecord {
     id: i64,
     row_revision: i64,
+    owner_link: Option<String>,
     table_name: String,
     columns: serde_json::Value,
     indexes: serde_json::Value,
@@ -74,6 +75,7 @@ pub async fn get_profile_details(
         r#"
         SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,
                definition.indexes, definition.row_display_columns,
+               definition.lifecycle_policy->>'owner_link_column' AS "owner_link?",
                definition.table_kind AS "table_kind: ManagedTableKind",
                definition.schema_id, definition.is_global,
                owner_schema.name AS owner_profile,
@@ -648,6 +650,9 @@ pub async fn get_profile_details(
                 name: table_name,
                 id: rec.id,
                 row_version: rec.row_revision,
+                owner_link_column: rec.owner_link
+                    .and_then(|physical| column_public_names.get(&(rec.id, physical)).cloned())
+                    .filter(|alias| visibility.is_visible(alias)),
                 columns: ordered_columns.into_iter().map(|(_, column)| column).collect(),
                 scripts,
                 row_display_columns,

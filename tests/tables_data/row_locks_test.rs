@@ -292,7 +292,6 @@ fn spec(owner_ref: &str, lock_level: RowLockLevel) -> RowLockSpec {
         owner_ref: owner_ref.into(),
         lock_level,
         locked_columns: Vec::new(),
-        allow_projection_columns: Vec::new(),
         locked_by: None,
         reason: "issued".into(),
     }
@@ -487,28 +486,15 @@ async fn goods_and_moves(fixture: &Fixture) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_frozen_row_accepts_only_allowlisted_ledger_projections() {
+async fn module_locks_block_ledger_postings_on_the_locked_row_only() {
     let fixture = Fixture::new().await;
     let (goods, moves) = goods_and_moves(&fixture).await;
-    let stock = fixture.physical(&goods, "stock").await;
-    let name = fixture.physical(&goods, "name").await;
     let open_stock = fixture
         .post(&goods, vec![("name", text("Chair"))])
         .await
         .unwrap();
     let closed_stock = fixture
         .post(&goods, vec![("name", text("Table"))])
-        .await
-        .unwrap();
-    fixture
-        .acquire(
-            &goods,
-            open_stock,
-            RowLockSpec {
-                allow_projection_columns: vec![stock.clone()],
-                ..spec("inventory-1", RowLockLevel::Frozen)
-            },
-        )
         .await
         .unwrap();
     fixture
@@ -528,7 +514,7 @@ async fn a_frozen_row_accepts_only_allowlisted_ledger_projections() {
         .await
         .unwrap();
     assert_eq!(fixture.read(&goods, open_stock, "stock").await, "3");
-    assert_eq!(fixture.freeze_state(&goods, open_stock).await, "frozen");
+    assert_eq!(fixture.freeze_state(&goods, open_stock).await, "open");
 
     assert_refused(
         fixture
@@ -540,43 +526,11 @@ async fn a_frozen_row_accepts_only_allowlisted_ledger_projections() {
     );
     assert_refused(
         fixture
-            .put(&goods, open_stock, vec![("name", text("Renamed"))])
+            .put(&goods, closed_stock, vec![("name", text("Renamed"))])
             .await,
     );
 
-    // The Rust projection guard opens only the allowlisted columns on a frozen row.
-    let (schema_id, goods_table_id) = fixture.ids(&goods).await;
-    let mut tx = fixture.pool.begin().await.unwrap();
-    assert_refused(
-        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
-            &mut tx,
-            schema_id,
-            goods_table_id,
-            open_stock,
-            std::slice::from_ref(&name),
-        )
-        .await,
-    );
-    server::tables_data::row_locks::with_allowed_frozen_projection_columns(
-        &mut tx,
-        schema_id,
-        goods_table_id,
-        open_stock,
-        std::slice::from_ref(&stock),
-    )
-    .await
-    .unwrap();
-    assert_refused(
-        server::tables_data::row_locks::with_allowed_frozen_projection_columns(
-            &mut tx,
-            schema_id,
-            goods_table_id,
-            closed_stock,
-            std::slice::from_ref(&stock),
-        )
-        .await,
-    );
-    tx.rollback().await.unwrap();
+    assert_eq!(fixture.freeze_state(&goods, closed_stock).await, "frozen");
 }
 
 #[tokio::test]

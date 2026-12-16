@@ -296,6 +296,7 @@ async fn enforce_version_impact(
 }
 
 struct EditHistory<'a> {
+    owners: Option<crate::tables_data::row_locks::OwnerChain>,
     target: &'a ResolvedTable,
     source: &'a TableSource,
     record_id: i64,
@@ -330,43 +331,30 @@ impl EditHistory<'_> {
             return Ok(None);
         }
 
-        let changed_at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
-            "INSERT INTO table_row_data_changes (table_definition_id, row_id, changed_at)
-             VALUES ($1, $2, statement_timestamp())
-             ON CONFLICT (table_definition_id, row_id) DO UPDATE SET changed_at = EXCLUDED.changed_at
-             RETURNING changed_at",
-        )
-        .bind(table_id)
-        .bind(self.record_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?
-        .to_jiff();
-        let stable = self.data_since.is_some_and(|since| {
-            changed_at.duration_since(since) >= jiff::SignedDuration::from_hours(24)
-        });
-        if !stable
-            && !self.shared
-            && !super::row_versioning::version_has_copied_references(
-                tx,
-                table_id,
-                self.record_id,
-                self.row_version,
-                changed,
-            )
-            .await?
-        {
-            return Ok(None);
+        let mut revision = None;
+        if super::row_versioning::needs_snapshot_before_change(
+            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared, changed,
+        ).await? {
+            let saved = super::row_versioning::save_row_version_in_tx(
+                tx, self.target, self.source, self.record_id, self.actor,
+            ).await?;
+            revision = Some(saved.row_revision);
         }
-        let saved = super::row_versioning::save_row_version_in_tx(
-            tx,
-            self.target,
-            self.source,
-            self.record_id,
-            self.actor,
-        )
-        .await?;
-        Ok(Some(saved.row_revision))
+        // An owner snapshot may also advance this row. A conversion must
+        // start at the revision after all of the pre-edit snapshots.
+        if let Some(owners) = &self.owners
+            && super::owned_history::before_change(tx, owners, self.actor).await?
+        {
+            revision = Some(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT row_revision FROM {} WHERE id = $1 AND {}",
+                self.source.physical_relation(), self.source.scope_predicate(),
+            )))
+            .bind(self.record_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?);
+        }
+        Ok(revision)
     }
 
     async fn before_settlement(
@@ -766,20 +754,6 @@ async fn put_table_data_attempt_with_transaction(
         && crate::modules::eshop::shared_revision(&mut tx, table_def.id, record_id, current_revision).await?;
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
-    let history = EditHistory {
-        shared,
-        target: &resolved,
-        source: &source,
-        record_id,
-        row_version: current_row.try_get("__row_version").map_err(crate::error::internal)?,
-        data_since: current_row
-            .try_get::<Option<jiff_sqlx::Timestamp>, _>("__data_since")
-            .map_err(crate::error::internal)?
-            .map(|timestamp| timestamp.to_jiff()),
-        actor: selected_by_user_id.unwrap_or_else(Uuid::nil),
-        confirmed,
-        expected_affected_profiles,
-    };
     let saved_conversions =
         crate::column_types::conversion::read_saved(&mut tx, &conversions, &sources, &source, record_id).await?;
 
@@ -1124,21 +1098,26 @@ async fn put_table_data_attempt_with_transaction(
 
     let written_changes = data.clone();
 
-    // Neither the line's current parent nor the one it moves to may be frozen.
-    if let Some(link_column) = &lifecycle.parent_freeze_link_column {
-        let parents = [current_row_data.get(link_column), data.get(link_column)]
-            .into_iter()
-            .flatten()
-            .filter_map(crate::tables_data::row_locks::linked_row_id)
-            .collect::<Vec<_>>();
-        crate::tables_data::row_locks::guard_parent_freeze_in_tx(
-            &mut tx,
-            table_def.id,
-            &lifecycle,
-            &parents,
-        )
-        .await?;
-    }
+    let owners = crate::tables_data::row_locks::guard_write_parents(
+        &mut tx, table_def.id, &lifecycle, Some(&current_row_data), &data,
+    )
+    .await?;
+
+    let history = EditHistory {
+        owners,
+        shared,
+        target: &resolved,
+        source: &source,
+        record_id,
+        row_version: current_row.try_get("__row_version").map_err(crate::error::internal)?,
+        data_since: current_row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>("__data_since")
+            .map_err(crate::error::internal)?
+            .map(|timestamp| timestamp.to_jiff()),
+        actor: selected_by_user_id.unwrap_or_else(Uuid::nil),
+        confirmed,
+        expected_affected_profiles,
+    };
 
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();

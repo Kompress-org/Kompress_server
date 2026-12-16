@@ -476,7 +476,6 @@ impl InventoryResultBinding {
             owner_ref: format!("result_use:{use_id}"),
             lock_level: crate::tables_data::row_locks::RowLockLevel::Columns,
             locked_columns: vec![result_column.physical().to_owned(), posting_column.physical().to_owned()],
-            allow_projection_columns: Vec::new(),
             locked_by: Some(actor),
             reason: "inventory_result_consumed".into(),
         };

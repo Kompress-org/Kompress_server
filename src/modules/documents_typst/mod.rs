@@ -27,6 +27,9 @@ impl Capability for TypstCapability {
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         tables::declarations()
     }
+    fn system_tables(&self) -> &'static [crate::capabilities::contracts::SystemTablePolicy] {
+        crate::documents::tables::SYSTEM_TABLES
+    }
     fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         crate::documents::tables::global_declarations()
     }

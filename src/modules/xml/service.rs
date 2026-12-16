@@ -212,6 +212,9 @@ pub(crate) async fn import(
     xml: &str,
 ) -> Result<api::ImportXmlResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    // This transaction may insert owned rows while another writer deletes their owner.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
     let import = imports::get(&mut tx, schema_id, kept.import_id).await?;

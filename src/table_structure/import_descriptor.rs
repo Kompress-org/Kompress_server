@@ -26,7 +26,8 @@ pub async fn get_table_import_descriptor(
     .await?;
     let table_name = resolved.table_name.clone();
     let metadata = sqlx::query!(
-        r#"SELECT import_revision, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
+        r#"SELECT import_revision, columns, lifecycle_policy->>'owner_link_column' AS "owner_link?"
+           FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
         resolved.table_definition_id,
     )
     .fetch_one(db_pool)
@@ -122,7 +123,8 @@ pub async fn get_table_import_descriptor(
             // Imported rows are created live, so no system column is writable.
             let writable = !column.is_primary_key && !column.read_only && !system;
             let calculated = mapping.is_some_and(|mapping| script_targets.contains(&mapping.physical_name));
-            let required = requirements.contains_key(&column.name);
+            let required = requirements.contains_key(&column.name)
+                || mapping.is_some_and(|mapping| metadata.owner_link.as_ref() == Some(&mapping.physical_name));
             let required_by = requirements.get(&column.name).cloned().unwrap_or_default();
             let (may_omit, accepts_null) = import_presence(writable, required, calculated, column.generated_role == common::proto::kompress::table_structure::CompanionRole::RateMode as i32);
             let accepted_kinds = accepted_kinds(

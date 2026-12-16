@@ -99,17 +99,22 @@ async fn load_table_data_version_for_timezone(
         &table_name,
     )
     .await?;
-    load_table_data_version_with_resolved(
+    let mut response = load_table_data_version_with_resolved(
         db_pool,
         &read_plans,
         profile_name,
-        resolved,
+        resolved.clone(),
         record_id,
         requested_version,
         user_timezone,
         readable_link_targets,
     )
-    .await
+    .await?;
+    response.owned_children = super::owned_history::read(
+        db_pool, &resolved, record_id, requested_version,
+        super::owned_history::ReadAccess::Tables(readable_link_targets),
+    ).await?;
+    Ok(response)
 }
 
 pub(crate) async fn load_table_data_version_with_resolved(
@@ -621,6 +626,7 @@ pub(crate) async fn load_link_rows_batch(
             module_records: Vec::new(),
             navigation: None,
             script_overrides: Vec::new(),
+            owned_children: None,
         };
         let current = if !include_full_data || current_deleted || saved_version == 0 || current_version == saved_version {
             None
@@ -649,6 +655,7 @@ pub(crate) async fn load_link_rows_batch(
                 module_records: Vec::new(),
                 navigation: None,
                 script_overrides: Vec::new(),
+                owned_children: None,
             })
         };
         loaded.insert(
@@ -1010,6 +1017,7 @@ async fn load_table_data_payload_with_plan(
             module_records: Vec::new(),
             navigation: None,
             script_overrides,
+            owned_children: None,
         },
         links,
     })
@@ -1081,6 +1089,7 @@ mod tests {
             module_records: Vec::new(),
             navigation: None,
             script_overrides: Vec::new(),
+            owned_children: None,
         };
 
         let restricted = restricted_link_version(2, response);

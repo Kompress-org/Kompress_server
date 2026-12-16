@@ -128,13 +128,16 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
 pub(crate) async fn post_table_definition(
     db_pool: &DatabaseContext,
     definition: PostTableDefinitionRequest,
+    owner_link_column: Option<String>,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    let response = execute_post_table_definition_with_projections(&mut tx, definition).await?;
+    let response = execute_post_table_definition_with_projections(
+        &mut tx, definition, owner_link_column,
+    ).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
@@ -145,6 +148,7 @@ pub(crate) async fn post_table_definition(
 pub(crate) async fn execute_post_table_definition_with_projections(
     tx: &mut Transaction<'_, Postgres>,
     mut definition: PostTableDefinitionRequest,
+    owner_link_column: Option<String>,
 ) -> Result<TableDefinitionResponse, Status> {
     let recipe_columns = definition.columns.clone();
     let projection_columns = definition
@@ -201,6 +205,16 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     }
     crate::table_definition::recipe::record_reordered(tx, source_table.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source_table.table_definition_id).await?;
+    if let Some(alias) = owner_link_column {
+        crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
+            tx,
+            source_table.table_definition_id,
+            &common::lifecycle_policy::TableLifecyclePolicy {
+                owner_link_column: Some(alias),
+                ..Default::default()
+            },
+        ).await?;
+    }
     Ok(response)
 }
 

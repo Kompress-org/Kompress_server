@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::tables_data::operations::owned_history;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
@@ -664,7 +665,7 @@ async fn apply_delta(
         return Ok(None);
     }
     let _revision = lock_target_row(tx, profile_name, target).await?;
-    crate::tables_data::row_locks::allow_ledger_projection(
+    crate::tables_data::row_locks::guard_ledger_projection(
         tx,
         target.table_definition_id,
         target.row_id,
@@ -674,6 +675,9 @@ async fn apply_delta(
     #[cfg(feature = "custom_eshop")]
     crate::modules::eshop::preserve_shared_balance(
         tx, profile_name, &target.table_name, target.table_definition_id, target.row_id, _revision,
+    ).await?;
+    owned_history::before_projection(
+        tx, target.table_definition_id, target.row_id, owned_history::Projection::Changed,
     ).await?;
     touched.insert((target.table_definition_id, target.row_id));
     let name = super::column_ledger_name(

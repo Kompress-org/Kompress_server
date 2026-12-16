@@ -185,7 +185,7 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
-    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+    let owners = crate::tables_data::row_locks::guard_owner_on_delete(
         &mut tx,
         &source,
         resolved.table_definition_id,
@@ -246,6 +246,12 @@ async fn delete_table_data_attempt_with_transaction(
     {
         super::row_versioning::save_row_version_in_tx(
             &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
+        ).await?;
+    }
+
+    if let Some(owners) = owners {
+        super::owned_history::before_change(
+            &mut tx, &owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
         ).await?;
     }
 

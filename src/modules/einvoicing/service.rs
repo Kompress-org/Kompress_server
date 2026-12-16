@@ -572,6 +572,9 @@ impl Inbox<'_> {
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let channel = self.channel;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+        // This transaction may insert owned rows while another writer deletes their owner.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx).await.map_err(crate::error::internal)?;
         let Some(claimed) = storage::claim_received(&mut tx, id, self.archive).await? else {
             tx.rollback().await.map_err(crate::error::internal)?;
             return Ok(None);

@@ -235,7 +235,6 @@ impl Fixture {
                 owner_ref: owner_ref.into(),
                 lock_level: RowLockLevel::Frozen,
                 locked_columns: Vec::new(),
-                allow_projection_columns: Vec::new(),
                 locked_by: None,
                 reason: "second holder".into(),
             },

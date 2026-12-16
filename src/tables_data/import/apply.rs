@@ -14,7 +14,7 @@ use super::link_matching::ImportLinkResolver;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
-    IncomingRow, TransactionalInsert, feeds_related_aggregate, insert_row_in_transaction,
+    IncomingRow, TransactionalInsert, requires_serializable_insert, insert_row_in_transaction,
 };
 use crate::tables_data::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
@@ -71,7 +71,7 @@ async fn commit_attempt(
     // so whether a staged table feeds a related aggregate is read ahead of it
     // and checked again once the staged table definitions are locked.
     let staged_ids = staged_table_ids(pool, import_id).await?;
-    let serializable = feeds_related_aggregate(pool, &staged_ids).await?;
+    let serializable = requires_serializable_insert(pool, &staged_ids).await?;
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start import transaction: {error}"))
     })?;
@@ -161,7 +161,7 @@ async fn commit_attempt(
         staged_table_names.insert(table_name);
         locked_ids.push(resolved.table_definition_id);
     }
-    if !serializable && feeds_related_aggregate(&mut *transaction, &locked_ids).await? {
+    if !serializable && requires_serializable_insert(&mut *transaction, &locked_ids).await? {
         // Retried by `commit`, which then reads the tables' needs afresh.
         return Err(crate::error::internal(
             "Import isolation changed concurrently: SQLSTATE 40001",

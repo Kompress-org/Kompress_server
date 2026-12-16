@@ -69,41 +69,10 @@ pub async fn save_row_version(
         common::proto::kompress::table_definition::CatalogFeature::SaveRowVersions,
     )
     .await?;
-    let loaded = load_row_snapshot(&mut tx, &target, &source, request.id).await?;
-    if loaded.revision != request.expected_revision {
-        return Err(super::row_stale_status(
-            "server-detail-1cd51e15d842",
-            &[
-                ("v0", format!("{}", request.id)),
-                ("v1", format!("{}", request.expected_revision)),
-                ("v2", format!("{}", loaded.revision)),
-            ],
-        ));
-    }
-    crate::tables_data::row_locks::guard_row_mutation(
-        &mut tx,
-        target.schema_id,
-        target.table_definition_id,
-        request.id,
-        &[],
-        crate::tables_data::row_locks::RowMutationKind::SaveVersion,
-    )
-    .await?;
-    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
-        &mut *tx,
-        target.table_definition_id,
-    )
-    .await?;
-    crate::tables_data::row_locks::guard_parent_freeze_of_row(
-        &mut tx,
-        &source,
-        target.table_definition_id,
-        &lifecycle,
-        request.id,
-    )
-    .await?;
-    guard_locked_row(&mut tx, &request.profile_name, &target, &source, &loaded.columns, request.id, loaded.revision, actor_id)
-        .await?;
+    let loaded = load_row_snapshot(
+        &mut tx, &target, &source, request.id, actor_id, Some(request.expected_revision),
+    ).await?;
+    guard_version_save(&mut tx, &request.profile_name, &target, &source, request.id, &loaded, actor_id).await?;
     let mut saved = store_row_snapshot(&mut tx, &target, &source, request.id, loaded, actor_id).await?;
     saved.affected_profiles = profiles_using_version(&mut tx, &target, request.id, saved.saved_version)
         .await?.into_iter().collect();
@@ -120,6 +89,96 @@ pub async fn save_row_version(
     }
     tx.commit().await.map_err(internal("commit saved row version"))?;
     Ok(saved)
+}
+
+async fn guard_version_save(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    loaded: &RowSnapshot,
+    actor_id: Uuid,
+) -> Result<(), Status> {
+    crate::tables_data::row_locks::guard_row_mutation(
+        tx,
+        target.schema_id,
+        target.table_definition_id,
+        row_id,
+        &[],
+        crate::tables_data::row_locks::RowMutationKind::SaveVersion,
+    )
+    .await?;
+    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut **tx,
+        target.table_definition_id,
+    )
+    .await?;
+    crate::tables_data::row_locks::guard_stored_owners(
+        tx, source, target.table_definition_id, &lifecycle, row_id,
+    ).await?;
+    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+        tx,
+        source,
+        target.table_definition_id,
+        &lifecycle,
+        row_id,
+    )
+    .await?;
+    guard_locked_row(tx, profile, target, source, &loaded.columns, row_id, loaded.revision, actor_id)
+        .await?;
+    Ok(())
+}
+
+/// Pin the current business data for an immutable consumer. Saving a row
+/// advances its live version and revision, even when no business field changed.
+/// Ignore only those counters, keeping copied link versions and ledger IDs.
+pub(crate) async fn preserve_row_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    actor_id: Uuid,
+) -> Result<i64, Status> {
+    preserve(tx, target, source, row_id, actor_id, SnapshotPurpose::Pin).await
+}
+
+/// A new consumer may reuse the previous snapshot. Before changing an
+/// already referenced generation, that exact generation has to be stored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnapshotPurpose {
+    Pin,
+    BeforeChange,
+}
+
+pub(super) async fn preserve(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    actor_id: Uuid,
+    purpose: SnapshotPurpose,
+) -> Result<i64, Status> {
+    let loaded = load_row_snapshot(tx, target, source, row_id, actor_id, None).await?;
+    if purpose == SnapshotPurpose::Pin {
+        let previous = sqlx::query_scalar::<_, i64>(
+            "SELECT version_number FROM table_row_versions
+             WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3
+               AND snapshot - 'row_revision' - 'version' = $4::jsonb - 'row_revision' - 'version'",
+        ).bind(target.table_definition_id).bind(row_id).bind(loaded.version - 1)
+            .bind(&loaded.snapshot).fetch_optional(&mut **tx).await.map_err(row_error)?;
+        if let Some(version) = previous {
+            return Ok(version);
+        }
+    }
+    guard_version_save(tx, &target.schema_name, target, source, row_id, &loaded, actor_id).await?;
+    let saved = store_row_snapshot(tx, target, source, row_id, loaded, actor_id).await?;
+    if source.storage.is_none() {
+        enqueue_search_index_job(
+            tx, &target.schema_name, &target.table_name, row_id, SearchIndexOperation::Upsert,
+        ).await.map_err(internal("enqueue preserved row for search indexing"))?;
+    }
+    Ok(saved.saved_version)
 }
 
 /// A row version saved by [`save_row_version_in_tx`].
@@ -157,7 +216,7 @@ pub(crate) async fn save_row_version_in_tx(
     row_id: i64,
     actor_id: Uuid,
 ) -> Result<SavedRowVersion, Status> {
-    let loaded = load_row_snapshot(tx, target, source, row_id).await?;
+    let loaded = load_row_snapshot(tx, target, source, row_id, actor_id, None).await?;
     store_row_snapshot(tx, target, source, row_id, loaded, actor_id).await
 }
 
@@ -166,6 +225,8 @@ async fn load_row_snapshot(
     target: &ResolvedTable,
     source: &crate::catalog::shared::table_source::TableSource,
     row_id: i64,
+    actor_id: Uuid,
+    expected_revision: Option<i64>,
 ) -> Result<RowSnapshot, Status> {
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
@@ -226,6 +287,18 @@ async fn load_row_snapshot(
         .map_err(row_error)?
         .parse::<i64>()
         .map_err(crate::error::internal)?;
+    if let Some(expected) = expected_revision
+        && revision != expected
+    {
+        return Err(super::row_stale_status(
+            "server-detail-1cd51e15d842",
+            &[
+                ("v0", row_id.to_string()),
+                ("v1", expected.to_string()),
+                ("v2", revision.to_string()),
+            ],
+        ));
+    }
     let version = row
         .try_get::<String, _>("version")
         .map_err(row_error)?
@@ -282,6 +355,9 @@ async fn load_row_snapshot(
         )
         .await?;
         snapshot[LEDGER_ENTRY_IDS] = serde_json::to_value(ids).map_err(crate::error::internal)?;
+    }
+    if source.storage.is_none() {
+        super::owned_history::capture(tx, target, row_id, &mut snapshot, actor_id).await?;
     }
     Ok(RowSnapshot {
         snapshot,
@@ -487,7 +563,7 @@ async fn store_row_snapshot(
 }
 
 /// Saving a version advances `version` and `row_revision`, so a module that
-/// locks the row (an issued document, a confirmed match) must refuse it like
+/// locks the row (for example a confirmed match) must refuse it like
 /// any other write. The hooks see every user column rewritten with its
 /// current value. Only `BeforeWrite` runs: no business value changes, so
 /// there is nothing to repost or recalculate afterwards.
@@ -590,6 +666,31 @@ pub async fn row_version_has_references(
         || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version]).await?)
 }
 
+/// Register indirect reads of current versions in the same index used by
+/// saved rows. The caller holds the targets FOR SHARE until commit.
+pub(crate) async fn protect_version_links(
+    tx: &mut Transaction<'_, Postgres>,
+    links: &BTreeSet<(i64, i64, i64)>,
+) -> Result<(), Status> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let mut tables = Vec::with_capacity(links.len());
+    let mut ids = Vec::with_capacity(links.len());
+    let mut versions = Vec::with_capacity(links.len());
+    for &(table, id, version) in links {
+        tables.push(table);
+        ids.push(id);
+        versions.push(version);
+    }
+    sqlx::query(
+        "INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
+         SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[])
+         ON CONFLICT DO NOTHING",
+    ).bind(tables).bind(ids).bind(versions).execute(&mut **tx).await.map_err(row_error)?;
+    Ok(())
+}
+
 async fn saved_rows_reference(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
@@ -610,6 +711,35 @@ async fn saved_rows_reference(
     .fetch_one(&mut **tx)
     .await
     .map_err(internal("check saved row links"))
+}
+
+/// Track the last business change, including owned membership and descendant
+/// edits. Version saves and no-op writes must not reset the 24-hour clock.
+pub(super) async fn needs_snapshot_before_change(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    row_id: i64,
+    version: i64,
+    data_since: Option<jiff::Timestamp>,
+    shared: bool,
+    changed: BTreeSet<String>,
+) -> Result<bool, Status> {
+    let changed_at = sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
+        "INSERT INTO table_row_data_changes (table_definition_id, row_id, changed_at)
+         VALUES ($1, $2, statement_timestamp())
+         ON CONFLICT (table_definition_id, row_id) DO UPDATE SET changed_at = EXCLUDED.changed_at
+         RETURNING changed_at",
+    )
+    .bind(table_id)
+    .bind(row_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?
+    .to_jiff();
+    let stable = data_since.is_some_and(|since| {
+        changed_at.duration_since(since) >= jiff::SignedDuration::from_hours(24)
+    });
+    Ok(stable || shared || version_has_copied_references(tx, table_id, row_id, version, changed).await?)
 }
 
 /// Stop at the first saved read. A direct COPIED link pins the entire row,

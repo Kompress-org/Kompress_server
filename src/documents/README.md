@@ -13,41 +13,48 @@ selectable module. Different profiles can use different providers concurrently.
 
 ## Storage and lifecycle
 
-Global `doc_templates` and `doc_versions` contain the shared,
-immutable template library. Names are unique within a format; registering changed
-source or a different renderer version appends a version. Repeating the latest
-identical registration reuses it.
+Records, templates and issued documents have independent histories. For example,
+the same invoice can evolve as follows.
 
-Shared `active_templates`, `doc_bindings`,
-`doc_runs`, and `doc_snapshots` store rows owned by `schema_id`. The
-server resolves the requested profile once and binds that ID for reads, inserts,
-updates, locks, and joins. Row IDs are globally unique within each physical table.
-Runs are indexed by profile and update order; snapshots by profile, run, and
-revision. Business invoice tables retain their per-profile structures. Additional source rows
-may come from shared tables. The first source must belong to the applied template's
-local root/child table family. The server checks source existence and read access;
-callers supply the assembled JSON snapshot.
+| Action | Issue | Invoice record | Template |
+| --- | --- | --- | --- |
+| Issue the first draft | v1 | v1 | v1 |
+| Change the invoice and issue | v2 | v2 | v1 |
+| Apply a new layout and issue | v3 | v2 | v2 |
+| Change both, apply the new layout and issue | v4 | v3 | v3 |
 
-1. `RegisterDocumentTemplate` takes the typed format, source, input-table name,
-   and renderer version.
-2. `ApplyInvoiceTemplateTable` applies administrator-defined tables and field
-   bindings for either format, pinning a template version to the profile.
-3. `SaveDocument` creates a draft and its first snapshot. Supply `profile_name`
-   and `expected_template_version_id` along with the data and source references.
-4. `UpdateDocument` appends a revision. Supply `profile_name` and the current
-   `expected_version_number`; stale updates are rejected.
-5. `FinalizeDocument` checks the expected version and stamps `finalized_at` on
-   the owning profile's run. It takes no rendered output and creates zero archive
-   entries. Further document edits and repeated finalization are rejected. The
-   document provider's `AfterWrite` hook rejects edits and deletes on covered
-   invoice rows and their lines.
-6. `LegalArchive.StoreDocument` requires the optional `legal_archive` module.
-   It locks the run, checks the expected version, and renders plain text or
-   validates the caller's Typst PDF. It finalizes the run if it is still a draft
-   and appends an immutable, hash-chained entry to `legal_archive` in the same
-   transaction. Use `LegalArchive.GetEntry` for the output and metadata and
-   `LegalArchive.ListEntries` to browse entries by profile. Document/version
-   reads and lists also require `profile_name`.
+Record numbers in this example assume no intervening automatic snapshots. Each
+line and linked record has its own history. Issuance saves the exact source
+versions and frozen input together. Unchanged rows reuse their saved version.
+A copied link can point to an older saved version. For sources without row
+history, the frozen input preserves the values used.
+
+1. `RegisterDocumentTemplate` selects an immutable working revision in the
+   shared library. Identical source, renderer and layout reuse a revision.
+   `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
+   public number on first issue across profiles. An unused edit has no number.
+2. `ApplyInvoiceTemplateTable` installs the profile's tables and bindings.
+   Supplying empty tables and bindings switches an existing installation to
+   another layout with the same fields. New invoices use that layout. Existing
+   documents keep their layout until the user applies the update.
+3. Saving an invoice or line automatically prepares or refreshes one draft per
+   invoice and template. A LOOKUP follows the current value until issuance.
+   A COPIED link freezes the rest of its path, including nested LOOKUP links.
+   Restoring the issued input and layout clears the pending draft.
+4. Opening an editable draft calls `RefreshDocumentDraft` to pick up live
+   changes using its existing layout. Applying a layout explicitly supplies
+   the profile's selected template version. `DiscardDocumentDraft` undoes a
+   pending layout change while keeping source edits.
+5. `FinalizeDocument` verifies the reviewed input and pins the records and
+   template in one transaction. If a live value changed, it saves the updated
+   preview and requires another review before issue. Records stay editable.
+   Default reads return the latest issue or the initial draft before first
+   issue. History exposes the pending draft and earlier issues. Printing,
+   exporting and saved links require an issue.
+6. `LegalArchive.StoreDocument` separately archives the current issue with no
+   outstanding draft. It renders text or accepts a Typst PDF and appends an
+   immutable, hash-chained entry. Archiving closes that document to further
+   drafts. The business rows remain editable.
 
 Document reads and archiving require access to every recorded source table.
 Disabling or switching a provider is rejected while the profile has applied
@@ -88,8 +95,8 @@ any profile enables a provider. Both providers share these entries. Grants use
 with action `read`; profile grants do not grant access to the global library.
 The library exposes names, format, input-table name, authors, timestamps, version
 numbers, renderer versions, and hashes. Template source stays in the dedicated
-template APIs. The catalog's `version_number` is generated from the immutable
-stored template `version`; generic catalog row version remains 1.
+template APIs. The catalog's `version_number` is the internal registration
+sequence. Use the template API or document history for the public issue number.
 
 Role permissions determine who can read each catalog, including field bindings;
 there are no hardcoded administrator-only table grants. Editable invoice/root
@@ -97,8 +104,9 @@ and line-item tables continue to use administrator-approved table definitions.
 
 Generic writes remain blocked. Shared storage triggers queue search updates for
 the owning profile in the data transaction; global library updates queue work
-for every non-global profile. Generic row/link version is 1 for these registrations;
-`version_number` continues to identify the document's own snapshot revision.
+for every non-global profile. A copied link to `doc_runs` pins the issue number.
+Later drafts leave that link unchanged. Issuing advances the run's managed row
+version. A link to `doc_snapshots` must select the final snapshot of an issue.
 Copy and blueprint import map links to the destination's scoped registrations.
 
 ## Plain text
@@ -118,7 +126,7 @@ This declares bindings for `invoice.number`, `invoice.lines[].description`,
 literal text, null becomes empty text, and missing fields or wrong value types
 are errors. There is no calculation or scripting language.
 
-`RenderTextDocument` previews a pinned draft revision. Archiving plain text
+`RenderTextDocument` renders an issued revision. Archiving plain text
 renders on the server. Leave `rendered_output` and `renderer_version` empty in
 `LegalArchive.StoreDocument`. Source is limited to 1 MiB, output to 16 MiB,
 nesting to 32 sections, and rendering to one million node/item steps.
