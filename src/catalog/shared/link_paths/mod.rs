@@ -394,6 +394,28 @@ pub(crate) async fn virtual_columns(
         .collect())
 }
 
+/// The same physical link can be followed by row labels and document fields.
+pub(crate) struct RowLink {
+    pub(crate) target: i64,
+    pub(crate) version_column: String,
+    pub(crate) mode: common::proto::kompress::table_definition::LinkMode,
+}
+
+pub(crate) async fn row_links(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+) -> Result<HashMap<i64, RowLink>, Status> {
+    let rows = sqlx::query!(
+        "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1",
+        table_id,
+    ).fetch_all(connection).await.map_err(crate::error::internal)?;
+    rows.into_iter().map(|row| Ok((row.column_id, RowLink {
+        target: row.linked_table_id,
+        version_column: row.version_column_name,
+        mode: crate::table_definition::models::parse_link_mode(row.mode)?,
+    }))).collect()
+}
+
 /// Joins `{alias}`, the row `{current}` at `version`: the current row when the
 /// versions match, else its saved snapshot. `{alias}.id` is NULL when
 /// neither exists; `{alias}_saved_version` is the saved version that was used.

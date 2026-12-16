@@ -617,6 +617,7 @@ server-dfca77b4076d = Příliš mnoho verzí dokumentu
 server-2c06c3a6c5f8 = Dokončené dokumenty nelze měnit ani znovu dokončit
 server-document-mapping-changed = Tato šablona mění přiřazená pole. Zachovejte původní pole nebo nastavte samostatnou šablonu s novým přiřazením.
 server-document-edit-record = Chcete-li změnit údaje dokumentu, upravte zdrojový záznam.
+server-document-review-again = Zdrojové údaje se změnily. Před vystavením zkontrolujte aktualizovaný návrh.
 server-document-link-draft = Před propojením vytvořte dokument. Na koncept nelze odkazovat.
 server-document-archived = Archivované dokumenty nelze upravovat.
 server-document-finalize-first = Před exportem nebo archivací dokument uzavřete.

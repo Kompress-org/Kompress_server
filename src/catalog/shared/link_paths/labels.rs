@@ -255,18 +255,7 @@ pub(crate) fn label_rows<'a>(
             .collect::<Result<Vec<_>, _>>()?;
         let currencies = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &mappings).await?;
         let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *connection, table_id).await?;
-        let link_rows = sqlx::query!(
-            "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1",
-            table_id,
-        ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-        let mut links = HashMap::new();
-        for row in link_rows {
-            links.insert(row.column_id, (
-                row.linked_table_id,
-                row.version_column_name,
-                crate::table_definition::models::parse_link_mode(row.mode)?,
-            ));
-        }
+        let links = super::row_links(connection, table_id).await?;
         let mut selections = vec!["requested.id AS __id".into(), "requested.saved_version AS __version".into()];
         for (index, column) in columns.iter().enumerate() {
             let physical = quote(&column.physical_name);
@@ -276,8 +265,8 @@ pub(crate) fn label_rows<'a>(
             if let Some(currency) = crate::column_types::row_currency::currency_sql(&column.row_currency, "candidate.", &currencies)? {
                 selections.push(format!("{currency} AS {}", quote(&format!("__currency_{index}"))));
             }
-            if let Some((_, version, _)) = links.get(&column.id) {
-                selections.push(format!("candidate.{} AS {}", quote(version), quote(&format!("__link_{index}"))));
+            if let Some(link) = links.get(&column.id) {
+                selections.push(format!("candidate.{} AS {}", quote(&link.version_column), quote(&format!("__link_{index}"))));
             }
         }
         let current = source.read_sql();
@@ -321,13 +310,13 @@ pub(crate) fn label_rows<'a>(
                     Some(&column.field_type), currency.as_deref(), instants)?;
                 if let Some(alias) = aliases.get(&column.display_name).and_then(|values| values.get(&part)) { part = alias.clone(); }
                 if depth > 0 {
-                    if let Some((target, _, mode)) = links.get(&column.id) {
+                    if let Some(link) = links.get(&column.id) {
                         if let Ok(id) = part.parse::<i64>() {
-                            let version = if !super::frozen_link(*mode, key.1 != 0) { Some(0) }
+                            let version = if !super::frozen_link(link.mode, key.1 != 0) { Some(0) }
                                 else { row.try_get::<Option<i64>, _>(format!("__link_{index}").as_str()).map_err(crate::error::internal)? };
                             if let Some(version) = version {
-                                wanted.entry(*target).or_default().insert((id, version));
-                                pending.push((key, index, *target, (id, version)));
+                                wanted.entry(link.target).or_default().insert((id, version));
+                                pending.push((key, index, link.target, (id, version)));
                             }
                         }
                     }

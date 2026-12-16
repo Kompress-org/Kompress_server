@@ -38,16 +38,19 @@ history, the frozen input preserves the values used.
    another layout with the same fields. New invoices use that layout. Existing
    documents keep their layout until the user applies the update.
 3. Saving an invoice or line automatically prepares or refreshes one draft per
-   invoice and template. Edit the source records to change the data. A change
-   that restores the issued input and layout clears the pending draft.
-4. `StartDocumentDraft` applies the profile's selected template to a document.
-   `DiscardDocumentDraft` undoes a pending layout change while keeping source
-   edits. Each operation requires the latest working revision.
-5. `FinalizeDocument` issues only the reviewed draft. It verifies the current
-   input and pins the records and template in one transaction. An outdated
-   preview fails. Records stay editable. Default reads return the latest issue
-   or the initial draft before first issue. History exposes the pending draft
-   and earlier issues. Printing, exporting and saved links require an issue.
+   invoice and template. A LOOKUP follows the current value until issuance.
+   A COPIED link freezes the rest of its path, including nested LOOKUP links.
+   Restoring the issued input and layout clears the pending draft.
+4. Opening an editable draft calls `RefreshDocumentDraft` to pick up live
+   changes using its existing layout. Applying a layout explicitly supplies
+   the profile's selected template version. `DiscardDocumentDraft` undoes a
+   pending layout change while keeping source edits.
+5. `FinalizeDocument` verifies the reviewed input and pins the records and
+   template in one transaction. If a live value changed, it saves the updated
+   preview and requires another review before issue. Records stay editable.
+   Default reads return the latest issue or the initial draft before first
+   issue. History exposes the pending draft and earlier issues. Printing,
+   exporting and saved links require an issue.
 6. `LegalArchive.StoreDocument` separately archives the current issue with no
    outstanding draft. It renders text or accepts a Typst PDF and appends an
    immutable, hash-chained entry. Archiving closes that document to further

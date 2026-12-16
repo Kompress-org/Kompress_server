@@ -214,9 +214,10 @@ fn require_draft(snapshot: &DocumentDataSnapshotRow) -> Result<()> {
     Ok(())
 }
 
-pub async fn start_document_draft(
+pub async fn refresh_document_draft(
     db: &PgPool,
     input: FinalizeDocumentInput,
+    apply_template_version_id: Option<i64>,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
     let mut tx = db.begin().await?;
@@ -226,11 +227,20 @@ pub async fn start_document_draft(
     if is_archived(&mut tx, &context, &head).await? {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-archived").into());
     }
-    let template: i64 = sqlx::query_scalar(
-        "SELECT enabled.applied_template_version_id FROM active_templates enabled
-         JOIN doc_versions previous ON previous.template_id = enabled.template_id
-         WHERE enabled.schema_id = $1 AND previous.id = $2 FOR SHARE OF enabled",
-    ).bind(context.schema_id).bind(head.template_version_id).fetch_one(&mut *tx).await?;
+    let template = if let Some(selected) = apply_template_version_id {
+        let enabled: i64 = sqlx::query_scalar(
+            "SELECT enabled.applied_template_version_id FROM active_templates enabled
+             JOIN doc_versions previous ON previous.template_id = enabled.template_id
+             WHERE enabled.schema_id = $1 AND previous.id = $2 FOR SHARE OF enabled",
+        ).bind(context.schema_id).bind(head.template_version_id).fetch_one(&mut *tx).await?;
+        if enabled != selected {
+            return Err(crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62").into());
+        }
+        selected
+    } else {
+        require_draft(&head)?;
+        head.template_version_id
+    };
     let draft = super::autogenerate::refresh(&mut tx, &context, &head, template, actor).await?;
     tx.commit().await?;
     Ok(draft)
@@ -313,7 +323,7 @@ fn next_number(number: i32) -> Result<i32> {
 fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<()> {
     if expected <= 0 || snapshot.version_number != expected {
         return Err(
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-eaf7a715ee6a").into(),
+            crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a").into(),
         );
     }
     Ok(())
@@ -369,7 +379,11 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput, actor:
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
-    let finalized_at = mark_finalized(&mut tx, &context, &draft, actor).await?;
+    let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
+        tx.commit().await?;
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
+    };
+    let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor).await?;
     tx.commit().await?;
     Ok(finalized_at)
 }
@@ -378,9 +392,9 @@ async fn mark_finalized(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     draft: &DocumentDataSnapshotRow,
+    sources: Vec<SourceRecord>,
     actor: Uuid,
 ) -> Result<Timestamp> {
-    let sources = super::autogenerate::preserve_sources(tx, context, draft, actor).await?;
     templates::release(tx, draft.template_version_id).await?;
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4
@@ -625,17 +639,18 @@ pub(super) async fn insert_snapshot(
     run: i64,
     version: i32,
     template: i64,
-    sources: &[SourceRecord],
+    sources: &super::autogenerate::DocumentSources,
     data: &Value,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
+    crate::tables_data::operations::row_versioning::protect_version_links(tx, &sources.copied).await?;
     if version == 1 {
         begin_cycle(tx, context, run, 1, 1).await?;
     }
     let hash = sha256_hex(&serde_json::to_vec(data)?);
     let _: i64 = sqlx::query_scalar!(
         "INSERT INTO doc_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
-        run, template, serde_json::to_value(sources)?, data, hash,
+        run, template, serde_json::to_value(&sources.records)?, data, hash,
         DocumentDataChangeKind::Generated as _, version, actor, context.schema_id,
     )
         .fetch_one(&mut **tx).await?;
@@ -845,8 +860,10 @@ pub(crate) async fn store_template_binding(
             ).await?;
         }
     }
+    // Explicit source paths participate in preview validation and issuance.
+    // A projected scalar has no separate source record and still needs COPIED.
     crate::table_definition::operations::link_column_projection::require_copied_input(
-        &mut **tx, binding.column_id, binding.source_table_id.is_some(), binding.field_path,
+        &mut **tx, binding.column_id, false, binding.field_path,
     ).await?;
     let existing = sqlx::query!(
         r#"SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role AS "module_role: crate::capabilities::contracts::ModuleColumnRole" FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE"#,

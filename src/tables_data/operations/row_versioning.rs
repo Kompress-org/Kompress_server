@@ -633,6 +633,31 @@ pub async fn row_version_has_references(
         || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version]).await?)
 }
 
+/// Register indirect reads of current versions in the same index used by
+/// saved rows. The caller holds the targets FOR SHARE until commit.
+pub(crate) async fn protect_version_links(
+    tx: &mut Transaction<'_, Postgres>,
+    links: &BTreeSet<(i64, i64, i64)>,
+) -> Result<(), Status> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let mut tables = Vec::with_capacity(links.len());
+    let mut ids = Vec::with_capacity(links.len());
+    let mut versions = Vec::with_capacity(links.len());
+    for &(table, id, version) in links {
+        tables.push(table);
+        ids.push(id);
+        versions.push(version);
+    }
+    sqlx::query(
+        "INSERT INTO table_row_version_links (target_table_id, target_row_id, target_version)
+         SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[])
+         ON CONFLICT DO NOTHING",
+    ).bind(tables).bind(ids).bind(versions).execute(&mut **tx).await.map_err(row_error)?;
+    Ok(())
+}
+
 async fn saved_rows_reference(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,

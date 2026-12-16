@@ -179,16 +179,17 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(GetDocumentResponse { document }))
     }
 
-    async fn start_document_draft(
+    async fn refresh_document_draft(
         &self,
-        request: Request<DocumentRevisionRequest>,
+        request: Request<RefreshDocumentDraftRequest>,
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request);
-        let request = request.into_inner();
+        let RefreshDocumentDraftRequest { revision, apply_template_version_id } = request.into_inner();
+        let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
         let profile = request.profile_name.clone();
-        let draft = repo::start_document_draft(&self.db_pool, request.into(), actor)
+        let draft = repo::refresh_document_draft(&self.db_pool, request.into(), apply_template_version_id, actor)
             .await.map_err(repo::status)?;
         Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(draft)).await? }))
     }

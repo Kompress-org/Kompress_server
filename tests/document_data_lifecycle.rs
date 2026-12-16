@@ -9,7 +9,7 @@ use common::proto::kompress::table_definition::{
 use serde_json::json;
 use server::documents::{
     DocumentFormat, DocumentState, DocumentTemplateVersionInput,
-    FinalizeDocumentInput, discard_document_draft, start_document_draft,
+    FinalizeDocumentInput, discard_document_draft, refresh_document_draft,
     get_latest_snapshot_for_run, get_snapshot_version_for_run, list_enabled_document_templates,
     register_document_template_version,
 };
@@ -1742,11 +1742,11 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         server::modules::legal_archive::service::store_document(&db, archive(&profile_name), None)
             .await
             .unwrap();
-    assert!(start_document_draft(&pool, FinalizeDocumentInput {
+    assert!(refresh_document_draft(&pool, FinalizeDocumentInput {
         profile_name: profile_name.clone(),
         document_run_id: draft.document_run_id,
         expected_version_number: 2,
-    }, None).await.is_err());
+    }, Some(template.id), None).await.is_err());
     let archive_id = entry.id;
     assert_eq!(entry.content, b"Invoice INV-002");
     assert_eq!(entry.media_type, "text/plain");
@@ -2178,7 +2178,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         let mut buyer = regular_binding("buyer.name", "", "Buyer");
         buyer.source_table_name = shared_table.clone();
         buyer.source_column_name = "Company Name".into();
-        let mut request = ApplyInvoiceTemplateTableRequest {
+        let request = ApplyInvoiceTemplateTableRequest {
                 profile_name: profile.clone(),
                 template_name: template_name.clone(),
                 template_version_id: template.id,
@@ -2196,6 +2196,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                             ColumnDefinition {
                                 name: "Buyer".into(),
                                 field_type: format!("link({shared_table})"),
+                                link_mode: common::proto::kompress::table_definition::LinkMode::Copied as i32,
                                 ..Default::default()
                             },
                         ],
@@ -2205,11 +2206,6 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 }],
                 field_bindings: vec![regular_binding("invoice.number", "", "Invoice No"), buyer],
             };
-        let error = apply_invoice_template_table(&pool, request.clone()).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert!(error.message().contains("COPIED"));
-        request.tables[0].definition.as_mut().unwrap().columns[1].link_mode =
-            common::proto::kompress::table_definition::LinkMode::Copied as i32;
         apply_invoice_template_table(&pool, request).await.unwrap();
         let bindings =
             server::documents::list_document_template_field_bindings(&pool, &profile, template.id)
@@ -2925,14 +2921,14 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     apply_invoice_template_table(&pool, apply(alternate.id)).await.unwrap();
     let unchanged = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(unchanged.history.len(), 2);
-    let preview = start_document_draft(&pool, revision(edited.version_number), None).await.unwrap();
+    let preview = refresh_document_draft(&pool, revision(edited.version_number), Some(alternate.id), None).await.unwrap();
     assert_eq!(preview.template_version_id, alternate.id);
     assert_eq!(preview.data, edited.data);
     assert_eq!(preview.state, DocumentState::Draft);
     assert!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, preview.version_number).await.is_err());
     let restored = discard_document_draft(&pool, revision(preview.version_number)).await.unwrap();
     assert_eq!(restored.id, edited.id);
-    let next = start_document_draft(&pool, revision(edited.version_number), None).await.unwrap();
+    let next = refresh_document_draft(&pool, revision(edited.version_number), Some(alternate.id), None).await.unwrap();
     assert!(next.version_number > preview.version_number);
     assert!(finalize_document(&pool, revision(preview.version_number)).await.is_err());
     finalize_document(&pool, revision(next.version_number)).await.unwrap();
@@ -2967,7 +2963,12 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert_eq!(reverted.history.len(), 3);
     edit_source(&pool, &source, "Number", "F-4").await;
     let fourth = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
-    let updated = start_document_draft(&pool, revision(fourth.history.last().unwrap().last_revision), None).await.unwrap();
+    let working = revision(fourth.history.last().unwrap().last_revision);
+    assert!(refresh_document_draft(&pool, working.clone(), Some(alternate.id), None).await.is_err());
+    let same = refresh_document_draft(&pool, working.clone(), None, None).await.unwrap();
+    assert_eq!(same.template_version_id, alternate.id);
+    assert_eq!(same.version_number, working.expected_version_number);
+    let updated = refresh_document_draft(&pool, working, Some(latest.id), None).await.unwrap();
     assert_eq!(updated.data["invoice"]["number"], "F-4");
     assert_eq!(updated.template_version_id, latest.id);
     assert!(finalize_document(&pool, revision(stale)).await.is_err());
@@ -3383,7 +3384,110 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
         let drafts = server::documents::list_documents(&db, &profile, None, None, None, None, 10).await.unwrap();
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].data, expected);
+
+        // Only the invoice-to-order hop is COPIED. Neither the order nor
+        // customer has a saved snapshot, and Country is not a label field.
+        edit_source(&db, &country, "C.Name", "Changed country").await;
+        let revision = FinalizeDocumentInput {
+            profile_name: profile.clone(),
+            document_run_id: drafts[0].document_run_id,
+            expected_version_number: drafts[0].version_number,
+        };
+        let refreshed = refresh_document_draft(&db, revision.clone(), None, None).await.unwrap();
+        assert_eq!(refreshed.id, drafts[0].id);
+        assert_eq!(refreshed.data, expected);
+        finalize_document(&db, revision).await.unwrap();
+        let issued = get_latest_snapshot_for_run(&db, &profile, drafts[0].document_run_id)
+            .await.unwrap().unwrap();
+        assert_eq!(issued.data, expected);
+        assert_eq!(issued.source_records[3].row_version, Some(1));
     }
+}
+
+#[tokio::test]
+async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() {
+    use common::proto::kompress::table_definition::LinkMode;
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    let table = |name: &str, column: ColumnDefinition| PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: name.into(),
+        row_display_columns: vec![column.name.clone()],
+        columns: vec![column],
+        ..Default::default()
+    };
+    post_table_definition(&db, table("buyers", ColumnDefinition {
+        name: "Name".into(), field_type: "text".into(), ..Default::default()
+    })).await.unwrap();
+    let buyer = insert_source_row(&db, &profile, "buyers", &[("Name", Kind::Text("First".into()))]).await;
+    let name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
+    let layout = |text: &str| DocumentTemplateVersionInput {
+        template_name: name.clone(),
+        input_table_name: "invoices".into(),
+        format: DocumentFormat::PlainText,
+        source_code: text.into(),
+        renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None,
+        created_by: None,
+    };
+    let original = register_document_template_version(&db, layout("Buyer {{buyer.name}}")).await.unwrap();
+    let mut binding = regular_binding("buyer.name", "", "Buyer");
+    binding.source_table_name = "buyers".into();
+    binding.source_column_name = "Name".into();
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: name.clone(), template_version_id: original.id,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(table("invoices", ColumnDefinition {
+                name: "Buyer".into(), field_type: "link(buyers)".into(),
+                link_mode: LinkMode::Lookup as i32, ..Default::default()
+            })),
+        }],
+        field_bindings: vec![binding],
+    }).await.unwrap();
+    let invoice = insert_source_row(&db, &profile, "invoices", &[
+        ("Buyer", Kind::Link(LinkValue { id: buyer.record_id, version: None })),
+    ]).await;
+    let draft = automatic_document(&db, &profile, &name, invoice.record_id).await;
+    let revision = |expected_version_number| FinalizeDocumentInput {
+        profile_name: profile.clone(), document_run_id: draft.document_run_id, expected_version_number,
+    };
+    assert_eq!(draft.data["buyer"]["name"], "First");
+    let other = register_document_template_version(&db, layout("New {{buyer.name}}")).await.unwrap();
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: name.clone(), template_version_id: other.id,
+        tables: vec![], field_bindings: vec![],
+    }).await.unwrap();
+
+    edit_source(&db, &buyer, "Name", "Second").await;
+    let preview = refresh_document_draft(&db, revision(1), None, None).await.unwrap();
+    assert_eq!(preview.data["buyer"]["name"], "Second");
+    assert_eq!(preview.template_version_id, original.id);
+    assert_eq!(preview.version_number, 2);
+    assert_eq!(refresh_document_draft(&db, revision(2), None, None).await.unwrap().id, preview.id);
+
+    edit_source(&db, &buyer, "Name", "Third").await;
+    let conflict = finalize_document(&db, revision(2)).await.unwrap_err();
+    assert_eq!(conflict.downcast_ref::<tonic::Status>().unwrap().code(), tonic::Code::Aborted);
+    let latest = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(latest.state, DocumentState::Draft);
+    assert_eq!(latest.version_number, 3);
+    assert_eq!(latest.data["buyer"]["name"], "Third");
+    assert_eq!(latest.template_version_id, original.id);
+    assert_eq!(latest.history[0].template_version, None);
+    assert!(finalize_document(&db, revision(2)).await.is_err());
+    finalize_document(&db, revision(3)).await.unwrap();
+    let issued = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(issued.state, DocumentState::Finalized);
+    assert_eq!(issued.history[0].template_version, Some(1));
+    assert_eq!(issued.source_records[0].row_version, Some(1));
+    assert_eq!(issued.source_records[1].row_version, Some(1));
+    assert!(refresh_document_draft(&db, revision(3), None, None).await.is_err());
+    edit_source(&db, &buyer, "Name", "Fourth").await;
+    let output = server::documents::render_text_document(&db, &profile, draft.document_run_id, 3).await.unwrap();
+    assert_eq!(output.0, "Buyer Third");
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 
 use anyhow::{Result, bail, ensure};
+use common::catalog_storage::HistoryPolicy;
 use common::field_type::FieldType;
 use common::proto::kompress::document_data::{
     PrepareDocumentRequest, PrepareDocumentResponse, SourceRecord,
@@ -14,6 +15,7 @@ use tonic::Status;
 use crate::capabilities::contracts::RowContext;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
+use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
 use crate::column_types::column_text::column_text;
 use crate::column_types::temporal::InstantText;
@@ -24,7 +26,12 @@ struct Binding {
     scope: String,
     relative: String,
     column: i64,
-    source: Vec<repo::SourceColumn>,
+    source: Vec<SourceStep>,
+}
+
+struct SourceStep {
+    target: repo::SourceColumn,
+    version_column: Option<String>,
 }
 
 struct Scope {
@@ -180,10 +187,16 @@ async fn validate(tx: &mut Transaction<'_, Postgres>, template: i64, data: &Valu
     repo::validate_data(&template, data)
 }
 
-fn same_records(left: &[SourceRecord], right: &[SourceRecord]) -> bool {
-    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| {
-        a.table_def_id == b.table_def_id && a.record_id == b.record_id
-    })
+fn matches_input(
+    snapshot: &repo::DocumentDataSnapshotRow,
+    template: i64,
+    data: &Value,
+    sources: &DocumentSources,
+) -> bool {
+    // Issuance adds version numbers to the same records without changing the preview.
+    let identity = |record: &SourceRecord| (record.table_def_id, record.record_id);
+    snapshot.template_version_id == template && &snapshot.data == data
+        && snapshot.source_records.iter().map(identity).eq(sources.records.iter().map(identity))
 }
 
 async fn update_draft(
@@ -192,21 +205,17 @@ async fn update_draft(
     head: &repo::DocumentDataSnapshotRow,
     template: i64,
     data: Value,
-    sources: Vec<SourceRecord>,
+    sources: DocumentSources,
     actor: Option<uuid::Uuid>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
-    let matches = |snapshot: &repo::DocumentDataSnapshotRow| {
-        snapshot.template_version_id == template && snapshot.data == data
-            && same_records(&snapshot.source_records, &sources)
-    };
-    if matches(head) {
+    if matches_input(head, template, &data, &sources) {
         return Ok(head.clone());
     }
     let run = head.document_run_id;
     if head.state == repo::DocumentState::Draft && head.document_version > 1 {
         let issued = repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
             .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"))?;
-        if matches(&issued) {
+        if matches_input(&issued, template, &data, &sources) {
             repo::retire_draft(tx, profile, head).await?;
             return repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
                 .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"));
@@ -222,7 +231,7 @@ async fn current_data(
     profile: &repo::ProfileContext,
     head: &repo::DocumentDataSnapshotRow,
     template: i64,
-) -> Result<(Value, Vec<SourceRecord>)> {
+) -> Result<(Value, DocumentSources)> {
     let root = head.source_records.first().ok_or_else(|| anyhow::anyhow!("Missing document root"))?;
     let plan = load_plan(tx, profile.schema_id, template, root.table_def_id, MoneyOutput::Text).await?;
     prepare_data(tx, &plan, root.record_id).await
@@ -241,15 +250,14 @@ pub(super) async fn refresh(
 
 /// The run is locked. Avoid waiting on a writer that already holds an invoice
 /// or line and is about to refresh this same run. Never issue a stale preview.
-pub(super) async fn preserve_sources(
+pub(super) async fn preserve_reviewed_sources(
     tx: &mut Transaction<'_, Postgres>,
     profile: &repo::ProfileContext,
     draft: &repo::DocumentDataSnapshotRow,
     actor: uuid::Uuid,
-) -> Result<Vec<SourceRecord>> {
+) -> Result<Option<Vec<SourceRecord>>> {
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
-    use common::catalog_storage::HistoryPolicy;
 
     let stale = || crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
     let mut tables = BTreeMap::new();
@@ -277,11 +285,15 @@ pub(super) async fn preserve_sources(
             result => { result?.ok_or_else(stale)?; }
         }
     }
-    let (data, mut sources) = current_data(tx, profile, draft, draft.template_version_id).await?;
-    if data != draft.data || !same_records(&sources, &draft.source_records) {
-        return Err(stale().into());
+    let (data, sources) = current_data(tx, profile, draft, draft.template_version_id).await?;
+    if !matches_input(draft, draft.template_version_id, &data, &sources) {
+        // Persist the replacement preview without issuing or allocating any
+        // record or template versions. The user must review this revision.
+        update_draft(tx, profile, draft, draft.template_version_id, data, sources, Some(actor)).await?;
+        return Ok(None);
     }
-    for record in &mut sources {
+    let mut records = sources.records;
+    for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
         // COPIED references can already name an earlier immutable version.
         // Current-only module data stays in the document's frozen input.
@@ -289,7 +301,7 @@ pub(super) async fn preserve_sources(
             record.row_version = Some(preserve_row_in_tx(tx, target, source, record.record_id, actor).await?);
         }
     }
-    Ok(sources)
+    Ok(Some(records))
 }
 
 #[derive(Clone, Copy)]
@@ -314,9 +326,8 @@ async fn load_plan(
 ) -> Result<DocumentPlan> {
     let rows = sqlx::query!(
         r#"SELECT b.field_path, b.table_definition_id, b.column_definition_id,
-                  b.source_table_definition_id, b.source_column_definition_id, link.linked_table_id AS "linked_table_id?"
+                  b.source_table_definition_id, b.source_column_definition_id
            FROM doc_bindings b
-           LEFT JOIN table_definition_links link ON link.source_table_id = b.table_definition_id AND link.column_id = b.column_definition_id
            WHERE b.schema_id = $1 AND b.template_version_id = $2 ORDER BY b.ordinal"#,
         schema_id,
         template_id,
@@ -333,6 +344,7 @@ async fn load_plan(
         },
     );
     let mut bindings = Vec::new();
+    let mut links_by_table = HashMap::new();
     for row in rows {
         let path: String = row.field_path;
         let collections = common::typst_contract::collection_paths(&path)?;
@@ -348,13 +360,26 @@ async fn load_plan(
         let source_column: Option<i64> = row.source_column_definition_id;
         let source = match (source_table, source_column) {
             (Some(table), Some(column)) => {
-                if row.linked_table_id != Some(table) {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition, "server-template-c84faf41eb59",
-                        &[("v0", path)],
-                    ).into());
+                let route = repo::linked_path(tx, schema_id, &path, repo::SourceColumn { table, column }).await?;
+                let mut steps = Vec::with_capacity(route.len());
+                let mut owner = repo::SourceColumn { table: row.table_definition_id, column: row.column_definition_id };
+                let mut frozen = false;
+                for target in route {
+                    // Resolve the mode once per path, even for a collection with many rows.
+                    if let std::collections::hash_map::Entry::Vacant(entry) = links_by_table.entry(owner.table) {
+                        entry.insert(link_paths::row_links(tx, owner.table).await?);
+                    }
+                    let link = links_by_table[&owner.table].get(&owner.column)
+                        .filter(|link| link.target == target.table)
+                        .ok_or_else(|| crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition, "server-template-c84faf41eb59",
+                            &[("v0", path.clone())],
+                        ))?;
+                    frozen = link_paths::frozen_link(link.mode, frozen);
+                    steps.push(SourceStep { target, version_column: frozen.then(|| link.version_column.clone()) });
+                    owner = target;
                 }
-                repo::linked_path(tx, schema_id, &path, repo::SourceColumn { table, column }).await?
+                steps
             }
             (None, None) => Vec::new(),
             _ => bail!("Incomplete linked document binding"),
@@ -395,15 +420,23 @@ async fn load_plan(
     Ok(DocumentPlan { money, scopes, links, bindings })
 }
 
+#[derive(Default)]
+pub(super) struct DocumentSources {
+    pub(super) records: Vec<SourceRecord>,
+    seen: HashSet<(i64, i64, Option<i64>)>,
+    // A nested column need not be part of a link label or projection. Protect
+    // the versions a saved draft actually reads through a COPIED ancestor.
+    pub(super) copied: BTreeSet<(i64, i64, i64)>,
+}
+
 async fn prepare_data(
     tx: &mut Transaction<'_, Postgres>,
     plan: &DocumentPlan,
     record: i64,
-) -> Result<(Value, Vec<SourceRecord>)> {
-    let mut sources = Vec::new();
-    let mut seen = HashSet::new();
-    let data = hydrate(tx, "", record, plan, &mut sources, &mut seen).await?;
-    repo::validate_source_limits(&sources)?;
+) -> Result<(Value, DocumentSources)> {
+    let mut sources = DocumentSources::default();
+    let data = hydrate(tx, "", record, plan, &mut sources).await?;
+    repo::validate_source_limits(&sources.records)?;
     Ok((data, sources))
 }
 
@@ -429,7 +462,7 @@ pub(super) async fn prepare_document(
     let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
     let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
     let linked: HashSet<_> = plan.bindings.iter()
-        .flat_map(|binding| binding.source.iter().map(|source| source.table))
+        .flat_map(|binding| binding.source.iter().map(|source| source.target.table))
         .collect();
     for &table in tables.union(&linked) {
         if table != root {
@@ -439,7 +472,8 @@ pub(super) async fn prepare_document(
     let template = templates::get_on(&mut tx, version).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     repo::ensure_format(&profile, &template)?;
-    let (data, source_records) = prepare_data(&mut tx, &plan, request.record_id).await?;
+    let (data, sources) = prepare_data(&mut tx, &plan, request.record_id).await?;
+    let source_records = sources.records;
     repo::validate_data(&template, &data)?;
     let collection_rows = source_records.iter().skip(1)
         .filter(|source| tables.contains(&source.table_def_id)).count();
@@ -557,12 +591,11 @@ async fn source_record(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
     record: i64,
-    sources: &mut Vec<SourceRecord>,
-    seen: &mut HashSet<(i64, i64, Option<i64>)>,
+    sources: &mut DocumentSources,
     row_version: Option<i64>,
 ) -> Result<()> {
-    if seen.insert((table, record, row_version)) {
-        if sources.len() >= repo::MAX_SOURCE_RECORDS {
+    if sources.seen.insert((table, record, row_version)) {
+        if sources.records.len() >= repo::MAX_SOURCE_RECORDS {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
         }
         let crate::catalog::repo::tables::QualifiedName {
@@ -571,7 +604,7 @@ async fn source_record(
         } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table)
             .await
             .and_then(crate::catalog::repo::required)?;
-        sources.push(SourceRecord {
+        sources.records.push(SourceRecord {
             profile_name,
             table_name,
             table_def_id: table,
@@ -582,42 +615,56 @@ async fn source_record(
     Ok(())
 }
 
+enum ReadVersion {
+    Live,
+    FrozenCurrent(i64),
+    Saved(i64),
+}
+
 async fn read_row(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
     record: i64,
     columns: &[TableColumnMapping],
     version: Option<i64>,
-) -> Result<(PgRow, Option<i64>)> {
+) -> Result<(PgRow, ReadVersion)> {
     let source = load(&mut **tx, table).await?;
-    let qualified = source.read_sql();
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
     let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
     let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
-    if let Some(version) = version {
-        let restored = source.snapshot_sql("saved.snapshot");
-        let saved = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT current_row.*{currencies} FROM table_row_versions saved
-             CROSS JOIN LATERAL {restored} current_row
-             WHERE saved.table_definition_id = $1 AND saved.source_row_id = $2 AND saved.version_number = $3"
-        ))).bind(table).bind(record).bind(version).fetch_optional(&mut **tx).await?;
-        if let Some(row) = saved {
-            return Ok((row, Some(version)));
-        }
+    let frozen = version.filter(|_| source.history() == HistoryPolicy::ManagedVersions);
+    let row = if let Some(version) = frozen {
+        // Use the record reader's frozen projection even while this version is
+        // still current. Hold it stable until the draft registers its reads.
+        let at_version = link_paths::join_at_version(&source, table, "live", "$2::bigint", "current_row");
+        let relation = source.physical_relation();
+        let scope = source.scope_predicate();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT current_row.*{currencies}, current_row_saved_version.version_number AS __saved_version
+             FROM (SELECT * FROM {relation} WHERE id = $1 AND {scope} FOR SHARE) live {at_version}
+             WHERE current_row.id IS NOT NULL AND (live.deleted = FALSE OR current_row_saved_version.id IS NOT NULL)"
+        ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
+    } else {
+        let qualified = source.read_sql();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT current_row.*{currencies}
+             FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE
+               AND ($2::bigint IS NULL OR current_row.version = $2)"
+        ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
     }
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT current_row.*{currencies} FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE
-         AND ($2::bigint IS NULL OR current_row.version = $2)"
-    )))
-    .bind(record).bind(version)
-    .fetch_optional(&mut **tx)
-    .await?
     .ok_or_else(|| crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
         "server-document-record-missing",
         &[("record", record.to_string()), ("table", table.to_string())],
     ))?;
-    Ok((row, None))
+    let read = match frozen {
+        None => ReadVersion::Live,
+        Some(version) => match row.try_get::<Option<i64>, _>("__saved_version")? {
+            Some(saved) => ReadVersion::Saved(saved),
+            None => ReadVersion::FrozenCurrent(version),
+        },
+    };
+    Ok((row, read))
 }
 
 fn cell(row: &PgRow, column: &TableColumnMapping, money: MoneyOutput) -> Result<Value> {
@@ -664,15 +711,14 @@ fn hydrate<'a>(
     path: &'a str,
     record: i64,
     plan: &'a DocumentPlan,
-    sources: &'a mut Vec<SourceRecord>,
-    seen: &'a mut HashSet<(i64, i64, Option<i64>)>,
+    sources: &'a mut DocumentSources,
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
         let DocumentPlan { scopes, links, bindings, money } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
-        source_record(tx, scope.table, record, sources, seen, None).await?;
+        source_record(tx, scope.table, record, sources, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
             let mut column = columns.iter().find(|column| column.id == binding.column)
@@ -680,7 +726,7 @@ fn hydrate<'a>(
             let mut table = scope.table;
             let mut current = record;
             let mut linked_row = None;
-            let mut historical = false;
+            let mut parent_frozen = false;
             let mut linked_columns;
             for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
@@ -696,24 +742,25 @@ fn hydrate<'a>(
                     set_path(&mut data, &binding.relative, Value::String(String::new()))?;
                     continue 'fields;
                 };
-                let (mode, version_column) = sqlx::query_as::<_, (i16, String)>(
-                    "SELECT mode, version_column_name FROM table_definition_links
-                     WHERE source_table_id = $1 AND column_id = $2",
-                ).bind(table).bind(column.id).fetch_one(&mut **tx).await?;
-                let mode = crate::table_definition::models::parse_link_mode(mode)?;
-                let version = if historical || mode == common::proto::kompress::table_definition::LinkMode::Copied {
-                    linked_row.as_ref().unwrap_or(&row).try_get::<Option<i64>, _>(version_column.as_str())?
-                } else {
-                    None
-                };
-                table = source.table;
+                let version = source.version_column.as_deref()
+                    .map(|name| linked_row.as_ref().unwrap_or(&row).try_get::<i64, _>(name))
+                    .transpose()?;
+                table = source.target.table;
                 current = id;
                 linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-                let (resolved, saved) = read_row(tx, table, current, &linked_columns, version).await?;
+                let (resolved, read) = read_row(tx, table, current, &linked_columns, version).await?;
                 linked_row = Some(resolved);
-                historical = saved.is_some();
-                source_record(tx, table, current, sources, seen, saved).await?;
-                column = linked_columns.iter().find(|column| column.id == source.column)
+                let saved = match read {
+                    ReadVersion::Saved(version) => Some(version),
+                    ReadVersion::FrozenCurrent(version) if parent_frozen => {
+                        sources.copied.insert((table, current, version));
+                        None
+                    }
+                    _ => None,
+                };
+                parent_frozen = version.is_some();
+                source_record(tx, table, current, sources, saved).await?;
+                column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
             let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money)?;
@@ -733,7 +780,7 @@ fn hydrate<'a>(
             let mut items = Vec::new();
             for record in records {
                 items.push(
-                    hydrate(tx, child_path, record, plan, sources, seen).await?,
+                    hydrate(tx, child_path, record, plan, sources).await?,
                 );
             }
             set_path(&mut data, &child.key, Value::Array(items))?;

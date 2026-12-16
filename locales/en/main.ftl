@@ -617,6 +617,7 @@ server-dfca77b4076d = Too many document versions
 server-2c06c3a6c5f8 = Finalized documents cannot be changed or finalized again
 server-document-mapping-changed = This template changes the mapped fields. Keep the existing fields or set up a separate template with new mappings.
 server-document-edit-record = Edit the source record to change document data.
+server-document-review-again = Source data changed. Review the refreshed draft before issuing.
 server-document-link-draft = Create the document before linking to it. Drafts cannot be referenced.
 server-document-archived = Archived documents cannot be edited.
 server-document-finalize-first = Finalize the document before exporting or archiving it.

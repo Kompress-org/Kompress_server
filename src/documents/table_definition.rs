@@ -532,13 +532,6 @@ fn validate_admin_bundle(
                             ],
                         ));
                     }
-                    if source_link.is_some_and(|column| column.link_mode != common::proto::kompress::table_definition::LinkMode::Copied) {
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-input-requires-copied",
-                            &[("input", column_name.to_string()), ("link", column_name.to_string())],
-                        ));
-                    }
                 }
             }
         }

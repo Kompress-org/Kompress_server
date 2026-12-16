@@ -617,6 +617,7 @@ server-dfca77b4076d = Túl sok dokumentumverzió
 server-2c06c3a6c5f8 = A véglegesített dokumentumok nem módosíthatók és nem véglegesíthetők újra
 server-document-mapping-changed = A sablon módosítja a hozzárendelt mezőket. Tartsa meg a meglévő mezőket, vagy állítson be külön sablont új hozzárendelésekkel.
 server-document-edit-record = A dokumentum adatainak módosításához szerkessze a forrásrekordot.
+server-document-review-again = A forrásadatok megváltoztak. Kiállítás előtt ellenőrizze a frissített piszkozatot.
 server-document-link-draft = A hivatkozás előtt hozza létre a dokumentumot. Piszkozatra nem lehet hivatkozni.
 server-document-archived = Az archivált dokumentumok nem módosíthatók.
 server-document-finalize-first = Exportálás vagy archiválás előtt véglegesítse a dokumentumot.
