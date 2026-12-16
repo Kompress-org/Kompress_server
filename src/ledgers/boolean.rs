@@ -425,7 +425,7 @@ async fn project_target(
         quote_identifier(&target.physical_column),
         quote_identifier(&target.physical_column)
     );
-    crate::tables_data::row_locks::allow_ledger_projection(
+    crate::tables_data::row_locks::guard_ledger_projection(
         tx,
         target.table_definition_id,
         target.row_id,

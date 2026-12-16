@@ -238,24 +238,18 @@ pub(super) async fn hold_document_lock(
     let state = model::state(current.as_deref().ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c")
     })?)?;
-    let spec = |lock_level, locked_columns, allow_projection_columns, reason: &str| RowLockSpec {
+    let spec = |lock_level, locked_columns, reason: &str| RowLockSpec {
         owner_module: super::ID.into(),
         owner_ref: LOCK_REF.into(),
         lock_level,
         locked_columns,
-        allow_projection_columns,
         locked_by: context.actor_id,
         reason: reason.into(),
     };
     let lock = if state == SaleState::Draft {
         None
     } else if is_terminal(kind, state) {
-        let allowed =
-            crate::table_definition::lifecycle_policy::frozen_projection_columns_in_tx(
-                &mut **tx, table,
-            )
-            .await?;
-        Some(spec(RowLockLevel::Frozen, Vec::new(), allowed, "sales_document_final"))
+        Some(spec(RowLockLevel::Frozen, Vec::new(), "sales_document_final"))
     } else {
         // Ledger projections still reach their columns; the state column
         // keeps its allowed transitions.
@@ -282,7 +276,7 @@ pub(super) async fn hold_document_lock(
         .into_iter()
         .collect::<Vec<_>>();
         (!business.is_empty())
-            .then(|| spec(RowLockLevel::Columns, business, Vec::new(), "sales_document_issued"))
+            .then(|| spec(RowLockLevel::Columns, business, "sales_document_issued"))
     };
     match lock {
         Some(spec) => {

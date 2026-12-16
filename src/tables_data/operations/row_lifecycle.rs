@@ -42,8 +42,7 @@ struct OpenedRow {
     policy: TableLifecyclePolicy,
 }
 
-/// Freezes the row. A table whose frozen rows accept ledger projections lets
-/// them into its ledger-backed columns.
+/// Freezes the row for all writers, including ledger postings.
 pub async fn freeze_row(
     db_pool: &PgPool,
     profile_name: &str,
@@ -61,15 +60,6 @@ pub async fn freeze_row(
             "server-lifecycle-freeze-disabled",
         ));
     }
-    let allow_projection_columns = if row.policy.allow_ledger_projections_when_frozen {
-        crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(
-            &mut tx,
-            row.target.table_definition_id,
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
     row_locks::acquire_row_lock(
         &mut tx,
         &row.source,
@@ -81,7 +71,6 @@ pub async fn freeze_row(
             owner_ref: FREEZE_REF.into(),
             lock_level: RowLockLevel::Frozen,
             locked_columns: Vec::new(),
-            allow_projection_columns,
             locked_by: actor_id,
             reason: reason.trim().to_string(),
         },
@@ -195,7 +184,6 @@ pub async fn seal_row(
             owner_ref: SEAL_REF.into(),
             lock_level: RowLockLevel::Sealed,
             locked_columns: Vec::new(),
-            allow_projection_columns: Vec::new(),
             locked_by: actor_id,
             reason: reason.trim().to_string(),
         },
@@ -236,7 +224,6 @@ pub async fn retire_row(
             owner_ref: RETIRED_REF.into(),
             lock_level: RowLockLevel::Frozen,
             locked_columns: Vec::new(),
-            allow_projection_columns: Vec::new(),
             locked_by: actor_id,
             reason: reason.trim().to_string(),
         },
@@ -371,6 +358,9 @@ async fn open_row(
         ));
     }
     let policy = load_table_lifecycle_policy(&mut *tx, target.table_definition_id).await?;
+    row_locks::guard_stored_owners(
+        &mut tx, &source, target.table_definition_id, &policy, row_id,
+    ).await?;
     Ok((
         tx,
         OpenedRow {

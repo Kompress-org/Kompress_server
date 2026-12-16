@@ -132,7 +132,6 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     let policy = TableLifecyclePolicy {
         freeze_mode: TableFreezeMode::WorkflowOrModule.into(),
         unfreeze_policy: TableUnfreezePolicy::AuditedWithReason.into(),
-        allow_ledger_projections_when_frozen: false,
         parent_freeze_link_column: Some("Order link".into()),
         owner_link_column: Some("Order link".into()),
         retirement: TableRetirementPolicy::Disabled.into(),

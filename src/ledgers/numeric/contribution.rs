@@ -665,7 +665,7 @@ async fn apply_delta(
         return Ok(None);
     }
     let _revision = lock_target_row(tx, profile_name, target).await?;
-    crate::tables_data::row_locks::allow_ledger_projection(
+    crate::tables_data::row_locks::guard_ledger_projection(
         tx,
         target.table_definition_id,
         target.row_id,
