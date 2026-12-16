@@ -1072,6 +1072,48 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn ownership_is_required_in_the_import_descriptor_and_at_commit() {
+    use server::table_definition::{TableLifecyclePolicy, set_table_lifecycle_policy};
+    let context = tables_displayed_by_name().await;
+    let pool = &context.pool;
+    let profile = &context.profile_name;
+    let _ = server::auth::rbac::init_rbac(pool).await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(pool).await.unwrap();
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT t.row_revision FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = $2 AND NOT t.deleted",
+    ).bind(profile).bind(CHILD_TABLE).fetch_one(pool).await.unwrap();
+    set_table_lifecycle_policy(pool, profile, CHILD_TABLE, TableLifecyclePolicy {
+        owner_link_column: Some(LINK_ALIAS.into()), ..Default::default()
+    }, revision).await.unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(
+        pool, common::proto::kompress::table_structure::GetTableImportDescriptorRequest {
+            profile_name: profile.clone(), table_name: CHILD_TABLE.into(),
+        },
+    ).await.unwrap();
+    let field = descriptor.fields.iter().find(|field| field.name == LINK_ALIAS).unwrap();
+    assert!(field.required && !field.accepts_null && !field.may_omit);
+    let (indexer_tx, _rx) = mpsc::channel(16);
+    let service = TablesDataService { db_pool: context.pool.clone(), indexer_tx };
+    let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
+        profile_name: profile.clone(),
+    })).await.unwrap().into_inner().import_id;
+    service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
+        import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
+        expected_table_revision: descriptor.table_revision,
+        rows: vec![TableDataImportRow {
+            data: HashMap::from([("label".into(), text("orphan"))]),
+            ..Default::default()
+        }],
+    })).await.unwrap();
+    assert!(service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
+        import_id,
+    })).await.is_err());
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes() {
     let context = tables_displayed_by_name().await;
     let _ = server::auth::rbac::init_rbac(&context.pool).await;

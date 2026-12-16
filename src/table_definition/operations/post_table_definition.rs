@@ -658,7 +658,7 @@ pub async fn post_table_definition(
         .iter()
         .any(super::link_column_projection::has_linked_value)
     {
-        return super::link_column_projection::post_table_definition(db_pool, request).await;
+        return super::link_column_projection::post_table_definition(db_pool, request, None).await;
     }
     create_table_definition(db_pool, TableDefinitionRequest::try_from(request)?).await
 }

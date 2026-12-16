@@ -115,6 +115,19 @@ async fn recompute_table_rows(
         .iter()
         .map(|column| (column.physical_name.clone(), column.field_type.clone()))
         .collect();
+    // A ledger refresh writes directly, without the row writer's move guards.
+    let owner = if scripts.iter().any(|script| {
+        logical_types.get(&script.target_column).is_some_and(|ty| ty.link_target().is_some())
+    }) {
+        crate::catalog::repo::tables::lock_for_share(&mut **tx, table_id)
+            .await
+            .map_err(crate::error::internal)?;
+        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table_id)
+            .await?
+            .owner_link_column
+    } else {
+        None
+    };
     let storage_types: HashMap<String, Storage> = column_mappings
         .iter()
         .filter_map(|column| {
@@ -272,6 +285,9 @@ async fn recompute_table_rows(
         // only refuses derived values that really move.
         if updates.is_empty() || changed_targets.is_empty() {
             continue;
+        }
+        if owner.as_ref().is_some_and(|column| changed_targets.contains(column)) {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
         }
         crate::tables_data::row_locks::with_allowed_frozen_projection_columns(
             tx,

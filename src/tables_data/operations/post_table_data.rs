@@ -58,19 +58,24 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
     }
 }
 
-/// Whether rows of any of `table_definition_ids` feed a script's related
+/// Owned inserts must participate in the owner's serializable delete check:
+/// a waiting delete can already have a snapshot from before the child insert.
+/// Also checks whether rows of any of `table_definition_ids` feed a script's related
 /// aggregate: as the scripted table, the aggregated table or a table on the
 /// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
 /// cannot each validate an aggregate that misses the other's row.
 ///
 /// A path names its tables, not their ids, so a same-named table of another
 /// profile matches too; that only costs it the stricter isolation.
-pub(crate) async fn feeds_related_aggregate(
+pub(crate) async fn requires_serializable_insert(
     executor: impl sqlx::PgExecutor<'_>,
     table_definition_ids: &[i64],
 ) -> Result<bool, Status> {
     sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
+               SELECT 1 FROM table_definitions WHERE id = ANY($1)
+                 AND lifecycle_policy->>'owner_link_column' IS NOT NULL
+           ) OR EXISTS (
                SELECT 1 FROM script_dependencies dependency
                JOIN table_definitions written ON written.id = ANY($1)
                WHERE dependency.dependency_type = 'related_aggregate'
@@ -84,7 +89,7 @@ pub(crate) async fn feeds_related_aggregate(
     .fetch_one(executor)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to inspect related aggregates: {error}"))
+        crate::error::internal(format!("Failed to determine insert isolation: {error}"))
     })
 }
 
@@ -450,7 +455,7 @@ async fn post_table_data_attempt(
         .await
         {
             Ok(resolved) => {
-                feeds_related_aggregate(db_pool, &[resolved.table_definition_id]).await?
+                requires_serializable_insert(db_pool, &[resolved.table_definition_id]).await?
             }
             // The transaction below reports why the table cannot be resolved.
             Err(_) => false,
@@ -498,7 +503,7 @@ async fn post_table_data_attempt(
         .map_err(crate::error::internal)?;
     if owns_transaction
         && !serializable
-        && feeds_related_aggregate(&mut **tx, &[resolved.table_definition_id]).await?
+        && requires_serializable_insert(&mut **tx, &[resolved.table_definition_id]).await?
     {
         // Retried by the caller, which then reads the table's needs afresh.
         return Err(crate::error::internal(
@@ -1045,21 +1050,10 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    // A line cannot be added to a frozen parent.
-    if let Some(link_column) = &lifecycle.parent_freeze_link_column {
-        let parents = data
-            .get(link_column)
-            .and_then(crate::tables_data::row_locks::linked_row_id)
-            .into_iter()
-            .collect::<Vec<_>>();
-        crate::tables_data::row_locks::guard_parent_freeze_in_tx(
-            &mut *tx,
-            table_def.id,
-            &lifecycle,
-            &parents,
-        )
-        .await?;
-    }
+    crate::tables_data::row_locks::guard_write_parents(
+        &mut *tx, table_def.id, &lifecycle, None, &data,
+    )
+    .await?;
 
     for (col, cell) in data.into_inner() {
         let column_label = column_names.alias(&col)?;

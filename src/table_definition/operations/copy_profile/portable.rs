@@ -844,6 +844,19 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             }
         }
     }
+    let mut owners = HashMap::new();
+    for table in &blueprint.tables {
+        let Some(alias) = &table.lifecycle_policy.owner_link_column else { continue };
+        let parent = table.columns.iter()
+            .find(|column| canonical_alias(&column.name) == canonical_alias(alias))
+            .filter(|column| column.linked_value.is_none())
+            .and_then(|column| column.field_type.as_ref()?.link_target())
+            .and_then(|target| find_declaration(&blueprint.tables, table.global, target))
+            .filter(|parent| parent.global == table.global)
+            .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+        owners.insert(table_key(table), table_key(parent));
+    }
+    crate::table_definition::lifecycle_policy::validate_ownership_graph(&owners)?;
     validate_blueprint_script_paths(blueprint)?;
     Ok(())
 }
@@ -1387,14 +1400,14 @@ fn declare_from_recipe(
         .map(|column| (column.physical_name.as_str(), column))
         .collect::<HashMap<_, _>>();
     let mut lifecycle_policy = contract.lifecycle_policy.clone();
-    if let Some(physical) = lifecycle_policy.parent_freeze_link_column.take() {
+    for physical in [
+        &mut lifecycle_policy.parent_freeze_link_column,
+        &mut lifecycle_policy.owner_link_column,
+    ].into_iter().flatten() {
         let column = by_physical.get(physical.as_str()).ok_or_else(|| {
-            export_error(
-                &contract.name,
-                format!("unknown lifecycle parent link column {physical}"),
-            )
+            export_error(&contract.name, format!("unknown lifecycle link column {physical}"))
         })?;
-        lifecycle_policy.parent_freeze_link_column = Some(column.display_name.clone());
+        *physical = column.display_name.clone();
     }
     let mut qr_input_config = contract.qr_input_config.clone();
     for mapping in &mut qr_input_config.field_mappings {
@@ -2867,7 +2880,7 @@ async fn create_tables(
         request.row_display_columns = Vec::new();
         request.generated_aliases = creation_aliases(table, &made, &modules)?;
         crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
-            tx, request,
+            tx, request, None,
         )
         .await?;
         let id = if table.global {
@@ -3505,6 +3518,30 @@ mod tests {
 
     fn parse(blueprint: &Blueprint) -> Result<Blueprint, Status> {
         parse_blueprint(&serde_json::to_string(blueprint).unwrap())
+    }
+
+    #[test]
+    fn only_direct_explicit_links_in_one_scope_form_the_ownership_graph() {
+        let linked = |name: &str, target: &str| declaration(serde_json::json!({
+            "name": name, "columns": [
+                { "name": "parent", "field_type": format!("link({target})"), "required": true },
+                { "name": "note", "field_type": "text" }
+            ],
+            "lifecycle_policy": { "owner_link_column": "parent" }
+        }));
+        let a = linked("alpha", "beta");
+        let b = linked("beta", "gamma");
+        let mut c = linked("gamma", "alpha");
+        assert!(parse(&blueprint(vec![a.clone(), b.clone(), c.clone()])).is_err());
+        assert!(parse(&blueprint(vec![linked("alpha", "alpha")])).is_err());
+        c.lifecycle_policy.owner_link_column = None;
+        assert!(parse(&blueprint(vec![a.clone(), b.clone(), c])).is_ok());
+        let mut shared = table("gamma", true);
+        shared.global = true;
+        assert!(parse(&blueprint(vec![b, shared])).is_err());
+        let mut invalid = a;
+        invalid.lifecycle_policy.owner_link_column = Some("note".into());
+        assert!(parse(&blueprint(vec![invalid, table("beta", true)])).is_err());
     }
 
     fn field_type(name: &str) -> FieldType {

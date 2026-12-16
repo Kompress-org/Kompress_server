@@ -21,7 +21,9 @@ use common::system_column::{
     ROW_FREEZE_STATE_COLUMN, is_system_column,
 };
 
-use crate::catalog::shared::table_source::TableSource;
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::table_source::{TableSource, quote};
 use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
 
 /// Postgres's `object_not_in_prerequisite_state`, raised by the lock triggers.
@@ -1117,11 +1119,48 @@ pub async fn supports_row_locks(
 
 /// The row a link cell points at.
 pub(crate) fn linked_row_id(cell: &crate::catalog::shared::cell::Cell) -> Option<i64> {
-    use crate::catalog::shared::cell::Cell;
     match cell {
         Cell::Link { id, .. } | Cell::Integer(id) => Some(*id),
         _ => None,
     }
+}
+
+fn missing_owner() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-owner-required")
+}
+
+/// Check the final physical cells, including imports and script results. A
+/// partial update inherits the old owner only when the field was omitted.
+pub(crate) async fn guard_write_parents(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    policy: &TableLifecyclePolicy,
+    previous: Option<&PhysicalRow<Cell>>,
+    changes: &PhysicalRow<Cell>,
+) -> Result<(), Status> {
+    if let Some(column) = &policy.owner_link_column {
+        let old = previous.and_then(|row| row.get(column));
+        let next = changes.get(column).or(old).and_then(linked_row_id).ok_or_else(missing_owner)?;
+        let mut ids = vec![next];
+        if let Some(id) = old.and_then(linked_row_id) {
+            ids.push(id);
+        }
+        guard_parent_rows(tx, table_id, column, &ids, ParentRule::Owner).await?;
+    }
+    if let Some(column) = &policy.parent_freeze_link_column
+        && Some(column) != policy.owner_link_column.as_ref()
+    {
+        let ids = [previous.and_then(|row| row.get(column)), changes.get(column)]
+            .into_iter().flatten().filter_map(linked_row_id).collect::<Vec<_>>();
+        guard_parent_freeze_in_tx(tx, table_id, policy, &ids).await?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParentRule {
+    Freeze,
+    Owner,
 }
 
 /// Refuses a write on a row whose parent, the row its policy's parent freeze
@@ -1138,6 +1177,16 @@ pub async fn guard_parent_freeze_in_tx(
     let Some(link_column) = &policy.parent_freeze_link_column else {
         return Ok(());
     };
+    guard_parent_rows(tx, table_definition_id, link_column, parent_row_ids, ParentRule::Freeze).await
+}
+
+async fn guard_parent_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    link_column: &str,
+    parent_row_ids: &[i64],
+    rule: ParentRule,
+) -> Result<(), Status> {
     let parents = parent_row_ids
         .iter()
         .copied()
@@ -1162,9 +1211,10 @@ pub async fn guard_parent_freeze_in_tx(
     let parent_source =
         crate::catalog::shared::table_source::load(&mut **tx, link.parent_table_definition_id)
             .await?;
-    if supports_row_locks(tx, &parent_source).await? {
+    if rule == ParentRule::Owner || supports_row_locks(tx, &parent_source).await? {
+        let live = if rule == ParentRule::Owner { " AND NOT deleted" } else { "" };
         let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id, freeze_state FROM {} WHERE id = ANY($1) AND {} ORDER BY id FOR SHARE",
+            "SELECT id, freeze_state FROM {} WHERE id = ANY($1) AND {}{live} ORDER BY id FOR SHARE",
             parent_source.physical_relation(),
             parent_source.scope_predicate()
         )))
@@ -1172,6 +1222,9 @@ pub async fn guard_parent_freeze_in_tx(
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        if rule == ParentRule::Owner && rows.len() != parents.len() {
+            return Err(missing_owner());
+        }
         for (id, state) in rows {
             let state = FreezeState::parse(&state)?;
             if state != FreezeState::Open {
@@ -1197,6 +1250,57 @@ pub async fn guard_parent_freeze_in_tx(
     Ok(())
 }
 
+/// The owner of a deleted child must also allow removing it.
+pub(crate) async fn guard_owner_on_delete(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_id: i64,
+    policy: &TableLifecyclePolicy,
+    row_id: i64,
+) -> Result<(), Status> {
+    if let Some(column) = &policy.owner_link_column {
+        let id = stored_parent(tx, source, column, row_id).await?.ok_or_else(missing_owner)?;
+        guard_parent_rows(tx, table_id, column, &[id], ParentRule::Owner).await?;
+    }
+    if policy.parent_freeze_link_column != policy.owner_link_column {
+        guard_parent_freeze_of_row(tx, source, table_id, policy, row_id).await?;
+    }
+
+    // Lock incoming definitions even when ownership has not yet been enabled.
+    // A concurrent policy edit must see the deletion or invalidate this snapshot.
+    let incoming: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT child.id, col.physical_name, child.lifecycle_policy->>'owner_link_column'
+         FROM table_definition_links link
+         JOIN table_definitions child ON child.id = link.source_table_id
+         JOIN table_definition_columns col ON col.id = link.column_id AND col.table_definition_id = child.id
+         WHERE link.linked_table_id = $1 AND child.schema_id = $2 AND NOT child.deleted
+         ORDER BY child.id FOR SHARE OF child",
+    )
+    .bind(table_id)
+    .bind(source.schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    for (child_id, column, owner) in incoming {
+        if owner.as_ref() != Some(&column) {
+            continue;
+        }
+        let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
+        let used: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted AND {})",
+            child.physical_relation(), quote(&column), child.scope_predicate(),
+        )))
+        .bind(row_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if used {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-children"));
+        }
+    }
+    Ok(())
+}
+
 /// [`guard_parent_freeze_in_tx`] for the parent the stored row points at.
 pub async fn guard_parent_freeze_of_row(
     tx: &mut Transaction<'_, Postgres>,
@@ -1208,18 +1312,26 @@ pub async fn guard_parent_freeze_of_row(
     let Some(link_column) = &policy.parent_freeze_link_column else {
         return Ok(());
     };
-    let parent: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    let parent = stored_parent(tx, source, link_column, row_id).await?;
+    guard_parent_freeze_in_tx(tx, table_definition_id, policy, parent.as_slice()).await
+}
+
+async fn stored_parent(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    link_column: &str,
+    row_id: i64,
+) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} WHERE id = $1 AND {}",
-        crate::catalog::shared::table_source::quote(link_column),
+        quote(link_column),
         source.physical_relation(),
         source.scope_predicate()
     )))
     .bind(row_id)
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(crate::error::internal)?
-    .flatten();
-    guard_parent_freeze_in_tx(tx, table_definition_id, policy, parent.as_slice()).await
+    .map_err(crate::error::internal)
 }
 
 fn parent_frozen(row_id: i64, state: FreezeState) -> Status {
