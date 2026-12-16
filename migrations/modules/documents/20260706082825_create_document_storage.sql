@@ -19,7 +19,8 @@ CREATE TABLE doc_versions (
     renderer_version TEXT NOT NULL CHECK (btrim(renderer_version) <> ''),
     pdf_layout JSONB,
     created_by UUID REFERENCES users(id),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (template_id, id)
 );
 
 CREATE UNIQUE INDEX idx_document_template_versions_number
@@ -52,6 +53,26 @@ CREATE TRIGGER reject_document_template_update
 BEFORE UPDATE OR DELETE ON doc_templates
 FOR EACH ROW
 EXECUTE FUNCTION reject_document_template_mutation();
+
+-- A catalogue selection can return to an earlier revision without copying it.
+CREATE TABLE doc_template_heads (
+    template_id BIGINT PRIMARY KEY,
+    revision_id BIGINT NOT NULL,
+    FOREIGN KEY (template_id, revision_id) REFERENCES doc_versions(template_id, id)
+);
+
+-- Registered working revisions receive a public number only on first issue.
+CREATE TABLE doc_template_releases (
+    template_id BIGINT NOT NULL,
+    revision_id BIGINT PRIMARY KEY,
+    version_number INTEGER NOT NULL,
+    UNIQUE (template_id, version_number),
+    FOREIGN KEY (template_id, revision_id) REFERENCES doc_versions(template_id, id)
+);
+
+CREATE TRIGGER reject_document_template_release_update
+BEFORE UPDATE OR DELETE ON doc_template_releases
+FOR EACH ROW EXECUTE FUNCTION reject_document_template_mutation();
 
 CREATE SEQUENCE document_run_ids;
 CREATE SEQUENCE document_snapshot_ids;

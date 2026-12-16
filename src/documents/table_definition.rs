@@ -77,6 +77,15 @@ pub async fn apply_invoice_template_table(
         ));
     }
     let contract = format.fields(&template.source_code)?;
+    if request.tables.is_empty() && request.field_bindings.is_empty() {
+        apply_layout_revision(&mut tx, &profile_name, &template, &contract).await?;
+        schema_change.commit(tx).await.map_err(crate::error::internal)?;
+        return Ok(CreateInvoiceTemplateTableResponse {
+            success: true,
+            tables: Vec::new(),
+            template_version_id: template.version_id,
+        });
+    }
     let approved = validate_admin_bundle(
         &profile_name,
         &template.input_table_name,
@@ -188,6 +197,48 @@ pub async fn apply_invoice_template_table(
         tables,
         template_version_id: template.version_id,
     })
+}
+
+/// An existing table family can adopt new presentation without recreating
+/// its tables. Keep older bindings available to the documents using them.
+async fn apply_layout_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile: &str,
+    template: &GlobalTemplateVersion,
+    fields: &[String],
+) -> Result<(), Status> {
+    let (schema, previous) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT enabled.schema_id, enabled.applied_template_version_id
+         FROM active_templates enabled JOIN schemas profile ON profile.id = enabled.schema_id
+         WHERE profile.name = $1 AND enabled.template_id = $2 FOR UPDATE OF enabled",
+    ).bind(profile).bind(template.template_id).fetch_optional(&mut **tx).await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4"))?;
+    if previous == template.version_id {
+        return Ok(());
+    }
+    let bound: Vec<String> = sqlx::query_scalar(
+        "SELECT field_path FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
+    ).bind(schema).bind(previous).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    if bound.iter().collect::<HashSet<_>>() != fields.iter().collect::<HashSet<_>>() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-mapping-changed"));
+    }
+    sqlx::query(
+        "INSERT INTO doc_bindings
+             (schema_id, template_version_id, field_path, ordinal, table_definition_id,
+              column_definition_id, source_table_definition_id, source_column_definition_id, module_role)
+         SELECT schema_id, $3, field_path, ordinal, table_definition_id,
+                column_definition_id, source_table_definition_id, source_column_definition_id, module_role
+         FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2
+         ON CONFLICT (schema_id, template_version_id, field_path) DO NOTHING",
+    ).bind(schema).bind(previous).bind(template.version_id)
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query(
+        "UPDATE active_templates SET applied_template_version_id = $3
+         WHERE schema_id = $1 AND template_id = $2",
+    ).bind(schema).bind(template.template_id).bind(template.version_id)
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    super::tables::reindex_configuration(tx, profile).await
 }
 
 #[derive(Debug)]

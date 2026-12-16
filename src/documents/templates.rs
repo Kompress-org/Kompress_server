@@ -119,54 +119,66 @@ pub(crate) async fn register_on(
         ).fetch_one(&mut *connection).await?,
     };
     let hash = crate::digest::sha256_hex(input.source_code.as_bytes());
-    let latest = sqlx::query!(
-        r#"SELECT id, version, source_sha256, source_code, renderer_version,
-                  pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>"
-           FROM doc_versions WHERE template_id = $1 ORDER BY version DESC LIMIT 1"#,
-        template_id,
-    ).fetch_optional(&mut *connection).await?;
-    if let Some(row) = &latest {
-        if row.source_sha256 == hash
-            && row.source_code == input.source_code
-            && row.renderer_version == input.renderer_version
-            && row.pdf_layout.as_ref().map(|value| &value.0) == input.pdf_layout.as_ref()
-        {
-            return get_on(connection, row.id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Template version disappeared"));
-        }
-    }
-    let version = latest
-        .map(|row| row.version)
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-feb008e4324e"))?;
-    let id: i64 = sqlx::query_scalar!(
-        "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
-        template_id, version, input.source_code, hash, &input.renderer_version, input.created_by, pdf_layout as _,
-    )
-        .fetch_one(&mut *connection).await?;
+    let existing = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM doc_versions
+         WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3
+           AND renderer_version = $4 AND pdf_layout IS NOT DISTINCT FROM $5
+         ORDER BY version LIMIT 1",
+    ).bind(template_id).bind(&hash).bind(&input.source_code).bind(&input.renderer_version)
+        .bind(&pdf_layout).fetch_optional(&mut *connection).await?;
+    let id = match existing {
+        Some(id) => id,
+        None => sqlx::query_scalar::<_, i64>(
+            "INSERT INTO doc_versions
+                 (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout)
+             SELECT $1, COALESCE(MAX(version), 0) + 1, $2, $3, $4, $5, $6
+             FROM doc_versions WHERE template_id = $1 RETURNING id",
+        ).bind(template_id).bind(&input.source_code).bind(hash).bind(&input.renderer_version)
+            .bind(input.created_by).bind(pdf_layout).fetch_one(&mut *connection).await?,
+    };
+    sqlx::query(
+        "INSERT INTO doc_template_heads (template_id, revision_id) VALUES ($1, $2)
+         ON CONFLICT (template_id) DO UPDATE SET revision_id = EXCLUDED.revision_id
+         WHERE doc_template_heads.revision_id <> EXCLUDED.revision_id",
+    ).bind(template_id).bind(id).execute(&mut *connection).await?;
     get_on(connection, id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted template version was not found"))
+}
+
+/// Serialize first use across profiles. An unused edit never consumes a number.
+pub(super) async fn release(connection: &mut PgConnection, revision: i64) -> Result<()> {
+    let template: i64 = sqlx::query_scalar(
+        "SELECT template.id FROM doc_templates template
+         JOIN doc_versions revision ON revision.template_id = template.id
+         WHERE revision.id = $1 FOR NO KEY UPDATE OF template",
+    ).bind(revision).fetch_one(&mut *connection).await?;
+    sqlx::query(
+        "INSERT INTO doc_template_releases (template_id, revision_id, version_number)
+         SELECT $1, $2, COALESCE(MAX(version_number), 0) + 1
+         FROM doc_template_releases WHERE template_id = $1
+         ON CONFLICT (revision_id) DO NOTHING",
+    ).bind(template).bind(revision).execute(connection).await?;
+    Ok(())
 }
 
 pub(crate) async fn get_on(
     connection: &mut PgConnection,
     id: i64,
 ) -> Result<Option<DocumentTemplateVersionRow>> {
-    let row = sqlx::query_as!(
-        TemplateVersionRecord,
-        r#"SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,
+    let row = sqlx::query_as::<_, TemplateVersionRecord>(
+        r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
+                  version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
-                  version_row.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
-                  version_row.created_by, version_row.created_at AS "created_at: jiff_sqlx::Timestamp",
-                  template.template_name, template.input_table_name, template.format AS "format: DocumentFormat"
+                  version_row.pdf_layout,
+                  version_row.created_by, version_row.created_at,
+                  template.template_name, template.input_table_name, template.format
            FROM doc_versions version_row
            JOIN doc_templates template ON template.id = version_row.template_id
+           LEFT JOIN doc_template_releases issued ON issued.revision_id = version_row.id
            WHERE version_row.id = $1"#,
-        id,
     )
+    .bind(id)
     .fetch_optional(connection)
     .await?;
     Ok(row.map(decode))
@@ -200,24 +212,26 @@ pub async fn list_document_templates(
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
     require_available(&mut tx, format).await?;
-    let rows = sqlx::query_as!(
-        TemplateVersionRecord,
-        r#"SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,
+    let rows = sqlx::query_as::<_, TemplateVersionRecord>(
+        r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
+                  version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
-                  version_row.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
-                  version_row.created_by, version_row.created_at AS "created_at: jiff_sqlx::Timestamp",
-                  template.template_name, template.input_table_name, template.format AS "format: DocumentFormat"
+                  version_row.pdf_layout,
+                  version_row.created_by, version_row.created_at,
+                  template.template_name, template.input_table_name, template.format
            FROM doc_templates template
-           JOIN LATERAL (
-               SELECT * FROM doc_versions candidate
-               WHERE candidate.template_id = template.id ORDER BY candidate.version DESC LIMIT 1
-           ) version_row ON TRUE
+           LEFT JOIN doc_template_heads head ON head.template_id = template.id
+           JOIN doc_versions version_row ON version_row.template_id = template.id
+             AND version_row.id = COALESCE(head.revision_id, (
+                 SELECT id FROM doc_versions WHERE template_id = template.id ORDER BY version DESC LIMIT 1
+             ))
+           LEFT JOIN doc_template_releases issued ON issued.revision_id = version_row.id
            WHERE template.format = $1 AND ($2 = '' OR template.template_name ILIKE '%' || $2 || '%')
            ORDER BY template.template_name LIMIT $3"#,
-        format as _,
-        search.trim(),
-        limit.clamp(1, 1000),
     )
+    .bind(format)
+    .bind(search.trim())
+    .bind(limit.clamp(1, 1000))
     .fetch_all(&mut *tx)
     .await?;
     let versions = rows.into_iter().map(decode).collect();
@@ -231,20 +245,23 @@ pub async fn list_enabled_document_templates(
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let rows = sqlx::query_as!(
-        TemplateVersionRecord,
-        r#"SELECT version_row.id, version_row.template_id, version_row.version, version_row.source_code,
+    let rows = sqlx::query_as::<_, TemplateVersionRecord>(
+        r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
+                  version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
-                  version_row.pdf_layout AS "pdf_layout: sqlx::types::Json<common::text_pdf::TextPdfLayout>",
-                  version_row.created_by, version_row.created_at AS "created_at: jiff_sqlx::Timestamp",
-                  template.template_name, template.input_table_name, template.format AS "format: DocumentFormat"
+                  version_row.pdf_layout,
+                  version_row.created_by, version_row.created_at,
+                  template.template_name, template.input_table_name, template.format
            FROM active_templates enabled
            JOIN doc_templates template ON template.id = enabled.template_id
            JOIN doc_versions version_row ON version_row.id = enabled.applied_template_version_id
+           LEFT JOIN doc_template_releases issued ON issued.revision_id = version_row.id
            WHERE enabled.schema_id = $2 AND template.format = $1 ORDER BY template.template_name"#,
-        context.format as _,
-        context.schema_id,
-    ).fetch_all(&mut *tx).await?;
+    )
+    .bind(context.format)
+    .bind(context.schema_id)
+    .fetch_all(&mut *tx)
+    .await?;
     let versions = rows.into_iter().map(decode).collect();
     tx.commit().await?;
     Ok(versions)
@@ -299,6 +316,7 @@ pub async fn list_document_template_field_bindings(
     Ok(bindings)
 }
 
+#[derive(sqlx::FromRow)]
 struct TemplateVersionRecord {
     id: i64,
     template_id: i64,

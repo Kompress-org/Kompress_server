@@ -802,6 +802,8 @@ async fn load_template_contracts(
                   source_table.table_name AS "source_table?", source_column.display_name AS "source_column?",
                   binding.module_role AS "module_role: ModuleColumnRole", COALESCE(source_table.is_global, FALSE) AS "source_global!"
            FROM doc_bindings binding
+           JOIN active_templates active ON active.schema_id = binding.schema_id
+             AND active.applied_template_version_id = binding.template_version_id
            JOIN doc_versions version ON version.id = binding.template_version_id
            JOIN doc_templates template ON template.id = version.template_id
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id

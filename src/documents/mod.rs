@@ -11,10 +11,10 @@ mod templates;
 pub use format::DocumentFormat;
 pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "active_templates";
 pub use repo::{
-    DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow, DocumentState,
+    DocumentDataChangeKind, DocumentDataSnapshotRow, DocumentState,
     FinalizeDocumentInput, finalize_document, start_document_draft, discard_document_draft,
     get_latest_snapshot_for_run, get_snapshot_version_for_run, list_documents,
-    render_text_document, save_snapshot_version,
+    render_text_document,
 };
 pub(crate) use repo::{freeze_document, status};
 pub use templates::{

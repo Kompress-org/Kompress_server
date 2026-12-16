@@ -80,30 +80,7 @@ pub async fn save_row_version(
             ],
         ));
     }
-    crate::tables_data::row_locks::guard_row_mutation(
-        &mut tx,
-        target.schema_id,
-        target.table_definition_id,
-        request.id,
-        &[],
-        crate::tables_data::row_locks::RowMutationKind::SaveVersion,
-    )
-    .await?;
-    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
-        &mut *tx,
-        target.table_definition_id,
-    )
-    .await?;
-    crate::tables_data::row_locks::guard_parent_freeze_of_row(
-        &mut tx,
-        &source,
-        target.table_definition_id,
-        &lifecycle,
-        request.id,
-    )
-    .await?;
-    guard_locked_row(&mut tx, &request.profile_name, &target, &source, &loaded.columns, request.id, loaded.revision, actor_id)
-        .await?;
+    guard_version_save(&mut tx, &request.profile_name, &target, &source, request.id, &loaded, actor_id).await?;
     let mut saved = store_row_snapshot(&mut tx, &target, &source, request.id, loaded, actor_id).await?;
     saved.affected_profiles = profiles_using_version(&mut tx, &target, request.id, saved.saved_version)
         .await?.into_iter().collect();
@@ -120,6 +97,72 @@ pub async fn save_row_version(
     }
     tx.commit().await.map_err(internal("commit saved row version"))?;
     Ok(saved)
+}
+
+async fn guard_version_save(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    loaded: &RowSnapshot,
+    actor_id: Uuid,
+) -> Result<(), Status> {
+    crate::tables_data::row_locks::guard_row_mutation(
+        tx,
+        target.schema_id,
+        target.table_definition_id,
+        row_id,
+        &[],
+        crate::tables_data::row_locks::RowMutationKind::SaveVersion,
+    )
+    .await?;
+    let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut **tx,
+        target.table_definition_id,
+    )
+    .await?;
+    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+        tx,
+        source,
+        target.table_definition_id,
+        &lifecycle,
+        row_id,
+    )
+    .await?;
+    guard_locked_row(tx, profile, target, source, &loaded.columns, row_id, loaded.revision, actor_id)
+        .await?;
+    Ok(())
+}
+
+/// Pin the current business data for an immutable consumer. Saving a row
+/// advances its live version and revision, even when no business field changed.
+/// Ignore only those counters, keeping copied link versions and ledger IDs.
+pub(crate) async fn preserve_row_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    actor_id: Uuid,
+) -> Result<i64, Status> {
+    let loaded = load_row_snapshot(tx, target, source, row_id).await?;
+    let previous = sqlx::query_scalar::<_, i64>(
+        "SELECT version_number FROM table_row_versions
+         WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3
+           AND snapshot - 'row_revision' - 'version' = $4::jsonb - 'row_revision' - 'version'",
+    ).bind(target.table_definition_id).bind(row_id).bind(loaded.version - 1)
+        .bind(&loaded.snapshot).fetch_optional(&mut **tx).await.map_err(row_error)?;
+    if let Some(version) = previous {
+        return Ok(version);
+    }
+    guard_version_save(tx, &target.schema_name, target, source, row_id, &loaded, actor_id).await?;
+    let saved = store_row_snapshot(tx, target, source, row_id, loaded, actor_id).await?;
+    if source.storage.is_none() {
+        enqueue_search_index_job(
+            tx, &target.schema_name, &target.table_name, row_id, SearchIndexOperation::Upsert,
+        ).await.map_err(internal("enqueue preserved row for search indexing"))?;
+    }
+    Ok(saved.saved_version)
 }
 
 /// A row version saved by [`save_row_version_in_tx`].
@@ -487,7 +530,7 @@ async fn store_row_snapshot(
 }
 
 /// Saving a version advances `version` and `row_revision`, so a module that
-/// locks the row (an issued document, a confirmed match) must refuse it like
+/// locks the row (for example a confirmed match) must refuse it like
 /// any other write. The hooks see every user column rewritten with its
 /// current value. Only `BeforeWrite` runs: no business value changes, so
 /// there is nothing to repost or recalculate afterwards.

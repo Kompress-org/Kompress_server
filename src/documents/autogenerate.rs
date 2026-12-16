@@ -18,7 +18,7 @@ use crate::catalog::shared::table_source::{load, quote};
 use crate::column_types::column_text::column_text;
 use crate::column_types::temporal::InstantText;
 
-use super::{DocumentDataChangeKind, repo, templates};
+use super::{repo, templates};
 
 struct Binding {
     scope: String,
@@ -124,12 +124,11 @@ async fn generate(
             .bind(root_record)
             .fetch_optional(&mut **tx)
             .await?;
-            let Some(deleted) = deleted else {
+            if deleted != Some(false) {
                 continue;
-            };
-            // A correction edits a snapshot copy. The first issue keeps the source frozen.
-            let runs: Vec<(i64, bool)> = sqlx::query_as(
-                "SELECT run.id, run.finalized_at IS NOT NULL FROM doc_runs run
+            }
+            let run: Option<i64> = sqlx::query_scalar(
+                "SELECT run.id FROM doc_runs run
                  JOIN LATERAL (
                      SELECT template_version_id, source_records FROM doc_snapshots
                      WHERE document_run_id = run.id AND schema_id = run.schema_id
@@ -140,69 +139,157 @@ async fn generate(
                  WHERE run.schema_id = $1
                    AND (snapshot.source_records->0->>'table_def_id')::bigint = $3
                    AND (snapshot.source_records->0->>'record_id')::bigint = $4
-                 ORDER BY run.id FOR UPDATE OF run",
+                 ORDER BY run.id LIMIT 1 FOR UPDATE OF run",
             )
             .bind(profile.schema_id)
             .bind(template_id)
             .bind(root)
             .bind(root_record)
-            .fetch_all(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await?;
-            if runs.iter().any(|&(_, finalized)| finalized) {
-                return Err(
-                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-row-frozen")
-                        .into(),
-                );
-            }
-            let previous = match runs.first() {
-                Some(&(run, _)) => Some(
-                    repo::snapshot_on(tx, &profile, run, None)
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?,
-                ),
-                None => None,
-            };
-            if deleted {
-                continue;
-            }
-            let (data, sources) = prepare_data(tx, &plan, root_record).await?;
-            let hash = crate::digest::sha256_hex(&serde_json::to_vec(&data)?);
-            if previous.as_ref().is_some_and(|snapshot| snapshot.template_version_id == template_id && snapshot.data_sha256 == hash) {
-                continue;
-            }
-            let template = templates::get_on(&mut **tx, template_id).await?
-                .ok_or_else(|| anyhow::anyhow!("Document template is missing"))?;
-            repo::validate_data(&template, &data)?;
-            let (run, version) = match previous {
-                Some(snapshot) => (
-                    snapshot.document_run_id,
-                    snapshot.version_number.checked_add(1)
-                        .ok_or_else(|| anyhow::anyhow!("Document version overflow"))?,
-                ),
-                None => {
-                    let run = sqlx::query_scalar!(
-                        "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
-                        context.actor_id,
-                        profile.schema_id,
-                    ).fetch_one(&mut **tx).await?;
-                    (run, 1)
+            if let Some(run) = run {
+                let head = repo::snapshot_on(tx, &profile, run, repo::SnapshotSelection::Working)
+                    .await?.ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?;
+                if !repo::is_archived(tx, &profile, &head).await? {
+                    // A change of profile default never silently changes an existing document.
+                    let version = head.template_version_id;
+                    if version == template_id {
+                        let (data, sources) = prepare_data(tx, &plan, root_record).await?;
+                        update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
+                    } else {
+                        refresh(tx, &profile, &head, version, context.actor_id).await?;
+                    }
                 }
-            };
-            repo::insert_snapshot(
-                tx,
-                &profile,
-                run,
-                version,
-                template_id,
-                &sources,
-                &data,
-                DocumentDataChangeKind::Generated,
-                context.actor_id,
-            )
-            .await?;
+            } else {
+                let (data, sources) = prepare_data(tx, &plan, root_record).await?;
+                validate(tx, template_id, &data).await?;
+                let run = sqlx::query_scalar!(
+                    "INSERT INTO doc_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id",
+                    context.actor_id, profile.schema_id,
+                ).fetch_one(&mut **tx).await?;
+                repo::insert_snapshot(tx, &profile, run, 1, template_id, &sources, &data, context.actor_id).await?;
+            }
         }
     }
     Ok(())
+}
+
+async fn validate(tx: &mut Transaction<'_, Postgres>, template: i64, data: &Value) -> Result<()> {
+    let template = templates::get_on(tx, template).await?
+        .ok_or_else(|| anyhow::anyhow!("Document template is missing"))?;
+    repo::validate_data(&template, data)
+}
+
+fn same_records(left: &[SourceRecord], right: &[SourceRecord]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| {
+        a.table_def_id == b.table_def_id && a.record_id == b.record_id
+    })
+}
+
+async fn update_draft(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &repo::ProfileContext,
+    head: &repo::DocumentDataSnapshotRow,
+    template: i64,
+    data: Value,
+    sources: Vec<SourceRecord>,
+    actor: Option<uuid::Uuid>,
+) -> Result<repo::DocumentDataSnapshotRow> {
+    let matches = |snapshot: &repo::DocumentDataSnapshotRow| {
+        snapshot.template_version_id == template && snapshot.data == data
+            && same_records(&snapshot.source_records, &sources)
+    };
+    if matches(head) {
+        return Ok(head.clone());
+    }
+    let run = head.document_run_id;
+    if head.state == repo::DocumentState::Draft && head.document_version > 1 {
+        let issued = repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
+            .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"))?;
+        if matches(&issued) {
+            repo::retire_draft(tx, profile, head).await?;
+            return repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
+                .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"));
+        }
+    }
+    validate(tx, template, &data).await?;
+    let revision = repo::next_draft_revision(tx, profile, head).await?;
+    repo::insert_snapshot(tx, profile, run, revision, template, &sources, &data, actor).await
+}
+
+async fn current_data(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &repo::ProfileContext,
+    head: &repo::DocumentDataSnapshotRow,
+    template: i64,
+) -> Result<(Value, Vec<SourceRecord>)> {
+    let root = head.source_records.first().ok_or_else(|| anyhow::anyhow!("Missing document root"))?;
+    let plan = load_plan(tx, profile.schema_id, template, root.table_def_id, MoneyOutput::Text).await?;
+    prepare_data(tx, &plan, root.record_id).await
+}
+
+pub(super) async fn refresh(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &repo::ProfileContext,
+    head: &repo::DocumentDataSnapshotRow,
+    template: i64,
+    actor: Option<uuid::Uuid>,
+) -> Result<repo::DocumentDataSnapshotRow> {
+    let (data, sources) = current_data(tx, profile, head, template).await?;
+    update_draft(tx, profile, head, template, data, sources, actor).await
+}
+
+/// The run is locked. Avoid waiting on a writer that already holds an invoice
+/// or line and is about to refresh this same run. Never issue a stale preview.
+pub(super) async fn preserve_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &repo::ProfileContext,
+    draft: &repo::DocumentDataSnapshotRow,
+    actor: uuid::Uuid,
+) -> Result<Vec<SourceRecord>> {
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
+    use common::catalog_storage::HistoryPolicy;
+
+    let stale = || crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
+    let mut tables = BTreeMap::new();
+    for record in &draft.source_records {
+        let table = record.table_def_id;
+        if !tables.contains_key(&table) {
+            let target = resolve_visible_table(&mut **tx, &profile.profile_name, &record.table_name).await?;
+            if target.table_definition_id != table || target.schema_name != record.profile_name {
+                return Err(stale().into());
+            }
+            tables.insert(table, (target, load(&mut **tx, table).await?));
+        }
+        let (_, source) = &tables[&table];
+        if record.row_version.is_some() {
+            continue;
+        }
+        let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
+            source.physical_relation(), source.scope_predicate());
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(record.record_id)
+            .fetch_optional(&mut **tx).await;
+        match result {
+            Err(error) if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") => {
+                return Err(stale().into());
+            }
+            result => { result?.ok_or_else(stale)?; }
+        }
+    }
+    let (data, mut sources) = current_data(tx, profile, draft, draft.template_version_id).await?;
+    if data != draft.data || !same_records(&sources, &draft.source_records) {
+        return Err(stale().into());
+    }
+    for record in &mut sources {
+        let (target, source) = &tables[&record.table_def_id];
+        // COPIED references can already name an earlier immutable version.
+        // Current-only module data stays in the document's frozen input.
+        if record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
+            record.row_version = Some(preserve_row_in_tx(tx, target, source, record.record_id, actor).await?);
+        }
+    }
+    Ok(sources)
 }
 
 #[derive(Clone, Copy)]
@@ -471,9 +558,10 @@ async fn source_record(
     table: i64,
     record: i64,
     sources: &mut Vec<SourceRecord>,
-    seen: &mut HashSet<(i64, i64)>,
+    seen: &mut HashSet<(i64, i64, Option<i64>)>,
+    row_version: Option<i64>,
 ) -> Result<()> {
-    if seen.insert((table, record)) {
+    if seen.insert((table, record, row_version)) {
         if sources.len() >= repo::MAX_SOURCE_RECORDS {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
         }
@@ -488,6 +576,7 @@ async fn source_record(
             table_name,
             table_def_id: table,
             record_id: record,
+            row_version,
         });
     }
     Ok(())
@@ -498,22 +587,37 @@ async fn read_row(
     table: i64,
     record: i64,
     columns: &[TableColumnMapping],
-) -> Result<PgRow> {
-    let qualified = load(&mut **tx, table).await?.read_sql();
+    version: Option<i64>,
+) -> Result<(PgRow, Option<i64>)> {
+    let source = load(&mut **tx, table).await?;
+    let qualified = source.read_sql();
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, table, columns).await?;
     let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
     let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT current_row.*{currencies} FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE"
+    if let Some(version) = version {
+        let restored = source.snapshot_sql("saved.snapshot");
+        let saved = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT current_row.*{currencies} FROM table_row_versions saved
+             CROSS JOIN LATERAL {restored} current_row
+             WHERE saved.table_definition_id = $1 AND saved.source_row_id = $2 AND saved.version_number = $3"
+        ))).bind(table).bind(record).bind(version).fetch_optional(&mut **tx).await?;
+        if let Some(row) = saved {
+            return Ok((row, Some(version)));
+        }
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT current_row.*{currencies} FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE
+         AND ($2::bigint IS NULL OR current_row.version = $2)"
     )))
-    .bind(record)
+    .bind(record).bind(version)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
         "server-document-record-missing",
         &[("record", record.to_string()), ("table", table.to_string())],
-    ).into())
+    ))?;
+    Ok((row, None))
 }
 
 fn cell(row: &PgRow, column: &TableColumnMapping, money: MoneyOutput) -> Result<Value> {
@@ -561,14 +665,14 @@ fn hydrate<'a>(
     record: i64,
     plan: &'a DocumentPlan,
     sources: &'a mut Vec<SourceRecord>,
-    seen: &'a mut HashSet<(i64, i64)>,
+    seen: &'a mut HashSet<(i64, i64, Option<i64>)>,
 ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
     Box::pin(async move {
         let DocumentPlan { scopes, links, bindings, money } = plan;
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
-        let row = read_row(tx, scope.table, record, &columns).await?;
-        source_record(tx, scope.table, record, sources, seen).await?;
+        let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
+        source_record(tx, scope.table, record, sources, seen, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
             let mut column = columns.iter().find(|column| column.id == binding.column)
@@ -576,6 +680,7 @@ fn hydrate<'a>(
             let mut table = scope.table;
             let mut current = record;
             let mut linked_row = None;
+            let mut historical = false;
             let mut linked_columns;
             for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
@@ -591,11 +696,23 @@ fn hydrate<'a>(
                     set_path(&mut data, &binding.relative, Value::String(String::new()))?;
                     continue 'fields;
                 };
+                let (mode, version_column) = sqlx::query_as::<_, (i16, String)>(
+                    "SELECT mode, version_column_name FROM table_definition_links
+                     WHERE source_table_id = $1 AND column_id = $2",
+                ).bind(table).bind(column.id).fetch_one(&mut **tx).await?;
+                let mode = crate::table_definition::models::parse_link_mode(mode)?;
+                let version = if historical || mode == common::proto::kompress::table_definition::LinkMode::Copied {
+                    linked_row.as_ref().unwrap_or(&row).try_get::<Option<i64>, _>(version_column.as_str())?
+                } else {
+                    None
+                };
                 table = source.table;
                 current = id;
                 linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-                linked_row = Some(read_row(tx, table, current, &linked_columns).await?);
-                source_record(tx, table, current, sources, seen).await?;
+                let (resolved, saved) = read_row(tx, table, current, &linked_columns, version).await?;
+                linked_row = Some(resolved);
+                historical = saved.is_some();
+                source_record(tx, table, current, sources, seen, saved).await?;
                 column = linked_columns.iter().find(|column| column.id == source.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }

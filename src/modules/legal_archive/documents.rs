@@ -93,6 +93,7 @@ pub async fn store_document(
                 "draft_version": snapshot.draft_version,
                 "snapshot_revision": snapshot.version_number,
                 "template_version_id": template.id,
+                "template_version": template.version,
                 "template_name": template.template_name,
                 "format": frozen.format,
                 "source_records": snapshot.source_records,
