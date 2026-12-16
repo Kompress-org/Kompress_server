@@ -474,6 +474,203 @@ async fn invoices_and_lines(fixture: &Fixture) -> (String, String) {
     (invoices, lines)
 }
 
+impl Fixture {
+    async fn saved_row(
+        &self,
+        table: &str,
+        id: i64,
+        version: i64,
+    ) -> common::proto::kompress::tables_data::GetTableDataResponse {
+        server::tables_data::get_table_data_version_for_timezone(
+            &self.pool,
+            GetTableDataVersionRequest {
+                profile_name: self.profile.clone(), table_name: table.into(), id, version,
+            },
+            "UTC",
+        ).await.unwrap()
+    }
+
+    async fn members(&self, table: &str, id: i64, version: i64, child: &str) -> Vec<(i64, i64)> {
+        let saved = self.saved_row(table, id, version).await;
+        assert!(!saved.data.contains_key("$owned_children"));
+        let groups = saved.owned_children.unwrap().groups;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].table_name, child);
+        groups[0].rows.iter().map(|row| (row.id, row.version)).collect()
+    }
+
+    async fn age_tree(&self, table: &str, id: i64) {
+        let result = sqlx::query(
+            "UPDATE table_row_data_changes SET changed_at = CURRENT_TIMESTAMP - INTERVAL '24 hours'
+             WHERE table_definition_id = $1 AND row_id = $2",
+        )
+        .bind(self.table_id(&self.profile, table).await)
+        .bind(id)
+        .execute(&*self.pool)
+        .await
+        .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+    }
+}
+
+#[tokio::test]
+async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_renames() {
+    let f = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&f).await;
+    let references = suffixed("references");
+    f.define(&references, vec![column("invoice", &format!("link({invoices})"))]).await;
+    let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    let other = f.post(&invoices, vec![("title", text("B"))]).await.unwrap();
+    let line = |memo: &str| vec![("invoice", link_cell(invoice)), ("memo", text(memo))];
+    let a = f.post(&lines, line("Laptop 2")).await.unwrap();
+    let b = f.post(&lines, line("Mouse 5")).await.unwrap();
+    let reference = f.post(&references, vec![("invoice", link_cell(invoice))]).await.unwrap();
+
+    // Enabling ownership later must never invent historical membership.
+    f.snapshot(&invoices, invoice).await.unwrap();
+    f.set_policy(&lines, owned_by("invoice")).await.unwrap();
+    f.snapshot(&invoices, invoice).await.unwrap();
+    f.put(&lines, a, vec![("memo", text("Laptop 3"))]).await.unwrap();
+    let c = f.post(&lines, line("Keyboard 1")).await.unwrap();
+    f.snapshot(&invoices, invoice).await.unwrap();
+    f.put(&lines, a, vec![("invoice", link_cell(other))]).await.unwrap();
+    f.delete(&lines, b).await.unwrap();
+    set_single_column_alias(
+        &f.pool,
+        SingleColumnAliasChange {
+            profile_name: f.profile.clone(), table_name: lines.clone(),
+            old_column_name: "invoice".into(), new_column_name: "Parent invoice".into(),
+        },
+    ).await.unwrap();
+
+    assert!(f.saved_row(&invoices, invoice, 1).await.owned_children.is_none());
+    assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(a, 1), (b, 1)]);
+    assert_eq!(f.members(&invoices, invoice, 3, &lines).await, [(a, 2), (b, 1), (c, 1)]);
+    let group = f.saved_row(&invoices, invoice, 2).await.owned_children.unwrap().groups.remove(0);
+    assert_eq!(group.link_column, "Parent invoice");
+    let restricted = server::tables_data::get_table_data_version_for_timezone_with_link_access(
+        &f.pool,
+        GetTableDataVersionRequest {
+            profile_name: f.profile.clone(), table_name: invoices.clone(), id: invoice, version: 2,
+        },
+        "UTC",
+        Some(&std::collections::HashSet::new()),
+    ).await.unwrap();
+    assert!(restricted.owned_children.is_none());
+    assert_eq!(f.saved_row(&lines, a, 1).await.data["memo"], "Laptop 2");
+    assert_eq!(f.saved_row(&lines, a, 2).await.data["memo"], "Laptop 3");
+    assert_eq!(f.saved_row(&lines, b, 1).await.data["memo"], "Mouse 5");
+    assert_eq!(f.saved_versions(&lines, b).await, [1]);
+    assert!(f.saved_versions(&references, reference).await.is_empty());
+    let table_id = f.table_id(&f.profile, &invoices).await;
+    let mut conn = f.pool.acquire().await.unwrap();
+    server::tables_data::verify_row_version_digest(&mut conn, table_id, invoice, 2).await.unwrap();
+}
+
+#[tokio::test]
+async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() {
+    let f = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&f).await;
+    f.set_policy(&lines, owned_by("invoice")).await.unwrap();
+    f.define("discounts", vec![column("item", &format!("link({lines})")), column("amount", "int")]).await;
+    f.set_policy("discounts", owned_by("item")).await.unwrap();
+    f.define("receipts", vec![copied("invoice", &invoices)]).await;
+    let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    f.post("receipts", vec![("invoice", link_cell(invoice))]).await.unwrap();
+    let item = f.post(&lines, vec![("invoice", link_cell(invoice)), ("memo", text("A"))]).await.unwrap();
+    assert!(f.members(&invoices, invoice, 1, &lines).await.is_empty());
+    f.post("receipts", vec![("invoice", link_cell(invoice))]).await.unwrap();
+    f.put(&lines, item, vec![("memo", text("A"))]).await.unwrap();
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
+
+    let discount = f.post("discounts", vec![("item", link_cell(item)), ("amount", integer(5))]).await.unwrap();
+    assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(item, 1)]);
+    assert!(f.members(&lines, item, 1, "discounts").await.is_empty());
+    f.age_tree(&invoices, invoice).await;
+    f.put("discounts", discount, vec![("amount", integer(5))]).await.unwrap();
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2]);
+    f.put("discounts", discount, vec![("amount", integer(6))]).await.unwrap();
+    f.put("discounts", discount, vec![("amount", integer(7))]).await.unwrap();
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2, 3]);
+    assert_eq!(f.members(&invoices, invoice, 3, &lines).await, [(item, 2)]);
+    assert_eq!(f.members(&lines, item, 2, "discounts").await, [(discount, 1)]);
+    assert_eq!(f.saved_row("discounts", discount, 1).await.data["amount"], "5");
+}
+
+#[tokio::test]
+async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("boxes", vec![column("order", "link(orders)")]).await;
+    f.define("items", vec![column("box", "link(boxes)")]).await;
+    f.set_policy("boxes", owned_by("order")).await.unwrap();
+    f.set_policy("items", owned_by("box")).await.unwrap();
+    let order = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let a = f.post("boxes", vec![("order", link_cell(order))]).await.unwrap();
+    let b = f.post("boxes", vec![("order", link_cell(order))]).await.unwrap();
+    let first = f.post("items", vec![("box", link_cell(a))]).await.unwrap();
+    let second = f.post("items", vec![("box", link_cell(b))]).await.unwrap();
+    f.age_tree("boxes", a).await;
+    f.age_tree("boxes", b).await;
+    f.age_tree("orders", order).await;
+    f.put("items", first, vec![("box", link_cell(b))]).await.unwrap();
+    assert_eq!(f.saved_versions("orders", order).await, [1]);
+    assert_eq!(f.members("orders", order, 1, "boxes").await, [(a, 1), (b, 1)]);
+    assert_eq!(f.members("boxes", a, 1, "items").await, [(first, 1)]);
+    assert_eq!(f.members("boxes", b, 1, "items").await, [(second, 1)]);
+    f.age_tree("boxes", b).await;
+    f.delete("items", first).await.unwrap();
+    assert_eq!(f.members("boxes", b, 2, "items").await, [(first, 2), (second, 1)]);
+    assert_eq!(f.saved_row("items", first, 2).await.data["box"], b.to_string());
+}
+
+#[tokio::test]
+async fn owned_history_ledger_changes_preserve_the_balance_before_the_movement() {
+    let f = Fixture::new().await;
+    f.define("warehouses", vec![column("name", "text")]).await;
+    f.define("bins", vec![
+        column("warehouse", "link(warehouses)"),
+        ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
+    ]).await;
+    f.set_policy("bins", owned_by("warehouse")).await.unwrap();
+    f.define("moves", vec![
+        column("bin", "link(bins)"),
+        ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "bin".into(),
+                target_column: "stock".into(),
+                date_column: String::new(),
+                direction: LedgerPostingDirection::Add.into(),
+            }],
+            ..column("count", "int")
+        },
+    ]).await;
+    let warehouse = f.post("warehouses", vec![("name", text("A"))]).await.unwrap();
+    let bin = f.post("bins", vec![("warehouse", link_cell(warehouse))]).await.unwrap();
+    let movement = |count| vec![("bin", link_cell(bin)), ("count", integer(count))];
+    f.post("moves", movement(5)).await.unwrap();
+    f.age_tree("warehouses", warehouse).await;
+    f.post("moves", movement(2)).await.unwrap();
+    assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
+    assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "5");
+    assert_eq!(f.read("bins", bin, "stock").await, "7");
+}
+
+#[tokio::test]
+async fn owned_history_failed_child_snapshot_rolls_back_the_whole_tree() {
+    let f = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&f).await;
+    f.set_policy(&lines, owned_by("invoice")).await.unwrap();
+    let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    let a = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
+    let b = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
+    f.freeze(&lines, b).await.unwrap();
+    assert_refused(f.snapshot(&invoices, invoice).await);
+    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
+    assert!(f.saved_versions(&lines, a).await.is_empty());
+    assert_eq!(f.version(&lines, a).await, 1);
+}
+
 #[tokio::test]
 async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically() {
     let fixture = Fixture::new().await;
