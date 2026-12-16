@@ -29,7 +29,10 @@ CREATE TABLE shop_syncs (
     row_id BIGINT,
     shop_revision BIGINT NOT NULL DEFAULT 0,
     baseline JSONB,
+    -- A local-only edit can be up to date for publishing without having
+    -- shared that revision with the shop.
     erp_revision BIGINT,
+    shared_revision BIGINT,
     UNIQUE (schema_id, resource, shop_key),
     UNIQUE (schema_id, table_id, row_id)
 );

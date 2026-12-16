@@ -2726,7 +2726,7 @@ impl Module {
                     })
             }
             Self::Eshop(module) => {
-                let options = None;
+                let options = context.options.and_then(|options| options.eshop.as_deref());
                 let context = context.with_options(options);
                 Capability::row(module, tx, phase, &context)
                     .await

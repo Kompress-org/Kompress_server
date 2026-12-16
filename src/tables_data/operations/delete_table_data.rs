@@ -238,6 +238,17 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
 
+    #[cfg(feature = "custom_eshop")]
+    if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+        && crate::modules::eshop::shared_revision(
+            &mut tx, resolved.table_definition_id, request.record_id, current_revision,
+        ).await?
+    {
+        super::row_versioning::save_row_version_in_tx(
+            &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
+        ).await?;
+    }
+
     let mut touched_ledger_targets = std::collections::BTreeSet::new();
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,

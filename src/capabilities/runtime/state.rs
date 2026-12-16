@@ -693,6 +693,7 @@ impl ModuleWriteOutput {
 
 #[derive(Clone, Default)]
 pub(crate) struct ModuleRowOptions {
+    pub(crate) eshop: Option<Arc<<EshopCapability as Capability>::RowOptions>>,
     pub(crate) accounting: Option<Arc<<AccountingCapability as Capability>::RowOptions>>,
     pub(crate) pricing: Option<Arc<<PricingCapability as Capability>::RowOptions>>,
     pub(crate) bank_reconciliation: Option<Arc<<BankReconciliationCapability as Capability>::RowOptions>>,
@@ -701,6 +702,9 @@ pub(crate) struct ModuleRowOptions {
 impl ModuleRowOptions {
     pub(crate) fn module_ids(&self) -> Vec<&'static str> {
         let mut modules = Vec::new();
+        if self.eshop.is_some() {
+            modules.push(EshopCapability.id());
+        }
         if self.accounting.is_some() {
             modules.push(AccountingCapability.id());
         }
@@ -718,6 +722,9 @@ impl ModuleRowOptions {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<(), Status> {
+        if let Some(options) = &self.eshop {
+            EshopCapability.rows_written(tx, options).await?;
+        }
         if let Some(options) = &self.accounting {
             AccountingCapability.rows_written(tx, options).await?;
         }

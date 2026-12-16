@@ -22,7 +22,9 @@ use common::proto::kompress::{
         module_scope,
     },
     table_script::PostTableScriptRequest,
-    tables_data::{PostTableDataRequest, PutTableDataRequest},
+    tables_data::{
+        GetTableDataResponse, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
+    },
 };
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use reqwest::Method;
@@ -224,6 +226,26 @@ async fn erp_row(db: &DatabaseContext, table: &str, id: i64) -> (HashMap<String,
     (row.data, revision)
 }
 
+async fn erp_version(
+    db: &DatabaseContext,
+    table: &str,
+    id: i64,
+    version: i64,
+) -> GetTableDataResponse {
+    crate::tables_data::operations::get_table_data_version_for_timezone(
+        db,
+        GetTableDataVersionRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            id,
+            version,
+        },
+        "UTC",
+    )
+    .await
+    .unwrap()
+}
+
 async fn erp_edit(
     db: &DatabaseContext,
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
@@ -263,6 +285,7 @@ async fn erp_set(
         },
         Uuid::new_v4(),
         indexer,
+        None,
     )
     .await
     .unwrap();
@@ -300,10 +323,9 @@ struct Setup {
     website: Website,
 }
 
-/// A profile with the eshop module, connected to the running shop at its
-/// current head (the shop's test database keeps older records).
-async fn connect(pool: &sqlx::PgPool) -> Setup {
-    let env = env();
+async fn profile(
+    pool: &sqlx::PgPool,
+) -> (DatabaseContext, i64, tokio::sync::mpsc::Sender<crate::search::IndexCommand>) {
     crate::db::migrate(pool).await.unwrap();
     sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
         .bind(PROFILE)
@@ -335,6 +357,15 @@ async fn connect(pool: &sqlx::PgPool) -> Setup {
         .fetch_one(pool)
         .await
         .unwrap();
+
+    (db, schema, indexer)
+}
+
+/// A profile with the eshop module, connected to the running shop at its
+/// current head (the shop's test database keeps older records).
+async fn connect(pool: &sqlx::PgPool) -> Setup {
+    let env = env();
+    let (db, schema, indexer) = profile(pool).await;
 
     // Connect: the manifest names the shop database.
     let shop = Shop::new(&env.url, env.token.clone()).unwrap();
@@ -668,6 +699,31 @@ async fn exchange(pool: sqlx::PgPool) {
         Some("ERP name")
     );
     assert!(outbox_state(&db, "products", product_row).await.is_none());
+
+    // The shop receives 150 and 250. The local edit to 200 never leaves the ERP.
+    let set_price = |amount: &str| {
+        let money = common::iso_money::money_from_strings("EUR", amount).unwrap();
+        let value = Kind::Money(common::iso_money::money_to_proto(&money));
+        erp_set(&db, &indexer, "variants", variant_row, "Price", value)
+    };
+    let price_version = |version| erp_version(&db, "variants", variant_row, version);
+    set_price("150.00").await;
+    flush(&db, &indexer).await.unwrap();
+    let published = website.get("product_variants", &variant.key).await;
+    assert_eq!(published.data["price_cents"].as_deref(), Some("15000"));
+    let first = price_version(0).await.row_version;
+    set_price("200.00").await;
+    set_price("250.00").await;
+    flush(&db, &indexer).await.unwrap();
+    let published = website.get("product_variants", &variant.key).await;
+    assert_eq!(published.data["price_cents"].as_deref(), Some("25000"));
+    set_price("300.00").await;
+    assert_eq!(price_version(first).await.data["Price"], "150.00");
+    assert_eq!(price_version(first + 1).await.data["Price"], "250.00");
+    let live = price_version(0).await;
+    assert_eq!(live.row_version, first + 2);
+    assert_eq!(live.data["Price"], "300.00");
+    flush(&db, &indexer).await.unwrap();
 
     // 3. Edits of different fields on both sides merge after the shop answers 409.
     website
@@ -1028,7 +1084,260 @@ async fn starter(pool: sqlx::PgPool) {
         Some("9")
     );
     receive_all(&db, &indexer).await;
-    let (data, _) = erp_row(&db, "shop_product_variants", variant_row).await;
-    assert_eq!(data["stock"], "9");
-    assert_eq!(data["shop_stock"], "9");
+    let read_variant = |version| erp_version(&db, "shop_product_variants", variant_row, version);
+    let before_sale = read_variant(0).await;
+    assert_eq!(before_sale.data["stock"], "9");
+    assert_eq!(before_sale.data["shop_stock"], "9");
+
+    // A second sale arrives while the previous sync is still less than a day old.
+    website.sell(&env.shop_db, &variant.key, 1).await;
+    receive_all(&db, &indexer).await;
+    let current = read_variant(0).await;
+    assert!(current.row_version > before_sale.row_version);
+    assert_eq!(current.data["stock"], "8");
+    assert_eq!(current.data["shop_stock"], "8");
+    let saved = read_variant(before_sale.row_version).await;
+    assert_eq!(saved.data["stock"], "9");
+    assert_eq!(saved.data["shop_stock"], "9");
+}
+
+// Exercise the real bindings, inbox, saved requests and ledger script without
+// a running website. Stop at the transport boundary to control reply timing.
+struct Exchange {
+    db: DatabaseContext,
+    indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+    connection: storage::Connection,
+}
+
+impl Exchange {
+    async fn new(pool: &sqlx::PgPool) -> Self {
+        let (db, schema, indexer) = profile(pool).await;
+        let field = |name: &str, kind: &str, writable: bool, reference: Option<&str>| {
+            json!({ "name": name, "kind": kind, "nullable": false, "required_on_create": false,
+                    "writable": writable, "reference": reference })
+        };
+        let resource = |name: &str, fields: Vec<serde_json::Value>| {
+            json!({ "name": name, "keys": ["id"], "fields": fields, "create": true, "delete": true })
+        };
+        let manifest = json!({
+            "protocol": 2, "instance_id": "local", "resources": [
+                resource("products", vec![field("name", "text", true, None)]),
+                resource("product_variants", vec![
+                    field("label", "text", true, None),
+                    field("stock", "integer", false, None),
+                ]),
+                resource("stock_movements", vec![
+                    field("variant_id", "integer", true, Some("product_variants")),
+                    field("delta", "integer", true, None),
+                ]),
+            ]
+        });
+        sqlx::query("INSERT INTO shops (schema_id, endpoint, token, instance_id, manifest, currency)
+                     VALUES ($1, 'http://127.0.0.1:1', $2, 'local', $3, 'EUR')")
+            .bind(schema).bind("x".repeat(32)).bind(manifest).execute(pool).await.unwrap();
+        let connection = storage::connection(&db, PROFILE).await.unwrap();
+        super::grpc::starter_tables(&db, PROFILE, &connection).await.unwrap();
+        Self { db, indexer, connection }
+    }
+
+    async fn incoming(&self, resource: &str, key: &str, version: i64, data: serde_json::Value) -> bool {
+        let change = super::model::Change {
+            resource: resource.into(),
+            key: key.into(),
+            version: Some(version.to_string()),
+            data: Some(serde_json::from_value(data).unwrap()),
+        };
+        let event = sqlx::query_scalar(
+            "INSERT INTO eshop_inbox (schema_id, resource, shop_key, shop_revision, payload, request_id)
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (schema_id, resource, shop_key) DO UPDATE
+             SET shop_revision = EXCLUDED.shop_revision, payload = EXCLUDED.payload, request_id = EXCLUDED.request_id,
+                 state = 'pending', planned_data = NULL, expected_revision = NULL RETURNING id",
+        )
+        .bind(self.connection.schema).bind(resource).bind(key).bind(version)
+        .bind(serde_json::to_value(&change).unwrap()).bind(Uuid::new_v4())
+        .fetch_one(&self.db).await.unwrap();
+        Box::pin(sync::apply_event(
+            &self.db, PROFILE, None, Uuid::nil(), &self.indexer, &self.connection, event, &change, false,
+        )).await.unwrap()
+    }
+
+    async fn saved(&self, table: &str, row: i64, column: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT COALESCE(v.snapshot ->> c.physical_name, '') FROM table_row_versions v
+             JOIN active_table_definitions t ON t.id = v.table_definition_id
+             JOIN table_definition_columns c ON c.table_definition_id = t.id
+             WHERE t.schema_id = $1 AND t.table_name = $2 AND v.source_row_id = $3 AND c.display_name = $4
+             ORDER BY v.version_number",
+        )
+        .bind(self.connection.schema).bind(table).bind(row).bind(column)
+        .fetch_all(&self.db).await.unwrap()
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_tracks_the_saved_request_across_a_delayed_reply(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    let db = &shop.db;
+    let indexer = &shop.indexer;
+    let table = "shop_products";
+    let name = "shop_name";
+    let map = super::mapping::Mapping::load(
+        db, shop.connection.schema, shop.connection.currency, &shop.connection.manifest.resources[0],
+        storage::binding(db, shop.connection.schema, "products").await.unwrap(),
+    ).await.unwrap();
+    let insert = || crate::tables_data::operations::post_table_data(
+        db,
+        PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            data: HashMap::from([(name.into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
+        },
+        indexer,
+    );
+    let row = Box::pin(insert()).await.unwrap().inserted_id;
+    let other = Box::pin(insert()).await.unwrap().inserted_id;
+    erp_edit(db, indexer, table, row, name, "Published").await;
+    let outbox: i64 = sqlx::query_scalar("SELECT id FROM eshop_outbox WHERE table_id = $1 AND row_id = $2")
+        .bind(map.binding.table_id).bind(row).fetch_one(db).await.unwrap();
+    let prepare = || sync::prepare(db, PROFILE, &shop.connection, &map, outbox, row);
+    let (key, body) = prepare().await.unwrap().unwrap();
+    assert_eq!(body["body"]["data"]["name"], "Published");
+    erp_edit(db, indexer, table, other, name, "Another draft").await;
+    assert!(shop.saved(table, other, name).await.is_empty());
+    erp_edit(db, indexer, table, row, name, "Published").await;
+    assert!(shop.saved(table, row, name).await.is_empty());
+    erp_edit(db, indexer, table, row, name, "New draft").await;
+    assert_eq!(shop.saved(table, row, name).await, ["Published"]);
+
+    let mut record = Record {
+        resource: "products".into(),
+        key: "42".into(),
+        version: "1".into(),
+        data: serde_json::from_value(body["body"]["data"].clone()).unwrap(),
+    };
+    sync::store_record(db, &shop.connection, &map, row, &record, key).await.unwrap();
+    erp_edit(db, indexer, table, row, name, "Final").await;
+    assert_eq!(shop.saved(table, row, name).await, ["Published"]);
+    let (key, body) = prepare().await.unwrap().unwrap();
+    record.version = "2".into();
+    record.data = serde_json::from_value(body["body"]["data"].clone()).unwrap();
+    sync::store_record(db, &shop.connection, &map, row, &record, key).await.unwrap();
+    assert!(prepare().await.unwrap().is_none());
+    erp_edit(db, indexer, table, row, name, "Final").await;
+    erp_edit(db, indexer, table, row, name, "Local").await;
+    assert_eq!(shop.saved(table, row, name).await, ["Published", "Final"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_ignores_local_columns_after_a_publish_with_nothing_to_send(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    let schema = shop.connection.schema;
+    // Keep the label private to the ERP. Only the shop's stock is mapped.
+    sqlx::query("UPDATE shop_fields SET deleted = TRUE WHERE schema_id = $1 AND field = 'label'")
+        .bind(schema)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resource = "product_variants";
+    let table = "shop_product_variants";
+    let data = json!({ "stock": "6" });
+    assert!(shop.incoming(resource, "10", 1, data.clone()).await);
+    let row = row_of(&shop.db, resource, "10").await;
+    erp_edit(&shop.db, &shop.indexer, table, row, "shop_label", "Local").await;
+    let (_, revision) = erp_row(&shop.db, table, row).await;
+    let map = super::mapping::Mapping::load(
+        &shop.db,
+        schema,
+        shop.connection.currency,
+        &shop.connection.manifest.resources[1],
+        storage::binding(&shop.db, schema, resource).await.unwrap(),
+    ).await.unwrap();
+    let outbox = sqlx::query_scalar("SELECT id FROM eshop_outbox WHERE schema_id = $1 AND table_id = $2 AND row_id = $3")
+        .bind(schema).bind(map.binding.table_id).bind(row).fetch_one(&pool).await.unwrap();
+    assert!(sync::prepare(&shop.db, PROFILE, &shop.connection, &map, outbox, row).await.unwrap().is_none());
+    assert!(outbox_state(&shop.db, table, row).await.is_none());
+    let (checked, shared): (i64, i64) = sqlx::query_as(
+        "SELECT erp_revision, shared_revision FROM shop_syncs WHERE schema_id = $1 AND table_id = $2 AND row_id = $3",
+    )
+    .bind(schema).bind(map.binding.table_id).bind(row).fetch_one(&pool).await.unwrap();
+    assert_eq!(checked, revision);
+    assert!(shared < checked);
+    assert!(shop.incoming(resource, "10", 2, data).await);
+    erp_edit(&shop.db, &shop.indexer, table, row, "shop_label", "Another edit").await;
+    assert_eq!(shop.saved(table, row, "shop_label").await, [""]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_follows_incoming_balances_and_the_actual_movement_target(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    let variants = "product_variants";
+    let table = "shop_product_variants";
+    let first = json!({ "label": "Each", "stock": "6" });
+    assert!(shop.incoming(variants, "10", 1, first.clone()).await);
+    assert!(!shop.incoming(variants, "10", 1, first.clone()).await);
+    assert!(shop.incoming(variants, "11", 1, first).await);
+    let row = row_of(&shop.db, variants, "10").await;
+    let other = row_of(&shop.db, variants, "11").await;
+    let movement = |delta: &str| json!({ "variant_id": "10", "delta": delta });
+    assert!(shop.incoming("stock_movements", "1", 1, movement("6")).await);
+    assert!(shop.incoming("stock_movements", "2", 1, movement("-2")).await);
+    assert!(!shop.incoming("stock_movements", "2", 1, movement("-2")).await);
+    assert_eq!(shop.saved(table, row, "stock").await, ["0", "6"]);
+    let next = json!({ "label": "Each", "stock": "4" });
+    assert!(shop.incoming(variants, "10", 2, next.clone()).await);
+    assert!(shop.incoming(variants, "10", 3, next).await);
+    assert!(shop.saved(table, other, "shop_stock").await.is_empty());
+    assert_eq!(shop.saved(table, row, "stock").await, ["0", "6", "4"]);
+    erp_edit(&shop.db, &shop.indexer, table, row, "shop_label", "Box").await;
+    assert_eq!(shop.saved(table, row, "shop_stock").await, ["6", "6", "6", "4"]);
+    assert_eq!(erp_row(&shop.db, table, row).await.0["stock"], "4");
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_ignores_other_tables_disabled_bindings_and_rejected_requests(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    assert!(shop.incoming("products", "7", 1, json!({ "name": "Shared" })).await);
+    let id = row_of(&shop.db, "products", "7").await;
+    let variant = Box::pin(crate::tables_data::operations::post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "shop_product_variants".into(),
+            data: HashMap::from([("shop_label".into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
+        },
+        &shop.indexer,
+    )).await.unwrap();
+    assert_eq!(variant.inserted_id, id);
+    sqlx::query("UPDATE eshop_outbox SET state = 'rejected', erp_revision = $1 WHERE resource = 'product_variants'")
+        .bind(variant.row_revision).execute(&pool).await.unwrap();
+    erp_edit(&shop.db, &shop.indexer, "shop_product_variants", id, "shop_label", "Revised").await;
+    assert!(shop.saved("shop_product_variants", id, "shop_label").await.is_empty());
+
+    sqlx::query("UPDATE shop_links SET enabled = FALSE WHERE schema_id = $1 AND resource = 'products'")
+        .bind(shop.connection.schema).execute(&pool).await.unwrap();
+    erp_edit(&shop.db, &shop.indexer, "shop_products", id, "shop_name", "Local").await;
+    assert!(shop.saved("shop_products", id, "shop_name").await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_preserves_an_incoming_record_once_before_deletion(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    assert!(shop.incoming("products", "7", 1, json!({ "name": "First" })).await);
+    assert!(shop.incoming("products", "7", 2, json!({ "name": "Second" })).await);
+    let id = row_of(&shop.db, "products", "7").await;
+    let table = "shop_products";
+    assert_eq!(shop.saved(table, id, "shop_name").await, ["First"]);
+    let (_, revision) = erp_row(&shop.db, table, id).await;
+    Box::pin(crate::tables_data::operations::delete_table_data(
+        &pool,
+        common::proto::kompress::tables_data::DeleteTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            record_id: id,
+            expected_revision: revision,
+        },
+        &shop.indexer,
+        Some(Uuid::new_v4()),
+    )).await.unwrap();
+    assert_eq!(shop.saved(table, id, "shop_name").await, ["First", "Second"]);
 }
