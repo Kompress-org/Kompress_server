@@ -27,7 +27,7 @@ use common::proto::kompress::{
     common::Empty,
     table_definition::{
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
-        CopyProfileResponse, CreateCustomExchangeRatesTableRequest,
+        CopyProfileResponse, CreateCustomExchangeRatesTableRequest, CreateOwnedTableRequest,
         CreateCustomExchangeRatesTableResponse, CreateInvoiceTemplateTableRequest,
         CreateInvoiceTemplateTableResponse, CreateProfileRequest, CreateProfileResponse,
         DeleteProfileRequest, DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse,
@@ -115,6 +115,19 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<TableDefinitionResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = post_table_definition(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn create_owned_table(
+        &self,
+        request: Request<CreateOwnedTableRequest>,
+    ) -> Result<Response<TableDefinitionResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let args = request.into_inner();
+        let definition = args.definition.ok_or_else(super::lifecycle_policy::invalid_owner)?;
+        let response = super::operations::link_column_projection::post_table_definition(
+            &self.db_pool, definition, Some(args.owner_link_column),
+        ).await?;
         Ok(Response::new(response))
     }
 

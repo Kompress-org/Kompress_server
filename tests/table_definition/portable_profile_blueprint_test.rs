@@ -943,6 +943,7 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         .expect("set orders policy");
     let line_policy = TableLifecyclePolicy {
         parent_freeze_link_column: Some("Parent Order".into()),
+        owner_link_column: Some("Parent Order".into()),
         ..TableLifecyclePolicy::default()
     };
     set_table_lifecycle_policy(&source_pool, &source_profile, "order_lines", line_policy, 1)
@@ -977,6 +978,7 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         .iter()
         .find(|table| table.name == "order_lines")
         .unwrap();
+    assert_eq!(exported_lines.lifecycle_policy.owner_link_column.as_deref(), Some("Parent Order"));
     assert_eq!(
         exported_lines
             .lifecycle_policy
@@ -1050,6 +1052,7 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     .fetch_one(&target_pool)
     .await
     .unwrap();
+    assert_eq!(imported_line_policy.owner_link_column.as_deref(), Some(parent_physical.as_str()));
     assert_eq!(
         imported_line_policy.parent_freeze_link_column.as_deref(),
         Some(parent_physical.as_str())

@@ -147,6 +147,9 @@ async fn apply_attempt(
     request: &api::ApplyPostingTemplateRequest,
 ) -> Result<api::ApplyPostingTemplateResponse, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    // This transaction may insert owned rows while another writer deletes their owner.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let schema_id = crate::catalog::shared::table_resolution::require_data_scope(
         &mut *tx,
         &request.profile_name,

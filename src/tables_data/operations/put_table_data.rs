@@ -1124,21 +1124,10 @@ async fn put_table_data_attempt_with_transaction(
 
     let written_changes = data.clone();
 
-    // Neither the line's current parent nor the one it moves to may be frozen.
-    if let Some(link_column) = &lifecycle.parent_freeze_link_column {
-        let parents = [current_row_data.get(link_column), data.get(link_column)]
-            .into_iter()
-            .flatten()
-            .filter_map(crate::tables_data::row_locks::linked_row_id)
-            .collect::<Vec<_>>();
-        crate::tables_data::row_locks::guard_parent_freeze_in_tx(
-            &mut tx,
-            table_def.id,
-            &lifecycle,
-            &parents,
-        )
-        .await?;
-    }
+    crate::tables_data::row_locks::guard_write_parents(
+        &mut tx, table_def.id, &lifecycle, Some(&current_row_data), &data,
+    )
+    .await?;
 
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();

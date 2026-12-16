@@ -267,10 +267,9 @@ pub(crate) async fn set_table_lifecycle_policy_public(
     policy: TableLifecyclePolicy,
     expected_row_version: i64,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (mut policy, row_revision, parent_alias) =
+    let (_, row_revision, policy) =
         save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
             .await?;
-    policy.parent_freeze_link_column = parent_alias;
     Ok((policy, row_revision))
 }
 
@@ -294,14 +293,18 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     executor: impl PgExecutor<'_>,
     table: &ResolvedTable,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (value, row_revision, parent_alias): (serde_json::Value, i64, Option<String>) =
+    let (value, row_revision, parent_alias, owner_alias): (serde_json::Value, i64, Option<String>, Option<String>) =
         sqlx::query_as(
-            "SELECT definition.lifecycle_policy, definition.row_revision, parent_link.display_name
+            "SELECT definition.lifecycle_policy, definition.row_revision, parent_link.display_name, owner_link.display_name
              FROM table_definitions definition
              LEFT JOIN table_definition_columns parent_link
                ON parent_link.table_definition_id = definition.id
               AND parent_link.child_link_column_id IS NULL
               AND parent_link.physical_name = definition.lifecycle_policy->>'parent_freeze_link_column'
+             LEFT JOIN table_definition_columns owner_link
+               ON owner_link.table_definition_id = definition.id
+              AND owner_link.child_link_column_id IS NULL
+              AND owner_link.physical_name = definition.lifecycle_policy->>'owner_link_column'
              WHERE definition.schema_id = $1 AND definition.id = $2 AND definition.deleted = FALSE",
         )
         .bind(table.schema_id)
@@ -314,8 +317,39 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     if policy.parent_freeze_link_column.is_some() && parent_alias.is_none() {
         return Err(crate::error::internal("Parent freeze link has no public alias mapping"));
     }
+    if policy.owner_link_column.is_some() && owner_alias.is_none() {
+        return Err(crate::error::internal("Owner link has no public alias mapping"));
+    }
+    policy.owner_link_column = owner_alias;
     policy.parent_freeze_link_column = parent_alias;
     Ok((policy, row_revision))
+}
+
+async fn resolve_policy_links(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    policy: &mut TableLifecyclePolicy,
+) -> Result<TableLifecyclePolicy, Status> {
+    let mut public = policy.clone();
+    if policy.parent_freeze_link_column.is_some() || policy.owner_link_column.is_some() {
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut **tx, table_id, &[],
+        )
+        .await
+        .map_err(crate::error::internal)?;
+        let names = ColumnNames::from_mappings(&mappings)?;
+        for (stored, display) in [
+            (&mut policy.parent_freeze_link_column, &mut public.parent_freeze_link_column),
+            (&mut policy.owner_link_column, &mut public.owner_link_column),
+        ] {
+            if let Some(alias) = stored {
+                let physical = names.physical(alias)?;
+                *display = Some(names.alias(physical)?.to_owned());
+                *alias = physical.to_owned();
+            }
+        }
+    }
+    Ok(public)
 }
 
 async fn save_lifecycle_policy(
@@ -324,7 +358,7 @@ async fn save_lifecycle_policy(
     table_name: &str,
     mut policy: TableLifecyclePolicy,
     expected_row_version: i64,
-) -> Result<(TableLifecyclePolicy, i64, Option<String>), Status> {
+) -> Result<(TableLifecyclePolicy, i64, TableLifecyclePolicy), Status> {
     if expected_row_version < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
@@ -338,6 +372,15 @@ async fn save_lifecycle_policy(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let resolved = resolve_lifecycle_policy_table(&mut *tx, profile_name, table_name).await?;
+    // Serialize competing ownership edges before locking individual definitions.
+    // Creation already locks its schema and only adds new tables.
+    if policy.owner_link_column.is_some() {
+        sqlx::query("SELECT id FROM schemas WHERE id = $1 FOR UPDATE")
+            .bind(resolved.schema_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+    }
     let row_revision: i64 = sqlx::query_scalar(
         "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
@@ -357,21 +400,7 @@ async fn save_lifecycle_policy(
         ));
     }
 
-    let parent_alias = if let Some(alias) = policy.parent_freeze_link_column.take() {
-        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-            &mut *tx,
-            resolved.table_definition_id,
-            &[],
-        )
-        .await
-        .map_err(crate::error::internal)?;
-        let names = ColumnNames::from_mappings(&mappings)?;
-        let physical = names.physical(&alias)?;
-        policy.parent_freeze_link_column = Some(physical.to_owned());
-        Some(names.alias(physical)?.to_owned())
-    } else {
-        None
-    };
+    let public = resolve_policy_links(&mut tx, resolved.table_definition_id, &mut policy).await?;
     validate_lifecycle_policy_in_tx(&mut tx, resolved.table_definition_id, &policy).await?;
     let existing = load_table_lifecycle_policy(&mut *tx, resolved.table_definition_id).await?;
     if existing.on_profile_approval == ProfileApprovalPolicy::SealAllRows
@@ -389,7 +418,7 @@ async fn save_lifecycle_policy(
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
-    Ok((policy, row_version, parent_alias))
+    Ok((policy, row_version, public))
 }
 
 /// Refuses removing a column referenced by the table's `parent_freeze_link_column`.
@@ -402,6 +431,9 @@ pub(crate) async fn guard_column_removal(
         return Ok(());
     }
     let policy = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    if policy.owner_link_column.as_ref().is_some_and(|link| removed_physical_columns.contains(link)) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-remove-link"));
+    }
     let Some(parent_physical) = policy.parent_freeze_link_column else {
         return Ok(());
     };
@@ -447,6 +479,118 @@ async fn profile_is_approved(
         .map_err(crate::error::internal)
 }
 
+pub(crate) fn invalid_owner() -> Status {
+    crate::i18n::status(Code::InvalidArgument, "server-owner-link")
+}
+
+/// Only explicit child-to-owner edges belong in this graph. Each path is
+/// visited once, even when many children share the same chain of ancestors.
+pub(crate) fn validate_ownership_graph<K: Eq + std::hash::Hash>(
+    edges: &HashMap<K, K>,
+) -> Result<(), Status> {
+    let mut done = std::collections::HashSet::<&K>::new();
+    for start in edges.keys() {
+        let mut path = std::collections::HashSet::new();
+        let mut node = start;
+        while !done.contains(node) {
+            let Some(parent) = edges.get(node) else { break };
+            if !path.insert(node) {
+                return Err(crate::i18n::status(Code::InvalidArgument, "server-owner-cycle"));
+            }
+            node = parent;
+        }
+        done.extend(path);
+    }
+    Ok(())
+}
+
+async fn validate_owner_change(
+    tx: &mut Transaction<'_, Postgres>,
+    child_id: i64,
+    previous: &TableLifecyclePolicy,
+    proposed: &TableLifecyclePolicy,
+) -> Result<(), Status> {
+    use crate::catalog::shared::table_source::{load, quote};
+    use crate::table_definition::managed_table::ManagedTableKind;
+
+    let child = load(&mut **tx, child_id).await?;
+    // A definition lock excludes inserts, moves and deletes during the scan.
+    // Changing the meaning of a live relationship needs an explicit migration.
+    if previous.owner_link_column.is_some() {
+        let populated: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE NOT deleted AND {})",
+            child.physical_relation(), child.scope_predicate(),
+        )))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if populated {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-in-use"));
+        }
+    }
+    let Some(physical) = proposed.owner_link_column.as_deref() else { return Ok(()) };
+    let link = parent_freeze_link(tx, child_id, physical).await?.ok_or_else(invalid_owner)?;
+    if child.schema_id != link.parent_schema_id {
+        return Err(invalid_owner());
+    }
+    let parent_id = link.parent_table_definition_id;
+    let parent = load(&mut **tx, parent_id).await?;
+    let direct: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM table_definition_columns col
+             JOIN table_definitions child ON child.id = col.table_definition_id
+             JOIN table_definitions parent ON parent.id = $3
+             WHERE child.id = $1 AND col.physical_name = $2 AND col.child_link_column_id IS NULL
+               AND child.table_kind = $4 AND parent.table_kind = $4 AND child.is_global = parent.is_global
+               AND col.generated_from_physical_column IS NULL
+               AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = col.id)
+         )",
+    )
+    .bind(child_id)
+    .bind(physical)
+    .bind(parent_id)
+    .bind(ManagedTableKind::Dynamic.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if !direct || child.storage.is_some() || parent.storage.is_some() {
+        return Err(invalid_owner());
+    }
+
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT child.id, link.linked_table_id
+         FROM table_definitions child
+         JOIN table_definition_columns col ON col.table_definition_id = child.id
+             AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
+         JOIN table_definition_links link ON link.column_id = col.id AND link.source_table_id = child.id
+         WHERE child.schema_id = $1 AND NOT child.deleted AND col.child_link_column_id IS NULL",
+    )
+    .bind(child.schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut edges = rows.into_iter().collect::<HashMap<_, _>>();
+    edges.insert(child_id, parent_id);
+    validate_ownership_graph(&edges)?;
+
+    // A COPIED link may remember an old version. Ownership is always by live id.
+    let orphan: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM {} child WHERE NOT child.deleted AND {}
+               AND NOT EXISTS (SELECT 1 FROM {} parent WHERE parent.id = child.{} AND NOT parent.deleted AND {})
+         )",
+        child.physical_relation(), child.scope_predicate(),
+        parent.physical_relation(), quote(physical), parent.scope_predicate(),
+    )))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if orphan {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-required"));
+    }
+    Ok(())
+}
+
 /// Stores a validated policy. Returns the definition's new revision, or
 /// `None` when the stored policy was already this one.
 async fn store_lifecycle_policy(
@@ -454,7 +598,11 @@ async fn store_lifecycle_policy(
     table_definition_id: i64,
     policy: &TableLifecyclePolicy,
 ) -> Result<Option<i64>, Status> {
-    if load_table_lifecycle_policy(&mut **tx, table_definition_id).await? == *policy {
+    let previous = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    if previous.owner_link_column != policy.owner_link_column {
+        validate_owner_change(tx, table_definition_id, &previous, policy).await?;
+    }
+    if previous == *policy {
         return Ok(None);
     }
     let value = serde_json::to_value(policy).map_err(crate::error::internal)?;
@@ -478,17 +626,7 @@ pub(crate) async fn restore_lifecycle_policy_in_tx(
     declared: &TableLifecyclePolicy,
 ) -> Result<(), Status> {
     let mut policy = declared.clone();
-    if let Some(alias) = policy.parent_freeze_link_column.take() {
-        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-            &mut **tx,
-            table_definition_id,
-            &[],
-        )
-        .await
-        .map_err(crate::error::internal)?;
-        let names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
-        policy.parent_freeze_link_column = Some(names.physical(&alias)?.to_owned());
-    }
+    resolve_policy_links(tx, table_definition_id, &mut policy).await?;
     validate_lifecycle_policy_in_tx(tx, table_definition_id, &policy).await?;
     store_lifecycle_policy(tx, table_definition_id, &policy).await?;
     Ok(())
@@ -584,6 +722,7 @@ pub(crate) fn lifecycle_policy_from_proto(
         unfreeze_policy,
         allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
         parent_freeze_link_column: policy.parent_freeze_link_column,
+        owner_link_column: policy.owner_link_column,
         retirement,
         on_profile_approval,
     })
@@ -614,6 +753,7 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
         unfreeze_policy: unfreeze_policy.into(),
         allow_ledger_projections_when_frozen: policy.allow_ledger_projections_when_frozen,
         parent_freeze_link_column: policy.parent_freeze_link_column,
+        owner_link_column: policy.owner_link_column,
         retirement: retirement.into(),
         on_profile_approval: on_profile_approval.into(),
     }

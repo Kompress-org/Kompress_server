@@ -326,6 +326,128 @@ impl Fixture {
     }
 }
 
+fn owned_by(alias: &str) -> TableLifecyclePolicy {
+    TableLifecyclePolicy { owner_link_column: Some(alias.into()), ..Default::default() }
+}
+
+#[tokio::test]
+async fn ownership_is_explicit_and_never_orphans_live_rows() {
+    let f = Fixture::new().await;
+    let (orders, lines) = invoices_and_lines(&f).await;
+    let first = f.post(&orders, vec![("title", text("A"))]).await.unwrap();
+    let second = f.post(&orders, vec![("title", text("B"))]).await.unwrap();
+    let line = f.post(&lines, vec![("memo", text("unassigned"))]).await.unwrap();
+    assert_code(f.set_policy(&lines, owned_by("memo")).await, Code::InvalidArgument);
+    assert_refused(f.set_policy(&lines, owned_by("invoice")).await);
+    assert!(f.policy(&f.profile, &lines).await.is_default());
+
+    f.put(&lines, line, vec![("invoice", link_cell(first))]).await.unwrap();
+    f.set_policy(&lines, owned_by("INVOICE")).await.unwrap();
+    assert_refused(f.set_policy(&lines, TableLifecyclePolicy::default()).await);
+    assert_refused(f.post(&lines, vec![("memo", text("missing"))]).await);
+    assert!(f.post(&lines, vec![("invoice", link_cell(i64::MAX))]).await.is_err());
+    let empty = Value { kind: Some(Kind::Empty(Default::default())) };
+    assert!(f.put(&lines, line, vec![("invoice", empty)]).await.is_err());
+    f.put(&lines, line, vec![("memo", text("still assigned"))]).await.unwrap();
+    assert_refused(f.delete(&orders, first).await);
+
+    f.freeze(&orders, first).await.unwrap();
+    assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
+    assert_refused(f.delete(&lines, line).await);
+    f.unfreeze(&orders, first, "reopen").await.unwrap();
+    f.freeze(&orders, second).await.unwrap();
+    assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
+    f.unfreeze(&orders, second, "reopen").await.unwrap();
+    f.freeze(&lines, line).await.unwrap();
+    assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
+    f.unfreeze(&lines, line, "reopen").await.unwrap();
+    f.put(&lines, line, vec![("invoice", link_cell(second))]).await.unwrap();
+    assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
+    f.delete(&orders, first).await.unwrap();
+    assert!(f.post(&lines, vec![("invoice", link_cell(first))]).await.is_err());
+    f.delete(&lines, line).await.unwrap();
+    f.set_policy(&lines, TableLifecyclePolicy::default()).await.unwrap();
+    f.post(&lines, vec![("memo", text("ordinary again"))]).await.unwrap();
+}
+
+#[tokio::test]
+async fn nested_owners_use_live_ids_even_when_copied_links_pin_an_earlier_version() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("cards", vec![column("name", "text")]).await;
+    let mut order = copied("C.Zakazky", "orders");
+    let mut card = column("C.Karty", "link(cards)");
+    order.required = true;
+    card.required = true;
+    f.define("items", vec![order, card, column("note", "text")]).await;
+    f.define("parts", vec![column("item", "link(items)")]).await;
+    assert!(f.policy(&f.profile, "items").await.owner_link_column.is_none());
+    f.set_policy("items", owned_by("C.Zakazky")).await.unwrap();
+    f.set_policy("parts", owned_by("item")).await.unwrap();
+    let owner = f.post("orders", vec![("title", text("before"))]).await.unwrap();
+    let reference = f.post("cards", vec![("name", text("stock"))]).await.unwrap();
+    let item = f.post("items", vec![
+        ("C.Zakazky", link_cell(owner)), ("C.Karty", link_cell(reference)),
+    ]).await.unwrap();
+    assert_refused(f.set_policy("items", owned_by("C.Karty")).await);
+    f.freeze("cards", reference).await.unwrap();
+    f.put("items", item, vec![("note", text("reference only"))]).await.unwrap();
+    f.put("orders", owner, vec![("title", text("after"))]).await.unwrap();
+    assert_eq!(f.version("orders", owner).await, 2);
+    assert_refused(f.delete("orders", owner).await);
+    let part = f.post("parts", vec![("item", link_cell(item))]).await.unwrap();
+    assert_refused(f.delete("items", item).await);
+    f.delete("parts", part).await.unwrap();
+    f.delete("items", item).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_catalog_rejects_virtual_owners_and_cycles_only_on_explicit_edges() {
+    use common::proto::kompress::table_definition::{AddTableColumnsRequest, LinkedValueDefinition};
+
+    let f = Fixture::new().await;
+    f.define("projects", vec![column("title", "text")]).await;
+    f.define("orders", vec![column("project", "link(projects)")]).await;
+    f.define("items", vec![
+        column("order", "link(orders)"),
+        ColumnDefinition {
+            name: "project".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "order".into(),
+                source_column: "project".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ]).await;
+    server::table_definition::add_table_columns(&f.pool, AddTableColumnsRequest {
+        profile_name: f.profile.clone(),
+        table_name: "projects".into(),
+        columns: vec![column("example", "link(items)")],
+        ..Default::default()
+    }).await.unwrap();
+    assert_code(f.set_policy("items", owned_by("project")).await, Code::InvalidArgument);
+    f.set_policy("items", owned_by("order")).await.unwrap();
+    f.set_policy("orders", owned_by("project")).await.unwrap();
+    assert_code(f.set_policy("projects", owned_by("example")).await, Code::InvalidArgument);
+    assert!(f.policy(&f.profile, "projects").await.is_default());
+    f.set_policy("orders", TableLifecyclePolicy::default()).await.unwrap();
+    f.set_policy("projects", owned_by("example")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_concurrent_child_insert_and_owner_delete_cannot_both_commit() {
+    let f = Fixture::new().await;
+    let (orders, lines) = invoices_and_lines(&f).await;
+    f.set_policy(&lines, owned_by("invoice")).await.unwrap();
+    let id = f.post(&orders, vec![("title", text("A"))]).await.unwrap();
+    let (insert, delete) = tokio::join!(
+        f.post(&lines, vec![("invoice", link_cell(id))]),
+        f.delete(&orders, id),
+    );
+    assert_ne!(insert.is_ok(), delete.is_ok(), "{insert:?} {delete:?}");
+}
+
 fn parent_link(alias: &str) -> TableLifecyclePolicy {
     TableLifecyclePolicy {
         parent_freeze_link_column: Some(alias.to_string()),
@@ -407,13 +529,17 @@ async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically()
             .is_err()
     );
     let stored = fixture
-        .set_policy(&lines, parent_link("Parent_Invoice"))
+        .set_policy(&lines, TableLifecyclePolicy {
+            owner_link_column: Some("Parent_Invoice".into()),
+            ..parent_link("Parent_Invoice")
+        })
         .await
         .unwrap();
     assert_eq!(
         stored.parent_freeze_link_column.as_deref(),
         Some(physical.as_str())
     );
+    assert_eq!(stored.owner_link_column.as_deref(), Some(physical.as_str()));
     assert_eq!(fixture.policy(&fixture.profile, &lines).await, stored);
 
     let target = suffixed("lifecycle_copy");

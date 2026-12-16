@@ -185,7 +185,7 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
-    crate::tables_data::row_locks::guard_parent_freeze_of_row(
+    crate::tables_data::row_locks::guard_owner_on_delete(
         &mut tx,
         &source,
         resolved.table_definition_id,
