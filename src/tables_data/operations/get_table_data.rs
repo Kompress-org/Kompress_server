@@ -841,11 +841,17 @@ async fn load_table_data_payload_with_plan(
         ));
     }
     let version_sql = format!(
-        "SELECT version, deleted FROM {} current_source WHERE id = $1",
+        "SELECT version, deleted, $2::bigint > 0 AND EXISTS (
+             SELECT 1 FROM table_row_versions saved
+             WHERE saved.table_definition_id = $3 AND saved.source_row_id = current_source.id
+               AND saved.version_number = $2
+         ) AS saved FROM {} current_source WHERE id = $1",
         plan.qualified_table,
     );
     let current_row = sqlx::query(sqlx::AssertSqlSafe(version_sql))
         .bind(record_id)
+        .bind(requested_version)
+        .bind(plan.resolved.table_definition_id)
         .fetch_optional(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Version lookup error: {e}")))?
@@ -861,7 +867,9 @@ async fn load_table_data_payload_with_plan(
     } else {
         requested_version
     };
-    let is_saved_version = selected_version != current_version;
+    // A consumer may already have pinned a generation that remains locked.
+    let is_saved_version = selected_version != current_version
+        || current_row.try_get::<bool, _>("saved").map_err(plan_row_error)?;
     if is_saved_version && plan.history == HistoryPolicy::CurrentOnly {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,

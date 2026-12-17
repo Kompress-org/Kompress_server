@@ -22,14 +22,26 @@ pub(crate) async fn lock_owned_children(
     table_id: i64,
     row_ids: &[i64],
 ) -> Result<Vec<(i64, Vec<i64>)>, Status> {
+    children(tx, schema_id, table_id, row_ids, false).await
+}
+
+pub(super) async fn children(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_ids: &[i64],
+    open_only: bool,
+) -> Result<Vec<(i64, Vec<i64>)>, Status> {
     let mut groups = Vec::new();
     for (child_id, _, column) in super::owned_child_links(tx, table_id, schema_id).await? {
         let child = table_source::load(&mut *tx, child_id).await?;
         let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted AND {} ORDER BY id FOR UPDATE",
+            "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted AND {}
+               AND (NOT $2 OR (freeze_state = 'open' AND retired_at IS NULL)) ORDER BY id FOR UPDATE",
             child.physical_relation(), quote(&column), child.scope_predicate(),
         )))
         .bind(row_ids)
+        .bind(open_only)
         .fetch_all(&mut *tx)
         .await
         .map_err(internal)?;
@@ -93,34 +105,6 @@ pub(super) async fn guard_retarget(
     Ok(())
 }
 
-pub(super) async fn suspend(
-    tx: &mut PgConnection,
-    table_id: i64,
-    source: &TableSource,
-    row_ids: &[i64],
-) -> Result<(), Status> {
-    let schema_id = source.schema_id;
-    let mut pending = vec![(table_id, row_ids.to_vec())];
-    let mut visited = BTreeSet::new();
-    while let Some((id, rows)) = pending.pop() {
-        if !visited.insert(id) {
-            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
-        }
-        let child;
-        let table = if id == table_id {
-            source
-        } else {
-            child = table_source::load(&mut *tx, id).await?;
-            &child
-        };
-        capture(tx, id, table, &rows).await?;
-        if table.storage.is_none() {
-            pending.extend(lock_owned_children(tx, schema_id, id, &rows).await?);
-        }
-    }
-    Ok(())
-}
-
 /// Labels are keyed by the link's physical version column in storage, and
 /// by the physical link column itself for callers preparing a preview.
 struct Link {
@@ -168,7 +152,7 @@ pub(crate) async fn lookup_labels(
     Ok(labels)
 }
 
-async fn capture(
+pub(super) async fn capture(
     tx: &mut PgConnection,
     table_id: i64,
     source: &TableSource,

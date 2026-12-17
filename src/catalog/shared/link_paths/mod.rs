@@ -450,13 +450,13 @@ pub(crate) fn current_snapshot(source: &TableSource, table_id: i64, alias: &str)
     format!("to_jsonb({alias}) || jsonb_build_object('$suspended_lookups', {held})")
 }
 
-/// Joins `{alias}`, the row `{current}` at `version`: the current row when the
-/// versions match, else its saved snapshot. `{alias}.id` is NULL when
-/// neither exists; `{alias}_saved_version` is the saved version that was used.
+/// Prefer the immutable snapshot even while a protected row still uses its
+/// number. Fall back to the current row only for an unsaved live generation.
 pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str, version: &str, alias: &str) -> String {
     let live = current_snapshot(source, table_id, current);
     let snapshot = source.snapshot_sql(&format!(
-        "CASE WHEN {version} = {current}.version THEN {live} ELSE {alias}_saved_version.snapshot END"
+        "CASE WHEN {alias}_saved_version.id IS NOT NULL THEN {alias}_saved_version.snapshot \
+              WHEN {version} = {current}.version THEN {live} END"
     ));
     format!(
         "LEFT JOIN table_row_versions {alias}_saved_version ON {alias}_saved_version.table_definition_id = {table_id} \
