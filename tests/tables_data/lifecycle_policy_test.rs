@@ -865,7 +865,7 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
 }
 
 #[tokio::test]
-async fn owned_history_ledger_changes_preserve_the_balance_before_the_movement() {
+async fn ledger_movements_keep_the_owners_business_clock_and_history_unchanged() {
     let f = Fixture::new().await;
     f.define("warehouses", vec![column("name", "text")]).await;
     f.define("bins", vec![
@@ -891,9 +891,14 @@ async fn owned_history_ledger_changes_preserve_the_balance_before_the_movement()
     f.post("moves", movement(5)).await.unwrap();
     f.age_tree("warehouses", warehouse).await;
     f.post("moves", movement(2)).await.unwrap();
-    assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
-    assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "5");
+    assert!(f.saved_versions("warehouses", warehouse).await.is_empty());
+    assert!(f.saved_versions("bins", bin).await.is_empty());
     assert_eq!(f.read("bins", bin, "stock").await, "7");
+
+    // The later ordinary edit is still eligible for the 24-hour snapshot.
+    f.put("warehouses", warehouse, vec![("name", text("B"))]).await.unwrap();
+    assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
+    assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "7");
 }
 
 #[tokio::test]

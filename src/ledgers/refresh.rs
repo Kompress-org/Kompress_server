@@ -300,9 +300,7 @@ async fn recompute_table_rows(
         )
         .await?;
 
-        owned_history::before_projection(
-            tx, table_id, row_id, owned_history::Projection::Changed,
-        ).await?;
+        owned_history::guard_projection(tx, table_id, row_id).await?;
         let mut params = PgArguments::default();
         let mut set_clauses = Vec::with_capacity(updates.len());
         for (index, (physical_column, cell)) in updates.into_iter().enumerate() {

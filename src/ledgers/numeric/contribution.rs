@@ -676,9 +676,7 @@ async fn apply_delta(
     crate::modules::eshop::preserve_shared_balance(
         tx, profile_name, &target.table_name, target.table_definition_id, target.row_id, _revision,
     ).await?;
-    owned_history::before_projection(
-        tx, target.table_definition_id, target.row_id, owned_history::Projection::Changed,
-    ).await?;
+    owned_history::guard_projection(tx, target.table_definition_id, target.row_id).await?;
     touched.insert((target.table_definition_id, target.row_id));
     let name = super::column_ledger_name(
         target.table_definition_id, target.row_id, &target.physical_column,
