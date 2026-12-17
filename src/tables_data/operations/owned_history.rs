@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use common::proto::kompress::tables_data::{OwnedChildGroup, OwnedChildVersion, OwnedChildren};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -16,15 +16,15 @@ use crate::tables_data::row_locks::{self, OwnerChain, owned_child_links};
 
 pub(super) const CHILDREN: &str = "$owned_children";
 
-#[derive(Serialize)]
-struct SavedGroup {
-    table_id: i64,
-    column_id: i64,
-    rows: Vec<OwnedChildVersion>,
+#[derive(Deserialize, Serialize)]
+pub(super) struct SavedGroup {
+    pub(super) table_id: i64,
+    pub(super) column_id: i64,
+    pub(super) rows: Vec<OwnedChildVersion>,
 }
 
 // Owners and children use profile-local tables, including generated document collections.
-fn dynamic_table(source: &TableSource, id: i64) -> Result<ResolvedTable, Status> {
+pub(super) fn dynamic_table(source: &TableSource, id: i64) -> Result<ResolvedTable, Status> {
     if source.storage.is_some() {
         return Err(crate::error::data_loss("Invalid storage for an ownership link"));
     }

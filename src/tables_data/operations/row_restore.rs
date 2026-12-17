@@ -1,30 +1,41 @@
-//! Restore the editable inputs of one saved generation. Membership, generated
-//! outputs, ledger postings and issued documents are independent of this action.
-use std::collections::{BTreeMap, HashMap, HashSet};
+//! Restore compatible inputs and historical COPIED terms. The optional
+//! ownership walk follows saved membership and never moves, deletes or
+//! resurrects a child. Only the exact preview can be committed.
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use common::field_type::FieldType;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
-    PutTableDataRequest, RowRestoreChange, RowRestoreRequest, RowRestoreResponse,
+    PutTableDataRequest, RowRestoreChange, RowRestoreIssue, RowRestoreItem,
+    RowRestoreRequest, RowRestoreResponse,
 };
-use sqlx::{PgConnection, PgPool};
+use prost::Message;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{put_table_data, row_history};
-use crate::auth::rbac;
+use super::{copied_fields, owned_history, put_table_data, row_history, row_versioning};
+use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
-use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
-use crate::catalog::shared::table_source;
+use crate::catalog::shared::option_aliases::{OutputAliases, load_output_aliases};
+use crate::catalog::shared::table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table};
+use crate::catalog::shared::table_source::{self, TableSource, quote};
 use crate::column_types::storage::Storage;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::{
-    declared_ledger_projection_columns_in_tx, load_table_lifecycle_policy,
+    TableLifecyclePolicy, declared_ledger_projection_columns_in_tx, load_table_lifecycle_policy,
 };
 use crate::tables_data::row_locks::{self, RowMutationKind};
+
+const MAX_ITEMS: usize = 1_000;
+
+fn incomplete() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-row-restore-incomplete")
+}
 
 fn stale() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-row-restore-stale")
@@ -44,9 +55,6 @@ async fn excluded(conn: &mut PgConnection, table_id: i64) -> Result<HashSet<Stri
     // public key on input. Never replay one as the other.
     let bindings = crate::capabilities::registry().value_bindings(conn, table_id).await?;
     excluded.extend(bindings.import_bindings().into_iter().map(|binding| binding.physical_name.to_owned()));
-    for posting in crate::ledgers::posting::load(&mut *conn, table_id).await? {
-        excluded.extend(posting.row_columns().map(str::to_owned));
-    }
     Ok(excluded)
 }
 
@@ -66,8 +74,8 @@ fn restored_value(
     Cell::parse(value, &column.field_type, field.currency.as_deref(), &column.display_name)
 }
 
-/// A changed reference is a fresh selection. Bind its current revision to
-/// the preview so a subsequent change cannot silently refresh copied data.
+/// Bind referenced identities and revisions to the preview. COPIED terms
+/// themselves come from the verified generation inside the writer.
 async fn review_link(
     conn: &mut PgConnection,
     role: &str,
@@ -92,139 +100,440 @@ async fn review_link(
     Ok((target, id, revision))
 }
 
+struct Table {
+    target: ResolvedTable,
+    source: TableSource,
+    schema_revision: i64,
+    policy: TableLifecyclePolicy,
+    columns: Vec<TableColumnMapping>,
+    aliases: OutputAliases,
+    visibility: crate::capabilities::ColumnVisibility,
+    ignored: HashSet<String>,
+    posting_inputs: HashSet<String>,
+}
+
+impl Table {
+    async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        target: ResolvedTable,
+        source: TableSource,
+    ) -> Result<Arc<Self>, Status> {
+        let id = target.table_definition_id;
+        crate::catalog::shared::features::require(&mut **tx, id, CatalogFeature::SaveRowVersions).await?;
+        if source.storage.is_some() {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-module"));
+        }
+        let schema_revision: i64 = sqlx::query_scalar(
+            "SELECT row_revision FROM table_definitions WHERE id = $1 AND schema_id = $2 AND NOT deleted FOR SHARE",
+        ).bind(id).bind(target.schema_id).fetch_one(&mut **tx).await.map_err(internal)?;
+        let policy = load_table_lifecycle_policy(&mut **tx, id).await?;
+        let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
+        let visibility = crate::capabilities::for_table_on(tx, id).await?
+            .column_visibility(&target.table_name, &columns)?;
+        let aliases = load_output_aliases(&mut **tx, id).await?;
+        let mut ignored = excluded(tx, id).await?;
+        ignored.extend(policy.owner_link_column.iter().cloned());
+        let mut posting_inputs = HashSet::new();
+        for posting in crate::ledgers::posting::load(&mut **tx, id).await? {
+            posting_inputs.extend(posting.row_columns().map(str::to_owned));
+        }
+        Ok(Arc::new(Self {
+            target, source, schema_revision, policy, columns, aliases, visibility, ignored, posting_inputs,
+        }))
+    }
+
+    async fn current(&self, conn: &mut PgConnection, id: i64) -> Result<row_history::Live, Status> {
+        row_history::live_fields(conn, &self.target, &self.source, id, &self.columns, &self.visibility)
+            .await?.ok_or_else(row_history::missing)
+    }
+}
+
+struct Member {
+    table: Arc<Table>,
+    id: i64,
+    version: i64,
+    // Root changes live directly on the response.
+    slot: Option<usize>,
+}
+
+struct Edit {
+    member: Member,
+    before: row_history::Live,
+    update: PutTableDataRequest,
+    pins: HashSet<String>,
+    expected: BTreeMap<i64, Option<String>>,
+}
+
+impl Edit {
+    fn writes(&self) -> bool {
+        !self.update.data.is_empty() || !self.pins.is_empty()
+    }
+
+    /// Show actual effective values, including script outputs and overrides.
+    /// A change in the source alone still needs explicit approval.
+    async fn actual_changes(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<(row_history::Live, Vec<RowRestoreChange>), Status> {
+        let table = &self.member.table;
+        let after = table.current(conn, self.member.id).await?;
+        // Matching effective values alone does not prove that removing an
+        // override later will reveal the same original copy.
+        if !self.pins.is_empty() && !copied_fields::restore_changed(
+            conn, table.target.table_definition_id, self.member.id, self.member.version,
+        ).await?.is_empty() {
+            return Err(stale());
+        }
+        let fields = after.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
+        let mut changes = Vec::new();
+        for before in &self.before.fields {
+            let now = fields.get(&before.id).ok_or_else(stale)?;
+            let source_changed = self.pins.contains(&before.physical);
+            if table.policy.owner_link_column.as_ref() == Some(&before.physical) && before.value != now.value {
+                return Err(incomplete());
+            }
+            if let Some(expected) = self.expected.get(&before.id)
+                && (expected != &now.value || before.currency != now.currency)
+            {
+                return Err(stale());
+            }
+            if common::system_column::is_system_column(&before.physical)
+                || (!source_changed && before.value == now.value && before.currency == now.currency)
+            {
+                continue;
+            }
+            changes.push(RowRestoreChange {
+                column: before.name.clone(),
+                before: before.public_value(&table.aliases, &before.name),
+                after: now.public_value(&table.aliases, &before.name),
+                field_type: row_history::public_type(&before.field_type),
+                source_changed,
+            });
+        }
+        Ok((after, changes))
+    }
+}
+
+fn limit() -> Status {
+    crate::i18n::status(Code::ResourceExhausted, "server-row-restore-limit")
+}
+
+fn add_item(
+    response: &mut RowRestoreResponse,
+    table: &str,
+    id: i64,
+    version: i64,
+    issue: RowRestoreIssue,
+) -> Result<usize, Status> {
+    let slot = response.items.len();
+    if slot >= MAX_ITEMS { return Err(limit()) }
+    response.items.push(RowRestoreItem {
+        table_name: table.to_owned(), id, version, issue: issue as i32, ..Default::default()
+    });
+    Ok(slot)
+}
+
+/// Both the table and owner column must be the same physical identities.
+/// A reused table name or a newly configured ownership link cannot substitute
+/// for an old collection. Lock live members and previously moved rows too.
+async fn children(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    member: &Member,
+    snapshot: &serde_json::Value,
+    response: &mut RowRestoreResponse,
+    pending: &mut VecDeque<Member>,
+    tables: &mut HashMap<i64, Arc<Table>>,
+) -> Result<(), Status> {
+    let parent = &member.table.target;
+    let groups: Vec<owned_history::SavedGroup> = match snapshot.get(owned_history::CHILDREN) {
+        Some(value) => serde_json::from_value(value.clone()).map_err(crate::error::data_loss)?,
+        None => Vec::new(),
+    };
+    let mut saved = groups.into_iter()
+        .map(|group| ((group.table_id, group.column_id), group.rows))
+        .collect::<BTreeMap<_, _>>();
+    for (table_id, column_id, owner) in row_locks::owned_child_links(
+        tx, parent.table_definition_id, parent.schema_id,
+    ).await? {
+        let rows = saved.remove(&(table_id, column_id)).unwrap_or_default();
+        if rows.len() > MAX_ITEMS - response.items.len() { return Err(limit()) }
+        let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        let table = if let Some(table) = tables.get(&table_id) {
+            table.clone()
+        } else {
+            // Access to a parent cannot expose its restricted child rows.
+            rbac::authorize_catalogue_on(tx, role, table_id, action::READ).await?;
+            let source = table_source::load(&mut **tx, table_id).await?;
+            let target = owned_history::dynamic_table(&source, table_id)?;
+            if target.schema_id != parent.schema_id { return Err(stale()) }
+            let table = Table::load(tx, target, source).await?;
+            tables.insert(table_id, table.clone());
+            table
+        };
+        let foreign_key = quote(&owner);
+        let live: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, {foreign_key} FROM {}
+             WHERE NOT deleted AND {} AND ({foreign_key} = $1 OR id = ANY($2))
+             ORDER BY id LIMIT $3 FOR UPDATE",
+            table.source.physical_relation(), table.source.scope_predicate(),
+        ))).bind(member.id).bind(&ids).bind((MAX_ITEMS - response.items.len() + 1) as i64)
+            .fetch_all(&mut **tx).await.map_err(internal)?;
+        let mut live = live.into_iter().collect::<BTreeMap<_, _>>();
+        for row in rows {
+            let issue = match live.remove(&row.id) {
+                None => RowRestoreIssue::Missing,
+                Some(id) if id != member.id => RowRestoreIssue::Moved,
+                Some(_) => RowRestoreIssue::Unspecified,
+            };
+            let slot = add_item(response, &table.target.table_name, row.id, row.version, issue)?;
+            if issue == RowRestoreIssue::Unspecified {
+                pending.push_back(Member {
+                    table: table.clone(), id: row.id, version: row.version, slot: Some(slot),
+                });
+            }
+        }
+        for id in live.into_keys() {
+            add_item(response, &table.target.table_name, id, 0, RowRestoreIssue::Extra)?;
+        }
+    }
+    // A previous collection whose table or ownership declaration disappeared.
+    for ((id, _), rows) in saved {
+        if rows.is_empty() { continue }
+        let name: Option<String> = sqlx::query_scalar(
+            "SELECT table_name FROM table_definitions WHERE id = $1 AND schema_id = $2 AND NOT deleted",
+        ).bind(id).bind(parent.schema_id).fetch_optional(&mut **tx).await.map_err(internal)?;
+        let name = name.ok_or_else(incomplete)?;
+        rbac::authorize_catalogue_on(tx, role, id, action::READ).await?;
+        for row in rows {
+            add_item(response, &name, row.id, row.version, RowRestoreIssue::Unavailable)?;
+        }
+    }
+    Ok(())
+}
+
+async fn prepare(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    profile: &str,
+    member: Member,
+    snapshot: &serde_json::Value,
+    proof: &mut Vec<u8>,
+    response: &mut RowRestoreResponse,
+) -> Result<Edit, Status> {
+    let table = &member.table;
+    let target = &table.target;
+    let id = member.id;
+    let table_id = target.table_definition_id;
+    let before = table.current(tx, id).await?;
+    if member.slot.is_none() {
+        response.current_version = before.version;
+        response.row_revision = before.revision;
+    }
+    for value in [table_id, table.schema_revision, id, member.version, before.version, before.revision] {
+        proof.extend_from_slice(&value.to_be_bytes());
+    }
+    let historic = row_history::saved_fields(snapshot, &table.columns, &table.visibility)?
+        .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
+    let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
+    let pins: HashSet<_> = copied_fields::restore_changed(tx, table_id, id, member.version)
+        .await?.into_iter().collect();
+    let mut expected = BTreeMap::new();
+    let mut data = HashMap::new();
+    let mut changes = Vec::new();
+    let mut physical = Vec::new();
+    let mut issue = RowRestoreIssue::Unspecified;
+    for column in &table.columns {
+        let (Some(old), Some(now)) = (historic.get(&column.id), live.get(&column.id)) else { continue };
+        let name = &column.physical_name;
+        let source_changed = pins.contains(name);
+        if common::system_column::is_system_column(name)
+            || old.physical != *name || old.field_type != now.field_type || old.currency != now.currency
+            || (!source_changed && old.value == now.value)
+        {
+            continue;
+        }
+        if table.posting_inputs.contains(name) && old.value != now.value {
+            // Posting inputs are deliberately excluded in a single-record
+            // restore. Never present an unchanged receipt as fully restored.
+            if member.slot.is_some() { issue = RowRestoreIssue::Ledger }
+            if source_changed && member.slot.is_none() {
+                return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-ledger"));
+            }
+            continue;
+        }
+        let editable = column.generated_from_physical_column.is_none()
+            && column.generated_role.is_none() && !table.ignored.contains(name);
+        if !editable && !source_changed { continue }
+        let after = old.public_value(&table.aliases, &column.display_name);
+        if editable && old.value != now.value {
+            let cell = restored_value(column, old, after.as_deref())?;
+            if let Cell::Link { id, .. } = &cell {
+                let (target, key, revision) = review_link(tx, role, column, *id, snapshot).await?;
+                for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
+            }
+            data.insert(column.display_name.clone(), cell.to_proto());
+        }
+        physical.push(name.clone());
+        expected.insert(column.id, old.value.clone());
+        changes.push(RowRestoreChange {
+            column: column.display_name.clone(),
+            before: now.public_value(&table.aliases, &column.display_name),
+            after, field_type: column.field_type.name().to_owned(), source_changed,
+        });
+    }
+    // Reject a change to an invisible or incompatible copied field. Otherwise
+    // the writer could update a position absent from the review.
+    if issue == RowRestoreIssue::Unspecified && !pins.iter().all(|key| physical.contains(key)) {
+        return Err(incomplete());
+    }
+    if member.slot.is_none() || !data.is_empty() || !pins.is_empty() {
+        let allowed = async {
+            rbac::authorize_catalogue_on(tx, role, table_id, action::UPDATE).await?;
+            row_locks::guard_stored_owners(tx, &table.source, table_id, &table.policy, id).await?;
+            row_locks::guard_row_mutation(
+                tx, target.schema_id, table_id, id, &physical, RowMutationKind::Update,
+            ).await
+        }.await;
+        match allowed {
+            Err(error) if member.slot.is_some()
+                && matches!(error.code(), Code::PermissionDenied | Code::FailedPrecondition) =>
+            {
+                issue = RowRestoreIssue::Restricted;
+            }
+            result => result?,
+        }
+    }
+    match member.slot {
+        Some(slot) => {
+            response.items[slot].issue = issue as i32;
+            response.items[slot].changes = changes;
+        }
+        None => response.changes = changes,
+    }
+    let update = PutTableDataRequest {
+        profile_name: profile.to_owned(),
+        table_name: target.table_name.clone(),
+        id, expected_revision: before.revision, data,
+    };
+    Ok(Edit { member, before, update, pins, expected })
+}
+
 pub(crate) async fn run(
     pool: &PgPool,
-    request: RowRestoreRequest,
+    mut request: RowRestoreRequest,
     authorized_table_id: i64,
     actor: Uuid,
     role: &str,
     phone_country: &str,
-    indexer: Option<&mpsc::Sender<IndexCommand>>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    apply: bool,
 ) -> Result<RowRestoreResponse, Status> {
     if request.id < 1 || request.version < 1 {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-b89bcb2411b4"));
     }
-    if indexer.is_some() && request.preview_token.is_empty() {
-        return Err(stale());
-    }
+    let token = std::mem::take(&mut request.preview_token);
+    if apply == token.is_empty() { return Err(stale()) }
     let mut tx = pool.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx).await.map_err(internal)?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
-    let table = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
-    let table_id = table.table_definition_id;
-    if authorized_table_id != table_id { return Err(stale()) }
-    crate::catalog::shared::features::require(&mut *tx, table_id, CatalogFeature::SaveRowVersions).await?;
-    let schema_revision: i64 = sqlx::query_scalar(
-        "SELECT row_revision FROM table_definitions WHERE id = $1 AND NOT deleted FOR SHARE",
-    ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
-    let source = table_source::load(&mut *tx, table_id).await?;
-    // Restoration is supported on user-managed records. A module remains
-    // responsible for its own business commands and any corresponding undo.
-    if source.storage.is_some() {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-module"));
-    }
+    let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
+    if target.table_definition_id != authorized_table_id { return Err(stale()) }
+    let source = table_source::load(&mut *tx, authorized_table_id).await?;
+    let table = Table::load(&mut tx, target, source).await?;
     let locked: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted AND {} FOR UPDATE",
-        source.physical_relation(), source.scope_predicate(),
+        "SELECT id FROM {} WHERE id = $1 AND NOT deleted AND {} FOR UPDATE",
+        table.source.physical_relation(), table.source.scope_predicate(),
     ))).bind(request.id).fetch_optional(&mut *tx).await.map_err(internal)?;
-    let revision = locked.ok_or_else(row_history::missing)?;
-    let policy = load_table_lifecycle_policy(&mut *tx, table_id).await?;
-    row_locks::guard_stored_owners(&mut tx, &source, table_id, &policy, request.id).await?;
-    let columns = load_table_column_mappings(&mut *tx, table_id, &[]).await.map_err(internal)?;
-    let visibility = crate::capabilities::for_table_on(&mut tx, table_id).await?
-        .column_visibility(&table.table_name, &columns)?;
-    let snapshot = row_history::snapshot(&mut tx, table_id, request.id, request.version)
-        .await?.ok_or_else(row_history::missing)?;
-    let historic = row_history::saved_fields(&snapshot, &columns, &visibility)?
-        .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
-    let current = row_history::live_fields(&mut tx, &table, &source, request.id, &columns, &visibility)
-        .await?.ok_or_else(row_history::missing)?;
-    let live = current.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
-    let mut ignored = excluded(&mut tx, table_id).await?;
-    ignored.extend(policy.owner_link_column);
-    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table_id).await?;
-    let mut data = HashMap::new();
-    let mut changed = Vec::new();
-    let mut targets = Vec::new();
-    let mut response = RowRestoreResponse {
-        current_version: current.version,
-        row_revision: current.revision,
-        ..Default::default()
-    };
-    for column in &columns {
-        let (Some(old), Some(now)) = (historic.get(&column.id), live.get(&column.id)) else { continue };
-        if column.generated_from_physical_column.is_some()
-            || column.generated_role.is_some()
-            || ignored.contains(&column.physical_name)
-            || old.physical != column.physical_name
-            || old.field_type != now.field_type
-            || old.currency != now.currency
-            || old.value == now.value
-        {
-            continue;
+    locked.ok_or_else(row_history::missing)?;
+    let mut proof = actor.as_bytes().to_vec();
+    request.encode_length_delimited(&mut proof).map_err(internal)?;
+    let mut response = RowRestoreResponse::default();
+    let mut pending = VecDeque::from([Member {
+        table, id: request.id, version: request.version, slot: None,
+    }]);
+    let mut tables = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut edits = Vec::new();
+    while let Some(member) = pending.pop_front() {
+        let table_id = member.table.target.table_definition_id;
+        if !seen.insert((table_id, member.id)) { return Err(incomplete()) }
+        let snapshot = row_history::snapshot(&mut tx, table_id, member.id, member.version).await?;
+        let Some(snapshot) = snapshot else {
+            if let Some(slot) = member.slot {
+                response.items[slot].issue = RowRestoreIssue::Unavailable as i32;
+                continue;
+            }
+            return Err(row_history::missing());
+        };
+        if request.include_owned {
+            children(&mut tx, role, &member, &snapshot, &mut response, &mut pending, &mut tables).await?;
         }
-        let after = old.public_value(&aliases, &column.display_name);
-        let cell = restored_value(column, old, after.as_deref())?;
-        if let Cell::Link { id, .. } = &cell {
-            targets.push(review_link(&mut tx, role, column, *id, &snapshot).await?);
-        }
-        data.insert(column.display_name.clone(), cell.to_proto());
-        changed.push(column.physical_name.clone());
-        response.changes.push(RowRestoreChange {
-            column: column.display_name.clone(),
-            before: now.public_value(&aliases, &column.display_name),
-            after,
-            field_type: column.field_type.name().to_owned(),
-        });
+        edits.push(prepare(
+            &mut tx, role, &request.profile_name, member, &snapshot, &mut proof, &mut response,
+        ).await?);
     }
-    row_locks::guard_row_mutation(
-        &mut tx, table.schema_id, table_id, request.id, &changed, RowMutationKind::Update,
-    ).await?;
-    let preview = response.changes.iter().map(|change| (
-        &change.column, &change.field_type, &change.before, &change.after,
-    )).collect::<Vec<_>>();
-    let token = crate::digest::sha256_hex(&serde_json::to_vec(&(
-        actor, &request.profile_name, table.schema_id, table_id, schema_revision, request.id,
-        request.version, revision, current.version, preview, targets,
-    )).map_err(internal)?);
-    let Some(indexer) = indexer else {
+    let blocked = response.items.iter().any(|item| item.issue != RowRestoreIssue::Unspecified as i32);
+    if blocked || !edits.iter().any(Edit::writes) {
+        if apply { return Err(stale()) }
         tx.rollback().await.map_err(internal)?;
-        if !data.is_empty() { response.preview_token = token; }
         return Ok(response);
-    };
-    if data.is_empty() || token != request.preview_token || current.revision != revision {
-        return Err(stale());
     }
-    let update = PutTableDataRequest {
-        profile_name: request.profile_name.clone(),
-        table_name: request.table_name.clone(),
-        id: request.id,
-        expected_revision: revision,
-        data,
-    };
-    let written = put_table_data::restore_row_in_transaction(
-        pool, &mut tx, update, actor, indexer, phone_country, request.version,
-    ).await?;
-    let restored = row_history::live_fields(&mut tx, &table, &source, request.id, &columns, &visibility)
-        .await?.ok_or_else(stale)?;
-    if current.version.checked_add(1) != Some(restored.version)
-        || restored.revision != written.row_revision
-        || !changed.iter().all(|physical| restored.fields.iter().any(|field| {
-            &field.physical == physical && historic.get(&field.id).is_some_and(|old| {
-                old.value == field.value && old.currency == field.currency
-            })
-        }))
-    {
-        return Err(stale());
+
+    // Save the entire pre-edit tree before the first item changes, even when
+    // only descendants differ. Normally the root writer already does this.
+    let root = &edits[0];
+    if !root.writes() {
+        let table = &root.member.table;
+        row_versioning::needs_snapshot_before_change(
+            &mut tx, authorized_table_id, request.id, root.before.version, None, true,
+            BTreeSet::from([owned_history::CHILDREN.to_owned()]),
+        ).await?;
+        row_versioning::save_before_edit(
+            &mut tx, &table.target, &table.source, request.id, actor, Some(request.version),
+        ).await?;
     }
-    response.current_version = restored.version;
-    response.row_revision = restored.revision;
+    // A parent's snapshot may have advanced this child's revision during
+    // this transaction. Every input revision above is bound to the review.
+    for edit in edits.iter_mut().filter(|edit| edit.writes()) {
+        let current = edit.member.table.current(&mut tx, edit.member.id).await?;
+        let already_preserved = current.version > edit.before.version;
+        edit.update.expected_revision = current.revision;
+        let update = std::mem::take(&mut edit.update);
+        put_table_data::restore_row_in_transaction(
+            pool, &mut tx, update, actor, indexer, phone_country, edit.member.version, already_preserved,
+        ).await?;
+    }
+
+    let mut final_revision = None;
+    for edit in &edits {
+        let (after, changes) = edit.actual_changes(&mut tx).await?;
+        match edit.member.slot {
+            Some(slot) => response.items[slot].changes = changes,
+            None => {
+                if after.version <= edit.before.version { return Err(stale()) }
+                final_revision = Some((after.version, after.revision));
+                response.changes = changes;
+            }
+        }
+    }
+    response.encode_length_delimited(&mut proof).map_err(internal)?;
+    let digest = crate::digest::sha256_hex(&proof);
+    if !apply {
+        tx.rollback().await.map_err(internal)?;
+        response.preview_token = digest;
+        return Ok(response);
+    }
+    if token != digest { return Err(stale()) }
+    (response.current_version, response.row_revision) = final_revision.ok_or_else(stale)?;
     tx.commit().await.map_err(internal)?;
-    notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
-        profile_name: request.profile_name,
-        table_name: request.table_name,
-        row_id: request.id,
-    }));
+    for edit in edits {
+        notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: request.profile_name.clone(),
+            table_name: edit.member.table.target.table_name.clone(),
+            row_id: edit.member.id,
+        }));
+    }
     Ok(response)
 }
