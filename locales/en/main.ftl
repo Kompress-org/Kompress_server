@@ -619,7 +619,6 @@ server-document-mapping-changed = This template changes the mapped fields. Keep 
 server-document-edit-record = Edit the source record to change document data.
 server-document-review-again = Source data changed. Review the refreshed draft before issuing.
 server-document-link-draft = Create the document before linking to it. Drafts cannot be referenced.
-server-document-archived = Archived documents cannot be edited.
 server-document-finalize-first = Finalize the document before exporting or archiving it.
 server-eaf7a715ee6a = The document changed; reload the latest version before continuing
 server-009b753047c5 = Template format does not match the profile's document module

@@ -1742,11 +1742,13 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         server::modules::legal_archive::service::store_document(&db, archive(&profile_name), None)
             .await
             .unwrap();
-    assert!(refresh_document_draft(&pool, FinalizeDocumentInput {
+    let unchanged = refresh_document_draft(&pool, FinalizeDocumentInput {
         profile_name: profile_name.clone(),
         document_run_id: draft.document_run_id,
         expected_version_number: 2,
-    }, Some(template.id), None).await.is_err());
+    }, Some(template.id), None).await.unwrap();
+    assert_eq!(unchanged.state, DocumentState::Finalized);
+    assert_eq!(unchanged.version_number, 2);
     let archive_id = entry.id;
     assert_eq!(entry.content, b"Invoice INV-002");
     assert_eq!(entry.media_type, "text/plain");
@@ -3094,10 +3096,6 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         let again = store_document(&db, request(b"%PDF-1.7 first"), None).await.unwrap();
         assert_eq!(again, first);
         assert_eq!(archived(&db, &profile).await, 1);
-        edit_source(&pool, &invoice, "Number", "Changed after archiving").await;
-        let closed = get_latest_snapshot_for_run(&pool, &profile, generated.document_run_id).await.unwrap().unwrap();
-        assert_eq!(closed.id, generated.id);
-        assert_eq!(closed.history.len(), 1);
         if format == DocumentFormat::Typst {
             assert_eq!(first.content, b"%PDF-1.7 first");
             let error = store_document(&db, request(b"%PDF-1.7 second"), None)
@@ -3108,6 +3106,10 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         } else {
             assert_eq!(first.content, b"Invoice A-1");
         }
+        edit_source(&pool, &invoice, "Number", "Changed after archiving").await;
+        let pending = get_latest_snapshot_for_run(&pool, &profile, generated.document_run_id).await.unwrap().unwrap();
+        assert_eq!(pending.id, generated.id);
+        assert_eq!(pending.history.len(), 2);
         let metadata: serde_json::Value = serde_json::from_str(&first.metadata_json).unwrap();
         match format {
             DocumentFormat::Typst => {
@@ -3484,10 +3486,49 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     assert_eq!(issued.history[0].template_version, Some(1));
     assert_eq!(issued.source_records[0].row_version, Some(1));
     assert_eq!(issued.source_records[1].row_version, Some(1));
-    assert!(refresh_document_draft(&db, revision(3), None, None).await.is_err());
+    assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     edit_source(&db, &buyer, "Name", "Fourth").await;
+    let unchanged = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.history.len(), 1);
+    let next = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
+    assert_eq!(next.state, DocumentState::Draft);
+    assert_eq!((next.document_version, next.version_number), (2, 4));
+    assert_eq!(next.template_version_id, original.id);
+    assert_eq!(next.data["buyer"]["name"], "Fourth");
+    assert!(refresh_document_draft(&db, revision(3), None, None).await.is_err());
+    assert_eq!(refresh_document_draft(&db, revision(4), None, None).await.unwrap().id, next.id);
+    let current = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(current.id, issued.id);
     let output = server::documents::render_text_document(&db, &profile, draft.document_run_id, 3).await.unwrap();
     assert_eq!(output.0, "Buyer Third");
+
+    edit_source(&db, &buyer, "Name", "Third").await;
+    assert_eq!(refresh_document_draft(&db, revision(4), None, None).await.unwrap().id, issued.id);
+    let row = server::tables_data::get_table_data(&db, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.record_id,
+    }).await.unwrap();
+    let locked = server::tables_data::freeze_row(
+        &db, &profile, "invoices", invoice.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
+    ).await.unwrap();
+    edit_source(&db, &buyer, "Name", "Fifth").await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::unfreeze_row(
+        &db, &profile, "invoices", invoice.record_id, locked.row_revision, None, "reviewed", &indexer,
+    ).await.unwrap();
+    assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
+    let mut restore = common::proto::kompress::tables_data::LookupRestoreRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), ids: vec![invoice.record_id],
+        preview_token: String::new(),
+    };
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&db).await.unwrap();
+    restore.preview_token = server::tables_data::preview_lookup_restore(&db, restore.clone(), actor, None)
+        .await.unwrap().preview_token;
+    server::tables_data::restore_lookups(&db, restore, actor, None, &indexer).await.unwrap();
+    let restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
+    assert_eq!(restored.state, DocumentState::Draft);
+    assert_eq!(restored.data["buyer"]["name"], "Fifth");
+    assert_eq!(restored.template_version_id, original.id);
 }
 
 #[tokio::test]

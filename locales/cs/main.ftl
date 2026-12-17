@@ -619,7 +619,6 @@ server-document-mapping-changed = Tato šablona mění přiřazená pole. Zachov
 server-document-edit-record = Chcete-li změnit údaje dokumentu, upravte zdrojový záznam.
 server-document-review-again = Zdrojové údaje se změnily. Před vystavením zkontrolujte aktualizovaný návrh.
 server-document-link-draft = Před propojením vytvořte dokument. Na koncept nelze odkazovat.
-server-document-archived = Archivované dokumenty nelze upravovat.
 server-document-finalize-first = Před exportem nebo archivací dokument uzavřete.
 server-eaf7a715ee6a = Dokument se změnil; před pokračováním načtěte nejnovější verzi
 server-009b753047c5 = Formát šablony neodpovídá modulu dokumentů profilu

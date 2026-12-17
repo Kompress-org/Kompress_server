@@ -154,15 +154,13 @@ async fn generate(
             if let Some(run) = run {
                 let head = repo::snapshot_on(tx, &profile, run, repo::SnapshotSelection::Working)
                     .await?.ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?;
-                if !repo::is_archived(tx, &profile, &head).await? {
-                    // A change of profile default never silently changes an existing document.
-                    let version = head.template_version_id;
-                    if version == template_id {
-                        let (data, sources) = prepare_data(tx, &plan, root_record).await?;
-                        update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
-                    } else {
-                        refresh(tx, &profile, &head, version, context.actor_id).await?;
-                    }
+                // A change of profile default never silently changes an existing document.
+                let version = head.template_version_id;
+                if version == template_id {
+                    let (data, sources) = prepare_data(tx, &plan, root_record).await?;
+                    update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
+                } else {
+                    refresh(tx, &profile, &head, version, context.actor_id).await?;
                 }
             } else {
                 let (data, sources) = prepare_data(tx, &plan, root_record).await?;

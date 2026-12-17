@@ -619,7 +619,6 @@ server-document-mapping-changed = A sablon módosítja a hozzárendelt mezőket.
 server-document-edit-record = A dokumentum adatainak módosításához szerkessze a forrásrekordot.
 server-document-review-again = A forrásadatok megváltoztak. Kiállítás előtt ellenőrizze a frissített piszkozatot.
 server-document-link-draft = A hivatkozás előtt hozza létre a dokumentumot. Piszkozatra nem lehet hivatkozni.
-server-document-archived = Az archivált dokumentumok nem módosíthatók.
 server-document-finalize-first = Exportálás vagy archiválás előtt véglegesítse a dokumentumot.
 server-eaf7a715ee6a = A dokumentum megváltozott; folytatás előtt töltse be a legújabb verziót
 server-009b753047c5 = A sablon formátuma nem felel meg a profil dokumentummoduljának

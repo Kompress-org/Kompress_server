@@ -74,7 +74,6 @@ pub(crate) struct ProfileContext {
     pub schema_id: i64,
     pub profile_name: String,
     pub format: DocumentFormat,
-    archive_enabled: bool,
 }
 
 pub(crate) async fn profile_context(
@@ -94,7 +93,6 @@ pub(crate) async fn profile_context(
         schema_id: id,
         profile_name: name,
         format,
-        archive_enabled: selected.contains(crate::modules::legal_archive::ID),
     })
 }
 
@@ -224,9 +222,6 @@ pub async fn refresh_document_draft(
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let head = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
-    if is_archived(&mut tx, &context, &head).await? {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-archived").into());
-    }
     let template = if let Some(selected) = apply_template_version_id {
         let enabled: i64 = sqlx::query_scalar(
             "SELECT enabled.applied_template_version_id FROM active_templates enabled
@@ -238,24 +233,11 @@ pub async fn refresh_document_draft(
         }
         selected
     } else {
-        require_draft(&head)?;
         head.template_version_id
     };
     let draft = super::autogenerate::refresh(&mut tx, &context, &head, template, actor).await?;
     tx.commit().await?;
     Ok(draft)
-}
-
-pub(super) async fn is_archived(
-    tx: &mut Transaction<'_, Postgres>,
-    context: &ProfileContext,
-    snapshot: &DocumentDataSnapshotRow,
-) -> Result<bool> {
-    // Archive visibility depends on permissions, but its effect on writes does not.
-    Ok(context.archive_enabled && snapshot.state == DocumentState::Finalized
-        && !crate::modules::legal_archive::documents::find_for_snapshots(
-            tx, context.schema_id, &[snapshot.id],
-        ).await?.is_empty())
 }
 
 /// Caller holds the run lock. Discarded attempts still own their revision numbers.

@@ -619,7 +619,6 @@ server-document-mapping-changed = Táto šablóna mení priradené polia. Zachov
 server-document-edit-record = Ak chcete zmeniť údaje dokumentu, upravte zdrojový záznam.
 server-document-review-again = Zdrojové údaje sa zmenili. Pred vystavením skontrolujte aktualizovaný návrh.
 server-document-link-draft = Pred prepojením vytvorte dokument. Na koncept sa nedá odkazovať.
-server-document-archived = Archivované dokumenty nemožno upravovať.
 server-document-finalize-first = Pred exportom alebo archiváciou dokument uzavrite.
 server-eaf7a715ee6a = Dokument sa zmenil; pred pokračovaním načítajte najnovšiu verziu
 server-009b753047c5 = Formát šablóny nezodpovedá modulu dokumentov profilu
