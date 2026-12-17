@@ -2414,7 +2414,7 @@ async fn only_a_copied_linked_value_can_be_overridable(#[future] pool: DatabaseC
 
 #[rstest]
 #[tokio::test]
-async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
+async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -2596,7 +2596,7 @@ async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
     assert_eq!(loaded.data["price"], "12");
     assert_eq!(loaded.data["total"], "24");
 
-    // Linking another row drops an override the write leaves out.
+    // A change of linked row refreshes the underlying copy and keeps the negotiated price.
     let overridden_again = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: reset.row_revision,
@@ -2608,11 +2608,12 @@ async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
         expected_revision: overridden_again.row_revision,
         data: HashMap::from([("card".into(), row_id(other_card.inserted_id))]),
     }, &indexer).await.unwrap();
-    assert!(moved.script_overrides.is_empty());
-    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await, None);
+    assert_eq!(moved.script_overrides.len(), 1);
+    assert_eq!(moved.script_overrides[0].expected_value, "7");
+    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
-    assert_eq!(loaded.data["price"], "7");
-    assert_eq!(loaded.data["total"], "14");
+    assert_eq!(loaded.data["price"], "30");
+    assert_eq!(loaded.data["total"], "60");
 }
 
 #[rstest]

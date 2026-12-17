@@ -8,14 +8,12 @@ use tonic::Status;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
-    target_row_id: Option<i64>,
+    pub(super) target_row_id: Option<i64>,
     pub(crate) output_physical_name: String,
     /// The source's value. Validation, scripts and import checks read this.
     pub(crate) cell: Cell,
     /// Stored in a nullable column the row may override.
-    overridable: bool,
-    /// The link still names the row it named, perhaps at a newer version.
-    same_row: bool,
+    pub(super) overridable: bool,
 }
 
 pub(crate) struct LinkWrites {
@@ -388,7 +386,6 @@ pub(crate) async fn resolve_writes_with_versions(
                         output_physical_name: projection.output_physical_name,
                         cell,
                         overridable: projection.overridable,
-                        same_row: unchanged,
                     });
                 }
                 Some(version)
@@ -404,7 +401,6 @@ pub(crate) async fn resolve_writes_with_versions(
                         output_physical_name: projection.output_physical_name,
                         cell: Cell::Empty,
                         overridable: projection.overridable,
-                        same_row: false,
                     }
                 }));
                 None
@@ -736,7 +732,7 @@ pub(crate) async fn stored_copies(
 
 /// Settles the overridable values of a write. A value written empty or equal
 /// to its copy stores NULL, so the row reads the copy; one left out keeps the
-/// stored override unless its link now names another row. Leaves in `data`
+/// stored override, even across a change of source. Leaves in `data`
 /// only the overrides that change and returns what each value reads.
 pub(crate) fn settle_overrides(
     values: &[OverridableValue],
@@ -755,18 +751,23 @@ pub(crate) fn settle_overrides(
             .map(|projection| projection.cell.clone())
             .or_else(|| current.map(|current| current.copied.clone()))
             .unwrap_or(Cell::Empty);
+        let previous_copy = current.map(|value| &value.copied);
         let current = current.map_or(Cell::Empty, |current| current.stored.clone());
         let mapping = mappings
             .iter()
             .find(|mapping| mapping.physical_name == value.output)
             .ok_or_else(|| crate::error::internal(format!("Linked value '{}' has no column mapping", value.output)))?;
         let kept = match data.get(&value.output) {
+            // A grid save can echo the negotiated price just as the source
+            // catches up to it. Only an explicit reset removes that override.
+            Some(written) if !current.is_empty() && written.same_value(&current) => current.clone(),
+            Some(written) if current.is_empty() && projection.is_some()
+                && previous_copy.is_some_and(|old| written.same_value(old)) => Cell::Empty,
             Some(written) if written.is_empty()
                 || super::computed_value::values_match(
                     written, &copied, mapping, super::computed_value::ComparedValueSource::Request,
                 )? => Cell::Empty,
             Some(written) => written.clone(),
-            None if projection.is_some_and(|projection| !projection.same_row) => Cell::Empty,
             None => current.clone(),
         };
         if kept.same_value(&current) {
@@ -794,7 +795,7 @@ pub(crate) async fn override_warnings(
                 .iter()
                 .filter_map(|value| {
                     let copy = row.get(&value.output)?;
-                    (!copy.stored.is_empty() && !copy.stored.same_value(&copy.copied)).then(|| {
+                    (!copy.stored.is_empty()).then(|| {
                         common::proto::kompress::tables_data::ScriptOverrideWarning {
                             column: value.display.clone(),
                             expected_value: copy.copied.to_string(),
@@ -844,7 +845,6 @@ mod tests {
             output_physical_name: output.into(),
             cell,
             overridable: false,
-            same_row: false,
         }
     }
 

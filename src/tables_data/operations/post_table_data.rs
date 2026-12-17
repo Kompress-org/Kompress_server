@@ -770,6 +770,15 @@ async fn post_table_data_attempt(
     let copied_values = super::link_projections::settle_overrides(
         &overridable, &projection_writes, None, &mut data, &column_mappings,
     )?;
+    if let Some(inputs) = &duplicate_inputs {
+        // Retained duplicate inputs contain the original stored overrides.
+        // An equal current copy must not erase the user's manual decision.
+        for value in &overridable {
+            if let Some(manual) = inputs.get(&value.output).filter(|cell| !cell.is_empty()) {
+                data.insert(value.output.clone(), manual.clone());
+            }
+        }
+    }
     let copies_overridden = overridable.iter().any(|value| data.contains_key(&value.output));
     let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
     let mut script_data = data.clone();
