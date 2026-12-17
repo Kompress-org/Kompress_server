@@ -161,6 +161,7 @@ struct Edit {
     before: row_history::Live,
     update: PutTableDataRequest,
     pins: HashSet<String>,
+    sources: copied_fields::RestoreSources,
     expected: BTreeMap<i64, Option<String>>,
 }
 
@@ -202,7 +203,9 @@ impl Edit {
             {
                 continue;
             }
+            let (copy_before, copy_after) = self.sources.get(&before.physical).cloned().unwrap_or_default();
             changes.push(RowRestoreChange {
+                copy_before, copy_after,
                 column: before.name.clone(),
                 before: before.public_value(&table.aliases, &before.name),
                 after: now.public_value(&table.aliases, &before.name),
@@ -336,8 +339,9 @@ async fn prepare(
     let historic = row_history::saved_fields(snapshot, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
-    let pins: HashSet<_> = copied_fields::restore_changed(tx, table_id, id, member.version)
-        .await?.into_iter().collect();
+    let plan = copied_fields::restore(tx, table_id, id, member.version).await?;
+    let pins: HashSet<_> = plan.changed.into_iter().collect();
+    let sources = plan.sources;
     copied_fields::authorize_restore(tx, role, table_id, &pins).await?;
     let mut expected = BTreeMap::new();
     let mut data = HashMap::new();
@@ -377,7 +381,9 @@ async fn prepare(
         }
         physical.push(name.clone());
         expected.insert(column.id, old.value.clone());
+        let (copy_before, copy_after) = sources.get(name).cloned().unwrap_or_default();
         changes.push(RowRestoreChange {
+            copy_before, copy_after,
             column: column.display_name.clone(),
             before: now.public_value(&table.aliases, &column.display_name),
             after, field_type: column.field_type.name().to_owned(), source_changed,
@@ -417,7 +423,7 @@ async fn prepare(
         table_name: target.table_name.clone(),
         id, expected_revision: before.revision, data,
     };
-    Ok(Edit { member, before, update, pins, expected })
+    Ok(Edit { member, before, update, pins, sources, expected })
 }
 
 pub(crate) async fn run(

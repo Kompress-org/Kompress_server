@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
     CopiedField, CopiedFieldAction, CopiedFieldsRequest, CopiedFieldsResponse,
-    DuplicateValueChange, PutTableDataRequest,
+    DuplicateValueChange, PutTableDataRequest, RestoreCopy,
 };
 use prost::Message;
 use serde_json::Value;
@@ -104,8 +104,27 @@ struct Replacement {
     manual: Option<Cell>,
 }
 
+pub(super) type RestoreSources = BTreeMap<String, (Option<RestoreCopy>, Option<RestoreCopy>)>;
+
+fn source_details(
+    position: &LinkPosition,
+    column: &str,
+    override_value: Option<&Cell>,
+    copied: Option<&Cell>,
+) -> RestoreCopy {
+    let overridden = override_value.is_some_and(|cell| !cell.is_empty());
+    RestoreCopy {
+        id: position.id,
+        version: position.version,
+        entry_id: position.ledger_entry_ids.get(column).copied().flatten(),
+        overridden,
+        underlying_value: if overridden { copied.and_then(display) } else { None },
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) sources: RestoreSources,
     pub(super) changed: BTreeSet<String>,
     replacements: BTreeMap<String, Replacement>,
     // Physical link versions only change on restore, never on a field refresh.
@@ -331,6 +350,8 @@ pub(super) async fn restore(
         let root_changed = previous != current;
         if root.mode == LinkMode::Copied && root_changed {
             plan.changed.insert(root.column.clone());
+            let details = |position: &LinkPosition| source_details(position, "", None, None);
+            plan.sources.insert(root.column.clone(), (current.map(details), previous.map(details)));
         }
         let mut writes_terms = false;
         for term in fields.iter().filter(|term| term.key == root.key) {
@@ -360,6 +381,14 @@ pub(super) async fn restore(
             });
             if term.position(&live).map(|p| term.own_position(p)) != original || manual_changed {
                 plan.changed.insert(term.output.clone());
+                let now = manual.get(&term.output);
+                let from = term.position(&live).map(|pos| source_details(
+                    pos, &term.source_column, now.map(|v| &v.stored), now.map(|v| &v.copied),
+                ));
+                let to = original.as_ref().map(|pos| source_details(
+                    pos, &term.source_column, original_manual.as_ref(), copied.get(&term.output),
+                ));
+                plan.sources.insert(term.output.clone(), (from, to));
             }
             writes_terms = true;
             plan.positions.insert(term.pin(), saved.get(&term.pin()).cloned());

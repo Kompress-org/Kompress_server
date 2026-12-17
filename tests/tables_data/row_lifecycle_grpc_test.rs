@@ -1510,6 +1510,13 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     assert!(change.source_changed);
     assert_eq!(change.before, change.after);
     assert_eq!(change.after.as_deref(), Some("130"));
+    let old = change.copy_before.as_ref().unwrap();
+    let restored = change.copy_after.as_ref().unwrap();
+    assert!(old.overridden && restored.overridden);
+    assert_eq!(old.underlying_value.as_deref(), Some("200"));
+    assert_eq!(restored.underlying_value.as_deref(), Some("150"));
+    assert_eq!(restored.id, product);
+    assert!(old.version > restored.version);
     f.put("lines", line, vec![("price", integer(140))]).await.unwrap();
     assert_code(service.restore_row_version(restore(pins.preview_token)).await, Code::FailedPrecondition);
     let review = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
