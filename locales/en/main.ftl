@@ -625,6 +625,7 @@ server-009b753047c5 = Template format does not match the profile's document modu
 server-d35ccdf171cb = Template not found
 server-9610f6fca09e = Plain-text documents are rendered by the server; do not supply rendered output
 server-b743e2e42990 = Use the pinned Typst compiler version to finalize this document
+server-document-pdf-mismatch = The PDF does not match the reviewed draft. Reopen the draft and issue it again.
 server-ca51195c613f = Typst finalization requires PDF output of at most 32 MiB
 server-22104cfc3a60 = Document and version IDs must be positive
 server-57d4f5dfa7bf = Source records must have positive IDs and must not contain duplicates

@@ -7,7 +7,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, SourceRecord};
+use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
+use common::typst_contract::RenderInput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -369,8 +370,7 @@ pub async fn finalize_document(
     db: &PgPool,
     input: FinalizeDocumentInput,
     actor: Uuid,
-    rendered_output: Vec<u8>,
-    renderer_version: &str,
+    pdf: Option<RenderedDocumentPdf>,
 ) -> Result<Timestamp> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
@@ -381,7 +381,7 @@ pub async fn finalize_document(
         tx.commit().await?;
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
     };
-    let output = render_issue(&mut tx, &context, &draft, rendered_output, renderer_version).await?;
+    let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output).await?;
     tx.commit().await?;
     Ok(finalized_at)
@@ -442,12 +442,11 @@ pub(crate) async fn issued_document_for_archive(
     Ok(IssuedDocument { snapshot, template_version, output })
 }
 
-async fn render_issue(
+async fn issue_output(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     snapshot: &DocumentDataSnapshotRow,
-    rendered_output: Vec<u8>,
-    renderer_version: &str,
+    pdf: Option<RenderedDocumentPdf>,
 ) -> Result<Vec<u8>> {
     let template = templates::get_on(tx, snapshot.template_version_id)
         .await?
@@ -455,7 +454,7 @@ async fn render_issue(
     ensure_format(context, &template)?;
     let output = match context.format {
         DocumentFormat::PlainText => {
-            if !rendered_output.is_empty() || !renderer_version.is_empty() {
+            if pdf.is_some() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-9610f6fca09e",
@@ -466,24 +465,36 @@ async fn render_issue(
                 .into_bytes()
         }
         DocumentFormat::Typst => {
-            if renderer_version != template.renderer_version {
+            let invalid_pdf = || crate::i18n::status(tonic::Code::InvalidArgument, "server-ca51195c613f");
+            let pdf = pdf.ok_or_else(invalid_pdf)?;
+            if pdf.renderer_version != template.renderer_version {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-b743e2e42990",
                 )
                 .into());
             }
-            if rendered_output.len() > 32 * 1024 * 1024
-                || !rendered_output.starts_with(b"%PDF-")
-                || !rendered_output.trim_ascii_end().ends_with(b"%%EOF")
+            if pdf.content.len() > 32 * 1024 * 1024
+                || !pdf.content.starts_with(b"%PDF-")
+                || !pdf.content.trim_ascii_end().ends_with(b"%%EOF")
             {
+                return Err(invalid_pdf().into());
+            }
+            // Serialize exactly as snapshot_to_document does for the client.
+            let input = RenderInput {
+                snapshot_id: snapshot.id,
+                template_version_id: template.id,
+                template_source: &template.source_code,
+                data_json: &snapshot.data.to_string(),
+            };
+            if !input.matches_pdf(&pdf) {
                 return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-ca51195c613f",
+                    tonic::Code::FailedPrecondition,
+                    "server-document-pdf-mismatch",
                 )
                 .into());
             }
-            rendered_output
+            pdf.content
         }
     };
     Ok(output)

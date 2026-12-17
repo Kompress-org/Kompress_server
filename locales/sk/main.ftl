@@ -625,6 +625,7 @@ server-009b753047c5 = Formát šablóny nezodpovedá modulu dokumentov profilu
 server-d35ccdf171cb = Šablóna sa nenašla
 server-9610f6fca09e = Dokumenty v obyčajnom texte vykresľuje server; neposielajte vykreslený výstup
 server-b743e2e42990 = Na dokončenie dokumentu použite pevne určenú verziu prekladača Typst
+server-document-pdf-mismatch = PDF nezodpovedá skontrolovanému návrhu. Znova otvorte návrh a vystavte dokument.
 server-ca51195c613f = Dokončenie v Typst vyžaduje výstup PDF s veľkosťou najviac 32 MiB
 server-22104cfc3a60 = Identifikátory dokumentu a verzie musia byť kladné
 server-57d4f5dfa7bf = Zdrojové záznamy musia mať kladné identifikátory a nesmú obsahovať duplicity

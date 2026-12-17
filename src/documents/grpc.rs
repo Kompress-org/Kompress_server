@@ -233,12 +233,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, rendered_output, renderer_version } = request.into_inner();
+        let FinalizeDocumentRequest { revision, pdf } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
         let finalized_at = repo::finalize_document(
-            &self.db_pool, request.into(), actor, rendered_output, &renderer_version,
+            &self.db_pool, request.into(), actor, pdf,
         ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),

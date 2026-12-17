@@ -6,6 +6,7 @@ use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
     InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
+use common::typst_contract::RenderInput;
 use serde_json::json;
 use server::documents::{
     DocumentFormat, DocumentState, DocumentTemplateVersionInput,
@@ -26,14 +27,22 @@ async fn finalize_document(pool: &sqlx::PgPool, input: FinalizeDocumentInput) ->
     let template = server::documents::get_document_template_version(
         pool, &input.profile_name, draft.template_version_id,
     ).await?.unwrap();
-    let (output, renderer) = match template.format {
-        DocumentFormat::Typst => (
-            format!("%PDF-1.7\nrevision {}\n%%EOF\n", draft.version_number).into_bytes(),
-            template.renderer_version,
-        ),
-        DocumentFormat::PlainText => (Vec::new(), String::new()),
+    let pdf = match template.format {
+        DocumentFormat::Typst => {
+            let input = RenderInput {
+                snapshot_id: draft.id,
+                template_version_id: template.id,
+                template_source: &template.source_code,
+                data_json: &draft.data.to_string(),
+            };
+            Some(input.rendered_pdf(
+                format!("%PDF-1.7\nrevision {}\n%%EOF\n", draft.version_number).into_bytes(),
+                template.renderer_version,
+            ))
+        }
+        DocumentFormat::PlainText => None,
     };
-    server::documents::finalize_document(pool, input, actor, output, &renderer).await
+    server::documents::finalize_document(pool, input, actor, pdf).await
 }
 
 async fn edit_source(
@@ -3117,12 +3126,24 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         assert_eq!(archived(&db, &profile).await, 0);
         let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
             .fetch_one(&pool).await.unwrap();
-        for (invalid, renderer) in [
-            (b"%PDF-1.7\n%%EOF".to_vec(), "wrong version"),
-            (b"%PDF-1.7 truncated".to_vec(), "typst 0.13.1"),
+        let reviewed = RenderInput {
+            snapshot_id: generated.id,
+            template_version_id: template.id,
+            template_source: &template.source_code,
+            data_json: &generated.data.to_string(),
+        };
+        let mut swapped = reviewed.rendered_pdf(b"%PDF-1.7\nA-1\n%%EOF".to_vec(), template.renderer_version.clone());
+        swapped.content = b"%PDF-1.7\nB-2\n%%EOF".to_vec();
+        for invalid in [
+            reviewed.rendered_pdf(b"%PDF-1.7\n%%EOF".to_vec(), "wrong version".into()),
+            reviewed.rendered_pdf(b"%PDF-1.7 truncated".to_vec(), template.renderer_version.clone()),
+            swapped,
         ] {
-            assert!(server::documents::finalize_document(&pool, revision(1), actor, invalid, renderer).await.is_err());
+            assert!(server::documents::finalize_document(&pool, revision(1), actor, Some(invalid)).await.is_err());
             assert!(server::documents::get_document_output(&pool, &profile, run, 1).await.is_err());
+        }
+        if format == DocumentFormat::Typst {
+            assert!(server::documents::finalize_document(&pool, revision(1), actor, None).await.is_err());
         }
         finalize_document(&pool, revision(1)).await.unwrap();
         let original = server::documents::get_document_output(&pool, &profile, run, 1).await.unwrap();
@@ -3141,6 +3162,10 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         assert_eq!(archived(&db, &profile).await, 1);
         if format == DocumentFormat::Typst {
             assert_eq!(first.content, b"%PDF-1.7\nrevision 1\n%%EOF\n");
+            let old = reviewed.rendered_pdf(first.content.clone(), template.renderer_version.clone());
+            let error = server::documents::finalize_document(&pool, revision(2), actor, Some(old)).await.unwrap_err();
+            assert_eq!(error.downcast_ref::<tonic::Status>().unwrap().code(), tonic::Code::FailedPrecondition);
+            assert!(server::documents::get_document_output(&pool, &profile, run, 2).await.is_err());
         } else {
             assert_eq!(first.content, b"Invoice A-1");
         }

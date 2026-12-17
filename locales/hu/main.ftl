@@ -625,6 +625,7 @@ server-009b753047c5 = A sablon formátuma nem felel meg a profil dokumentummodul
 server-d35ccdf171cb = A sablon nem található
 server-9610f6fca09e = Az egyszerű szöveges dokumentumokat a szerver állítja elő; ne adjon meg előállított kimenetet
 server-b743e2e42990 = A dokumentum véglegesítéséhez a rögzített Typst-fordítóverziót használja
+server-document-pdf-mismatch = A PDF nem egyezik az ellenőrzött piszkozattal. Nyissa meg újra a piszkozatot, és állítsa ki a dokumentumot.
 server-ca51195c613f = A Typst-véglegesítéshez legfeljebb 32 MiB-os PDF-kimenet szükséges
 server-22104cfc3a60 = A dokumentum és a verzió azonosítójának pozitívnak kell lennie
 server-57d4f5dfa7bf = A forrásrekordok azonosítójának pozitívnak kell lennie, és nem ismétlődhetnek
