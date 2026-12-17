@@ -28,7 +28,7 @@ jobs:
       - name: Checkout workspace dependencies (kompress)
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/komp_ac
+          repository: ${{ github.repository_owner }}/kompress
           ref: main
           submodules: recursive
           token: ${{ secrets.SUBMODULES_TOKEN }}
@@ -39,6 +39,20 @@ jobs:
           GIT_CONFIG_VALUE_0: git@gitlab.com:filipriec/
           GIT_CONFIG_KEY_1: url.http://x-access-token:${{ secrets.SUBMODULES_TOKEN }}@127.0.0.1:3000/${{ github.repository_owner }}/.insteadOf
           GIT_CONFIG_VALUE_1: https://gitlab.com/filipriec/
+
+      - name: Use matching workspace revision for same-repository PRs
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -eu
+          git check-ref-format "refs/heads/$HEAD_BRANCH"
+          candidate="$(git ls-remote --heads origin "refs/heads/$HEAD_BRANCH")"
+          if [ -n "$candidate" ]; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$HEAD_BRANCH"
+            git checkout --detach FETCH_HEAD
+            git submodule update --init --recursive
+          fi
 
       - name: Checkout server
         uses: actions/checkout@v4
