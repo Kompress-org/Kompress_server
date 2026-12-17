@@ -19,7 +19,7 @@ use crate::catalog::shared::{
 use crate::error::internal;
 use crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx;
 
-type Positions = BTreeMap<String, LinkPosition>;
+pub(super) type Positions = BTreeMap<String, LinkPosition>;
 
 // Both recursion depth and breadth matter for graphs with shared targets.
 // Refuse an oversized capture atomically instead of saving a partial result.
@@ -94,21 +94,25 @@ fn pins<'a>(positions: impl IntoIterator<Item = &'a LinkPosition>) -> Value {
     })).collect())
 }
 
-struct Edge {
-    column: String,
-    key: String,
-    target: i64,
-    mode: LinkMode,
-    copied_values: bool,
+pub(super) struct Edge {
+    pub(super) column: String,
+    pub(super) key: String,
+    pub(super) target: i64,
+    pub(super) mode: LinkMode,
+    pub(super) copied_values: bool,
+    projected_from: Option<String>,
 }
 
-async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edge>, Status> {
-    let rows: Vec<(String, String, i64, i16, bool)> = sqlx::query_as(
+pub(super) async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edge>, Status> {
+    let rows: Vec<(String, String, i64, i16, bool, Option<String>)> = sqlx::query_as(
         "SELECT col.physical_name, link.version_column_name, link.linked_table_id, link.mode,
                 EXISTS (SELECT 1 FROM table_definition_link_projections p
-                        WHERE p.link_column_id = link.column_id AND p.mode = $2)
+                        WHERE p.link_column_id = link.column_id AND p.mode = $2),
+                parent.physical_name
          FROM table_definition_links link
          JOIN table_definition_columns col ON col.id = link.column_id
+         LEFT JOIN table_definition_link_projections projected ON projected.output_column_id = link.column_id
+         LEFT JOIN table_definition_columns parent ON parent.id = projected.link_column_id
          WHERE link.source_table_id = $1 ORDER BY link.linked_table_id, col.id",
     )
     .bind(table)
@@ -116,8 +120,8 @@ async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edge>, Status>
     .fetch_all(conn)
     .await
     .map_err(internal)?;
-    rows.into_iter().map(|(column, key, target, mode, copied_values)| Ok(Edge {
-        column, key, target, mode: crate::table_definition::models::parse_link_mode(mode)?, copied_values,
+    rows.into_iter().map(|(column, key, target, mode, copied_values, projected_from)| Ok(Edge {
+        column, key, target, mode: crate::table_definition::models::parse_link_mode(mode)?, copied_values, projected_from,
     })).collect()
 }
 
@@ -150,7 +154,7 @@ pub(crate) async fn referenced_position(
     position.map(serde_json::from_value).transpose().map_err(internal)
 }
 
-async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
+pub(super) async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
     let positions = sqlx::query_scalar::<_, sqlx::types::Json<Positions>>(
         "SELECT positions FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2",
     )
@@ -158,7 +162,7 @@ async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positio
     Ok(positions.map(|v| v.0).unwrap_or_default())
 }
 
-async fn store(conn: &mut PgConnection, table: i64, row: i64, positions: Positions) -> Result<(), Status> {
+pub(super) async fn store(conn: &mut PgConnection, table: i64, row: i64, positions: Positions) -> Result<(), Status> {
     if positions.is_empty() {
         sqlx::query("DELETE FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2")
             .bind(table).bind(row).execute(conn).await.map_err(internal)?;
@@ -209,16 +213,38 @@ pub(super) async fn after_write(
     changed: Option<&[String]>,
 ) -> Result<(), Status> {
     let mut edges = edges(conn, table).await?;
-    edges.retain(|edge| (edge.mode == LinkMode::Copied || edge.copied_values)
-        && changed.is_none_or(|names| names.contains(&edge.column) || names.contains(&edge.key)));
-    if edges.is_empty() {
-        return Ok(());
+    if let Some(changed) = changed {
+        // A projected link can itself have copied outputs. Refresh the
+        // descendants of a new selection, leaving unrelated links intact.
+        let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
+        loop {
+            let count = affected.len();
+            for edge in &edges {
+                if affected.contains(&edge.key)
+                    || edge.projected_from.as_ref().is_some_and(|name| affected.contains(name))
+                {
+                    affected.insert(edge.column.clone());
+                }
+            }
+            if affected.len() == count { break }
+        }
+        edges.retain(|edge| affected.contains(&edge.column));
     }
+    edges.retain(|edge| edge.mode == LinkMode::Copied || edge.copied_values);
+    if edges.is_empty() { return Ok(()) }
     let mut positions = stored(conn, table, row).await?;
+    for edge in &edges {
+        let prefix = crate::catalog::shared::link_paths::field_position_key(&edge.key, "");
+        positions.retain(|name, _| !name.starts_with(&prefix));
+        positions.remove(&edge.key);
+    }
+    if changed.is_some() && edges.iter().any(|edge| edge.projected_from.is_some()) {
+        // Re-evaluate virtual target ids without the old source's pins.
+        store(conn, table, row, positions.clone()).await?;
+    }
     let ids = targets(conn, source, row, &edges).await?;
     let mut path = Traversal::new(table, row);
     for (edge, (id, version)) in edges.into_iter().zip(ids) {
-        positions.remove(&edge.key);
         if let Some(id) = id
             && let Some(position) = capture(conn, edge.target, id, version, &mut path).await?
         {
@@ -252,14 +278,27 @@ pub(crate) async fn copy_unchanged(
         return Ok(());
     }
     let mut new = stored(tx, source_table, new_id).await?;
-    for (key, previous) in old {
-        if let Some(current) = new.get_mut(&key)
+    for (key, previous) in &old {
+        if let Some(current) = new.get_mut(key)
             && (previous.table, previous.id, previous.version) == (current.table, current.id, current.version)
         {
-            *current = previous;
+            *current = previous.clone();
+            let prefix = crate::catalog::shared::link_paths::field_position_key(key, "");
+            new.extend(old.iter().filter(|(k, _)| k.starts_with(&prefix))
+                .map(|(k, p)| (k.clone(), p.clone())));
         }
     }
     store(tx, source_table, new_id, new).await
+}
+
+pub(super) async fn latest(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    target: i64,
+    id: i64,
+) -> Result<Option<LinkPosition>, Status> {
+    capture(conn, target, id, None, &mut Traversal::new(table, row)).await
 }
 
 /// A child and its owner may each reference the other. Only visit a given

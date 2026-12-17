@@ -24,6 +24,12 @@ pub(crate) fn copied_column(output: &str) -> String {
     format!("{output}:copied")
 }
 
+/// A selective refresh overrides the shared link position for just one
+/// physical output. Alias changes never change the key.
+pub(crate) fn field_position_key(version: &str, output: &str) -> String {
+    format!("$field:{version}:{output}")
+}
+
 impl CompiledSource {
     pub(crate) fn snapshot_sql(&self, snapshot: &str) -> String {
         // Bind the input before entering compiled subqueries so their aliases
@@ -268,16 +274,22 @@ fn compile_table(
         let copied_mode = mode == common::proto::kompress::table_definition::LinkMode::Copied;
         let position = |frozen: bool| {
             let key = version.replace('\'', "''");
-            let positions = if !frozen {
-                copied_positions_sql(table_id, &format!("{owner_alias}.id"))
-            } else if copied_mode {
+            if !copied_mode {
+                return format!("(link_snapshot.value -> '$link_positions' -> '{key}')");
+            }
+            let field = field_position_key(&version, &output).replace('\'', "''");
+            if frozen {
                 return format!(
-                    "COALESCE(link_snapshot.value -> '$copied_positions' -> '{key}', link_snapshot.value -> '$link_positions' -> '{key}')"
+                    "COALESCE(link_snapshot.value -> '$copied_positions' -> '{field}', \
+                     link_snapshot.value -> '$copied_positions' -> '{key}', \
+                     link_snapshot.value -> '$link_positions' -> '{key}')"
                 );
-            } else {
-                "(link_snapshot.value -> '$link_positions')".to_owned()
-            };
-            format!("({positions} -> '{key}')")
+            }
+            format!(
+                "(SELECT COALESCE(pos.positions -> '{field}', pos.positions -> '{key}')
+                  FROM table_row_link_positions pos
+                  WHERE pos.table_definition_id = {table_id} AND pos.row_id = {owner_alias}.id)"
+            )
         };
         let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
             if !frozen_link(mode, frozen) {
@@ -296,10 +308,10 @@ fn compile_table(
                 ));
             }
             let mut selected = format!("{owner_alias}.{}", quote(&version));
-            if copied_mode && frozen {
+            if copied_mode {
                 // A LOOKUP can carry earlier COPIED terms. Saving the live
                 // link's generation must not move those terms forward.
-                selected = format!("COALESCE(({} ->> 'version')::bigint, {selected})", position(true));
+                selected = format!("COALESCE(({} ->> 'version')::bigint, {selected})", position(frozen));
             }
             Ok(format!(
                 "(SELECT {value}::{sql_type} FROM {target} current_row {at_version} \

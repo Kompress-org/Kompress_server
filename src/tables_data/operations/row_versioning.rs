@@ -295,7 +295,9 @@ async fn load_row_snapshot(
     let mut extra =
         crate::tables_data::source_extra_columns(&mut **tx, target.table_definition_id).await?;
     let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, target.table_definition_id).await?;
-    let projected = (!virtual_columns.is_empty()).then(|| columns.clone());
+    // A table with only overridable projections still has virtual effective
+    // values. Retain the raw override and the displayed copy separately.
+    let projected = source.link_paths.is_some().then(|| columns.clone());
     columns.retain(|column| !virtual_columns.contains(&column.physical_name));
     extra.retain(|column| !virtual_columns.contains(column));
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, target.table_definition_id, &columns).await?;
@@ -980,16 +982,15 @@ fn walk_impact<'a, 'c: 'a>(
             // A live LOOKUP follows the id through later generations. Its
             // stored generation matters only for individual COPIED outputs.
             let matches_version = format!("referencing_rows.{} = target.version", quote(&link.version_column));
-            let version_filter = if copied { format!(" AND {matches_version}") } else { String::new() };
             let references = format!(
                 "FROM {} referencing_rows JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) target(id, version)
-                   ON referencing_rows.{} = target.id{version_filter}
+                   ON referencing_rows.{} = target.id
                  WHERE NOT referencing_rows.deleted",
                 link.read_source, quote(&link.link_column),
             );
             if direct && copied && report.is_none() {
                 let pinned = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-                    "SELECT EXISTS (SELECT 1 {references})"
+                    "SELECT EXISTS (SELECT 1 {references} AND {matches_version})"
                 )))
                 .bind(&ids)
                 .bind(&versions)
@@ -999,7 +1000,7 @@ fn walk_impact<'a, 'c: 'a>(
                 if pinned {
                     return Ok(true);
                 }
-                continue;
+                // A field may have been refreshed beyond its link's version.
             }
             let reads = crate::catalog::shared::link_reads::load(&mut **tx, link.column_id)
                 .await
@@ -1010,12 +1011,32 @@ fn walk_impact<'a, 'c: 'a>(
             if values.is_empty() && !label {
                 continue;
             }
+            let keys: Vec<String> = copied_values.iter().map(|output| {
+                crate::catalog::shared::link_paths::field_position_key(&link.version_column, output)
+            }).collect();
+            // The link's generation remains the default for untouched terms.
+            // A selectively refreshed output protects its own generation only.
+            let positions = crate::catalog::shared::link_paths::copied_positions_sql(
+                link.source_table_id, "referencing_rows.id",
+            );
+            let pinned = format!(
+                "EXISTS (SELECT 1 FROM unnest($3::text[]) AS fields(key)
+                   WHERE COALESCE(({positions} -> fields.key ->> 'version')::bigint,
+                       referencing_rows.{}) = target.version)",
+                quote(&link.version_column),
+            );
+            let version_filter = if copied {
+                format!(" AND ({matches_version} OR {pinned})")
+            } else {
+                String::new()
+            };
             let referencing = sqlx::query_as::<_, (i64, i64, bool)>(sqlx::AssertSqlSafe(format!(
                 "SELECT DISTINCT referencing_rows.id, referencing_rows.version,
-                        COALESCE({matches_version}, FALSE) {references}"
+                        {pinned} {references}{version_filter}"
             )))
             .bind(&ids)
             .bind(&versions)
+            .bind(&keys)
             .fetch_all(&mut **tx)
             .await
             .map_err(internal("load rows showing the row"))?;
@@ -1123,7 +1144,21 @@ async fn profiles_using_incoming_links(
         let version_condition = match link.mode {
             common::proto::kompress::table_definition::LinkMode::Lookup => String::new(),
             common::proto::kompress::table_definition::LinkMode::Copied => {
-                format!(" AND {} = $2", quote(&link.version_column))
+                let prefix = crate::catalog::shared::link_paths::field_position_key(&link.version_column, "");
+                params.add(prefix).map_err(crate::error::internal)?;
+                let position_key = next_parameter;
+                next_parameter += 1;
+                format!(
+                    " AND ({} = $2 OR EXISTS (
+                        SELECT 1 FROM table_row_link_positions pos
+                        CROSS JOIN LATERAL jsonb_each(pos.positions) term
+                        WHERE pos.table_definition_id = {} AND pos.row_id = referencing_rows.id
+                          AND starts_with(term.key, ${position_key}::text)
+                          AND (term.value ->> 'id')::bigint = $1
+                          AND (term.value ->> 'version')::bigint = $2
+                    ))",
+                    quote(&link.version_column), link.source_table_id,
+                )
             }
         };
         let reference_exists = format!(

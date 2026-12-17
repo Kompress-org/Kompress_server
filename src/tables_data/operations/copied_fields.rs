@@ -1,0 +1,676 @@
+//! A COPIED term defaults to its link's position. A selective refresh stores
+//! an exception for that physical output only. The client can select actions,
+//! never supply the underlying values, version numbers or ledger coordinates.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use common::proto::kompress::table_definition::LinkMode;
+use common::proto::kompress::tables_data::{
+    CopiedField, CopiedFieldAction, CopiedFieldsRequest, CopiedFieldsResponse,
+    DuplicateValueChange, PutTableDataRequest,
+};
+use prost::Message;
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool};
+use tokio::sync::mpsc;
+use tonic::{Code, Status};
+use uuid::Uuid;
+
+use super::computed_value::ComputedValues;
+use super::ledger_correction::display;
+use super::link_positions::{self, LinkPosition, Positions};
+use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
+use super::{ledger_review, put_table_data, row_history};
+use crate::auth::rbac::{self, action};
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
+use crate::catalog::shared::link_paths::field_position_key;
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow, read_stored_row, stored_row_select};
+use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
+use crate::catalog::shared::table_source::{self, TableSource};
+use crate::error::internal;
+use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::tables_data::grpc::UserTablePreferences;
+
+fn stale() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-copied-fields-stale")
+}
+
+fn unsupported() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-copied-fields-unsupported")
+}
+
+#[derive(sqlx::FromRow)]
+struct Term {
+    output: String,
+    output_id: i64,
+    source_column: String,
+    link: String,
+    key: String,
+    target: i64,
+    target_name: String,
+    overridable: bool,
+    nested_key: Option<String>,
+}
+
+impl Term {
+    fn pin(&self) -> String {
+        field_position_key(&self.key, &self.output)
+    }
+
+    fn position<'a>(&self, positions: &'a Positions) -> Option<&'a LinkPosition> {
+        positions.get(&self.pin()).or_else(|| positions.get(&self.key))
+    }
+
+    // One refreshed price must not pin the stock, address or unrelated
+    // nested links that happen to be present on the same product.
+    fn own_position(&self, position: &LinkPosition) -> LinkPosition {
+        let mut own = position.clone();
+        let name = &self.source_column;
+        own.ledger_entry_ids.retain(|key, _| key == name);
+        if let Some(fields) = own.values.as_object_mut() {
+            fields.retain(|key, _| key == name);
+        }
+        own.display.retain(|key, _| key == name);
+        own.currencies.retain(|key, _| key == name);
+        own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
+        own.label = None;
+        own
+    }
+}
+
+async fn terms(conn: &mut PgConnection, table: i64) -> Result<Vec<Term>, Status> {
+    sqlx::query_as(
+        "SELECT output.physical_name AS output, output.id AS output_id,
+                src.physical_name AS source_column, parent.physical_name AS link,
+                l.version_column_name AS key, l.linked_table_id AS target,
+                target.table_name AS target_name, p.overridable,
+                nested.version_column_name AS nested_key
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_columns src ON src.id = p.source_column_id
+         JOIN table_definition_columns parent ON parent.id = p.link_column_id
+         JOIN table_definition_links l ON l.column_id = parent.id
+         JOIN table_definitions target ON target.id = l.linked_table_id AND NOT target.deleted
+         LEFT JOIN table_definition_links nested ON nested.column_id = src.id
+         WHERE output.table_definition_id = $1 AND p.mode = $2
+         ORDER BY output.ordinal, output.id",
+    ).bind(table).bind(LinkMode::Copied as i16).fetch_all(conn).await.map_err(internal)
+}
+
+struct Replacement {
+    target: Option<i64>,
+    copied: Cell,
+    manual: Option<Cell>,
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub(super) changed: BTreeSet<String>,
+    replacements: BTreeMap<String, Replacement>,
+    // Physical link versions only change on restore, never on a field refresh.
+    roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
+    positions: BTreeMap<String, Option<LinkPosition>>,
+}
+
+impl Plan {
+    pub(super) fn prepare(
+        &self,
+        writes: &mut LinkWrites,
+        data: &PhysicalRow<Cell>,
+        current: &PhysicalRow<Cell>,
+    ) -> Result<(), Status> {
+        for (link, (key, id, version)) in &self.roots {
+            // In particular, never attach the saved owner's terms to a
+            // different owner or undo a move through record restoration.
+            if data.get(link).or_else(|| current.get(link)).and_then(Cell::link_id) != *id {
+                return Err(unsupported());
+            }
+            writes.versions.retain(|(name, _)| name != key);
+            writes.versions.push((key.clone(), *version));
+        }
+        for (output, replacement) in &self.replacements {
+            writes.projections.retain(|write| &write.output_physical_name != output);
+            writes.projections.push(ProjectionWrite {
+                target_row_id: replacement.target,
+                output_physical_name: output.clone(),
+                cell: replacement.copied.clone(),
+                overridable: replacement.manual.is_some(),
+            });
+        }
+        Ok(())
+    }
+
+    // Run after ordinary input normalization. An explicit historical manual
+    // value is still an override even if it equals the underlying copy.
+    pub(super) fn settle(
+        &self,
+        data: &mut PhysicalRow<Cell>,
+        stored: Option<&HashMap<String, StoredCopy>>,
+        effective: &mut HashMap<String, Cell>,
+    ) {
+        for (output, replacement) in &self.replacements {
+            let Some(manual) = &replacement.manual else { continue };
+            if stored.and_then(|values| values.get(output)).is_some_and(|v| v.stored.same_value(manual)) {
+                data.remove(output);
+            } else {
+                data.insert(output.clone(), manual.clone());
+            }
+            effective.insert(output.clone(), if manual.is_empty() {
+                replacement.copied.clone()
+            } else {
+                manual.clone()
+            });
+        }
+    }
+
+    pub(super) async fn save(
+        &self,
+        conn: &mut PgConnection,
+        table: i64,
+        row: i64,
+    ) -> Result<(), Status> {
+        if self.positions.is_empty() { return Ok(()) }
+        let mut positions = link_positions::stored(conn, table, row).await?;
+        for (key, value) in &self.positions {
+            if let Some(value) = value {
+                positions.insert(key.clone(), value.clone());
+            } else {
+                positions.remove(key);
+            }
+        }
+        link_positions::store(conn, table, row, positions).await
+    }
+}
+
+/// Use the same typed SQL path as forms, scripts and history. A candidate
+/// snapshot with the manual columns removed exposes the underlying copies,
+/// including true nulls, currencies and movement-specific balances.
+async fn read(
+    conn: &mut PgConnection,
+    table: i64,
+    source: &TableSource,
+    columns: &[TableColumnMapping],
+    required: &HashSet<String>,
+    snapshot: &Value,
+) -> Result<PhysicalRow<Cell>, Status> {
+    let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect();
+    let (select, _) = stored_row_select(conn, table, required, &types, columns, "record.").await?;
+    let relation = source.snapshot_sql("$1::jsonb");
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {select} FROM {relation} record")))
+        .bind(snapshot).fetch_one(conn).await.map_err(internal)?;
+    read_stored_row(&row, required, &types, columns)
+}
+
+fn without_manual(mut snapshot: Value, terms: &[Term]) -> Result<Value, Status> {
+    let fields = snapshot.as_object_mut().ok_or_else(unsupported)?;
+    for term in terms.iter().filter(|term| term.overridable) {
+        fields.remove(&term.output);
+    }
+    Ok(snapshot)
+}
+
+pub(super) async fn overrides(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+) -> Result<HashMap<String, StoredCopy>, Status> {
+    let values = link_projections::overridable_values(conn, table).await?;
+    Ok(link_projections::stored_copies(conn, table, &values, &[row]).await?
+        .remove(&row).unwrap_or_default())
+}
+
+/// Effective-value diffs cannot show a new price hidden by a negotiated
+/// price. Use the same typed, permission-filtered column list as the review.
+pub(super) fn underlying_changes(
+    columns: &[TableColumnMapping],
+    before: &HashMap<String, StoredCopy>,
+    after: &HashMap<String, StoredCopy>,
+) -> Vec<DuplicateValueChange> {
+    columns.iter().filter_map(|column| {
+        let old = before.get(&column.physical_name)?;
+        let new = after.get(&column.physical_name)?;
+        if (old.stored.is_empty() && new.stored.is_empty()) || old.copied.same_value(&new.copied) {
+            return None;
+        }
+        Some(DuplicateValueChange {
+            column: column.display_name.clone(),
+            field_type: row_history::public_type(&column.field_type.to_string()),
+            before: display(&old.copied),
+            after: display(&new.copied),
+        })
+    }).collect()
+}
+
+fn saved_positions(snapshot: &Value) -> Result<Positions, Status> {
+    let mut saved = Positions::new();
+    for key in ["$link_positions", "$copied_positions"] {
+        if let Some(value) = snapshot.get(key) {
+            saved.extend(serde_json::from_value::<Positions>(value.clone()).map_err(crate::error::data_loss)?);
+        }
+    }
+    Ok(saved)
+}
+
+/// A restoration that leaves the link id untouched can still change
+/// historical terms. Apply the source permission check to that case too.
+pub(super) async fn authorize_restore(
+    conn: &mut PgConnection,
+    role: &str,
+    table: i64,
+    changed: &HashSet<String>,
+) -> Result<(), Status> {
+    if changed.is_empty() { return Ok(()) }
+    let names = changed.iter().cloned().collect::<Vec<_>>();
+    let targets: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT l.linked_table_id FROM table_definition_links l
+         JOIN table_definition_columns parent ON parent.id = l.column_id
+         LEFT JOIN table_definition_link_projections p ON p.link_column_id = l.column_id
+         LEFT JOIN table_definition_columns output ON output.id = p.output_column_id
+         WHERE l.source_table_id = $1 AND (parent.physical_name = ANY($2) OR output.physical_name = ANY($2))",
+    ).bind(table).bind(names).fetch_all(&mut *conn).await.map_err(internal)?;
+    for target in targets {
+        rbac::authorize_catalogue_on(conn, role, target, action::READ).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn restore_changed(
+    conn: &mut PgConnection,
+    table: i64,
+    id: i64,
+    version: i64,
+) -> Result<Vec<String>, Status> {
+    Ok(restore(conn, table, id, version).await?.changed.into_iter().collect())
+}
+
+pub(super) async fn restore(
+    conn: &mut PgConnection,
+    table: i64,
+    id: i64,
+    version: i64,
+) -> Result<Plan, Status> {
+    let mut plan = Plan::default();
+    let roots = link_positions::edges(conn, table).await?;
+    if !roots.iter().any(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
+        return Ok(plan);
+    }
+    let snapshot = row_history::snapshot(conn, table, id, version).await?.ok_or_else(row_history::missing)?;
+    let saved = saved_positions(&snapshot)?;
+    let live = link_positions::stored(conn, table, id).await?;
+    let fields = terms(conn, table).await?;
+    let source = table_source::load(&mut *conn, table).await?;
+    let columns = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
+    let saved_schema: Vec<row_history::Field> = serde_json::from_value(
+        snapshot.get("$history_fields").cloned().ok_or_else(unsupported)?,
+    ).map_err(crate::error::data_loss)?;
+    let required = fields.iter().map(|field| field.output.clone()).collect::<HashSet<_>>();
+    let mut copied = PhysicalRow::from_storage(HashMap::new());
+    let mut effective = PhysicalRow::from_storage(HashMap::new());
+    if !fields.is_empty() {
+        let raw = without_manual(snapshot.clone(), &fields)?;
+        copied = read(conn, table, &source, &columns, &required, &raw).await?;
+        effective = read(conn, table, &source, &columns, &required, &snapshot).await?;
+    }
+    let manual = overrides(conn, table, id).await?;
+    for root in roots.into_iter().filter(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
+        let Some(link) = columns.iter().find(|c| c.physical_name == root.column) else {
+            return Err(unsupported());
+        };
+        // Ignore a link that did not exist in this generation.
+        if !saved_schema.iter().any(|field| field.id == link.id) { continue }
+        let previous = saved.get(&root.key);
+        let current = live.get(&root.key);
+        let target = previous.map(|p| p.id);
+        let physical = snapshot.get(&root.column);
+        if previous.is_some_and(|p| p.table != root.target)
+            || physical.is_some_and(|value| value.as_i64() != target)
+        {
+            return Err(unsupported());
+        }
+        let root_changed = previous != current;
+        if root.mode == LinkMode::Copied && root_changed {
+            plan.changed.insert(root.column.clone());
+        }
+        let mut writes_terms = false;
+        for term in fields.iter().filter(|term| term.key == root.key) {
+            let Some(descriptor) = saved_schema.iter().find(|field| field.id == term.output_id) else {
+                // A later output must keep its own current position. Never
+                // silently relabel a term as belonging to another product.
+                if root_changed {
+                    if current.map(|p| p.id) != target { return Err(unsupported()) }
+                    let retained = term.position(&live).map(|p| term.own_position(p));
+                    plan.positions.insert(term.pin(), retained);
+                }
+                continue;
+            };
+            let column = columns.iter().find(|c| c.id == term.output_id).ok_or_else(unsupported)?;
+            if descriptor.field_type != column.field_type.to_string()
+                || descriptor.physical != term.output
+                || term.position(&saved).is_some_and(|p| Some(p.id) != target || p.table != term.target)
+            {
+                return Err(unsupported());
+            }
+            let original = term.position(&saved).map(|p| term.own_position(p));
+            let original_manual = term.overridable.then(|| {
+                if snapshot[&term.output].is_null() { Cell::Empty } else { effective[&term.output].clone() }
+            });
+            let manual_changed = original_manual.as_ref().is_some_and(|value| {
+                manual.get(&term.output).is_none_or(|now| !now.stored.same_value(value))
+            });
+            if term.position(&live).map(|p| term.own_position(p)) != original || manual_changed {
+                plan.changed.insert(term.output.clone());
+            }
+            writes_terms = true;
+            plan.positions.insert(term.pin(), saved.get(&term.pin()).cloned());
+            plan.replacements.insert(term.output.clone(), Replacement {
+                target, copied: copied[&term.output].clone(), manual: original_manual,
+            });
+        }
+        if root.mode == LinkMode::Copied || writes_terms {
+            plan.positions.insert(root.key.clone(), previous.cloned());
+            if physical.is_some() {
+                plan.roots.insert(root.column, (root.key, target, previous.map(|p| p.version)));
+            }
+        }
+    }
+    Ok(plan)
+}
+
+fn selections(
+    request: &CopiedFieldsRequest,
+    names: &ColumnNames,
+) -> Result<BTreeMap<String, CopiedFieldAction>, Status> {
+    let mut selected = BTreeMap::new();
+    for selection in &request.selections {
+        let action = CopiedFieldAction::try_from(selection.action).map_err(|_| unsupported())?;
+        let name = names.physical(&selection.column)?.to_owned();
+        if action == CopiedFieldAction::Unspecified || selected.insert(name, action).is_some() {
+            return Err(unsupported());
+        }
+    }
+    Ok(selected)
+}
+
+fn selected_manual(action: CopiedFieldAction, current: &Cell) -> Result<Cell, Status> {
+    match action {
+        CopiedFieldAction::ResetOverride if current.is_empty() => Err(unsupported()),
+        CopiedFieldAction::ResetOverride | CopiedFieldAction::RefreshReplaceOverride => Ok(Cell::Empty),
+        CopiedFieldAction::Refresh | CopiedFieldAction::Unspecified => Ok(current.clone()),
+    }
+}
+
+pub(crate) async fn run(
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    role: &str,
+    actor: Uuid,
+    preferences: &UserTablePreferences,
+    mut request: CopiedFieldsRequest,
+    apply: bool,
+) -> Result<CopiedFieldsResponse, Status> {
+    let confirmation = std::mem::take(&mut request.preview_token);
+    if request.id <= 0 || request.expected_revision <= 0 || apply == confirmation.is_empty() {
+        return Err(stale());
+    }
+    let mut tx = pool.begin().await.map_err(internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx).await.map_err(internal)?;
+    require_data_scope(&mut *tx, &request.profile_name).await?;
+    let table = super::ledger_correction::Table::for_review(
+        &mut tx, role, &request.profile_name, &request.table_name,
+    ).await?;
+    rbac::authorize_catalogue_on(&mut tx, role, table.id, action::UPDATE).await?;
+    let id = request.id;
+    let (revision, raw): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision, to_jsonb(live) FROM {} live
+         WHERE id = $1 AND NOT deleted AND {} FOR UPDATE",
+        table.source.physical_relation(), table.source.scope_predicate(),
+    ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
+    if revision != request.expected_revision { return Err(stale()) }
+    let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut *tx, table.id).await?;
+    crate::tables_data::row_locks::guard_stored_owners(
+        &mut tx, &table.source, table.id, &policy, id,
+    ).await?;
+    let names = ColumnNames::from_mappings(&table.columns)?;
+    let mut choices = selections(&request, &names)?;
+    crate::tables_data::row_locks::guard_row_mutation(
+        &mut tx, table.source.schema_id, table.id, id,
+        &choices.keys().cloned().collect::<Vec<_>>(), crate::tables_data::row_locks::RowMutationKind::Update,
+    ).await?;
+    let fields = terms(&mut tx, table.id).await?;
+    let current = link_positions::stored(&mut tx, table.id, id).await?;
+    let mut latest = Positions::new();
+    let mut authorized = HashSet::new();
+    let before = table.read(&mut tx, id).await?;
+    let mut required = HashSet::new();
+    for field in &fields {
+        let Some(target_id) = before.values.get(&field.link).and_then(Cell::link_id) else { continue };
+        if authorized.insert(field.target) {
+            let target = resolve_visible_table(&mut *tx, &request.profile_name, &field.target_name).await?;
+            if target.table_definition_id != field.target { return Err(unsupported()) }
+            rbac::authorize_catalogue_on(&mut tx, role, field.target, action::READ).await?;
+            let columns = load_table_column_mappings(&mut *tx, field.target, &[]).await.map_err(internal)?;
+            let visible = crate::capabilities::for_table_on(&mut tx, field.target).await?
+                .column_visibility(&field.target_name, &columns)?;
+            if fields.iter().filter(|term| term.target == field.target).any(|term| {
+                columns.iter().find(|c| c.physical_name == term.source_column)
+                    .is_none_or(|c| !visible.is_visible(&c.display_name))
+            }) {
+                return Err(crate::i18n::status(Code::PermissionDenied, "server-copied-fields-unsupported"));
+            }
+        }
+        let position = field.position(&current).ok_or_else(unsupported)?;
+        if position.table != field.target || position.id != target_id { return Err(unsupported()) }
+        if !latest.contains_key(&field.key) {
+            let new = link_positions::latest(&mut tx, table.id, id, field.target, target_id).await?
+                .ok_or_else(unsupported)?;
+            latest.insert(field.key.clone(), new);
+        }
+        required.insert(field.output.clone());
+    }
+    let mut result = CopiedFieldsResponse::default();
+    if required.is_empty() {
+        if apply || !choices.is_empty() { return Err(unsupported()) }
+        tx.rollback().await.map_err(internal)?;
+        return Ok(result);
+    }
+    let mut candidate = without_manual(raw, &fields)?;
+    candidate["$copied_positions"] = serde_json::to_value(&latest).map_err(internal)?;
+    let new_values = read(
+        &mut tx, table.id, &table.source, &table.columns, &required, &candidate,
+    ).await?;
+    let stored = overrides(&mut tx, table.id, id).await?;
+    let mut plan = Plan::default();
+    // Generated companions (e.g. a money amount's currency) travel with
+    // their user-facing field and cannot be refreshed independently.
+    let mut companions = HashSet::new();
+    for column in &table.columns {
+        if required.contains(&column.physical_name)
+            && let Some(parent) = &column.generated_from_physical_column
+            && required.contains(parent)
+        {
+            if choices.contains_key(&column.physical_name) { return Err(unsupported()) }
+            if let Some(action) = choices.get(parent).copied()
+                && matches!(action, CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride)
+            {
+                choices.insert(column.physical_name.clone(), CopiedFieldAction::Refresh);
+            }
+            companions.insert(column.physical_name.clone());
+        }
+    }
+    for field in fields.iter().filter(|field| required.contains(&field.output)) {
+        let name = &field.output;
+        let column = table.columns.iter().find(|c| c.id == field.output_id).ok_or_else(unsupported)?;
+        let position = field.position(&current).ok_or_else(unsupported)?;
+        let new = &latest[&field.key];
+        let (copied, manual) = match stored.get(name) {
+            Some(pair) => (&pair.copied, &pair.stored),
+            None if !field.overridable => (&before.values[name], &Cell::Empty),
+            None => return Err(unsupported()),
+        };
+        let latest_value = &new_values[name];
+        let action = choices.remove(name).unwrap_or(CopiedFieldAction::Unspecified);
+        let refresh = matches!(action, CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride);
+        let next_manual = selected_manual(action, manual)?;
+        let next_copy = if refresh { latest_value } else { copied };
+        let after = if next_manual.is_empty() { next_copy } else { &next_manual };
+        if !companions.contains(name) {
+            result.fields.push(CopiedField {
+                column: column.display_name.clone(),
+                field_type: row_history::public_type(&column.field_type.to_string()),
+                source_table: field.target_name.clone(),
+                source_id: position.id,
+                source_version: position.version,
+                latest_version: new.version,
+                copied: display(copied),
+                manual: display(manual),
+                latest: display(latest_value),
+                after: display(after),
+                source_entry_id: position.ledger_entry_ids.get(&field.source_column).copied().flatten(),
+                latest_entry_id: new.ledger_entry_ids.get(&field.source_column).copied().flatten(),
+            });
+        }
+        let pin_changed = refresh && field.own_position(position) != field.own_position(new);
+        if !pin_changed && manual.same_value(&next_manual) && copied.same_value(next_copy) { continue }
+        // A projected link can itself feed more terms. Changing its target
+        // requires a whole-link selection so no old child pin is reattached.
+        if field.nested_key.is_some() && !copied.same_value(next_copy)
+            && fields.iter().any(|other| other.link == *name)
+        {
+            return Err(unsupported());
+        }
+        if refresh {
+            let pin = field.own_position(new);
+            let default = current.get(&field.key).map(|p| field.own_position(p));
+            let value = (default.as_ref() != Some(&pin)).then_some(pin);
+            plan.positions.insert(field.pin(), value);
+        }
+        plan.replacements.insert(name.clone(), Replacement {
+            target: Some(position.id),
+            copied: next_copy.clone(),
+            manual: field.overridable.then_some(next_manual),
+        });
+        plan.changed.insert(name.clone());
+    }
+    if !choices.is_empty() { return Err(unsupported()) }
+    if plan.changed.is_empty() {
+        if apply { return Err(stale()) }
+        tx.rollback().await.map_err(internal)?;
+        return Ok(result);
+    }
+    let update = PutTableDataRequest {
+        profile_name: request.profile_name.clone(),
+        table_name: request.table_name.clone(),
+        id, expected_revision: revision, data: HashMap::new(),
+    };
+    let mut effects = ledger_review::Effects::new(role, &request.profile_name);
+    Box::pin(put_table_data::put_table_data_attempt_with_transaction(
+        pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
+        false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
+        put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
+    )).await?;
+    let after = table.read(&mut tx, id).await?;
+    for field in &result.fields {
+        let name = names.physical(&field.column)?;
+        if display(&after.values[name]) != field.after { return Err(unsupported()) }
+    }
+    result.changes = table.changes(id, &before, &after, false).changes;
+    result.ledgers = effects.changes;
+    let blocked = result.ledgers.iter().any(|target| !target.blocked_columns.is_empty());
+    if !blocked {
+        crate::ledgers::numeric::require_final_balances(&mut tx).await?;
+    }
+    // Hash both sides of the calculation, including invisible pin changes,
+    // manual values, recalculated fields and the actual final balances.
+    let mut proof = actor.as_bytes().to_vec();
+    proof.extend_from_slice(&table.id.to_be_bytes());
+    proof.extend_from_slice(&table.revision.to_be_bytes());
+    request.encode_length_delimited(&mut proof).map_err(internal)?;
+    result.encode_length_delimited(&mut proof).map_err(internal)?;
+    serde_json::to_writer(&mut proof, &plan.positions).map_err(internal)?;
+    let token = crate::digest::sha256_hex(&proof);
+    if !apply {
+        tx.rollback().await.map_err(internal)?;
+        if !blocked { result.preview_token = token }
+        return Ok(result);
+    }
+    if blocked || token != confirmation { return Err(stale()) }
+    tx.commit().await.map_err(internal)?;
+    notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
+        profile_name: request.profile_name.clone(), table_name: table.name, row_id: id,
+    }));
+    for target in &result.ledgers {
+        notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: request.profile_name.clone(), table_name: target.table_name.clone(), row_id: target.id,
+        }));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::proto::kompress::tables_data::CopiedFieldSelection;
+    use serde_json::json;
+
+    #[test]
+    fn selections_resolve_aliases_once_and_reject_duplicate_and_unpublished_names() {
+        let mut names = ColumnNames::default();
+        names.insert("Purchase", "col_1").unwrap();
+        names.insert("col_1", "col_2").unwrap();
+        let selection = |name: &str| CopiedFieldSelection {
+            column: name.into(), action: CopiedFieldAction::Refresh as i32,
+        };
+        let mut request = CopiedFieldsRequest {
+            selections: vec![selection("COL_1")], ..Default::default()
+        };
+        let selected = selections(&request, &names).unwrap();
+        assert_eq!(selected.get("col_2"), Some(&CopiedFieldAction::Refresh));
+        request.selections = vec![selection("Purchase"), selection("PURCHASE")];
+        assert!(selections(&request, &names).is_err());
+        request.selections = vec![selection("col_2")];
+        assert!(selections(&request, &names).is_err());
+    }
+
+    #[test]
+    fn only_a_reset_or_explicit_replacement_removes_an_override() {
+        let manual = Cell::Integer(130);
+        for action in [CopiedFieldAction::Unspecified, CopiedFieldAction::Refresh] {
+            assert_eq!(selected_manual(action, &manual).unwrap(), manual);
+        }
+        for action in [CopiedFieldAction::ResetOverride, CopiedFieldAction::RefreshReplaceOverride] {
+            assert_eq!(selected_manual(action, &manual).unwrap(), Cell::Empty);
+        }
+        assert!(selected_manual(CopiedFieldAction::ResetOverride, &Cell::Empty).is_err());
+    }
+
+    #[test]
+    fn saved_field_overrides_only_its_own_link_position_and_movement() {
+        let term = |output: &str, source: &str| Term {
+            output: output.into(), output_id: 1, source_column: source.into(),
+            link: "product".into(), key: "product_version".into(),
+            target: 2, target_name: "products".into(), overridable: false, nested_key: None,
+        };
+        let quantity = term("available", "stock");
+        let cost = term("purchase", "price");
+        let root = json!({
+            "table": 2, "id": 3, "version": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
+            "values": {"stock": "115", "price": "150"}, "display": {}, "links": {}
+        });
+        let mut latest: LinkPosition = serde_json::from_value(root.clone()).unwrap();
+        latest.version = 2;
+        latest.ledger_entry_ids.insert("stock".into(), Some(56));
+        latest.values["stock"] = json!("70");
+        let field = quantity.own_position(&latest);
+        let mut saved = json!({"$link_positions": {"product_version": root}});
+        saved["$copied_positions"][quantity.pin()] = json!(field);
+        let positions = saved_positions(&saved).unwrap();
+        let moved = quantity.position(&positions).unwrap();
+        assert_eq!(moved.version, 2);
+        assert_eq!(moved.ledger_entry_ids["stock"], Some(56));
+        assert!(moved.ledger_entry_ids.get("price").is_none());
+        assert_eq!(moved.values, json!({"stock": "70"}));
+        assert_eq!(cost.position(&positions).unwrap().version, 1);
+    }
+}
