@@ -521,7 +521,7 @@ async fn plan(
             }
             indices.insert(id, rows.len());
             preview.rows.push(DuplicateSourceRow {
-                table_name: source.relation.clone(), id, changes, movements,
+                table_name: source.relation.clone(), id, changes, movements, underlying_copies: Vec::new(),
             });
             rows.push(item);
         }

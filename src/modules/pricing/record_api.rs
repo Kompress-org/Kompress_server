@@ -11,7 +11,7 @@ use crate::search::IndexCommand;
 
 use super::options::SaveOptions;
 
-async fn options(
+pub(super) async fn options(
     pool: &PgPool,
     profile: &str,
     pricing: SaveOptions,

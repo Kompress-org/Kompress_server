@@ -42,6 +42,7 @@ use tracing::error;
 
 use super::cell_binding::{BoundColumn, bind_cell};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
+use super::owner_move::stale as stale_move;
 use super::{computed_value_mismatch_status, row_stale_status};
 
 struct ScriptValidationRecord {
@@ -265,10 +266,17 @@ pub(crate) async fn put_table_data_attempt(
     computed: ComputedValues,
     review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
+    if let Some(review) = review {
+        return super::owner_move::run(
+            db_pool, indexer_tx, request, selected_by_user_id.ok_or_else(stale_move)?,
+            user_timezone, phone_country, confirmed, expected_affected_profiles,
+            capability_options, review, true,
+        ).await.map(|(response, _)| response);
+    }
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None, UpdatePurpose::Edit, review, None,
+        selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
     ))
     .await
 }
@@ -1805,8 +1813,4 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         &mut crate::capabilities::RowResponse::Update(&mut response),
     );
     Ok(response)
-}
-
-fn stale_move() -> Status {
-    crate::i18n::status(tonic::Code::Aborted, "server-owner-move-stale")
 }

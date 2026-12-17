@@ -320,13 +320,14 @@ pub(crate) async fn correct(
         for movement in movements {
             movement.encode_length_delimited(&mut proof).map_err(internal)?;
         }
-        if planned.insert((table.id, selection.id), (selection, before)).is_some() {
+        let copies = super::copied_fields::overrides(&mut tx, table.id, selection.id).await?;
+        if planned.insert((table.id, selection.id), (selection, before, copies)).is_some() {
             return Err(unsupported());
         }
     }
 
     let mut result = LedgerCorrectionResponse::default();
-    for (selection, _) in planned.values() {
+    for (selection, _, _) in planned.values() {
         // Preserving an owner can advance another selected child's revision.
         // Every original revision was checked above in this serializable
         // snapshot. An outside write still causes a serialization failure.
@@ -349,10 +350,12 @@ pub(crate) async fn correct(
 
     // Read the final state after all scripts, copied terms and ledger postings
     // have settled. Intermediate balances are never used to reject the batch.
-    for (selection, before) in planned.values() {
+    for (selection, before, copies) in planned.values() {
         let table = &tables[&selection.table_name];
         let after = table.read(&mut tx, selection.id).await?;
         let mut row = table.changes(selection.id, before, &after, false);
+        let updated = super::copied_fields::overrides(&mut tx, table.id, selection.id).await?;
+        row.underlying_copies = super::copied_fields::underlying_changes(&table.columns, copies, &updated);
         row.movements = contributions(&mut tx, &target, ids[1], table, selection.id, &after).await?
             .remove(&selection.link_column).ok_or_else(unsupported)?;
         result.rows.push(row);

@@ -47,7 +47,7 @@ use common::proto::kompress::tables_data::{
     LookupRestoreRequest, LookupRestoreResponse,
     RecordDuplicateRequest, RecordDuplicateResponse,
     LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
-    CopiedFieldsRequest, CopiedFieldsResponse,
+    CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -764,6 +764,23 @@ impl TablesData for TablesDataService {
         .await?;
         ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
         Ok(Response::new(response))
+    }
+
+    async fn preview_owner_move(
+        &self,
+        request: Request<PutTableDataConfirmedRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let input = request.into_inner();
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let (_, preview) = super::operations::owner_move::run(
+            &self.db_pool, &self.indexer_tx,
+            input.update.ok_or_else(super::operations::owner_move::stale)?, actor,
+            &preferences.timezone, Some(&preferences.phone_country), true,
+            &input.expected_affected_profiles, None,
+            input.owner_move.ok_or_else(super::operations::owner_move::stale)?, false,
+        ).await?;
+        Ok(Response::new(preview))
     }
 
     async fn put_table_data_confirmed(

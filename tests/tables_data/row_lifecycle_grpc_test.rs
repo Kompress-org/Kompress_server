@@ -1200,18 +1200,68 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
         }),
         expected_affected_profiles: Vec::new(),
         owner_move: Some(OwnerMoveReview {
-            destination_id: next, destination_revision,
+            destination_id: next, destination_revision, preview_token: String::new(),
             expected_values: [("item".into(), product.into())].into(),
         }),
     });
     let old = f.revision("cards", next).await;
     f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
     let current = f.revision("cards", next).await;
-    assert_code(service.put_table_data_confirmed(request(old, "B")).await, Code::Aborted);
-    assert_code(service.put_table_data_confirmed(request(current, "B")).await, Code::Aborted);
+    assert_code(service.preview_owner_move(request(old, "B")).await, Code::Aborted);
+    assert_code(service.preview_owner_move(request(current, "B")).await, Code::Aborted);
     assert_eq!(f.read("receipts", id, "item").await, "A");
-    service.put_table_data_confirmed(request(current, "C")).await.unwrap();
+    let preview = service.preview_owner_move(request(current, "C")).await.unwrap().into_inner();
+    assert!(preview.changes.iter().any(|change| change.column == "item"
+        && change.before.as_deref() == Some("A") && change.after.as_deref() == Some("C")));
+    assert_eq!(f.read("receipts", id, "item").await, "A");
+    assert_code(service.put_table_data_confirmed(request(current, "C")).await, Code::Aborted);
+    let mut apply = request(current, "C");
+    apply.get_mut().owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    service.put_table_data_confirmed(apply).await.unwrap();
     assert_eq!(f.read("receipts", id, "item").await, "C");
+}
+
+#[tokio::test]
+async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_edit() {
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
+    };
+    use super::lifecycle_policy_test::{integer, ledger_goods};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    let (goods, receipts, first) = ledger_goods(&f).await;
+    let cards = &goods.table_name;
+    let next = f.post(cards, vec![("name", text("Desk"))]).await.unwrap();
+    f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    let id = f.post(&receipts, vec![("goods", link_cell(first)), ("count", integer(100))]).await.unwrap();
+    let admin = actor(&f, "owner_balance_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let expected_revision = f.revision(&receipts, id).await;
+    let destination_revision = f.revision(cards, next).await;
+    let request = |count, token: &str| authenticated(admin, PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: receipts.clone(), id, expected_revision,
+            data: [("goods".into(), link_cell(next)), ("count".into(), integer(count))].into(),
+        }),
+        owner_move: Some(OwnerMoveReview {
+            destination_id: next, destination_revision, preview_token: token.into(),
+            ..Default::default()
+        }),
+        expected_affected_profiles: Vec::new(),
+    });
+    let preview = service.preview_owner_move(request(80, "")).await.unwrap().into_inner();
+    assert_eq!(preview.ledgers.len(), 2);
+    for (card, balance) in [(first, "0"), (next, "80")] {
+        let target = preview.ledgers.iter().find(|row| row.id == card).unwrap();
+        assert!(target.changes.iter().any(|change| change.column == "stock"
+            && change.after.as_deref() == Some(balance)));
+    }
+    assert_code(service.put_table_data_confirmed(request(81, &preview.preview_token)).await, Code::Aborted);
+    assert_eq!(f.read(cards, first, "stock").await, "100");
+    service.put_table_data_confirmed(request(80, &preview.preview_token)).await.unwrap();
+    assert_eq!(f.read(cards, first, "stock").await, "0");
+    assert_eq!(f.read(cards, next, "stock").await, "80");
 }
 
 #[tokio::test]
