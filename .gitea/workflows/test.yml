@@ -61,7 +61,7 @@ jobs:
           else
             echo "No Kompress branch $HEAD_BRANCH. Using main."
           fi
-          git log -1 --format="Kompress workspace commit %H"
+          git --no-pager log -1 --format="Kompress workspace commit %H"
 
       - name: Checkout server
         uses: actions/checkout@v4
