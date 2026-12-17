@@ -1089,7 +1089,7 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
             origin: Some(GetTableDataVersionRequest {
                 profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt, version,
             }),
-            path: vec!["product".into()],
+            path: vec!["PRODUCT".into()],
         };
         let position = service.get_ledger_position(authenticated(admin, request)).await.unwrap().into_inner();
         assert_eq!(position.row_id, id);

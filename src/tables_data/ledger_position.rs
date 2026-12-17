@@ -4,6 +4,7 @@ use super::operations::link_positions::{LinkPosition, referenced_position};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     column_mapping::load_table_column_mappings,
+    row_data::ColumnNames,
     table_resolution::{require_data_scope, resolve_visible_table},
 };
 use crate::db::DatabaseContext;
@@ -64,13 +65,17 @@ pub(super) async fn get_ledger_position(
         let columns = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
         let visibility = crate::capabilities::for_table_on(&mut tx, table).await?
             .column_visibility(&name, &columns)?;
-        let Some(column) = columns.iter().find(|c| c.display_name == alias && visibility.is_visible(&alias))
-            else { return Ok(LedgerPosition::default()) };
+        let names = ColumnNames::from_mappings(&columns)?;
+        let physical = names.physical(&alias)?;
+        if !visibility.is_visible(names.alias(physical)?) {
+            return Ok(LedgerPosition::default());
+        }
         let link: Option<(String, i64, String)> = sqlx::query_as(
             "SELECT l.version_column_name, t.id, t.table_name FROM table_definition_links l
              JOIN table_definitions t ON t.id = l.linked_table_id AND NOT t.deleted
-             WHERE l.source_table_id = $1 AND l.column_id = $2",
-        ).bind(table).bind(column.id)
+             JOIN table_definition_columns c ON c.id = l.column_id AND c.table_definition_id = l.source_table_id
+             WHERE l.source_table_id = $1 AND c.physical_name = $2 AND c.child_link_column_id IS NULL",
+        ).bind(table).bind(physical)
             .fetch_optional(&mut *tx).await.map_err(internal)?;
         let Some((key, target, target_name)) = link else { return Ok(LedgerPosition::default()) };
         let next = match position.take() {
