@@ -133,6 +133,28 @@ fn require_positive_row_id(id: i64) -> Result<(), Status> {
 }
 
 impl TablesDataService {
+    async fn restore_version(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
+        apply: bool,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
+        let args = request.get_ref();
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &args.profile_name, &args.table_name,
+        ).await?;
+        let actor = authorize_table_action(
+            &self.db_pool, &request, &args.profile_name, &args.table_name, action::UPDATE,
+        ).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let response = crate::tables_data::operations::row_restore::run(
+            &self.db_pool, request.into_inner(), table.table_definition_id, actor, &role,
+            &preferences.phone_country, apply.then_some(&self.indexer_tx),
+        ).await?;
+        Ok(Response::new(response))
+    }
+
     async fn authorize_lifecycle_action(
         &self,
         request: &Request<RowLifecycleActionRequest>,
@@ -1042,6 +1064,20 @@ impl TablesData for TablesDataService {
             &self.db_pool, request.into_inner(), table.table_definition_id, &readable,
         ).await?;
         Ok(Response::new(history))
+    }
+
+    async fn preview_row_restore(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
+        self.restore_version(request, false).await
+    }
+
+    async fn restore_row_version(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
+        self.restore_version(request, true).await
     }
 
     async fn get_table_data_version(

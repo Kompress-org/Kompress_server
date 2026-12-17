@@ -179,6 +179,7 @@ pub(super) async fn preserve(
         .await
         .map_err(row_error)?;
         if let Some(version) = pinned {
+            verify_row_version_digest(tx, target.table_definition_id, row_id, version).await?;
             return Ok(version);
         }
     }
@@ -231,6 +232,7 @@ pub struct SavedRowVersion {
 /// The live row's exposed values, as a version snapshot stores them.
 struct RowSnapshot {
     snapshot: Value,
+    restore_from: Option<i64>,
     revision: i64,
     version: i64,
     columns: Vec<TableColumnMapping>,
@@ -251,7 +253,19 @@ pub(crate) async fn save_row_version_in_tx(
     row_id: i64,
     actor_id: Uuid,
 ) -> Result<SavedRowVersion, Status> {
-    let loaded = load_row_snapshot(tx, target, source, row_id, actor_id, None, SnapshotPurpose::OwnedChild).await?;
+    save_before_edit(tx, target, source, row_id, actor_id, None).await
+}
+
+pub(super) async fn save_before_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    actor_id: Uuid,
+    restore_from: Option<i64>,
+) -> Result<SavedRowVersion, Status> {
+    let mut loaded = load_row_snapshot(tx, target, source, row_id, actor_id, None, SnapshotPurpose::OwnedChild).await?;
+    loaded.restore_from = restore_from;
     store_row_snapshot(tx, target, source, row_id, loaded, actor_id).await
 }
 
@@ -413,6 +427,7 @@ async fn load_row_snapshot(
     }
     Ok(RowSnapshot {
         snapshot,
+        restore_from: None,
         revision,
         version,
         columns,
@@ -510,7 +525,18 @@ pub async fn verify_row_version_digest(
     source_row_id: i64,
     version_number: i64,
 ) -> Result<String, Status> {
-    let (snapshot, stored): (serde_json::Value, String) = sqlx::query_as(
+    verified_snapshot(conn, table_definition_id, source_row_id, version_number).await?
+        .map(|(_, digest)| digest)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-004fac34ae2c"))
+}
+
+pub(super) async fn verified_snapshot(
+    conn: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    source_row_id: i64,
+    version_number: i64,
+) -> Result<Option<(Value, String)>, Status> {
+    let saved: Option<(Value, String)> = sqlx::query_as(
         "SELECT snapshot, snapshot_sha256 FROM table_row_versions
          WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
     )
@@ -519,13 +545,13 @@ pub async fn verify_row_version_digest(
     .bind(version_number)
     .fetch_optional(conn)
     .await
-    .map_err(internal("load row version digest"))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-004fac34ae2c"))?;
+    .map_err(internal("load row version digest"))?;
+    let Some((snapshot, stored)) = saved else { return Ok(None) };
     let computed = canonical_json_sha256(&snapshot);
     if !stored.is_empty() && stored != computed {
         return Err(crate::i18n::status(tonic::Code::DataLoss, "server-d6bfe6f3b660"));
     }
-    Ok(computed)
+    Ok(Some((snapshot, computed)))
 }
 
 async fn append_row_snapshot(
@@ -584,7 +610,10 @@ async fn append_row_snapshot(
             row_revision: Some(loaded.revision),
             version_number: Some(loaded.version),
             reason: String::new(),
-            details: serde_json::json!({}),
+            details: match loaded.restore_from {
+                Some(version) => serde_json::json!({ "restored_from": version }),
+                None => serde_json::json!({}),
+            },
         },
     )
     .await?;

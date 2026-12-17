@@ -13,6 +13,7 @@ use sqlx::{PgConnection, PgPool, Row, ValueRef, postgres::PgRow};
 use tonic::{Code, Status};
 
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
+use crate::catalog::shared::option_aliases::{self, OutputAliases};
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, TableSource};
@@ -34,6 +35,22 @@ pub(super) struct Field {
     // stored representation differs. Large plain text remains in one place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_alias: Option<String>,
+}
+
+impl Field {
+    pub(super) fn public_value(&self, aliases: &OutputAliases, current_name: &str) -> Option<String> {
+        let value = self.value.as_ref()?;
+        Some(aliases.get(current_name).and_then(|options| options.get(value)).unwrap_or(value).clone())
+    }
+}
+
+// Column type arguments include link targets and internal option values.
+// The public formatter needs just the type name. Restoration still compares
+// the complete, private type declarations.
+pub(super) fn public_type(declaration: &str) -> String {
+    declaration.split('(').next().unwrap_or(declaration).to_owned()
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -73,6 +90,7 @@ fn describe(
             field_type: column.field_type.to_string(),
             currency,
             value,
+            display_alias: None,
         });
     }
     Ok(fields)
@@ -141,7 +159,16 @@ pub(super) async fn capture_fields(
     } else {
         describe(stored, &visibility, row, typed)?
     };
+    // Module bindings (such as accounting numbers) are internal identities
+    // whose public labels may change independently. Do not preserve an id as
+    // a historical label, or expose a future label for an old generation.
+    let bindings = crate::capabilities::registry().value_bindings(conn, table.table_definition_id).await?;
+    let bound = bindings.import_bindings();
+    fields.retain(|field| !bound.iter().any(|binding| binding.physical_name == field.physical));
+    let aliases = option_aliases::load_output_aliases(&mut *conn, table.table_definition_id).await?;
     for field in &mut fields {
+        field.display_alias = aliases.get(&field.name)
+            .and_then(|options| options.get(field.value.as_ref()?)).cloned();
         if snapshot.get(&field.physical).and_then(scalar) == field.value {
             field.value = None;
         }
@@ -160,17 +187,8 @@ pub(super) async fn snapshot(
     row_id: i64,
     version: i64,
 ) -> Result<Option<Value>, Status> {
-    let saved: Option<(Value, String)> = sqlx::query_as(
-        "SELECT snapshot, snapshot_sha256 FROM table_row_versions
-         WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
-    )
-    .bind(table_id).bind(row_id).bind(version)
-    .fetch_optional(conn).await.map_err(internal)?;
-    let Some((snapshot, digest)) = saved else { return Ok(None) };
-    if !digest.is_empty() && super::row_versioning::canonical_json_sha256(&snapshot) != digest {
-        return Err(crate::error::data_loss("Row history digest mismatch"));
-    }
-    Ok(Some(snapshot))
+    Ok(super::row_versioning::verified_snapshot(conn, table_id, row_id, version).await?
+        .map(|(snapshot, _)| snapshot))
 }
 
 /// Legacy snapshots without descriptors can only identify fields still
@@ -192,6 +210,7 @@ pub(super) fn saved_fields(
             field_type: column.field_type.to_string(),
             currency: column.currency.clone(),
             value: None,
+            display_alias: None,
         }).collect(),
     };
     let current: BTreeMap<_, _> = columns.iter().map(|column| (column.id, column)).collect();
@@ -219,8 +238,8 @@ fn present(
     let mut out: Vec<_> = fields.into_iter().map(|field| RowHistoryField {
         key: field.id.to_string(),
         name: field.name,
-        field_type: field.field_type,
-        value: field.value,
+        field_type: public_type(&field.field_type),
+        value: field.display_alias.or(field.value),
         unavailable: false,
         current_name: current.remove(&field.id).map(|column| column.display_name.clone()),
         currency: field.currency,
@@ -229,7 +248,7 @@ fn present(
         key: column.id.to_string(),
         name: column.display_name.clone(),
         current_name: Some(column.display_name.clone()),
-        field_type: column.field_type.to_string(),
+        field_type: column.field_type.name().to_owned(),
         value: None,
         unavailable: true,
         currency: column.currency.clone(),
@@ -261,9 +280,24 @@ async fn links(
         let Some(field) = fields.get(&column_id) else { continue };
         let Some(id) = field.value.as_deref().and_then(|id| id.parse::<i64>().ok()) else { continue };
         let version = if let Some(snapshot) = saved {
-            // An unknown historical version can never safely open today's target.
-            snapshot["$suspended_lookups"]["$links"].get(&version_column).and_then(Value::as_i64)
-                .or_else(|| snapshot.get(&version_column).and_then(Value::as_i64))
+            // Follow only the same target. Reusing an alias or changing a
+            // column's target cannot make an old id belong to a different table.
+            if let Some(position) = snapshot["$link_positions"].get(&version_column) {
+                if position["table"].as_i64() != Some(target) || position["id"].as_i64() != Some(id) {
+                    continue;
+                }
+                position["version"].as_i64().filter(|version| *version > 0)
+            } else {
+                // Older live LOOKUPs did not record an effective generation.
+                // A stored link counter alone cannot prove what they showed.
+                let mode = crate::table_definition::models::parse_link_mode(mode)?;
+                let held = snapshot["$suspended_lookups"]["$links"].get(&version_column)
+                    .and_then(Value::as_i64);
+                held.or_else(|| {
+                    if mode != LinkMode::Copied { return None }
+                    snapshot.get(&version_column).and_then(Value::as_i64)
+                }).filter(|version| *version > 0)
+            }
         } else if let Some(current) = live {
             let mode = crate::table_definition::models::parse_link_mode(mode)?;
             if mode == LinkMode::Copied {
@@ -312,7 +346,7 @@ pub(crate) async fn get(
     } else {
         None
     };
-    let (current_version, schema_captured, fields, links) = if let Some(saved) = saved {
+    let (current_version, schema_captured, mut fields, links) = if let Some(saved) = saved {
         // Reading the original snapshot must not rehydrate today's schema,
         // including new mandatory fields or changed live LOOKUPs.
         let current: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -329,6 +363,29 @@ pub(crate) async fn get(
         let links = links(&mut tx, table_id, readable, &live.fields, None, Some(&live)).await?;
         (live.version, true, live.fields, links)
     };
+    let saved = versions.iter().any(|(version, _)| *version == request.version);
+    if !saved || !schema_captured {
+        let aliases = option_aliases::load_output_aliases(&mut *tx, table_id).await?;
+        let bindings = crate::capabilities::registry().value_bindings(&mut tx, table_id).await?;
+        let bound = bindings.import_bindings();
+        if saved {
+            fields.retain(|field| !bound.iter().any(|binding| binding.physical_name == field.physical));
+        } else if !bound.is_empty() {
+            // Module output resolution takes a pool connection. Release the
+            // read transaction first, including on single-connection pools.
+            tx.commit().await.map_err(internal)?;
+            let mut values = fields.iter().filter_map(|field| {
+                Some((field.name.clone(), field.value.clone()?))
+            }).collect::<std::collections::HashMap<_, _>>();
+            bindings.expose_output(pool, &request.profile_name, request.id, &mut values).await?;
+            for field in &mut fields {
+                field.value = values.remove(bindings.expose_name(&field.name));
+            }
+        }
+        for field in &mut fields {
+            field.value = field.public_value(&aliases, &field.name);
+        }
+    }
     Ok(RowHistoryResponse {
         current_version,
         schema_captured,
@@ -358,6 +415,26 @@ mod tests {
             generated_from_physical_column: None,
             generated_role: None,
         }
+    }
+
+    #[test]
+    fn history_keeps_saved_option_labels_and_restore_uses_current_public_input() {
+        let saved = json!({
+            "col_1": "internal",
+            "$history_fields": [
+                {"id": 1, "name": "Status", "physical": "col_1", "field_type": "text", "display_alias": "Ready"}
+            ],
+        });
+        let columns = [column(1, "Stage")];
+        let visibility = crate::capabilities::ColumnVisibility::default();
+        let fields = saved_fields(&saved, &columns, &visibility).unwrap();
+        let aliases = OutputAliases::from([("Stage".into(), std::collections::HashMap::from([
+            ("internal".into(), "Prepared".into()),
+        ]))]);
+        assert_eq!(fields[0].public_value(&aliases, "Stage").as_deref(), Some("Prepared"));
+        assert_eq!(present(fields, &columns, &visibility)[0].value.as_deref(), Some("Ready"));
+        assert_eq!(public_type("instant(3)"), "instant");
+        assert_eq!(public_type("link(hidden)"), "link");
     }
 
     #[test]

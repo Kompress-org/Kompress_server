@@ -14,6 +14,7 @@ pub mod put_table_data;
 pub(crate) mod row_batch;
 pub(crate) mod row_history;
 pub mod row_lifecycle;
+pub(crate) mod row_restore;
 pub mod row_versioning;
 pub(crate) mod script_overrides;
 

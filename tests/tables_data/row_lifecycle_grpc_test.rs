@@ -876,3 +876,62 @@ async fn restoring_an_owner_requires_permission_on_each_affected_table() {
     assert_code(service.restore_lookups(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
     service.restore_lookups(authenticated(admin, confirmed)).await.unwrap();
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_preview_is_revision_bound_and_restoration_preserves_both_generations() {
+    use common::proto::kompress::tables_data::{GetTableDataVersionRequest, RowRestoreRequest};
+
+    let f = Fixture::new().await;
+    let table = "restorable";
+    f.define(table, vec![column("old_name", "text")]).await;
+    let id = f.post(table, vec![("old_name", text("first"))]).await.unwrap();
+    f.snapshot(table, id).await.unwrap();
+    set_single_column_alias(&f.pool, SingleColumnAliasChange {
+        profile_name: f.profile.clone(),
+        table_name: table.into(),
+        old_column_name: "old_name".into(),
+        new_column_name: "name".into(),
+    }).await.unwrap();
+    f.put(table, id, vec![("name", text("second"))]).await.unwrap();
+    let admin = actor(&f, "restore_admin", rbac::ADMIN).await;
+    let reader = actor(&f, "restore_reader", rbac::GUEST).await;
+    grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, table), rbac::action::READ).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let history = |version| authenticated(admin, GetTableDataVersionRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), id, version,
+    });
+    let old = service.get_row_history(history(1)).await.unwrap().into_inner();
+    assert!(old.schema_captured);
+    let name = old.fields.iter().find(|field| field.name == "old_name").unwrap();
+    assert_eq!(name.current_name.as_deref(), Some("name"));
+    let restore = |token| authenticated(admin, RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), id, version: 1, preview_token: token,
+    });
+    assert_code(service.preview_row_restore(authenticated(
+        reader, restore(String::new()).into_inner(),
+    )).await, Code::PermissionDenied);
+    let review = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    assert_code(service.restore_row_version(authenticated(
+        reader, restore(review.preview_token.clone()).into_inner(),
+    )).await, Code::PermissionDenied);
+    assert_eq!(review.changes.len(), 1);
+    assert_eq!(review.changes[0].before.as_deref(), Some("second"));
+    assert_eq!(review.changes[0].after.as_deref(), Some("first"));
+    assert_eq!(f.read(table, id, "name").await, "second");
+
+    f.put(table, id, vec![("name", text("intervening"))]).await.unwrap();
+    assert_code(service.restore_row_version(restore(review.preview_token)).await, Code::FailedPrecondition);
+    let fresh = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    let result = service.restore_row_version(restore(fresh.preview_token.clone())).await.unwrap().into_inner();
+    assert_eq!(result.current_version, 3);
+    assert_eq!(f.read(table, id, "name").await, "first");
+    let previous = service.get_row_history(history(2)).await.unwrap().into_inner();
+    assert_eq!(previous.versions.len(), 2);
+    assert!(previous.fields.iter().any(|field| field.value.as_deref() == Some("intervening")));
+    assert_eq!(old.fields, service.get_row_history(history(1)).await.unwrap().into_inner().fields);
+    assert_code(service.restore_row_version(restore(fresh.preview_token)).await, Code::FailedPrecondition);
+    f.freeze(table, id).await.unwrap();
+    assert_code(service.preview_row_restore(restore(String::new())).await, Code::FailedPrecondition);
+}

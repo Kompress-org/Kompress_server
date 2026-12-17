@@ -224,9 +224,26 @@ pub(super) async fn update_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        computed, Some(transaction),
+        computed, Some(transaction), None,
     ))
     .await
+}
+
+/// A restore is a validated ordinary update with one extra guarantee. The
+/// current generation is saved in this transaction even if nobody uses it.
+pub(super) async fn restore_row_in_transaction(
+    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
+    request: PutTableDataRequest,
+    actor: Uuid,
+    indexer: &mpsc::Sender<IndexCommand>,
+    phone_country: &str,
+    from_version: i64,
+) -> Result<PutTableDataResponse, Status> {
+    Box::pin(put_table_data_attempt_with_transaction(
+        pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
+        Some(actor), ComputedValues::Server, Some(tx), Some(from_version),
+    )).await
 }
 
 /// Runs once: a conflicting concurrent write fails closed as `Aborted`, and
@@ -246,7 +263,7 @@ async fn put_table_data_attempt(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None,
+        selected_by_user_id, computed, None, None,
     ))
     .await
 }
@@ -302,6 +319,7 @@ struct EditHistory<'a> {
     record_id: i64,
     row_version: i64,
     shared: bool,
+    restore_from: Option<i64>,
     data_since: Option<jiff::Timestamp>,
     actor: Uuid,
     confirmed: bool,
@@ -333,10 +351,10 @@ impl EditHistory<'_> {
 
         let mut revision = None;
         if super::row_versioning::needs_snapshot_before_change(
-            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared, changed,
+            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
         ).await? {
-            let saved = super::row_versioning::save_row_version_in_tx(
-                tx, self.target, self.source, self.record_id, self.actor,
+            let saved = super::row_versioning::save_before_edit(
+                tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
             ).await?;
             revision = Some(saved.row_revision);
         }
@@ -415,7 +433,7 @@ pub(super) async fn before_module_restore(
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
     EditHistory {
-        owners: None, target, source, record_id, row_version, shared,
+        owners: None, target, source, record_id, row_version, shared, restore_from: None,
         data_since: since.map(|value| value.to_jiff()), actor,
         confirmed: false, expected_affected_profiles: &[],
     }.before_write(tx, changed).await?;
@@ -434,6 +452,7 @@ async fn put_table_data_attempt_with_transaction(
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    restore_from: Option<i64>,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -1160,6 +1179,7 @@ async fn put_table_data_attempt_with_transaction(
     let history = EditHistory {
         owners,
         shared,
+        restore_from,
         target: &resolved,
         source: &source,
         record_id,
@@ -1507,6 +1527,13 @@ async fn put_table_data_attempt_with_transaction(
         &mut touched_ledger_targets,
     )
     .await?;
+    // A restore must never replay or reverse historical ledger effects,
+    // including contributions produced indirectly by recalculated scripts.
+    if restore_from.is_some() && !touched_ledger_targets.is_empty() {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition, "server-row-restore-ledger",
+        ));
+    }
     for (target_column, entry) in &override_changes {
         match entry {
             Some(entry) => {
