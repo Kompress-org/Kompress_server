@@ -473,19 +473,19 @@ async fn validate_owner_change(
     validate_ownership_graph(&edges)?;
 
     // A COPIED link may remember an old version. Ownership is always by live id.
-    let orphan: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (
-             SELECT 1 FROM {} child WHERE NOT child.deleted AND {}
-               AND NOT EXISTS (SELECT 1 FROM {} parent WHERE parent.id = child.{} AND NOT parent.deleted AND {})
-         )",
-        child.physical_relation(), child.scope_predicate(),
-        parent.physical_relation(), quote(physical), parent.scope_predicate(),
+    let owners: Vec<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT {} FROM {} WHERE NOT deleted AND {}",
+        quote(physical), child.physical_relation(), child.scope_predicate(),
     )))
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if orphan {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-required"));
+    let ids = owners.into_iter().collect::<Option<std::collections::BTreeSet<_>>>()
+        .ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-owner-required"))?;
+    if !ids.is_empty() {
+        // Activating ownership changes membership just like a move. Lock the
+        // full existing chains and reject missing or protected destinations.
+        crate::tables_data::row_locks::guard_owner_chain(tx, parent_id, ids).await?;
     }
     Ok(())
 }

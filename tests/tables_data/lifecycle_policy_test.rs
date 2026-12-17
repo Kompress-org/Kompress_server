@@ -473,6 +473,10 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     assert!(f.policy(&f.profile, &lines).await.is_default());
 
     f.put(&lines, line, vec![("invoice", link_cell(first))]).await.unwrap();
+    f.freeze(&orders, first).await.unwrap();
+    assert_refused(f.set_policy(&lines, owned_by("invoice")).await);
+    assert!(f.policy(&f.profile, &lines).await.is_default());
+    f.unfreeze(&orders, first, "allow adopting lines").await.unwrap();
     f.set_policy(&lines, owned_by("INVOICE")).await.unwrap();
     assert_refused(f.set_policy(&lines, TableLifecyclePolicy::default()).await);
     assert_refused(f.post(&lines, vec![("memo", text("missing"))]).await);
