@@ -675,18 +675,30 @@ async fn read_row(
     Ok((row, read))
 }
 
-fn cell(row: &PgRow, column: &TableColumnMapping, money: MoneyOutput) -> Result<Value> {
+fn cell(
+    row: &PgRow,
+    column: &TableColumnMapping,
+    money: MoneyOutput,
+    position: Option<&crate::tables_data::operations::link_positions::LinkPosition>,
+) -> Result<Value> {
     let name = column.physical_name.as_str();
     let raw = row.try_get_raw(name)?;
     let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
-    if raw.is_null() {
+    let held = position.and_then(|p| p.values.get(name));
+    if held.map_or_else(|| raw.is_null(), Value::is_null) {
         return Ok(if include_currency { Value::Null } else { Value::String(String::new()) });
     }
-    let currency = crate::column_types::row_currency::currency_on_row(row, &column.field_type, column.currency.as_deref(), &column.row_currency)?;
-    let text = match raw.type_info().name() {
-        "INT8" => row.try_get::<i64, _>(name)?.to_string(),
-        "INT4" => row.try_get::<i32, _>(name)?.to_string(),
-        "BOOL" => row.try_get::<bool, _>(name)?.to_string(),
+    let currency = match position.and_then(|pin| pin.currencies.get(name)) {
+        Some(currency) => Some(currency.clone()),
+        None => crate::column_types::row_currency::currency_on_row(
+            row, &column.field_type, column.currency.as_deref(), &column.row_currency,
+        )?,
+    };
+    let text = match (held.and_then(Value::as_str), raw.type_info().name()) {
+        (Some(captured), _) => captured.to_owned(),
+        (_, "INT8") => row.try_get::<i64, _>(name)?.to_string(),
+        (_, "INT4") => row.try_get::<i32, _>(name)?.to_string(),
+        (_, "BOOL") => row.try_get::<bool, _>(name)?.to_string(),
         _ => column_text(
             row,
             name,
@@ -735,10 +747,31 @@ fn hydrate<'a>(
             let mut current = record;
             let mut linked_row = None;
             let mut parent_frozen = false;
+            let mut position: Option<crate::tables_data::operations::link_positions::LinkPosition> = None;
             let mut linked_columns;
             for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
-                let linked: Option<i64> = linked_row.as_ref().unwrap_or(&row).try_get(column.physical_name.as_str())?;
+                let input = linked_row.as_ref().unwrap_or(&row);
+                let held: Option<Value> = input.try_get("__lookup_versions")?;
+                let key = source.version_column.as_str();
+                let frozen = held.and_then(|values| values[key].as_i64());
+                // The path belongs to the first frozen edge. An intermediate
+                // live row may have moved on, or still store a much older
+                // generation from when its LOOKUP was initially selected.
+                position = if let Some(mut parent) = position {
+                    parent.links.remove(key)
+                } else if !parent_frozen && (source.copied || frozen.is_some()) {
+                    crate::tables_data::operations::link_positions::referenced_position(
+                        tx, table, current, 0, key,
+                    ).await?
+                } else { None };
+                let linked = match &position {
+                    Some(pin) => {
+                        ensure!(pin.table == source.target.table, "Document link target changed");
+                        Some(pin.id)
+                    }
+                    None => input.try_get::<Option<i64>, _>(column.physical_name.as_str())?,
+                };
                 let Some(id) = linked else {
                     if required_columns(tx, table).await?.contains(&column.physical_name) {
                         return Err(crate::i18n::status_args(
@@ -750,9 +783,7 @@ fn hydrate<'a>(
                     set_path(&mut data, &binding.relative, Value::String(String::new()))?;
                     continue 'fields;
                 };
-                let input = linked_row.as_ref().unwrap_or(&row);
-                let held: Option<Value> = input.try_get("__lookup_versions")?;
-                let version = match held.and_then(|values| values[source.version_column.as_str()].as_i64()) {
+                let version = match position.as_ref().map(|pin| pin.version).or(frozen) {
                     Some(version) => Some(version),
                     None if source.copied || parent_frozen => Some(input.try_get::<i64, _>(source.version_column.as_str())?),
                     None => None,
@@ -775,7 +806,7 @@ fn hydrate<'a>(
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
-            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money)?;
+            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?;
             set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
