@@ -3414,3 +3414,4 @@ server-template-4c8a03aadf51 = its target is kept in { $v0 }; enter the quantity
 server-template-9439eb2e80e0 = its target is kept in { $v0 }; a quantity does not apply
 server-template-eb332186ec48 = Query '{ $v0 }': { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-owner-move-stale = The owner or its copied values changed. Review the move again.

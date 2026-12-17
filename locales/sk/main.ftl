@@ -3414,3 +3414,4 @@ server-template-4c8a03aadf51 = jeho cieľ sa vedie v { $v0 }; zadajte množstvo
 server-template-9439eb2e80e0 = jeho cieľ sa vedie v { $v0 }; množstvo sa neuplatňuje
 server-template-eb332186ec48 = Dotaz „{ $v0 }“: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-owner-move-stale = Vlastník alebo kopírované hodnoty sa zmenili. Skontrolujte presun znova.

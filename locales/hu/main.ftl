@@ -3414,3 +3414,4 @@ server-template-4c8a03aadf51 = a célja { $v0 } egységben van vezetve; adja meg
 server-template-9439eb2e80e0 = a célja { $v0 } egységben van vezetve; mennyiség nem alkalmazható
 server-template-eb332186ec48 = „{ $v0 }” lekérdezés: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-owner-move-stale = A tulajdonos vagy a másolt értékek megváltoztak. Ellenőrizze újra az áthelyezést.

@@ -1101,3 +1101,45 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
     }
     assert_ne!(entries[0], entries[1]);
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
+    };
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("cards", vec![column("product", "text")]).await;
+    f.define("receipts", vec![
+        column("card", "link(cards)"), projected("item", "card", "product", LinkMode::Copied),
+    ]).await;
+    f.set_policy("receipts", owned_by("card")).await.unwrap();
+    let first = f.post("cards", vec![("product", text("A"))]).await.unwrap();
+    let next = f.post("cards", vec![("product", text("B"))]).await.unwrap();
+    let id = f.post("receipts", vec![("card", link_cell(first))]).await.unwrap();
+    let admin = actor(&f, "owner_move_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let revision = f.revision("receipts", id).await;
+    let request = |destination_revision, product: &str| authenticated(admin, PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "receipts".into(), id,
+            data: [("card".into(), link_cell(next))].into(), expected_revision: revision,
+        }),
+        expected_affected_profiles: Vec::new(),
+        owner_move: Some(OwnerMoveReview {
+            destination_id: next, destination_revision,
+            expected_values: [("item".into(), product.into())].into(),
+        }),
+    });
+    let old = f.revision("cards", next).await;
+    f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
+    let current = f.revision("cards", next).await;
+    assert_code(service.put_table_data_confirmed(request(old, "B")).await, Code::Aborted);
+    assert_code(service.put_table_data_confirmed(request(current, "B")).await, Code::Aborted);
+    assert_eq!(f.read("receipts", id, "item").await, "A");
+    service.put_table_data_confirmed(request(current, "C")).await.unwrap();
+    assert_eq!(f.read("receipts", id, "item").await, "C");
+}

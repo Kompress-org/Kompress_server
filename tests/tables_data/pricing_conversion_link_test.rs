@@ -363,6 +363,7 @@ impl Fixture {
         .unwrap();
         self.service
             .put_table_data_confirmed(self.auth(PutTableDataConfirmedRequest {
+                owner_move: None,
                 update: Some(PutTableDataRequest {
                     profile_name: self.profile.clone(),
                     table_name: "price_lists".into(),
@@ -557,6 +558,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
     let kept = f
         .pricing
         .put_priced_record(f.auth(PutPricedRecordRequest {
+            owner_move: None,
             row: Some(PutTableDataRequest {
                 profile_name: f.profile.clone(),
                 table_name: "sales".into(),
@@ -583,6 +585,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
     let manual = f
         .pricing
         .put_priced_record(f.auth(PutPricedRecordRequest {
+            owner_move: None,
             row: Some(PutTableDataRequest {
                 profile_name: f.profile.clone(),
                 table_name: "sales".into(),

@@ -109,6 +109,11 @@ impl Pricing for PricingService {
             action::UPDATE,
         )
         .await?;
+        if request.get_ref().owner_move.is_some() {
+            authorize_table_action(
+                &self.db_pool, &request, &row.profile_name, &row.table_name, action::READ,
+            ).await?;
+        }
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let input = request.into_inner();
         let row = input.row.ok_or_else(|| {
@@ -125,6 +130,7 @@ impl Pricing for PricingService {
             Some(&preferences.phone_country),
             input.confirmed,
             input.expected_affected_profiles,
+            input.owner_move,
         )
         .await?;
         Ok(Response::new(result))

@@ -7,7 +7,7 @@ use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::catalog::shared::table_source::{TableSource, quote};
 use common::blueprint::ScriptEnforcement;
 use common::proto::kompress::table_definition::ColumnDefinition;
-use common::proto::kompress::tables_data::{PutTableDataRequest, PutTableDataResponse};
+use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction};
 
@@ -176,6 +176,7 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
         capability_options,
         selected_by_user_id,
         ComputedValues::Supplied,
+        None,
     )
     .await
 }
@@ -202,6 +203,7 @@ pub(crate) async fn put_table_data_server_computed(
         options,
         Some(actor_id),
         ComputedValues::Server,
+        None,
     )
     .await
 }
@@ -224,7 +226,7 @@ pub(super) async fn update_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        computed, Some(transaction), None,
+        computed, Some(transaction), None, None,
     ))
     .await
 }
@@ -242,13 +244,13 @@ pub(super) async fn restore_row_in_transaction(
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
-        Some(actor), ComputedValues::Server, Some(tx), Some(from_version),
+        Some(actor), ComputedValues::Server, Some(tx), Some(from_version), None,
     )).await
 }
 
 /// Runs once: a conflicting concurrent write fails closed as `Aborted`, and
 /// the caller reloads the row and retries.
-async fn put_table_data_attempt(
+pub(crate) async fn put_table_data_attempt(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -259,11 +261,12 @@ async fn put_table_data_attempt(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
+    review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None, None,
+        selected_by_user_id, computed, None, None, review,
     ))
     .await
 }
@@ -453,6 +456,7 @@ async fn put_table_data_attempt_with_transaction(
     computed: ComputedValues,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
     restore_from: Option<i64>,
+    review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -1179,6 +1183,18 @@ async fn put_table_data_attempt_with_transaction(
     let owner_version = super::link_positions::owner_version(
         tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, Some(&current_row_data),
     ).await?;
+    if let Some(review) = &review {
+        let destination = lifecycle.owner_link_column.as_ref()
+            .and_then(|column| data.get(column))
+            .and_then(crate::tables_data::row_locks::linked_row_id);
+        let matches = owners.as_ref().and_then(|owners| owners.levels.first())
+            .is_some_and(|level| level.rows.iter().any(|owner| {
+                owner.id == review.destination_id && owner.revision == review.destination_revision
+            }));
+        if !matches || destination != Some(review.destination_id) || owner_version.is_none() {
+            return Err(stale_move());
+        }
+    }
     let history = EditHistory {
         owners,
         shared,
@@ -1661,6 +1677,23 @@ async fn put_table_data_attempt_with_transaction(
         selected_by_user_id,
     )
     .await?;
+    // A nested LOOKUP or a ledger can change independently of the owner's
+    // revision. Validate the copied results before committing any side effects.
+    if let Some(review) = &review && !review.expected_values.is_empty() {
+        let visibility = crate::capabilities::for_table_on(tx, table_def.id).await?
+            .column_visibility(&table_name, &column_mappings)?;
+        let row = super::row_history::live_fields(
+            tx, &resolved, &source, updated_id, &column_mappings, &visibility,
+        ).await?.ok_or_else(stale_move)?;
+        let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut **tx, table_def.id).await?;
+        for (alias, expected) in &review.expected_values {
+            let physical = column_names.physical(alias)?;
+            let field = row.fields.iter().find(|field| field.physical == physical).ok_or_else(stale_move)?;
+            if field.public_value(&aliases, &field.name).unwrap_or_default() != *expected {
+                return Err(stale_move());
+            }
+        }
+    }
     // Posting can set the row's conversion link.
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)
@@ -1710,4 +1743,8 @@ async fn put_table_data_attempt_with_transaction(
         &mut crate::capabilities::RowResponse::Update(&mut response),
     );
     Ok(response)
+}
+
+fn stale_move() -> Status {
+    crate::i18n::status(tonic::Code::Aborted, "server-owner-move-stale")
 }

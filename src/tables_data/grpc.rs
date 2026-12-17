@@ -28,7 +28,7 @@ use crate::tables_data::operations::get_table_data_count::get_table_data_count_w
 use crate::tables_data::operations::{owned_history, row_versioning};
 use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
-    put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
+    put_table_data_for_actor_timezone,
     table_update_impact,
 };
 use crate::tables_data::row_locks::FreezeState;
@@ -750,20 +750,22 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
+        if request.get_ref().owner_move.is_some() {
+            authorize_table_action(
+                &self.db_pool, &request, &update.profile_name, &update.table_name, action::READ,
+            ).await?;
+        }
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let update = request.update.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd")
         })?;
         let written_table = (update.profile_name.clone(), update.table_name.clone());
-        let response = put_table_data_confirmed_for_actor_timezone(
-            &self.db_pool,
-            update,
-            actor_id,
-            &self.indexer_tx,
-            &preferences.timezone,
-            Some(&preferences.phone_country),
-            request.expected_affected_profiles,
+        let response = super::operations::put_table_data::put_table_data_attempt(
+            &self.db_pool, update, &self.indexer_tx, &preferences.timezone,
+            Some(&preferences.phone_country), true, &request.expected_affected_profiles,
+            None, Some(actor_id), super::operations::computed_value::ComputedValues::Supplied,
+            request.owner_move,
         )
         .await?;
         ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
