@@ -63,6 +63,36 @@ fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn deletion_lists_descendants_first_without_touching_them_or_references() {
+    use common::proto::kompress::tables_data::DeletionBlockersRequest;
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("discounts", vec![column("line", "link(lines)")]).await;
+    f.define("notes", vec![column("order", "link(orders)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    f.post("notes", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", crate::common::link_cell(line))]).await.unwrap();
+    let admin = actor(&f, "delete_review_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = DeletionBlockersRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, ..Default::default()
+    };
+    let result = service.list_deletion_blockers(authenticated(admin, request)).await.unwrap().into_inner();
+    assert_eq!(result.groups.len(), 2);
+    assert_eq!(result.groups[0].table_name, "discounts");
+    assert_eq!(result.groups[0].ids, [discount]);
+    assert_eq!(result.groups[1].ids, [line]);
+    assert!(f.delete("orders", id).await.is_err());
+    assert_eq!(f.read("discounts", discount, "line").await, line.to_string());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn owned_table_creation_rolls_back_invalid_links_and_exposes_one_public_alias() {
     use common::proto::kompress::table_definition::GetProfileDetailsRequest;
 

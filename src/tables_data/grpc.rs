@@ -914,6 +914,16 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn list_deletion_blockers(
+        &self,
+        request: Request<common::proto::kompress::tables_data::DeletionBlockersRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::DeletionBlockers>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        require_positive_row_id(args.id)?;
+        super::deletion_blockers::list_deletion_blockers(&self.db_pool, &role, args).await.map(Response::new)
+    }
+
     async fn list_row_audit_events(
         &self,
         request: Request<ListRowAuditEventsRequest>,

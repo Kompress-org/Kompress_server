@@ -6,6 +6,7 @@ pub mod audit_events;
 pub mod changes;
 mod direct_navigation;
 mod record_status;
+mod deletion_blockers;
 pub mod grpc;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
