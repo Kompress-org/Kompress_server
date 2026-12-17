@@ -19,6 +19,22 @@ pub use provisioning::provision_quantity_ledger_system_table;
 pub use relations::QUANTITY_LEDGER_TABLE_NAME;
 pub(crate) use relations::resolve_quantity_ledger_relation_in_transaction;
 
+/// Validate a combined operation before publishing its result. The deferred
+/// trigger also covers callers that commit without an explicit validation.
+pub(crate) async fn require_final_balances(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), tonic::Status> {
+    sqlx::query("SET CONSTRAINTS quantity_ledger_nonnegative IMMEDIATE")
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    sqlx::query("SET CONSTRAINTS quantity_ledger_nonnegative DEFERRED")
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(())
+}
+
 pub(crate) fn column_ledger_name(table_id: i64, row_id: i64, physical: &str) -> String {
     format!("column:{table_id}:{row_id}:{physical}")
 }

@@ -1,3 +1,7 @@
+server-ledger-negative-balance = Tato změna by způsobila záporný zůstatek v evidenci. Změny nebyly uloženy.
+server-ledger-negative-current = Před zakázáním záporných zůstatků vyrovnejte současné záporné zůstatky.
+server-ledger-numeric-only = Vyberte číselný nebo peněžní sloupec evidence.
+server-ledger-remove-restriction = Před odstraněním sloupce evidence povolte záporné zůstatky.
 server-f80387174977 = Plán Prodeje má chybějící nebo duplicitní vazby dokladů
 server-6072ec9ea8d1 = Plán Prodeje má chybějící nebo duplicitní vazby položek
 server-09566761e928 = Vazby Prodeje nemohou odkazovat na globální tabulky

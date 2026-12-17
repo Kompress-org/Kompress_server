@@ -109,6 +109,7 @@ async fn owned_table_creation_rolls_back_invalid_links_and_exposes_one_public_al
             ..Default::default()
         }),
         owner_link_column: alias.into(),
+        nonnegative_ledger_columns: vec![],
     });
     assert_code(service.create_owned_table(create("memo")).await, Code::InvalidArgument);
     service.create_owned_table(create("COL_4242")).await.unwrap();
@@ -161,6 +162,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     let policy = TableLifecyclePolicy {
         owner_link_column: Some("Order link".into()),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
+        nonnegative_ledger_columns: vec![],
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),

@@ -14,6 +14,10 @@ struct InternalErrorDetail(String);
 /// Records the full internal failure and returns its detail and reference to the client.
 pub fn internal(detail: impl Display) -> Status {
     let detail = detail.to_string();
+    // Commit failures may have passed through a caller's context string.
+    if detail.ends_with("error returned from database: kompress_negative_column_balance") {
+        return crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance");
+    }
     if is_retryable_transaction_detail(&detail) {
         recorded_status(
             Code::Aborted,

@@ -125,8 +125,17 @@ impl TableDefinition for TableDefinitionService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let args = request.into_inner();
         let definition = args.definition.ok_or_else(super::lifecycle_policy::invalid_owner)?;
+        let owner = (!args.owner_link_column.is_empty()).then_some(args.owner_link_column);
+        if owner.is_none() && args.nonnegative_ledger_columns.is_empty() {
+            return Err(super::lifecycle_policy::invalid_owner());
+        }
         let response = super::operations::link_column_projection::post_table_definition(
-            &self.db_pool, definition, Some(args.owner_link_column),
+            &self.db_pool, definition,
+            Some(common::lifecycle_policy::TableLifecyclePolicy {
+                owner_link_column: owner,
+                nonnegative_ledger_columns: args.nonnegative_ledger_columns.into_iter().collect(),
+                ..Default::default()
+            }),
         ).await?;
         Ok(Response::new(response))
     }
@@ -356,16 +365,26 @@ impl TableDefinition for TableDefinitionService {
         request: Request<SetTableLifecyclePolicyRequest>,
     ) -> Result<Response<SetTableLifecyclePolicyResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let args = request.into_inner();
-        let policy = lifecycle_policy_from_proto(args.policy)?;
-        let (policy, table_revision) = set_table_lifecycle_policy_public(
+        let args = request.get_ref();
+        let policy = lifecycle_policy_from_proto(args.policy.clone())?;
+        let result = set_table_lifecycle_policy_public(
             &self.db_pool,
             &args.profile_name,
             &args.table_name,
             policy,
             args.expected_row_version,
         )
-        .await?;
+        .await;
+        let (policy, table_revision) = match result {
+            Err(mut status) if status.metadata().get_bin(common::grpc_error::NEGATIVE_BALANCE_BLOCKERS_KEY).is_some() => {
+                let role = rbac::role_of(&self.db_pool, &request).await?;
+                if !rbac::may_read_table(&self.db_pool, &role, &args.profile_name, &args.table_name).await? {
+                    status.metadata_mut().remove_bin(common::grpc_error::NEGATIVE_BALANCE_BLOCKERS_KEY);
+                }
+                return Err(status);
+            }
+            result => result?,
+        };
         Ok(Response::new(SetTableLifecyclePolicyResponse {
             policy: Some(lifecycle_policy_to_proto(policy)),
             table_revision,

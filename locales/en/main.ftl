@@ -1,3 +1,7 @@
+server-ledger-negative-balance = This change would make a ledger balance negative. No changes were saved.
+server-ledger-negative-current = Resolve the current negative balances before disabling negative balances.
+server-ledger-numeric-only = Choose a numeric or money ledger column.
+server-ledger-remove-restriction = Allow negative balances before removing this ledger column.
 server-f80387174977 = Sales blueprint has missing or duplicate document bindings
 server-6072ec9ea8d1 = Sales blueprint has missing or duplicate line bindings
 server-09566761e928 = Sales bindings cannot refer to global tables

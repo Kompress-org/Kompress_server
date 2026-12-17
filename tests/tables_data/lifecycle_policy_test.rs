@@ -1344,6 +1344,80 @@ pub(super) async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i
 }
 
 #[tokio::test]
+async fn only_current_negative_balances_block_enabling_a_column_restriction() {
+    let f = Fixture::new().await;
+    let (target, moves, first) = ledger_goods(&f).await;
+    let goods = &target.table_name;
+    let second = f.post(goods, vec![("name", text("Desk"))]).await.unwrap();
+    let policy = |name: &str| TableLifecyclePolicy {
+        nonnegative_ledger_columns: [name.to_owned()].into_iter().collect(),
+        ..Default::default()
+    };
+    for name in ["ordinary", "ready", "state"] {
+        assert_code(f.set_policy(goods, policy(name)).await, Code::InvalidArgument);
+    }
+    let post = |row, count| vec![("goods", link_cell(row)), ("count", integer(count))];
+    for id in [first, second] {
+        f.post(&moves, post(id, -3)).await.unwrap();
+    }
+    let blocked = f.set_policy(goods, policy("Stock")).await.unwrap_err();
+    assert_eq!(blocked.code(), Code::FailedPrecondition);
+    let blockers = common::grpc_error::negative_balance_blockers(&blocked).unwrap();
+    assert_eq!(blockers.row_ids, [first, second]);
+    assert!(!blockers.more);
+    assert!(f.policy(&f.profile, goods).await.nonnegative_ledger_columns.is_empty());
+    let receipt = f.post(&moves, post(first, 4)).await.unwrap();
+    f.post(&moves, post(second, 3)).await.unwrap();
+    let saved = f.set_policy(goods, policy("Stock")).await.unwrap();
+    assert!(saved.nonnegative_ledger_columns.contains(&f.physical(goods, "stock").await));
+    // Reversing the original receipt would be negative in isolation.
+    f.put(&moves, receipt, vec![("count", integer(3))]).await.unwrap();
+    assert_eq!(f.read(goods, first, "stock").await, "0");
+    assert_refused(f.delete(&moves, receipt).await);
+    assert_refused(f.put(&moves, receipt, vec![("count", integer(2))]).await);
+    assert_eq!(f.read(&moves, receipt, "count").await, "3");
+    assert_eq!(f.read(goods, first, "stock").await, "0");
+    f.set_policy(goods, TableLifecyclePolicy::default()).await.unwrap();
+    f.delete(&moves, receipt).await.unwrap();
+    assert_eq!(f.read(goods, first, "stock").await, "-3");
+}
+
+#[tokio::test]
+async fn restricted_money_decimals_and_direct_ledger_entries_cannot_overdraw() {
+    use server::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind, post_quantity_entry};
+    let f = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&f).await;
+    let goods = &target.table_name;
+    f.set_policy(goods, TableLifecyclePolicy {
+        nonnegative_ledger_columns: ["weight".into(), "cost".into()].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap();
+    let movement = |mass, amount| vec![
+        ("goods", link_cell(id)),
+        ("count", integer(-1)),
+        ("mass", crate::common::decimal_cell(mass)),
+        ("amount", crate::common::money_cell(amount, "EUR")),
+    ];
+    f.post(&moves, movement("0.001", "0.01")).await.unwrap();
+    assert_refused(f.post(&moves, movement("-0.002", "1.00")).await);
+    assert_refused(f.post(&moves, movement("1", "-0.02")).await);
+    assert_eq!(f.read(goods, id, "stock").await, "-1");
+    f.post(&moves, movement("-0.001", "-0.01")).await.unwrap();
+    let stock = f.physical(goods, "stock").await;
+    f.post(&moves, vec![("goods", link_cell(id)), ("count", integer(2))]).await.unwrap();
+    f.set_policy(goods, TableLifecyclePolicy {
+        nonnegative_ledger_columns: ["stock".into()].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap();
+    assert_refused(post_quantity_entry(&f.pool, QuantityEntry {
+        source: None, corrects_entry_id: None, profile_name: f.profile.clone(),
+        name: format!("column:{}:{id}:{stock}", target.table_definition_id),
+        kind: QuantityKind::Integer, unit: "unit".into(),
+        change: QuantityChange::Subtract(rust_decimal::Decimal::ONE),
+    }).await);
+}
+
+#[tokio::test]
 async fn two_links_to_one_generation_keep_separate_movements_after_unlock_and_snapshot() {
     let fixture = Fixture::new().await;
     let (target, moves, id) = ledger_goods(&fixture).await;

@@ -97,7 +97,8 @@ pub async fn put_table_definition(
         ));
     }
     if request.add_columns.is_empty()
-        && (!request.add_indexes.is_empty() || !request.generated_aliases.is_empty())
+        && (!request.add_indexes.is_empty() || !request.generated_aliases.is_empty()
+            || !request.nonnegative_ledger_columns.is_empty())
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -114,6 +115,7 @@ pub async fn put_table_definition(
             columns: request.add_columns,
             indexes: request.add_indexes,
             generated_aliases: request.generated_aliases,
+            nonnegative_ledger_columns: request.nonnegative_ledger_columns,
         };
         if additions
             .columns

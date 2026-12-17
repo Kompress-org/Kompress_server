@@ -1,4 +1,4 @@
-//! Table ownership and profile approval. Owner links use physical column
+//! Table ownership, ledger restrictions and profile approval. Policies use physical column
 //! names in storage and public aliases in blueprints and RPCs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -218,9 +218,13 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     executor: impl PgExecutor<'_>,
     table: &ResolvedTable,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (value, row_revision, owner_alias): (serde_json::Value, i64, Option<String>) =
+    let (value, row_revision, owner_alias, ledgers): (serde_json::Value, i64, Option<String>, Vec<String>) =
         sqlx::query_as(
-            "SELECT definition.lifecycle_policy, definition.row_revision, owner_link.display_name
+            "SELECT definition.lifecycle_policy, definition.row_revision, owner_link.display_name,
+                    ARRAY(SELECT col.display_name FROM table_definition_columns col
+                          WHERE col.table_definition_id = definition.id
+                            AND col.child_link_column_id IS NULL
+                            AND (definition.lifecycle_policy->'nonnegative_ledger_columns') ? col.physical_name)
              FROM table_definitions definition
              LEFT JOIN table_definition_columns owner_link
                ON owner_link.table_definition_id = definition.id
@@ -238,27 +242,39 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     if policy.owner_link_column.is_some() && owner_alias.is_none() {
         return Err(crate::error::internal("Owner link has no public alias mapping"));
     }
+    if ledgers.len() != policy.nonnegative_ledger_columns.len() {
+        return Err(crate::error::internal("Restricted ledger has no public alias mapping"));
+    }
+    policy.nonnegative_ledger_columns = ledgers.into_iter().collect();
     policy.owner_link_column = owner_alias;
     Ok((policy, row_revision))
 }
 
-async fn resolve_owner_alias(
+async fn resolve_policy_aliases(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     policy: &mut TableLifecyclePolicy,
 ) -> Result<TableLifecyclePolicy, Status> {
     let mut public = policy.clone();
     policy.validate_invariants().map_err(invalid_policy)?;
-    if let Some(alias) = &mut policy.owner_link_column {
+    if policy.owner_link_column.is_some() || !policy.nonnegative_ledger_columns.is_empty() {
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
             &mut **tx, table_id, &[],
         )
         .await
         .map_err(crate::error::internal)?;
         let names = ColumnNames::from_mappings(&mappings)?;
-        let physical = names.physical(alias)?;
-        public.owner_link_column = Some(names.alias(physical)?.to_owned());
-        *alias = physical.to_owned();
+        if let Some(alias) = &mut policy.owner_link_column {
+            let physical = names.physical(alias)?;
+            public.owner_link_column = Some(names.alias(physical)?.to_owned());
+            *alias = physical.to_owned();
+        }
+        public.nonnegative_ledger_columns.clear();
+        for alias in std::mem::take(&mut policy.nonnegative_ledger_columns) {
+            let physical = names.physical(&alias)?;
+            public.nonnegative_ledger_columns.insert(names.alias(physical)?.to_owned());
+            policy.nonnegative_ledger_columns.insert(physical.to_owned());
+        }
     }
     Ok(public)
 }
@@ -312,7 +328,7 @@ async fn save_lifecycle_policy(
         ));
     }
 
-    let public = resolve_owner_alias(&mut tx, resolved.table_definition_id, &mut policy).await?;
+    let public = resolve_policy_aliases(&mut tx, resolved.table_definition_id, &mut policy).await?;
     let existing = load_table_lifecycle_policy(&mut *tx, resolved.table_definition_id).await?;
     // A generated collection's parent is part of the template definition.
     // Other policy edits must leave this relationship intact.
@@ -337,7 +353,7 @@ async fn save_lifecycle_policy(
     Ok((policy, row_version, public))
 }
 
-/// Ownership must be removed before its column can be removed.
+/// Column restrictions must be removed before their columns can be removed.
 pub(crate) async fn guard_column_removal(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
@@ -347,6 +363,9 @@ pub(crate) async fn guard_column_removal(
         return Ok(());
     }
     let policy = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    if removed_physical_columns.iter().any(|name| policy.nonnegative_ledger_columns.contains(name)) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-ledger-remove-restriction"));
+    }
     if policy.owner_link_column.as_ref().is_some_and(|link| removed_physical_columns.contains(link)) {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-remove-link"));
     }
@@ -490,6 +509,77 @@ async fn validate_owner_change(
     Ok(())
 }
 
+/// Only current balances matter. Read projected values and stream heads so
+/// unprojected direct entries and imported opening balances are covered too.
+/// The caller holds the same definition lock used by the deferred ledger guard.
+async fn validate_ledger_restrictions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    previous: &TableLifecyclePolicy,
+    proposed: &TableLifecyclePolicy,
+) -> Result<(), Status> {
+    use crate::catalog::shared::table_source::{load, quote};
+
+    let added: Vec<_> = proposed.nonnegative_ledger_columns
+        .difference(&previous.nonnegative_ledger_columns).cloned().collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let columns = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1 FOR UPDATE")
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut **tx, table_id, &[],
+    ).await.map_err(crate::error::internal)?;
+    let names = ColumnNames::from_mappings(&mappings)?;
+    let mut numeric = BTreeSet::new();
+    for column in crate::table_script::validation::read_columns(columns)? {
+        if column.quantity_ledger && column.field_type.is_numeric() {
+            numeric.insert(names.physical(&column.name)?.to_owned());
+        }
+    }
+    if added.iter().any(|name| !numeric.contains(name)) {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-ledger-numeric-only"));
+    }
+    let source = load(&mut **tx, table_id).await?;
+    let projected = added.iter().map(|name| format!("{} < 0", quote(name)))
+        .collect::<Vec<_>>().join(" OR ");
+    let mut row_ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT target.id FROM {} AS target
+         WHERE NOT deleted AND {} AND ({projected} OR EXISTS (
+             SELECT 1 FROM unnest($1::text[]) AS col(physical)
+             WHERE (SELECT entry.balance FROM quantity_ledger entry
+                    WHERE entry.schema_id = $2
+                      AND entry.name = $3 || target.id::text || ':' || col.physical
+                    ORDER BY entry.id DESC LIMIT 1) < 0
+         )) ORDER BY target.id LIMIT 101",
+        source.physical_relation(), source.scope_predicate(),
+    )))
+    .bind(added)
+    .bind(source.schema_id)
+    .bind(format!("column:{table_id}:"))
+    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    if !row_ids.is_empty() {
+        let more = row_ids.len() > 100;
+        row_ids.truncate(100);
+        return Err(common::grpc_error::with_negative_balance_blockers(
+            crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-current"),
+            &proto::NegativeBalanceBlockers { row_ids, more },
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn restrict_added_ledgers(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    physical: BTreeSet<String>,
+) -> Result<(), Status> {
+    let mut policy = load_table_lifecycle_policy(&mut **tx, table_id).await?;
+    policy.nonnegative_ledger_columns.extend(physical);
+    store_lifecycle_policy(tx, table_id, &policy).await?;
+    Ok(())
+}
+
 /// Stores a validated policy. Returns the definition's new revision, or
 /// `None` when the stored policy was already this one.
 async fn store_lifecycle_policy(
@@ -498,6 +588,7 @@ async fn store_lifecycle_policy(
     policy: &TableLifecyclePolicy,
 ) -> Result<Option<i64>, Status> {
     let previous = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    validate_ledger_restrictions(tx, table_definition_id, &previous, policy).await?;
     if previous.owner_link_column != policy.owner_link_column {
         validate_owner_change(tx, table_definition_id, &previous, policy).await?;
     }
@@ -516,14 +607,14 @@ async fn store_lifecycle_policy(
     Ok(Some(row_revision))
 }
 
-/// Resolve the blueprint owner alias within the import transaction.
+/// Resolve public blueprint aliases within the import transaction.
 pub(crate) async fn restore_lifecycle_policy_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     declared: &TableLifecyclePolicy,
 ) -> Result<(), Status> {
     let mut policy = declared.clone();
-    resolve_owner_alias(tx, table_definition_id, &mut policy).await?;
+    resolve_policy_aliases(tx, table_definition_id, &mut policy).await?;
     store_lifecycle_policy(tx, table_definition_id, &policy).await?;
     Ok(())
 }
@@ -581,6 +672,7 @@ pub(crate) fn lifecycle_policy_from_proto(
     };
     let policy = TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
+        nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
         on_profile_approval,
     };
     policy.validate_invariants().map_err(invalid_policy)?;
@@ -594,6 +686,7 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
     };
     proto::TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
+        nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
         on_profile_approval: on_profile_approval.into(),
     }
 }
@@ -609,9 +702,10 @@ mod tests {
     }
 
     #[test]
-    fn only_ownership_and_profile_approval_are_configurable() {
+    fn public_policy_round_trips_ownership_approval_and_ledger_restrictions() {
         let policy = TableLifecyclePolicy {
             owner_link_column: Some("Order".into()),
+            nonnegative_ledger_columns: BTreeSet::from(["Available".into()]),
             on_profile_approval: ProfileApprovalPolicy::KeepOpen,
         };
         let wire = lifecycle_policy_to_proto(policy.clone());
