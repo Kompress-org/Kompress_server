@@ -774,6 +774,25 @@ impl TablesData for TablesDataService {
         }))
     }
 
+    async fn get_record_status(
+        &self,
+        request: Request<common::proto::kompress::tables_data::GetTableDataRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RecordStatus>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        require_positive_row_id(args.id)?;
+        super::record_status::get_record_status(&self.db_pool, &role, args).await.map(Response::new)
+    }
+
+    async fn list_retired_records(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RetiredRecordsRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RetiredRecords>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        super::record_status::list_retired_records(&self.db_pool, &role, args).await.map(Response::new)
+    }
+
     async fn freeze_row(
         &self,
         request: Request<RowLifecycleActionRequest>,

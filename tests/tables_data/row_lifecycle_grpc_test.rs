@@ -293,6 +293,35 @@ fn assert_transition(
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, RetiredRecordsRequest};
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let child = f.post("lines", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    let admin = actor(&f, "record_status_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let get = GetTableDataRequest { profile_name: f.profile.clone(), table_name: "lines".into(), id: child };
+    let retired = service.retire_row(authenticated(admin, RowLifecycleActionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        expected_revision: f.revision("orders", id).await, reason: String::new(),
+    })).await.unwrap().into_inner();
+    let info = service.get_record_status(authenticated(admin, get)).await.unwrap().into_inner();
+    assert!(info.inherited && info.owner_retired && !info.manually_locked);
+    assert_eq!(info.owner_id, Some(id));
+    assert_eq!(info.owner_link_column.as_deref(), Some("order"));
+    let mut list = RetiredRecordsRequest { profile_name: f.profile.clone(), table_name: "orders".into(), after_id: 0 };
+    let page = service.list_retired_records(authenticated(admin, list.clone())).await.unwrap().into_inner();
+    assert_eq!(page.rows[0].row_revision, retired.row_revision);
+    list.after_id = id;
+    assert!(service.list_retired_records(authenticated(admin, list)).await.unwrap().into_inner().rows.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     let fixture = Fixture::new().await;
     let table = "lifecycle_records";

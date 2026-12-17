@@ -5,6 +5,7 @@ use common::field_type::FieldType;
 pub mod audit_events;
 pub mod changes;
 mod direct_navigation;
+mod record_status;
 pub mod grpc;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
