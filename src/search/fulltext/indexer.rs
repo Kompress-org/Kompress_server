@@ -1204,8 +1204,9 @@ async fn prepare_index_batch(
             resolved.table_definition_id,
         )
         .await?;
+    let held = crate::catalog::shared::link_paths::suspension_sql(source.schema_id, resolved.table_definition_id, "t.id");
     let query_str = format!(
-        "SELECT {} FROM {} t WHERE id = ANY($1)",
+        "SELECT {}, {held} -> '$labels' AS __held_labels FROM {} t WHERE id = ANY($1)",
         indexed_row_select(&columns),
         qualified_table,
     );
@@ -1422,7 +1423,8 @@ async fn load_saved_version_rows(
     projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, IndexedRow)>> {
     let query = format!(
-        "SELECT snapshot.source_row_id AS saved_row_id, snapshot.version_number AS saved_version, {}
+        "SELECT snapshot.source_row_id AS saved_row_id, snapshot.version_number AS saved_version, {},
+                snapshot.snapshot -> '$suspended_lookups' -> '$labels' AS __held_labels
          FROM table_row_versions snapshot CROSS JOIN LATERAL {} t
          WHERE snapshot.table_definition_id = $1 AND snapshot.source_row_id = ANY($2)
          ORDER BY snapshot.source_row_id, snapshot.version_number",
@@ -1448,6 +1450,8 @@ async fn decode_labelled_rows(
     use crate::catalog::shared::link_paths::{self, frozen_link};
     let mut decoded = rows.iter().map(|row| decode_current_row(row, columns))
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let held = rows.iter().map(|row| row.try_get::<Option<serde_json::Value>, _>("__held_labels"))
+        .collect::<Result<Vec<_>, _>>()?;
     for (index, column) in columns.iter().enumerate() {
         let Some(link) = column.link.as_ref().filter(|_| !projections.owns(&column.physical_name)) else { continue; };
         let keys = rows.iter().zip(&decoded).map(|(row, (_, indexed))| -> anyhow::Result<_> {
@@ -1461,11 +1465,13 @@ async fn decode_labelled_rows(
             .into_iter().collect::<Vec<_>>();
         let names = link_paths::label_rows(connection, link.target, &requested, None,
             link_paths::MAX_DEPTH - 1, InstantText::Canonical).await?;
-        for ((_, indexed), key) in decoded.iter_mut().zip(keys) {
+        for (((_, indexed), key), held) in decoded.iter_mut().zip(keys).zip(&held) {
             if let Some(id) = indexed.values.remove(&column.physical_name) {
                 indexed.link_ids.insert(column.physical_name.clone(), id);
             }
-            if let Some(parts) = key.and_then(|key| names.get(&key)) {
+            let captured: Option<Vec<String>> = held.as_ref().and_then(|values| values.get(&link.version))
+                .map(|parts| serde_json::from_value(parts.clone())).transpose()?;
+            if let Some(parts) = captured.as_ref().or_else(|| key.and_then(|key| names.get(&key))) {
                 let label = link_paths::joined(parts);
                 if !label.is_empty() { indexed.values.insert(column.physical_name.clone(), label); }
             }

@@ -351,7 +351,7 @@ pub(crate) struct LinkedInputs {
 }
 
 impl LinkedInputs {
-    /// `saved_version` is the target version a COPIED link pinned, from
+    /// `saved_version` is the target version a COPIED or suspended link pinned, from
     /// [`saved_link_version`]; `None` reads the live target row.
     pub(crate) async fn get(
         &mut self,
@@ -374,10 +374,9 @@ impl LinkedInputs {
     }
 }
 
-/// The target version a COPIED link keeps for this row: the version the
-/// written link names, else the one stored with the row while the stored link
-/// still points at the same target. `None` reads the live target: a LOOKUP
-/// link, a new row, or a link this write moved to another target.
+/// A suspended LOOKUP uses the version visible at capture. A COPIED link
+/// uses the version the write names, falling back to the stored version
+/// for an unchanged target. `None` reads the live target.
 pub(crate) async fn saved_link_version(
     tx: &mut Transaction<'_, Postgres>,
     link_column_id: i64,
@@ -396,10 +395,27 @@ pub(crate) async fn saved_link_version(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
+        Some(Cell::Integer(id)) => Some(*id),
+        _ => None,
+    });
     if crate::table_definition::models::parse_link_mode(link.mode)?
-        != common::proto::kompress::table_definition::LinkMode::Copied
+        == common::proto::kompress::table_definition::LinkMode::Lookup
     {
-        return Ok(None);
+        let Some(id) = current_row_id else { return Ok(None); };
+        return sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT (held.lookup_values -> '$links' ->> $3::text)::bigint
+             FROM table_row_lookup_suspensions held
+             JOIN active_table_definitions owner ON owner.id = held.table_definition_id AND owner.schema_id = held.schema_id
+             WHERE held.table_definition_id = $1 AND held.row_id = $2",
+        )
+        .bind(link.source_table_id)
+        .bind(id)
+        .bind(link.version_column_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map(Option::flatten)
+        .map_err(crate::error::internal);
     }
     let Some(Cell::Link { id, version }) = row_data.get(&link.link_name) else {
         return Ok(None);
@@ -414,10 +430,6 @@ pub(crate) async fn saved_link_version(
     if link.virtual_link {
         return Ok(None);
     }
-    let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
-        Some(Cell::Integer(id)) => Some(*id),
-        _ => None,
-    });
     let Some(current_row_id) = current_row_id else {
         return Ok(None);
     };

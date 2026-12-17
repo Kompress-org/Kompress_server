@@ -14,7 +14,7 @@ use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable
 use crate::catalog::shared::table_source::{self, TableSource, quote};
 use crate::tables_data::row_locks::{self, OwnerChain, owned_child_links};
 
-const CHILDREN: &str = "$owned_children";
+pub(super) const CHILDREN: &str = "$owned_children";
 
 #[derive(Serialize)]
 struct SavedGroup {
@@ -131,6 +131,17 @@ pub(crate) async fn before_change(
     owners: &OwnerChain,
     actor: Uuid,
 ) -> Result<bool, Status> {
+    before_changes(tx, owners, actor, &std::collections::BTreeMap::new()).await
+}
+
+/// When restoring a tree, some owners also change their own LOOKUPs. Apply
+/// the same preservation policy once per record for both kinds of change.
+pub(super) async fn before_changes(
+    tx: &mut Transaction<'_, Postgres>,
+    owners: &OwnerChain,
+    actor: Uuid,
+    columns: &std::collections::BTreeMap<(i64, i64), BTreeSet<String>>,
+) -> Result<bool, Status> {
     let mut saved = false;
     for level in &owners.levels {
         let table_id = level.table_id;
@@ -140,9 +151,11 @@ pub(crate) async fn before_change(
             let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision).await?;
             #[cfg(not(feature = "custom_eshop"))]
             let shared = false;
+            let mut changed = columns.get(&(table_id, row.id)).cloned().unwrap_or_default();
+            changed.insert(CHILDREN.to_owned());
             if row_versioning::needs_snapshot_before_change(
                 tx, table_id, row.id, row.version, Some(row.since), shared,
-                BTreeSet::from([CHILDREN.to_owned()]),
+                changed,
             ).await? {
                 row_versioning::preserve(
                     tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,

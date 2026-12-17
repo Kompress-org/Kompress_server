@@ -326,8 +326,140 @@ impl Fixture {
     }
 }
 
-fn owned_by(alias: &str) -> TableLifecyclePolicy {
+pub(super) fn owned_by(alias: &str) -> TableLifecyclePolicy {
     TableLifecyclePolicy { owner_link_column: Some(alias.into()), ..Default::default() }
+}
+
+pub(super) fn projected(name: &str, link: &str, source: &str, mode: LinkMode) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.into(),
+        linked_value: Some(common::proto::kompress::table_definition::LinkedValueDefinition {
+            link_column: link.into(),
+            source_column: source.into(),
+            mode: mode as i32,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+async fn reconnect(f: &Fixture, table: &str, id: i64) {
+    let mut request = common::proto::kompress::tables_data::LookupRestoreRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), ids: vec![id],
+        preview_token: String::new(),
+    };
+    let preview = server::tables_data::preview_lookup_restore(
+        &f.pool, request.clone(), Uuid::nil(), None,
+    ).await.unwrap();
+    assert!(!preview.rows.is_empty());
+    request.preview_token = preview.preview_token;
+    server::tables_data::restore_lookups(&f.pool, request, Uuid::nil(), None, &f.indexer).await.unwrap();
+}
+
+#[tokio::test]
+async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacing_copied_pins() {
+    let f = Fixture::new().await;
+    post_table_definition(&f.pool, PostTableDefinitionRequest {
+        profile_name: f.profile.clone(),
+        table_name: "customers".into(),
+        columns: vec![column("city", "text"), column("district", "text")],
+        row_display_columns: vec!["city".into()],
+        ..Default::default()
+    }).await.unwrap();
+    f.define("orders", vec![
+        column("customer", "link(customers)"),
+        projected("address", "customer", "city", LinkMode::Lookup),
+        projected("original", "customer", "city", LinkMode::Copied),
+        projected("area", "customer", "district", LinkMode::Lookup),
+        column("note", "text"),
+    ]).await;
+    let customer = f.post("customers", vec![("city", text("Bratislava"))]).await.unwrap();
+    let other = f.post("customers", vec![("city", text("Vienna"))]).await.unwrap();
+    let order = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
+    let live = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
+    f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
+    let version = f.version("customers", customer).await;
+    f.freeze("orders", order).await.unwrap();
+    assert_eq!(f.version("customers", customer).await, version);
+    f.put("customers", customer, vec![("city", text("Brno")), ("district", text("Centre"))]).await.unwrap();
+    f.unfreeze("orders", order, "reopen").await.unwrap();
+    let echoed = Value {
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
+            id: customer, version: Some(version),
+        })),
+    };
+    f.put("orders", order, vec![("note", text("edited")), ("customer", echoed)]).await.unwrap();
+    assert_refused(f.put("orders", order, vec![("customer", link_cell(other))]).await);
+    f.freeze("orders", order).await.unwrap();
+    f.unfreeze("orders", order, "reopen").await.unwrap();
+
+    let suspended = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id: order,
+    }).await.unwrap();
+    assert!(suspended.lookups_suspended);
+    assert_eq!(suspended.data["address"], "Prague");
+    assert_eq!(suspended.data["original"], "Bratislava");
+    assert_eq!(suspended.data["area"], "");
+    let saved = suspended.resolved_links["customer"].saved.as_ref().unwrap();
+    assert_eq!(saved.version, version);
+    assert_eq!(saved.row_display_values, ["Prague"]);
+    assert_eq!(saved.data["city"], "Prague");
+    assert_eq!(f.read("orders", live, "address").await, "Brno");
+    let held_version = f.version("orders", order).await;
+    f.age_tree("orders", order).await;
+    reconnect(&f, "orders", order).await;
+    assert_eq!(f.version("orders", order).await, held_version + 1);
+    assert_eq!(f.read("orders", order, "address").await, "Brno");
+    assert_eq!(f.read("orders", order, "area").await, "Centre");
+    assert_eq!(f.read("orders", order, "original").await, "Bratislava");
+    f.put("orders", order, vec![("customer", link_cell(other))]).await.unwrap();
+    assert_eq!(f.read("orders", order, "address").await, "Vienna");
+    let old = f.saved_row("orders", order, held_version).await;
+    assert!(!old.lookups_suspended);
+    assert!(!old.data.contains_key("$suspended_lookups"));
+    assert_eq!(old.data["address"], "Prague");
+    assert_eq!(old.data["area"], "");
+    assert_eq!(old.resolved_links["customer"].saved.as_ref().unwrap().row_display_values, ["Prague"]);
+}
+
+#[tokio::test]
+async fn retirement_and_sealing_suspend_nested_owned_lookups_without_locking_references() {
+    let f = Fixture::new().await;
+    f.define("cities", vec![column("name", "text")]).await;
+    f.define("customers", vec![column("city", "link(cities)")]).await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("parts", vec![
+        column("line", "link(lines)"), column("customer", "link(customers)"),
+        projected("city", "customer", "city", LinkMode::Lookup),
+        projected("address", "city", "name", LinkMode::Lookup),
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("parts", owned_by("line")).await.unwrap();
+    let a = f.post("cities", vec![("name", text("Bratislava"))]).await.unwrap();
+    let b = f.post("cities", vec![("name", text("Prague"))]).await.unwrap();
+    let customer = f.post("customers", vec![("city", link_cell(a))]).await.unwrap();
+    let order = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(order))]).await.unwrap();
+    let part = f.post("parts", vec![("line", link_cell(line)), ("customer", link_cell(customer))]).await.unwrap();
+    server::tables_data::retire_row(
+        &f.pool, &f.profile, "orders", order, f.revision("orders", order).await, None, "inactive", &f.indexer,
+    ).await.unwrap();
+    f.put("customers", customer, vec![("city", link_cell(b))]).await.unwrap();
+    f.put("cities", a, vec![("name", text("Vienna"))]).await.unwrap();
+    server::tables_data::unretire_row(
+        &f.pool, &f.profile, "orders", order, f.revision("orders", order).await, None, "active", &f.indexer,
+    ).await.unwrap();
+    assert_eq!(f.read("parts", part, "city").await, a.to_string());
+    assert_eq!(f.read("parts", part, "address").await, "Bratislava");
+    reconnect(&f, "orders", order).await;
+    assert_eq!(f.read("parts", part, "city").await, b.to_string());
+    assert_eq!(f.read("parts", part, "address").await, "Prague");
+    server::tables_data::seal_row(
+        &f.pool, &f.profile, "orders", order, f.revision("orders", order).await, None, "final",
+    ).await.unwrap();
+    f.put("cities", b, vec![("name", text("Budapest"))]).await.unwrap();
+    assert_eq!(f.read("parts", part, "address").await, "Prague");
 }
 
 #[tokio::test]
@@ -361,6 +493,7 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     f.freeze(&lines, line).await.unwrap();
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
     f.unfreeze(&lines, line, "reopen").await.unwrap();
+    reconnect(&f, &lines, line).await;
     f.put(&lines, line, vec![("invoice", link_cell(second))]).await.unwrap();
     assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
     f.delete(&orders, first).await.unwrap();

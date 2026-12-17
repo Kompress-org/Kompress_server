@@ -387,6 +387,41 @@ impl EditHistory<'_> {
     }
 }
 
+/// The caller already holds the physical row lock. Read through the storage
+/// projection so current-only module tables use their declared version.
+pub(super) async fn before_module_restore(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &TableSource,
+    record_id: i64,
+    changed: BTreeSet<String>,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let (row_version, _revision, since): (i64, i64, Option<jiff_sqlx::Timestamp>) =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT live.version, live.row_revision, COALESCE(changes.changed_at, live.created_at)
+             FROM {} live LEFT JOIN table_row_data_changes changes
+               ON changes.table_definition_id = $1 AND changes.row_id = live.id
+             WHERE live.id = $2",
+            source.read_sql(),
+        )))
+        .bind(target.table_definition_id)
+        .bind(record_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    #[cfg(feature = "custom_eshop")]
+    let shared = crate::modules::eshop::shared_revision(tx, target.table_definition_id, record_id, _revision).await?;
+    #[cfg(not(feature = "custom_eshop"))]
+    let shared = false;
+    EditHistory {
+        owners: None, target, source, record_id, row_version, shared,
+        data_since: since.map(|value| value.to_jiff()), actor,
+        confirmed: false, expected_affected_profiles: &[],
+    }.before_write(tx, changed).await?;
+    Ok(())
+}
+
 async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     mut request: PutTableDataRequest,
@@ -496,7 +531,7 @@ async fn put_table_data_attempt_with_transaction(
     let stored_columns = stored_columns.into_iter()
         .map(crate::table_definition::models::ColumnDeclaration::from_request)
         .collect::<Result<Vec<_>, _>>()?;
-    let accepted_link_versions =
+    let mut accepted_link_versions =
         super::link_projections::extract_accepted_versions(&mut data, &stored_columns)?;
 
     if let Some(column) = stored_columns
@@ -683,6 +718,25 @@ async fn put_table_data_attempt_with_transaction(
 
     let current_row_data =
         read_stored_row(&current_row, &required_columns, &logical_types, &column_mappings)?;
+    // A full form save may echo the version shown for a suspended LOOKUP.
+    // Its stored version can be older and still backs COPIED projections.
+    // Do not treat that echo as acceptance of a new copy.
+    if !accepted_link_versions.is_empty() && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM table_row_lookup_suspensions
+                       WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3)",
+    )
+    .bind(schema_id).bind(table_def.id).bind(record_id)
+    .fetch_one(&mut **tx).await.map_err(crate::error::internal)? {
+        for column in &stored_columns {
+            if column.link_mode == common::proto::kompress::table_definition::LinkMode::Lookup
+                && accepted_link_versions.contains_key(&column.name)
+                && data.get(&column.name).and_then(Cell::link_id)
+                    == current_row_data.get(&column.name).and_then(Cell::link_id)
+            {
+                accepted_link_versions.remove(&column.name);
+            }
+        }
+    }
     let capability_state = crate::capabilities::registry()
         .prepare_write(
             &mut tx,

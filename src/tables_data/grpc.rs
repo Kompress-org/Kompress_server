@@ -44,6 +44,7 @@ use common::proto::kompress::tables_data::{
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
     ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
+    LookupRestoreRequest, LookupRestoreResponse,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -175,6 +176,7 @@ fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
         RowAuditEventKind::RowSealed => AuditKind::RowSealed,
         RowAuditEventKind::RowRetired => AuditKind::RowRetired,
         RowAuditEventKind::RowUnretired => AuditKind::RowUnretired,
+        RowAuditEventKind::LookupsRestored => AuditKind::LookupsRestored,
         RowAuditEventKind::RowSoftDeleted => AuditKind::RowSoftDeleted,
         RowAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
         RowAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
@@ -192,6 +194,7 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
             AuditKind::RowSealed => RowAuditEventKind::RowSealed,
             AuditKind::RowRetired => RowAuditEventKind::RowRetired,
             AuditKind::RowUnretired => RowAuditEventKind::RowUnretired,
+            AuditKind::LookupsRestored => RowAuditEventKind::LookupsRestored,
             AuditKind::RowSoftDeleted => RowAuditEventKind::RowSoftDeleted,
             AuditKind::PeriodClosed => RowAuditEventKind::PeriodClosed,
             AuditKind::PeriodReopened => RowAuditEventKind::PeriodReopened,
@@ -867,6 +870,30 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(outcome.into()))
+    }
+
+    async fn preview_lookup_restore(
+        &self,
+        request: Request<LookupRestoreRequest>,
+    ) -> Result<Response<LookupRestoreResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let response = crate::tables_data::preview_lookup_restore(
+            &self.db_pool, request.into_inner(), actor, Some(&role),
+        ).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn restore_lookups(
+        &self,
+        request: Request<LookupRestoreRequest>,
+    ) -> Result<Response<LookupRestoreResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let response = crate::tables_data::restore_lookups(
+            &self.db_pool, request.into_inner(), actor, Some(&role), &self.indexer_tx,
+        ).await?;
+        Ok(Response::new(response))
     }
 
     async fn list_row_audit_events(
