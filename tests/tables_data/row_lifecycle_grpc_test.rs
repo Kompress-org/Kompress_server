@@ -877,6 +877,135 @@ async fn restoring_an_owner_requires_permission_on_each_affected_table() {
     service.restore_lookups(authenticated(admin, confirmed)).await.unwrap();
 }
 
+fn duplicate_confirmation(
+    user: Uuid,
+    args: common::proto::kompress::tables_data::RecordDuplicateRequest,
+    key: Uuid,
+) -> Request<common::proto::kompress::tables_data::RecordDuplicateRequest> {
+    let mut request = authenticated(user, args);
+    request.metadata_mut().insert("idempotency-key", key.to_string().parse().unwrap());
+    request.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
+    request
+}
+
+async fn duplicate_ids(f: &Fixture, table: &str) -> Vec<i64> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE NOT deleted ORDER BY id", f.relation(table),
+    ))).fetch_all(&*f.pool).await.unwrap()
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_previews() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("products", vec![column("name", "text")]).await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![
+        column("order", "link(orders)"),
+        column("product", "link(products)"),
+        projected("name at sale", "product", "name", LinkMode::Copied),
+        projected("current name", "product", "name", LinkMode::Lookup),
+    ]).await;
+    f.define("discounts", vec![column("line", "link(lines)"), column("note", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let product = f.post("products", vec![("name", text("Laptop"))]).await.unwrap();
+    let order = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(order)), ("product", link_cell(product))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", link_cell(line)), ("note", text("First"))]).await.unwrap();
+    f.put("products", product, vec![("name", text("Workstation"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_admin", rbac::ADMIN).await;
+    let limited = actor(&f, "duplicate_limited", "accountant").await;
+    for permission in [rbac::action::READ, rbac::action::INSERT] {
+        grant(&f, "accountant", &rbac::table_object(&f.profile, "orders"), permission).await;
+    }
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        data: [("title".to_owned(), text("Repeat"))].into(),
+        ..Default::default()
+    };
+    assert_code(service.preview_record_duplicate(authenticated(limited, args.clone())).await, Code::PermissionDenied);
+    let review = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert_eq!(review.rows.len(), 3);
+    assert_eq!(review.new_id, 0);
+    assert_eq!(review.rows[1].changes.len(), 1);
+    let change = &review.rows[1].changes[0];
+    assert_eq!(change.column, "name at sale");
+    assert_eq!(change.before.as_deref(), Some("Laptop"));
+    assert_eq!(change.after.as_deref(), Some("Workstation"));
+    assert_eq!(duplicate_ids(&f, "orders").await, [order]);
+
+    f.put("discounts", discount, vec![("note", text("Changed"))]).await.unwrap();
+    args.preview_token = review.preview_token;
+    assert_code(service.duplicate_record(duplicate_confirmation(admin, args.clone(), Uuid::new_v4())).await,
+        Code::FailedPrecondition);
+    assert_eq!(duplicate_ids(&f, "orders").await, [order]);
+
+    f.freeze("orders", order).await.unwrap();
+    args.expected_revision = f.revision("orders", order).await;
+    args.preview_token.clear();
+    let review = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    args.preview_token = review.preview_token;
+    let key = Uuid::new_v4();
+    let repeated = service.duplicate_record(duplicate_confirmation(admin, args.clone(), key)).await.unwrap().into_inner();
+    let retry = service.duplicate_record(duplicate_confirmation(admin, args.clone(), key)).await.unwrap().into_inner();
+    assert_eq!(repeated.new_id, retry.new_id);
+    assert_eq!(duplicate_ids(&f, "orders").await, [order, repeated.new_id]);
+    assert_eq!(duplicate_ids(&f, "products").await, [product]);
+    let new_line = duplicate_ids(&f, "lines").await[1];
+    let new_discount = duplicate_ids(&f, "discounts").await[1];
+    assert_eq!(f.read("orders", repeated.new_id, "title").await, "Repeat");
+    assert_eq!(f.read("lines", new_line, "order").await, repeated.new_id.to_string());
+    assert_eq!(f.read("lines", new_line, "product").await, product.to_string());
+    assert_eq!(f.read("lines", new_line, "name at sale").await, "Laptop");
+    assert_eq!(f.read("lines", new_line, "current name").await, "Workstation");
+    assert_eq!(f.read("discounts", new_discount, "line").await, new_line.to_string());
+    f.put("discounts", new_discount, vec![("note", text("Independent"))]).await.unwrap();
+    assert_eq!(f.read("discounts", discount, "note").await, "Changed");
+
+    args.refresh_copied = true;
+    service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap();
+    let refreshed = duplicate_ids(&f, "lines").await[2];
+    assert_eq!(f.read("lines", refreshed, "name at sale").await, "Workstation");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_rolls_back_the_new_root_when_a_child_needs_a_unique_value() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    let mut code = column("code", "text");
+    code.required = true;
+    code.unique = true;
+    f.define("items", vec![column("order", "link(orders)"), code]).await;
+    f.set_policy("items", owned_by("order")).await.unwrap();
+    let order = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let item = f.post("items", vec![("order", link_cell(order)), ("code", text("X"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        ..Default::default()
+    };
+    args.preview_token = service.preview_record_duplicate(authenticated(admin, args.clone()))
+        .await.unwrap().into_inner().preview_token;
+    service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap_err();
+    assert_eq!(duplicate_ids(&f, "orders").await, [order]);
+    assert_eq!(duplicate_ids(&f, "items").await, [item]);
+}
+
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn restore_preview_is_revision_bound_and_restoration_preserves_both_generations() {

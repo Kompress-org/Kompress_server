@@ -45,6 +45,7 @@ use common::proto::kompress::tables_data::{
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
     ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
     LookupRestoreRequest, LookupRestoreResponse,
+    RecordDuplicateRequest, RecordDuplicateResponse,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -133,6 +134,20 @@ fn require_positive_row_id(id: i64) -> Result<(), Status> {
 }
 
 impl TablesDataService {
+    async fn run_duplicate(
+        &self,
+        request: Request<RecordDuplicateRequest>,
+        operation: Option<Uuid>,
+    ) -> Result<Response<RecordDuplicateResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let response = crate::tables_data::operations::record_duplicate::duplicate(
+            &self.db_pool, request.into_inner(), actor, &role, &preferences, &self.indexer_tx, operation,
+        ).await?;
+        Ok(Response::new(response))
+    }
+
     async fn restore_version(
         &self,
         request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
@@ -910,6 +925,21 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(outcome.into()))
+    }
+
+    async fn preview_record_duplicate(
+        &self,
+        request: Request<RecordDuplicateRequest>,
+    ) -> Result<Response<RecordDuplicateResponse>, Status> {
+        self.run_duplicate(request, None).await
+    }
+
+    async fn duplicate_record(
+        &self,
+        request: Request<RecordDuplicateRequest>,
+    ) -> Result<Response<RecordDuplicateResponse>, Status> {
+        let key = require_post_operation(&request, Timestamp::now())?;
+        self.run_duplicate(request, Some(key)).await
     }
 
     async fn preview_lookup_restore(

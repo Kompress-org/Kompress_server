@@ -314,6 +314,12 @@ pub(crate) enum IncomingRow<'a> {
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
     },
+    /// Editable data and trusted COPIED values read by the duplication planner.
+    Duplicate {
+        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
+        original_id: i64,
+        terms: super::record_duplicate::OriginalTerms,
+    },
     /// A row a server-side module built, already keyed by physical column.
     Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
 }
@@ -542,6 +548,7 @@ async fn post_table_data_attempt(
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
+    let mut duplicate_terms = None;
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
@@ -560,6 +567,10 @@ async fn post_table_data_attempt(
             // Rows are created live; deletion goes through `delete_table_data`.
             &[],
         )?,
+        IncomingRow::Duplicate { data, original_id, terms } => {
+            duplicate_terms = Some((original_id, terms));
+            data
+        }
         IncomingRow::Physical(data) => data,
     };
     let import_assertions = if import_links.is_some() {
@@ -743,8 +754,14 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    let link_writes =
+    let mut link_writes =
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
+    // Only the server-side duplication planner can supply original terms.
+    // Calculated links must not refresh unrelated pins on a later pass.
+    let duplicate_inputs = duplicate_terms.as_ref().map(|(_, terms)| {
+        terms.apply(&data, &mut link_writes);
+        data.clone()
+    });
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
@@ -955,7 +972,7 @@ async fn post_table_data_attempt(
             script_data.insert(target_column.clone(), expected_value);
             super::link_projections::refresh_calculated_link(
                 &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-                None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+                duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes,
             ).await?;
             continue;
         };
@@ -976,7 +993,7 @@ async fn post_table_data_attempt(
             data.insert(target_column.clone(), user_value);
             super::link_projections::refresh_calculated_link(
                 &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-                None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+                duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes,
             ).await?;
             continue;
         }
@@ -1007,7 +1024,7 @@ async fn post_table_data_attempt(
         data.insert(target_column.clone(), expected_value);
         super::link_projections::refresh_calculated_link(
             &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-            None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+            duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes,
         ).await?;
     }
     if let Some(assertions) = import_assertions {
@@ -1189,6 +1206,9 @@ async fn post_table_data_attempt(
 
     if writes_links {
         super::link_positions::after_write(tx, table_def.id, &source, inserted_id, None).await?;
+        if let Some((original_id, _)) = duplicate_terms {
+            super::link_positions::copy_unchanged(tx, table_def.id, original_id, 0, inserted_id).await?;
+        }
     }
 
     for entry in &script_overrides {

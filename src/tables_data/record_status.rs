@@ -58,6 +58,9 @@ pub(super) async fn get_record_status(
         let state = FreezeState::parse(&row.1)?;
         if table_id == target.table_definition_id {
             result.supported = true;
+            result.dynamic = source.storage.is_none() && sqlx::query_scalar::<_, bool>(
+                "SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1"
+            ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
             result.row_revision = row.0;
             result.freeze_state = state_code(state);
             result.retired_at = row.2.map(|ts| ts.to_jiff().to_string());
