@@ -348,6 +348,18 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    if let Some(held) = sqlx::query_scalar::<_, Value>(
+        "SELECT lookup_values FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    )
+    .bind(target.schema_id)
+    .bind(target.table_definition_id)
+    .bind(row_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(row_error)? {
+        snapshot["$suspended_lookups"] = held;
+    }
     let balances = ledger_balances(tx, target.table_definition_id, &columns, &row).await?;
     if !balances.is_empty() {
         let ids = crate::ledgers::numeric::ledger::column_entry_ids(
@@ -510,6 +522,9 @@ async fn store_row_snapshot(
              JOIN table_definition_columns col ON col.id = link.column_id
              WHERE saved.snapshot ->> col.physical_name IS NOT NULL
                AND saved.snapshot ->> link.version_column_name IS NOT NULL
+             UNION ALL
+             SELECT (pin ->> 'table')::bigint, (pin ->> 'id')::bigint, (pin ->> 'version')::bigint
+             FROM saved CROSS JOIN LATERAL jsonb_array_elements(saved.snapshot -> '$suspended_lookups' -> '$pins') pin
              ON CONFLICT DO NOTHING
          )
          SELECT saved_at FROM saved",
@@ -663,7 +678,7 @@ pub async fn row_version_has_references(
     Ok(!profiles_using_version(tx, target, row_id, version)
         .await?
         .is_empty()
-        || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version]).await?)
+        || saved_rows_reference(tx, target.table_definition_id, &[row_id], &[version], true).await?)
 }
 
 /// Register indirect reads of current versions in the same index used by
@@ -696,6 +711,7 @@ async fn saved_rows_reference(
     table_id: i64,
     ids: &[i64],
     versions: &[i64],
+    include_lookup_pins: bool,
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
         "SELECT EXISTS (
@@ -703,11 +719,18 @@ async fn saved_rows_reference(
              JOIN UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
                ON target.id = saved.target_row_id AND target.version = saved.target_version
              WHERE saved.target_table_id = $1
-         )",
+         ) OR ($4 AND EXISTS (
+             SELECT 1 FROM UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
+             JOIN table_row_lookup_suspensions held
+               ON (held.lookup_values -> '$pins') @> jsonb_build_array(
+                  jsonb_build_object('table', $1::bigint, 'id', target.id, 'version', target.version)
+               )
+         ))",
     )
     .bind(table_id)
     .bind(ids)
     .bind(versions)
+    .bind(include_lookup_pins)
     .fetch_one(&mut **tx)
     .await
     .map_err(internal("check saved row links"))
@@ -846,7 +869,10 @@ fn walk_impact<'a, 'c: 'a>(
             return Ok(false);
         }
         let (ids, versions): (Vec<i64>, Vec<i64>) = rows.into_iter().unzip();
-        if saved_rows_reference(tx, table_definition_id, &ids, &versions).await? {
+        // A child can display its owner's label. Editing a sibling changes
+        // membership only, never a scalar that label or a LOOKUP can read.
+        let affects_lookup = changed.iter().any(|key| key != super::owned_history::CHILDREN);
+        if saved_rows_reference(tx, table_definition_id, &ids, &versions, affects_lookup).await? {
             let Some(impact) = report.as_deref_mut() else {
                 return Ok(true);
             };

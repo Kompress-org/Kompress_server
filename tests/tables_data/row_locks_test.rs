@@ -486,6 +486,46 @@ async fn goods_and_moves(fixture: &Fixture) -> (String, String) {
 }
 
 #[tokio::test]
+async fn module_batch_locks_suspend_lookups_but_column_locks_do_not() {
+    use common::proto::kompress::table_definition::LinkedValueDefinition;
+    use server::tables_data::row_locks::acquire_row_locks_batch_in_tx;
+
+    let fixture = Fixture::new().await;
+    fixture.define("customers", vec![column("city", "text")]).await;
+    fixture.define("orders", vec![
+        column("customer", "link(customers)"),
+        column("memo", "text"),
+        ColumnDefinition {
+            name: "address".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "customer".into(), source_column: "city".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ]).await;
+    let customer = fixture.post("customers", vec![("city", text("A"))]).await.unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(fixture.post("orders", vec![("customer", link_cell(customer))]).await.unwrap());
+    }
+    fixture.acquire("orders", ids[2], RowLockSpec {
+        locked_columns: vec![fixture.physical("orders", "memo").await],
+        ..spec("partial", RowLockLevel::Columns)
+    }).await.unwrap();
+    let (schema, table) = fixture.ids("orders").await;
+    let mut tx = fixture.pool.begin().await.unwrap();
+    acquire_row_locks_batch_in_tx(&mut tx, schema, table, &ids[..2], &spec("period", RowLockLevel::Frozen))
+        .await.unwrap();
+    tx.commit().await.unwrap();
+    fixture.release("orders", ids[0], "period").await.unwrap();
+    fixture.put("customers", customer, vec![("city", text("B"))]).await.unwrap();
+    assert_eq!(fixture.read("orders", ids[0], "address").await, "A");
+    assert_eq!(fixture.read("orders", ids[1], "address").await, "A");
+    assert_eq!(fixture.read("orders", ids[2], "address").await, "B");
+}
+
+#[tokio::test]
 async fn module_locks_block_ledger_postings_on_the_locked_row_only() {
     let fixture = Fixture::new().await;
     let (goods, moves) = goods_and_moves(&fixture).await;

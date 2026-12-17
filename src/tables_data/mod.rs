@@ -14,6 +14,7 @@ pub(crate) mod retry;
 pub mod row_locks;
 pub(crate) mod status;
 
+pub use operations::lookup_restore::{preview_lookup_restore, restore_lookups};
 pub use operations::row_versioning::{row_version_ledger_entry_ids, verify_row_version_digest};
 pub use operations::{
     RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row,

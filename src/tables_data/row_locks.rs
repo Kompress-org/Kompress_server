@@ -9,6 +9,9 @@
 //! Every query here binds `schema_id`: `table_row_locks` is shared by all
 //! profiles.
 
+mod lookup;
+pub(crate) use lookup::{lock_owned_children, lookup_columns, lookup_labels};
+
 use std::collections::BTreeSet;
 
 use sqlx::{PgConnection, Postgres, Row, Transaction};
@@ -175,6 +178,7 @@ impl RowLockRecord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowMutationKind {
     Update,
+    RestoreLookups,
     Delete,
     SaveVersion,
 }
@@ -300,6 +304,9 @@ async fn acquire_row_lock_changing(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     let record = RowLockRecord::from_row(&row)?;
+    if spec.lock_level != RowLockLevel::Columns {
+        lookup::suspend(tx, table_definition_id, source, &[row_id]).await?;
+    }
     sync_freeze_state(
         tx,
         source,
@@ -540,6 +547,9 @@ pub async fn acquire_row_locks_batch_in_tx(
     .map_err(|error| {
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
+    if spec.lock_level != RowLockLevel::Columns {
+        lookup::suspend(tx, table_definition_id, &source, &live).await?;
+    }
     if changes_state {
         sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
     }
@@ -800,7 +810,7 @@ async fn sync_freeze_states(
 }
 
 /// Refuses a generic write the row's locks forbid. `changed_physical_columns`
-/// matters only for `Update` against column locks.
+/// covers explicit and calculated edits as well as LOOKUP restoration.
 pub async fn guard_row_mutation(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -823,7 +833,7 @@ pub async fn guard_row_mutation(
                     &[("owner", lock.owner())],
                 ));
             }
-            RowMutationKind::Update => {
+            RowMutationKind::Update | RowMutationKind::RestoreLookups => {
                 if let Some(column) = changed_physical_columns
                     .iter()
                     .find(|column| lock.locked_columns.contains(column))
@@ -833,6 +843,9 @@ pub async fn guard_row_mutation(
             }
             RowMutationKind::SaveVersion => {}
         }
+    }
+    if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty() {
+        lookup::guard_retarget(tx, schema_id, table_definition_id, row_id, changed_physical_columns).await?;
     }
     Ok(())
 }
@@ -1092,6 +1105,7 @@ pub(crate) async fn owner_link(
 enum OwnerAccess {
     Change,
     Reference,
+    CheckEditable,
 }
 
 /// Walk live owner IDs even when the link's display values are COPIED.
@@ -1101,7 +1115,7 @@ async fn lock_owners(
     mut table_id: i64,
     mut ids: BTreeSet<i64>,
     access: OwnerAccess,
-) -> Result<OwnerChain, Status> {
+) -> Result<Option<OwnerChain>, Status> {
     let mut levels = Vec::new();
     let mut seen = BTreeSet::new();
     loop {
@@ -1121,7 +1135,7 @@ async fn lock_owners(
         // Serialize changes to the same tree, but allow independent references
         // to coexist with each other and with ledger balance updates.
         let lock = match access {
-            OwnerAccess::Change => "NO KEY UPDATE",
+            OwnerAccess::Change | OwnerAccess::CheckEditable => "NO KEY UPDATE",
             OwnerAccess::Reference => "KEY SHARE",
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1151,7 +1165,10 @@ async fn lock_owners(
             let state = FreezeState::parse(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
-            if retired || (access == OwnerAccess::Change && state != FreezeState::Open) {
+            if retired || (access != OwnerAccess::Reference && state != FreezeState::Open) {
+                if access == OwnerAccess::CheckEditable {
+                    return Ok(None);
+                }
                 let key = if retired {
                     "server-owner-retired"
                 } else if state == FreezeState::Sealed {
@@ -1183,7 +1200,7 @@ async fn lock_owners(
             levels.push(OwnerLevel { table_id, source, rows: members });
         }
         let Some((parent_table, _)) = parent else {
-            return Ok(OwnerChain { levels });
+            return Ok(Some(OwnerChain { levels }));
         };
         table_id = parent_table;
         ids = next;
@@ -1195,7 +1212,18 @@ pub(crate) async fn guard_owner_chain(
     parent: i64,
     ids: BTreeSet<i64>,
 ) -> Result<OwnerChain, Status> {
-    lock_owners(tx, parent, ids, OwnerAccess::Change).await
+    lock_owners(tx, parent, ids, OwnerAccess::Change).await?.ok_or_else(missing_owner)
+}
+
+/// A selection may begin midway through an ownership tree. Skip explicitly
+/// restricted branches, while propagating corruption and query failures.
+pub(crate) async fn owners_editable(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    owner_id: i64,
+) -> Result<bool, Status> {
+    Ok(lock_owners(tx, table_id, BTreeSet::from([owner_id]), OwnerAccess::CheckEditable)
+        .await?.is_some())
 }
 
 /// A new reference may point at a locked row but not a retired one.
@@ -1208,7 +1236,7 @@ pub(crate) async fn guard_reference_owners(
 ) -> Result<(), Status> {
     if source.storage.is_none() && let Some((parent, column)) = owner_link(tx, table_id).await? {
         let id = stored_parent(tx, source, &column, row_id).await?.ok_or_else(missing_owner)?;
-        lock_owners(tx, parent, BTreeSet::from([id]), OwnerAccess::Reference).await?;
+        let _ = lock_owners(tx, parent, BTreeSet::from([id]), OwnerAccess::Reference).await?;
     }
     Ok(())
 }
@@ -1365,7 +1393,7 @@ pub(crate) async fn guard_owner_on_delete(
 /// Keep the same definition locks for deletion and history, including links
 /// whose ownership could be enabled by a concurrent policy change.
 pub(crate) async fn owned_child_links(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     table_id: i64,
     schema_id: i64,
 ) -> Result<Vec<(i64, i64, String)>, Status> {
@@ -1379,7 +1407,7 @@ pub(crate) async fn owned_child_links(
     )
     .bind(table_id)
     .bind(schema_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
     Ok(incoming.into_iter().filter_map(|(id, column_id, column, owner)| {

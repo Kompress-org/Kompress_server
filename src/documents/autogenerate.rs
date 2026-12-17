@@ -31,7 +31,8 @@ struct Binding {
 
 struct SourceStep {
     target: repo::SourceColumn,
-    version_column: Option<String>,
+    version_column: String,
+    copied: bool,
 }
 
 struct Scope {
@@ -376,7 +377,7 @@ async fn load_plan(
                             &[("v0", path.clone())],
                         ))?;
                     frozen = link_paths::frozen_link(link.mode, frozen);
-                    steps.push(SourceStep { target, version_column: frozen.then(|| link.version_column.clone()) });
+                    steps.push(SourceStep { target, version_column: link.version_column.clone(), copied: frozen });
                     owner = target;
                 }
                 steps
@@ -633,6 +634,7 @@ async fn read_row(
     let items = crate::column_types::row_currency::currency_select_items(columns, "current_row.", &sources)?;
     let currencies = items.into_iter().map(|item| format!(", {item}")).collect::<String>();
     let frozen = version.filter(|_| source.history() == HistoryPolicy::ManagedVersions);
+    let held = link_paths::suspension_sql(source.schema_id, table, "current_row.id");
     let row = if let Some(version) = frozen {
         // Use the record reader's frozen projection even while this version is
         // still current. Hold it stable until the draft registers its reads.
@@ -640,14 +642,16 @@ async fn read_row(
         let relation = source.physical_relation();
         let scope = source.scope_predicate();
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT current_row.*{currencies}, current_row_saved_version.version_number AS __saved_version
+            "SELECT current_row.*{currencies}, current_row_saved_version.version_number AS __saved_version,
+                    CASE WHEN current_row_saved_version.id IS NULL THEN {held} -> '$links'
+                         ELSE current_row_saved_version.snapshot -> '$suspended_lookups' -> '$links' END AS __lookup_versions
              FROM (SELECT * FROM {relation} WHERE id = $1 AND {scope} FOR SHARE) live {at_version}
              WHERE current_row.id IS NOT NULL AND (live.deleted = FALSE OR current_row_saved_version.id IS NOT NULL)"
         ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
     } else {
         let qualified = source.read_sql();
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT current_row.*{currencies}
+            "SELECT current_row.*{currencies}, {held} -> '$links' AS __lookup_versions
              FROM {qualified} current_row WHERE id = $1 AND deleted = FALSE
                AND ($2::bigint IS NULL OR current_row.version = $2)"
         ))).bind(record).bind(version).fetch_optional(&mut **tx).await?
@@ -742,9 +746,13 @@ fn hydrate<'a>(
                     set_path(&mut data, &binding.relative, Value::String(String::new()))?;
                     continue 'fields;
                 };
-                let version = source.version_column.as_deref()
-                    .map(|name| linked_row.as_ref().unwrap_or(&row).try_get::<i64, _>(name))
-                    .transpose()?;
+                let input = linked_row.as_ref().unwrap_or(&row);
+                let held: Option<Value> = input.try_get("__lookup_versions")?;
+                let version = match held.and_then(|values| values[source.version_column.as_str()].as_i64()) {
+                    Some(version) => Some(version),
+                    None if source.copied || parent_frozen => Some(input.try_get::<i64, _>(source.version_column.as_str())?),
+                    None => None,
+                };
                 table = source.target.table;
                 current = id;
                 linked_columns = load_table_column_mappings(&mut **tx, table, &[]).await?;

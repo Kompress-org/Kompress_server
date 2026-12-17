@@ -24,6 +24,20 @@ CREATE TABLE table_row_locks (
 
 CREATE INDEX table_row_locks_target ON table_row_locks (schema_id, table_definition_id, row_id);
 
+-- A suspension outlives the lock and is removed only on explicit restoration
+-- or row deletion. The snapshot contains physical output names, including
+-- captured SQL NULLs. A lookup target remains protected until restoration.
+CREATE TABLE table_row_lookup_suspensions (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    row_id BIGINT NOT NULL,
+    lookup_values JSONB NOT NULL,
+    PRIMARY KEY (schema_id, table_definition_id, row_id)
+);
+
+CREATE INDEX table_row_lookup_targets
+    ON table_row_lookup_suspensions USING GIN ((lookup_values -> '$pins') jsonb_path_ops);
+
 -- A sealed lock is permanent: no writer may change or remove it.
 CREATE FUNCTION public.protect_table_row_locks()
 RETURNS TRIGGER

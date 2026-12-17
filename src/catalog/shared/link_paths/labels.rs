@@ -22,7 +22,7 @@ use futures::future::BoxFuture;
 use tonic::Status;
 
 use crate::tables_data::operations::get_table_data::{
-    BatchedLinkRow, LinkColumnPlan, TableReadPlan, load_link_rows_batch, load_table_read_plan,
+    BatchedLinkRow, LinkColumnPlan, LinkRead, TableReadPlan, load_link_rows_batch, load_table_read_plan,
 };
 use crate::catalog::shared::read_plan_cache::ReadPlans;
 use crate::catalog::shared::table_resolution::ResolvedTable;
@@ -138,7 +138,7 @@ impl LinkLabels<'_> {
         &'s self,
         plan: &'s TableReadPlan,
         rows: &'s [&'s HashMap<String, String>],
-        versions: &'s [HashMap<String, i64>],
+        versions: &'s [HashMap<String, LinkRead>],
         labelled: Labelled,
         depth: usize,
         frozen: bool,
@@ -148,10 +148,14 @@ impl LinkLabels<'_> {
                 Labelled::Display => plan.row_display_columns.contains(&link.display_name),
                 Labelled::All => true,
             }).collect::<Vec<_>>();
-            let key = |row: &HashMap<String, String>, versions: &HashMap<String, i64>, link: &LinkColumnPlan| {
+            let key = |row: &HashMap<String, String>, versions: &HashMap<String, LinkRead>, link: &LinkColumnPlan| {
                 let id = linked_id(row, link)?;
+                let read = versions.get(&link.display_name);
+                if read.is_some_and(|link| link.label.is_some()) {
+                    return None;
+                }
                 let version = if !super::frozen_link(link.mode, frozen) { 0 }
-                    else { *versions.get(&link.display_name)? };
+                    else { read?.version };
                 Some((id, version))
             };
             let mut wanted = HashMap::<i64, (&ResolvedTable, BTreeSet<(i64, i64)>)>::new();
@@ -179,6 +183,10 @@ impl LinkLabels<'_> {
 
             Ok(rows.iter().zip(versions).map(|(row, versions)| {
                 links.iter().filter_map(|link| {
+                    if let Some(label) = versions.get(&link.display_name).and_then(|link| link.label.as_ref()) {
+                        return label.iter().any(|part| !part.is_empty())
+                            .then(|| (link.display_name.clone(), label.clone()));
+                    }
                     let (id, version) = key(row, versions, link)?;
                     let name = names.get(&(link.target.table_definition_id, id, version))?;
                     Some((link.display_name.clone(), name.clone()))
@@ -270,6 +278,8 @@ pub(crate) fn label_rows<'a>(
             }
         }
         let current = source.read_sql();
+        let held = super::suspension_sql(source.schema_id, table_id, "candidate.id");
+        let labels = format!("({held} -> '$labels') AS __held_labels");
         let candidate = format!("SELECT live.* FROM {current} live WHERE live.id = requested.id AND live.deleted = FALSE
                      AND (requested.saved_version = 0 OR requested.saved_version = 1)");
         // Select columns outside the branch: module read sources normalize
@@ -279,17 +289,19 @@ pub(crate) fn label_rows<'a>(
             // fields in physical snapshots that their public read source omits.
             let at_version = super::join_at_version(&source, table_id, "current_source", "requested.saved_version", "candidate");
             format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-                     SELECT {} FROM requested JOIN {current} candidate ON candidate.id = requested.id
+                     SELECT {}, {labels} FROM requested JOIN {current} candidate ON candidate.id = requested.id
                      WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
                      UNION ALL
-                     SELECT {} FROM requested JOIN {current} current_source ON current_source.id = requested.id
+                     SELECT {}, CASE WHEN candidate_saved_version.id IS NULL THEN {held} -> '$labels'
+                                     ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END
+                     FROM requested JOIN {current} current_source ON current_source.id = requested.id
                      {at_version}
                      WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
                        AND (current_source.deleted = FALSE OR candidate_saved_version.id IS NOT NULL)",
                 selections.join(", "), selections.join(", "))
         } else {
             format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-                     SELECT {} FROM requested CROSS JOIN LATERAL ({candidate}) candidate", selections.join(", "))
+                     SELECT {}, {labels} FROM requested CROSS JOIN LATERAL ({candidate}) candidate", selections.join(", "))
         };
         let ids = requested.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         let versions = requested.iter().map(|(_, version)| *version).collect::<Vec<_>>();
@@ -301,6 +313,7 @@ pub(crate) fn label_rows<'a>(
         for row in rows {
             let key = (row.try_get::<i64, _>("__id").map_err(crate::error::internal)?,
                 row.try_get::<i64, _>("__version").map_err(crate::error::internal)?);
+            let held: Option<serde_json::Value> = row.try_get("__held_labels").map_err(crate::error::internal)?;
             let mut parts = Vec::new();
             for (index, column) in columns.iter().enumerate() {
                 let currency = if column.row_currency.currency_key().is_some() {
@@ -311,7 +324,12 @@ pub(crate) fn label_rows<'a>(
                 if let Some(alias) = aliases.get(&column.display_name).and_then(|values| values.get(&part)) { part = alias.clone(); }
                 if depth > 0 {
                     if let Some(link) = links.get(&column.id) {
-                        if let Ok(id) = part.parse::<i64>() {
+                        if let Some(label) = held.as_ref().and_then(|values| values.get(&link.version_column)) {
+                            let label: Vec<String> = serde_json::from_value(label.clone()).map_err(crate::error::internal)?;
+                            if label.iter().any(|value| !value.is_empty()) {
+                                part = joined(&label);
+                            }
+                        } else if let Ok(id) = part.parse::<i64>() {
                             let version = if !super::frozen_link(link.mode, key.1 != 0) { Some(0) }
                                 else { row.try_get::<Option<i64>, _>(format!("__link_{index}").as_str()).map_err(crate::error::internal)? };
                             if let Some(version) = version {

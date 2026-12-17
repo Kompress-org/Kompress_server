@@ -299,17 +299,33 @@ fn compile_table(
             kept.push(output.clone());
             output.clone()
         };
-        let mut live_columns = format!("{} AS {}", lookup(&source, &sql_type, false)?, quote(&copied));
-        let mut frozen_columns = format!("{} AS {}", lookup(&source, &sql_type, true)?, quote(&copied));
+        // A suspension stores the result, including a real NULL. Testing
+        // key presence keeps that NULL distinct from a missing capture.
+        // Never substitute the live suspension into an older row snapshot.
+        let projected = |column: &str, output: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
+            let resolved = lookup(column, sql_type, frozen)?;
+            if mode != common::proto::kompress::table_definition::LinkMode::Lookup {
+                return Ok(resolved);
+            }
+            let held = if frozen {
+                "(link_snapshot.value -> '$suspended_lookups')".to_owned()
+            } else {
+                suspension_sql(owner.schema_id, table_id, &format!("{owner_alias}.id"))
+            };
+            let key = output.replace('\'', "''");
+            Ok(format!("CASE WHEN {held} ? '{key}' THEN ({held} ->> '{key}')::{sql_type} ELSE {resolved} END"))
+        };
+        let mut live_columns = format!("{} AS {}", projected(&source, &output, &sql_type, false)?, quote(&copied));
+        let mut frozen_columns = format!("{} AS {}", projected(&source, &output, &sql_type, true)?, quote(&copied));
         if let Some(output_version) = output_version {
             kept.push(output_version.clone());
             let source_version = row.source_version.clone()
                 .ok_or_else(|| crate::error::internal("Linked value source has no version column"))?;
             live_columns.push_str(&format!(
-                ", {} AS {}", lookup(&source_version, "BIGINT", false)?, quote(&output_version)
+                ", {} AS {}", projected(&source_version, &output_version, "BIGINT", false)?, quote(&output_version)
             ));
             frozen_columns.push_str(&format!(
-                ", {} AS {}", lookup(&source_version, "BIGINT", true)?, quote(&output_version)
+                ", {} AS {}", projected(&source_version, &output_version, "BIGINT", true)?, quote(&output_version)
             ));
         }
         select = format!("SELECT {owner_alias}.*, {live_columns} FROM ({select}) {owner_alias}");
@@ -416,12 +432,31 @@ pub(crate) async fn row_links(
     }))).collect()
 }
 
+/// Keep the suspension in a scalar subquery. Callers can still lock the
+/// physical owner FOR UPDATE without attempting to lock a nullable join.
+pub(crate) fn suspension_sql(schema_id: i64, table_id: i64, id: &str) -> String {
+    format!(
+        "(SELECT lookup_values FROM table_row_lookup_suspensions held_lookups
+          WHERE held_lookups.schema_id = {schema_id} AND held_lookups.table_definition_id = {table_id}
+            AND held_lookups.row_id = {id})"
+    )
+}
+
+pub(crate) fn current_snapshot(source: &TableSource, table_id: i64, alias: &str) -> String {
+    if source.link_paths.is_none() {
+        return format!("to_jsonb({alias})");
+    }
+    let held = suspension_sql(source.schema_id, table_id, &format!("{alias}.id"));
+    format!("to_jsonb({alias}) || jsonb_build_object('$suspended_lookups', {held})")
+}
+
 /// Joins `{alias}`, the row `{current}` at `version`: the current row when the
 /// versions match, else its saved snapshot. `{alias}.id` is NULL when
 /// neither exists; `{alias}_saved_version` is the saved version that was used.
 pub(crate) fn join_at_version(source: &TableSource, table_id: i64, current: &str, version: &str, alias: &str) -> String {
+    let live = current_snapshot(source, table_id, current);
     let snapshot = source.snapshot_sql(&format!(
-        "CASE WHEN {version} = {current}.version THEN to_jsonb({current}) ELSE {alias}_saved_version.snapshot END"
+        "CASE WHEN {version} = {current}.version THEN {live} ELSE {alias}_saved_version.snapshot END"
     ));
     format!(
         "LEFT JOIN table_row_versions {alias}_saved_version ON {alias}_saved_version.table_definition_id = {table_id} \
