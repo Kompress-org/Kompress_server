@@ -871,7 +871,7 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
 #[parallel(db)]
 async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_blueprints() {
     use server::table_definition::lifecycle_policy::{
-        ProfileApprovalPolicy, TableLifecyclePolicy, TableLifecyclePreset,
+        ProfileApprovalPolicy, TableLifecyclePolicy,
         load_table_lifecycle_policy, set_table_lifecycle_policy,
     };
 
@@ -934,32 +934,20 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         .expect("create source table");
     }
 
-    let doc_policy = TableLifecyclePolicy {
+    let order_policy = TableLifecyclePolicy {
         on_profile_approval: ProfileApprovalPolicy::KeepOpen,
-        ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document)
+        ..TableLifecyclePolicy::default()
     };
-    set_table_lifecycle_policy(&source_pool, &source_profile, "orders", doc_policy.clone(), 1)
+    set_table_lifecycle_policy(&source_pool, &source_profile, "orders", order_policy.clone(), 1)
         .await
         .expect("set orders policy");
     let line_policy = TableLifecyclePolicy {
-        parent_freeze_link_column: Some("Parent Order".into()),
         owner_link_column: Some("Parent Order".into()),
         ..TableLifecyclePolicy::default()
     };
     set_table_lifecycle_policy(&source_pool, &source_profile, "order_lines", line_policy, 1)
         .await
         .expect("set order_lines policy");
-    let append_only = TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly);
-    set_table_lifecycle_policy(
-        &source_pool,
-        &source_profile,
-        "audit_trail",
-        append_only.clone(),
-        1,
-    )
-    .await
-    .expect("set audit_trail policy");
-
     let blueprint_json = export_profile_blueprint(
         &source_pool,
         ExportProfileBlueprintRequest {
@@ -971,7 +959,7 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     .expect("export blueprint")
     .blueprint_json;
 
-    // Exported blueprint stores parent_freeze_link_column by public display alias.
+    // The blueprint stores the owner link by its public display alias.
     let parsed = common::blueprint::parse(&blueprint_json).expect("parse exported blueprint");
     let exported_lines = parsed
         .tables
@@ -979,13 +967,6 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         .find(|table| table.name == "order_lines")
         .unwrap();
     assert_eq!(exported_lines.lifecycle_policy.owner_link_column.as_deref(), Some("Parent Order"));
-    assert_eq!(
-        exported_lines
-            .lifecycle_policy
-            .parent_freeze_link_column
-            .as_deref(),
-        Some("Parent Order")
-    );
 
     let plan = plan_profile_blueprint_import(
         &target_pool,
@@ -1033,13 +1014,13 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         load_table_lifecycle_policy(&target_pool, orders_id)
             .await
             .unwrap(),
-        doc_policy
+        order_policy
     );
     assert_eq!(
         load_table_lifecycle_policy(&target_pool, audit_id)
             .await
             .unwrap(),
-        append_only
+        TableLifecyclePolicy::default()
     );
     let imported_line_policy = load_table_lifecycle_policy(&target_pool, lines_id)
         .await
@@ -1053,12 +1034,8 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     .await
     .unwrap();
     assert_eq!(imported_line_policy.owner_link_column.as_deref(), Some(parent_physical.as_str()));
-    assert_eq!(
-        imported_line_policy.parent_freeze_link_column.as_deref(),
-        Some(parent_physical.as_str())
-    );
 
-    // Legacy v5 blueprints without lifecycle_policy import cleanly with the default Record policy.
+    // Legacy v5 blueprints without ownership use the default policy.
     let legacy_json = serde_json::json!({
         "format": common::blueprint::FORMAT,
         "version": common::blueprint::VERSION,

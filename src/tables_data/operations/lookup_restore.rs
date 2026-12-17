@@ -279,9 +279,6 @@ impl Batch {
     }
 
     async fn guard(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
-        let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
-            &mut **tx, self.table_id,
-        ).await?;
         let visible = crate::capabilities::for_table_on(tx, self.table_id).await?
             .column_visibility(&self.source.relation, &self.columns)?;
         for (&id, fields) in &self.before {
@@ -294,7 +291,6 @@ impl Batch {
             row_locks::guard_row_mutation(
                 tx, self.source.schema_id, self.table_id, id, &changed, RowMutationKind::RestoreLookups,
             ).await?;
-            row_locks::guard_parent_freeze_of_row(tx, &self.source, self.table_id, &policy, id).await?;
         }
         Ok(())
     }

@@ -2972,7 +2972,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert_eq!(third.history[2].template_version, Some(2));
     assert_eq!(read_invoice().await.unwrap().data, protected);
     server::tables_data::unfreeze_row(
-        &pool, &profile, "invoices", source.record_id, locked.row_revision, None, "reviewed", &indexer,
+        &pool, &profile, "invoices", source.record_id, locked.row_revision, None, "reviewed",
     ).await.unwrap();
     assert_eq!(refresh_document_draft(&pool, revision(third.version_number), None, None).await.unwrap().id, third.id);
     assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, edited.version_number)
@@ -3601,7 +3601,7 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     edit_source(&db, &buyer, "Name", "Fifth").await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     server::tables_data::unfreeze_row(
-        &db, &profile, "invoices", invoice.record_id, locked.row_revision, None, "reviewed", &indexer,
+        &db, &profile, "invoices", invoice.record_id, locked.row_revision, None, "reviewed",
     ).await.unwrap();
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     let mut restore = common::proto::kompress::tables_data::LookupRestoreRequest {

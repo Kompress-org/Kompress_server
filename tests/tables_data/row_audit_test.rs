@@ -7,9 +7,6 @@ use server::modules::accounting::{
     reopen_accounting_period,
 };
 use server::modules::legal_archive::storage::verify_chain_on;
-use server::table_definition::lifecycle_policy::{
-    TableLifecyclePolicy, TableLifecyclePreset, UnfreezePolicy,
-};
 use server::tables_data::audit_events::{
     RowAuditEventKind, list_row_audit_events, list_schema_audit_events,
 };
@@ -24,16 +21,6 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
     let fixture = Fixture::new().await;
     let table = suffixed("audited");
     fixture.define(&table, vec![column("name", "text")]).await;
-    fixture
-        .set_policy(
-            &table,
-            TableLifecyclePolicy {
-                unfreeze_policy: UnfreezePolicy::AuditedWithReason,
-                ..TableLifecyclePolicy::default()
-            },
-        )
-        .await
-        .unwrap();
     let row_id = fixture
         .post(&table, vec![("name", text("Item"))])
         .await
@@ -43,6 +30,7 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
         .unfreeze(&table, row_id, "correct the name")
         .await
         .unwrap();
+    fixture.snapshot(&table, row_id).await.unwrap();
     retire_row(
         &fixture.pool,
         &fixture.profile,
@@ -111,7 +99,7 @@ async fn row_lifecycle_is_audited_and_snapshots_have_digests() {
         .unwrap();
     assert!(snapshot.event.row_revision.is_some());
     let version = snapshot.event.version_number.unwrap();
-    assert_eq!(unfrozen.event.details["saved_version"], version);
+    assert!(unfrozen.event.details.get("saved_version").is_none());
     for (kind, state) in [
         (RowAuditEventKind::RowFrozen, "frozen"),
         (RowAuditEventKind::RowRetired, "frozen"),
@@ -389,21 +377,19 @@ async fn approval_given_before_the_archive_is_archived_once_on_request() {
 }
 
 #[tokio::test]
-async fn append_only_inserts_are_audited_as_sealed_on_insert() {
+async fn only_explicit_sealing_writes_the_seal_audit_event() {
     let fixture = Fixture::new().await;
-    let table = suffixed("append_only_audit");
+    let table = suffixed("seal_audit");
     fixture.define(&table, vec![column("title", "text")]).await;
-    fixture
-        .set_policy(
-            &table,
-            TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly),
-        )
-        .await
-        .unwrap();
     let row_id = fixture
         .post(&table, vec![("title", text("Logged"))])
         .await
         .unwrap();
+
+    server::tables_data::seal_row(
+        &fixture.pool, &fixture.profile, &table, row_id, fixture.revision(&table, row_id).await,
+        None, "confirmed",
+    ).await.unwrap();
 
     let mut conn = fixture.pool.acquire().await.unwrap();
     let (schema_id, table_id): (i64, i64) = sqlx::query_as(
@@ -422,10 +408,9 @@ async fn append_only_inserts_are_audited_as_sealed_on_insert() {
     assert_eq!(events.len(), 1, "{events:?}");
     let sealed = &events[0].event;
     assert_eq!(sealed.event_kind, RowAuditEventKind::RowSealed);
-    assert_eq!(sealed.reason, "append_only_table");
-    assert_eq!(sealed.details["sealed_on_insert"], true);
+    assert_eq!(sealed.reason, "confirmed");
     assert_eq!(sealed.details["resulting_freeze_state"], "sealed");
-    assert_eq!(sealed.version_number, Some(1));
+    assert_eq!(sealed.version_number, None);
     assert_eq!(
         sealed.row_revision,
         Some(fixture.revision(&table, row_id).await)

@@ -5,7 +5,7 @@ use common::proto::kompress::tables_data::{
     GetAdjacentTableDataRequest, GetTableDataByPositionRequest, GetTableDataCountRequest,
     GetTableDataRequest, ResolvedTableLinkStatus, RowIdDirection, RowNavigationMode,
 };
-use server::table_definition::lifecycle_policy::{RetirementPolicy, TableLifecyclePolicy};
+use server::table_definition::lifecycle_policy::TableLifecyclePolicy;
 use server::table_definition::post_table_definition;
 use server::tables_data::row_locks::FreezeState;
 use server::tables_data::{
@@ -294,7 +294,7 @@ async fn retired_targets_resolve_existing_links_and_reject_new_links() {
 }
 
 #[tokio::test]
-async fn retirement_policy_and_sealing_are_enforced() {
+async fn sealing_prevents_both_retirement_and_restoration() {
     let fixture = Fixture::new().await;
     let table = suffixed("retire_policy");
     fixture.define(&table, vec![column("name", "text")]).await;
@@ -307,21 +307,6 @@ async fn retirement_policy_and_sealing_are_enforced() {
         .await
         .unwrap();
     retire(&fixture, &table, retired).await.unwrap();
-    fixture
-        .set_policy(
-            &table,
-            TableLifecyclePolicy {
-                retirement: RetirementPolicy::Disabled,
-                ..TableLifecyclePolicy::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_refused(retire(&fixture, &table, active).await);
-    fixture
-        .set_policy(&table, TableLifecyclePolicy::default())
-        .await
-        .unwrap();
     for id in [active, retired] {
         seal_row(
             &fixture.pool,

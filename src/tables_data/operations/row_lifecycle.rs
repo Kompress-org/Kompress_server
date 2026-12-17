@@ -1,6 +1,5 @@
-//! Freezing, sealing and retiring rows by hand, as their table's
-//! lifecycle policy allows. The row's lock is held by the `manual` owner, so
-//! module locks on the same row are left alone.
+//! Manual lock, unlock, seal and retirement actions. Unlock and restore
+//! release only their own lock, leaving independent locks intact.
 
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -15,10 +14,7 @@ use crate::catalog::shared::table_source::TableSource;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::table_definition::lifecycle_policy::{
-    FreezeMode, RetirementPolicy, TableLifecyclePolicy, UnfreezePolicy,
-    load_table_lifecycle_policy,
-};
+use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::tables_data::row_locks::{
     self, FreezeState, RetirementChange, RowLockLevel, RowLockSpec,
 };
@@ -39,7 +35,6 @@ pub struct RowLifecycleOutcome {
 struct OpenedRow {
     target: ResolvedTable,
     source: TableSource,
-    policy: TableLifecyclePolicy,
 }
 
 /// Freezes the row for all writers, including ledger postings.
@@ -54,12 +49,6 @@ pub async fn freeze_row(
 ) -> Result<RowLifecycleOutcome, Status> {
     let (mut tx, row) =
         open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
-    if row.policy.freeze_mode == FreezeMode::None {
-        return Err(crate::i18n::status(
-            Code::FailedPrecondition,
-            "server-lifecycle-freeze-disabled",
-        ));
-    }
     row_locks::acquire_row_lock(
         &mut tx,
         &row.source,
@@ -80,11 +69,8 @@ pub async fn freeze_row(
     finish(tx, &row, row_id, event, None).await
 }
 
-/// Releases the manual freeze. The row reopens only when no other frozen or
-/// sealed lock remains. An audited table needs a reason and saves the frozen
-/// state as a version as the row reopens, so the amendment goes into the
-/// next version.
-#[allow(clippy::too_many_arguments)]
+/// Release only the manual lock. The shared lock release path advances
+/// a pinned version once when the last lock is released.
 pub async fn unfreeze_row(
     db_pool: &PgPool,
     profile_name: &str,
@@ -93,44 +79,9 @@ pub async fn unfreeze_row(
     expected_revision: i64,
     actor_id: Option<Uuid>,
     reason: &str,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<RowLifecycleOutcome, Status> {
     let (mut tx, row) =
         open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
-    match row.policy.unfreeze_policy {
-        UnfreezePolicy::Forbidden => {
-            return Err(crate::i18n::status(
-                Code::FailedPrecondition,
-                "server-lifecycle-unfreeze-forbidden",
-            ));
-        }
-        UnfreezePolicy::AuditedWithReason if reason.trim().is_empty() => {
-            return Err(crate::i18n::status(
-                Code::InvalidArgument,
-                "server-lifecycle-unfreeze-reason",
-            ));
-        }
-        UnfreezePolicy::AuditedWithReason | UnfreezePolicy::Allowed => {}
-    }
-    // Releasing the last lock advances an existing consumer pin. Reuse that
-    // exact frozen version for the audit instead of saving it a second time.
-    let audited = row.policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason;
-    let pinned = if audited {
-        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT live.version FROM {} live WHERE live.id = $1 AND {}
-             AND EXISTS (SELECT 1 FROM table_row_versions saved
-                         WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
-                           AND saved.version_number = live.version)",
-            row.source.physical_relation(), row.source.scope_predicate(),
-        )))
-        .bind(row_id)
-        .bind(row.target.table_definition_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?
-    } else {
-        None
-    };
     row_locks::release_row_lock(
         &mut tx,
         &row.source,
@@ -141,45 +92,8 @@ pub async fn unfreeze_row(
         FREEZE_REF,
     )
     .await?;
-    // A row another lock keeps frozen cannot advance its version, and still
-    // shows the frozen state anyway.
-    let mut saved_version = None;
-    if audited
-        && row_state(&mut tx, &row.source, row_id).await?.freeze_state == FreezeState::Open
-    {
-        let version = match pinned {
-            Some(version) => version,
-            None => super::row_versioning::save_row_version_in_tx(
-                &mut tx,
-                &row.target,
-                &row.source,
-                row_id,
-                actor_id.unwrap_or_else(Uuid::nil),
-            ).await?.saved_version,
-        };
-        tracing::info!(
-            profile = %row.target.schema_name,
-            table = %row.target.table_name,
-            row_id,
-            actor = ?actor_id,
-            saved_version = version,
-            reason = %reason.trim(),
-            "Row unfrozen for amendment"
-        );
-        saved_version = Some(version);
-    }
-    let mut event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
-    if let Some(saved_version) = saved_version {
-        event.details = serde_json::json!({ "saved_version": saved_version });
-    }
-    finish(
-        tx,
-        &row,
-        row_id,
-        event,
-        saved_version.is_some().then_some(indexer_tx),
-    )
-    .await
+    let event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
+    finish(tx, &row, row_id, event, None).await
 }
 
 /// Seals the row permanently.
@@ -230,9 +144,6 @@ pub async fn retire_row(
     let state = retirement_state(&mut tx, &row, row_id).await?;
     if state.retired_at.is_some() {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-already-retired"));
-    }
-    if row.policy.retirement == RetirementPolicy::Disabled {
-        return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-retire-disabled"));
     }
     row_locks::acquire_row_lock_with_retirement(
         &mut tx,
@@ -382,14 +293,7 @@ async fn open_row(
     row_locks::guard_stored_owners(
         &mut tx, &source, target.table_definition_id, &policy, row_id,
     ).await?;
-    Ok((
-        tx,
-        OpenedRow {
-            target,
-            source,
-            policy,
-        },
-    ))
+    Ok((tx, OpenedRow { target, source }))
 }
 
 fn audit_event(
@@ -428,8 +332,7 @@ async fn finish(
         );
     }
     record_row_audit_event(&mut tx, event).await?;
-    // Retiring/restoring and audited unfreeze (which saves a version) change
-    // what search indexes.
+    // Retirement changes which rows are visible in search.
     if reindex.is_some() && row.source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,

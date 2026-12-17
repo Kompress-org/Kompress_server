@@ -807,7 +807,6 @@ impl TablesData for TablesDataService {
             args.expected_revision,
             Some(actor_id),
             &args.reason,
-            &self.indexer_tx,
         )
         .await?;
         Ok(Response::new(outcome.into()))
