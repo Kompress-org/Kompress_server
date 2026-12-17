@@ -2797,6 +2797,7 @@ server-row-restore-stale = Záznam nebo navrhované změny se změnily. Zkontrol
 server-row-restore-ledger = Obnovení by změnilo pohyby v evidenci. Upravte zdrojovou transakci samostatně.
 server-row-restore-module = K opravě záznamů použijte akce příslušného modulu.
 server-lookup-restore-stale = Výběr nebo hodnoty se změnily. Před obnovením znovu zkontrolujte hodnoty LOOKUP.
+server-duplicate-movements-changed = Duplikát by vytvořil jiné pohyby, než byly zobrazeny. Nic se neuložilo. Zkontrolujte duplikát nebo vytvořte dotčené záznamy samostatně.
 server-duplicate-stale = Zdrojový nebo propojený záznam se změnil. Znovu zkontrolujte kopii.
 server-duplicate-unsupported = Kopírovat lze pouze běžné záznamy s platnou strukturou vlastnictví.
 server-duplicate-hidden = Nemáte oprávnění ke kontrole všech polí této kopie.

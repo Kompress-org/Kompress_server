@@ -317,8 +317,8 @@ pub(crate) enum IncomingRow<'a> {
     /// Editable data and trusted COPIED values read by the duplication planner.
     Duplicate {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
-        original_id: i64,
-        terms: super::record_duplicate::OriginalTerms,
+        original: Option<(i64, super::record_duplicate::OriginalTerms)>,
+        review: super::record_duplicate::LedgerReview<'a>,
     },
     /// A row a server-side module built, already keyed by physical column.
     Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
@@ -549,6 +549,7 @@ async fn post_table_data_attempt(
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut duplicate_terms = None;
+    let mut duplicate_review = None;
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
@@ -567,8 +568,9 @@ async fn post_table_data_attempt(
             // Rows are created live; deletion goes through `delete_table_data`.
             &[],
         )?,
-        IncomingRow::Duplicate { data, original_id, terms } => {
-            duplicate_terms = Some((original_id, terms));
+        IncomingRow::Duplicate { data, original, review } => {
+            duplicate_terms = original;
+            duplicate_review = Some(review);
             data
         }
         IncomingRow::Physical(data) => data,
@@ -1030,6 +1032,17 @@ async fn post_table_data_attempt(
     if let Some(assertions) = import_assertions {
         super::link_projections::verify_import_assertions(&mut *tx, &projection_writes, assertions).await?;
     }
+    // Both passes use the calculated row, including script outputs and the
+    // selected COPIED terms. A preview stops before allocating an id or posting.
+    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
+    if let Some(review) = duplicate_review {
+        let declared = crate::ledgers::posting::effects(&script_data, &ledger_postings)?;
+        let effects = ledger_effects_by_script.iter().map(|(_, effects)| effects)
+            .chain(std::iter::once(&declared));
+        if review.inspect(tx, table_def.id, &script_data, effects).await? {
+            return Ok(PostTableDataResponse::default());
+        }
+    }
     validate_post_input(&validations, &validation_column_types, &script_data)?;
 
     crate::column_types::row_currency::hold_locked_sources(
@@ -1261,7 +1274,6 @@ async fn post_table_data_attempt(
         )
         .await?;
     }
-    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
     crate::ledgers::posting::reconcile(
         &mut *tx,
         &profile_name,

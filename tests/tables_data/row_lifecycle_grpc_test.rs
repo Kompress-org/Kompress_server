@@ -971,9 +971,77 @@ async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_pre
     assert_eq!(f.read("discounts", discount, "note").await, "Changed");
 
     args.refresh_copied = true;
+    args.preview_token.clear();
+    args.preview_token = service.preview_record_duplicate(authenticated(admin, args.clone()))
+        .await.unwrap().into_inner().preview_token;
     service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap();
     let refreshed = duplicate_ids(&f, "lines").await[2];
     assert_eq!(f.read("lines", refreshed, "name at sale").await, "Workstation");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_excludes_posting_branches_until_their_signed_movements_are_reviewed() {
+    use common::proto::kompress::common::cell_value::Kind;
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use super::lifecycle_policy_test::{integer, ledger_goods};
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let (goods, moves, card) = ledger_goods(&f).await;
+    f.set_policy(&moves, owned_by("goods")).await.unwrap();
+    f.define("notes", vec![column("receipt", &format!("link({moves})")), column("note", "text")]).await;
+    f.set_policy("notes", owned_by("receipt")).await.unwrap();
+    let receipt = f.post(&moves, vec![
+        ("goods", link_cell(card)), ("count", integer(100)), ("amount", money_cell("-12.50", "EUR")),
+    ]).await.unwrap();
+    let empty = f.post(&moves, vec![("goods", link_cell(card)), ("count", integer(0))]).await.unwrap();
+    let note = f.post("notes", vec![("receipt", link_cell(receipt)), ("note", text("Owned"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_stock_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: goods.table_name.clone(),
+        id: card, expected_revision: f.revision(&goods.table_name, card).await,
+        ..Default::default()
+    };
+    let plain = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert_eq!(plain.rows.len(), 2);
+    assert_eq!(plain.rows[1].id, empty);
+    assert!(plain.rows.iter().all(|row| row.movements.is_empty()));
+    assert_eq!(plain.omitted.len(), 1);
+    assert_eq!(plain.omitted[0].table_name, moves);
+    assert_eq!(plain.omitted[0].count, 1);
+    args.preview_token = plain.preview_token;
+    let mut opted = args.clone();
+    opted.include_posting_children = true;
+    assert_code(service.duplicate_record(duplicate_confirmation(admin, opted.clone(), Uuid::new_v4())).await,
+        Code::FailedPrecondition);
+    assert_eq!(duplicate_ids(&f, &goods.table_name).await, [card]);
+    let plain = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+    assert_eq!(duplicate_ids(&f, "notes").await, [note]);
+    assert_eq!(duplicate_ids(&f, &moves).await.len(), 3);
+    assert!(matches!(f.read(&goods.table_name, plain.new_id, "stock").await.as_str(), "" | "0"));
+
+    opted.preview_token.clear();
+    let review = service.preview_record_duplicate(authenticated(admin, opted.clone())).await.unwrap().into_inner();
+    assert!(review.omitted.is_empty());
+    assert_eq!(review.rows.len(), 4);
+    let postings = &review.rows.iter().find(|row| row.table_name == moves && row.id == receipt).unwrap().movements;
+    assert_eq!(postings.len(), 2);
+    assert!(postings.iter().all(|entry| entry.target_id.is_none() && entry.table_name == goods.table_name));
+    assert_eq!(postings[0].column, "stock");
+    assert_eq!(postings[0].value.as_ref().unwrap().kind, Some(Kind::Decimal("100".into())));
+    assert_eq!(postings[1].value, Some(money_cell("-12.50", "EUR")));
+    assert_eq!(duplicate_ids(&f, "notes").await, [note]);
+    opted.preview_token = review.preview_token;
+    let key = Uuid::new_v4();
+    let copy = service.duplicate_record(duplicate_confirmation(admin, opted.clone(), key)).await.unwrap().into_inner();
+    let retry = service.duplicate_record(duplicate_confirmation(admin, opted, key)).await.unwrap().into_inner();
+    assert_eq!(copy.new_id, retry.new_id);
+    assert_eq!(f.read(&goods.table_name, copy.new_id, "stock").await, "100");
+    assert_eq!(f.read(&goods.table_name, card, "stock").await, "100");
+    assert_eq!(duplicate_ids(&f, "notes").await.len(), 2);
 }
 
 #[tokio::test]

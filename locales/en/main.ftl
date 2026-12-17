@@ -2797,6 +2797,7 @@ server-row-restore-stale = This record or the proposed changes have changed. Rev
 server-row-restore-ledger = Restoring would change ledger movements. Edit the source transaction separately.
 server-row-restore-module = Use the actions of this module to correct its records.
 server-lookup-restore-stale = The selection or its values changed. Review the LOOKUPs again before restoring them.
+server-duplicate-movements-changed = The duplicate would post different movements than shown. Nothing was saved. Review the duplicate or create the affected records separately.
 server-duplicate-stale = The source or one of its linked records changed. Review the duplicate again.
 server-duplicate-unsupported = Only ordinary records with a valid ownership tree can be duplicated.
 server-duplicate-hidden = You do not have permission to review all the fields in this duplicate.

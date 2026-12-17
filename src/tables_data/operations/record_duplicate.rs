@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use common::field_type::FieldType;
 use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::kompress::tables_data::{
-    DuplicateSourceRow, DuplicateValueChange, RecordDuplicateRequest, RecordDuplicateResponse,
+    DuplicateMovement, DuplicateOmission, DuplicateSourceRow, DuplicateValueChange,
+    PostTableDataResponse, RecordDuplicateRequest, RecordDuplicateResponse,
 };
+use prost::Message;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use tokio::sync::mpsc;
@@ -26,6 +28,8 @@ use crate::catalog::shared::table_source::{self, quote};
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::script_support::link_resolution::LinkResolver;
+use crate::steel::builtins::functions::{QuantityLedgerOperation, ScriptLedgerAmount, ScriptLedgerEffects};
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed, parse_link_mode};
 use crate::tables_data::grpc::UserTablePreferences;
@@ -47,7 +51,7 @@ fn unsupported() -> Status {
 
 /// The server reads these from the original row inside the transaction.
 /// Never accept an arbitrary historical pin or projected value from a caller.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct OriginalTerms {
     // Version column -> (link column, original id, version).
     versions: HashMap<String, (String, i64, i64)>,
@@ -77,6 +81,89 @@ impl OriginalTerms {
     }
 }
 
+enum ReviewPhase<'a> {
+    Preview(&'a mut Vec<DuplicateMovement>),
+    Confirm(&'a [DuplicateMovement]),
+}
+
+pub(crate) struct LedgerReview<'a> {
+    role: &'a str,
+    owner_column: Option<String>,
+    phase: ReviewPhase<'a>,
+}
+
+impl LedgerReview<'_> {
+    /// Only the remapped owner link is a new target. A second link to the
+    /// same table can still post to a specific existing row.
+    pub(super) async fn inspect<'a>(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        row: &PhysicalRow<Cell>,
+        effects: impl Iterator<Item = &'a ScriptLedgerEffects> + Send,
+    ) -> Result<bool, Status> {
+        let mut pending = Vec::new();
+        for set in effects {
+            for effect in &set.quantity {
+                let subtract = effect.operation == QuantityLedgerOperation::Subtract;
+                let delta = match effect.amount {
+                    ScriptLedgerAmount::Quantity(value) => Cell::Decimal(if subtract { -value } else { value }),
+                    ScriptLedgerAmount::Money(value) => Cell::Money(if subtract { -value } else { value }),
+                };
+                pending.push((&effect.target_table, &effect.target_column, delta, None));
+            }
+            for effect in &set.boolean {
+                pending.push((&effect.target_table, &effect.target_column, Cell::Boolean(effect.value), None));
+            }
+            for effect in &set.enumeration {
+                pending.push((&effect.target_table, &effect.target_column, Cell::Text(effect.option.clone()), Some(effect.date.to_string())));
+            }
+        }
+        let mut movements = Vec::with_capacity(pending.len());
+        if !pending.is_empty() {
+            let resolver = LinkResolver::load(tx, table).await.map_err(Status::from)?;
+            for (link, physical, mut value, effective_on) in pending {
+                let target = resolver.resolve_stored(link).map_err(Status::from)?;
+                let id = target.target_table_id;
+                rbac::authorize_catalogue_on(tx, self.role, id, action::READ).await?;
+                let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
+                let column = ColumnNames::from_mappings(&columns)?.alias(physical)?.to_owned();
+                let visible = crate::capabilities::for_table_on(tx, id).await?
+                    .column_visibility(&target.target_table, &columns)?;
+                if !visible.is_visible(&column) {
+                    return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
+                }
+                if let Cell::Text(option) = &mut value {
+                    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut **tx, id).await?;
+                    if let Some(alias) = aliases.get(&column).and_then(|values| values.get(option.as_str())) {
+                        *option = alias.clone();
+                    }
+                }
+                let target_id = if self.owner_column.as_ref() == Some(link) {
+                    None
+                } else {
+                    Some(row.get(link).and_then(Cell::link_id).ok_or_else(stale)?)
+                };
+                movements.push(DuplicateMovement {
+                    table_name: target.target_table, column, target_id,
+                    value: Some(value.to_proto()), effective_on,
+                });
+            }
+        }
+        match self.phase {
+            ReviewPhase::Preview(output) => {
+                *output = movements;
+                Ok(true)
+            }
+            ReviewPhase::Confirm(expected) if movements.as_slice() == expected => Ok(false),
+            ReviewPhase::Confirm(_) => Err(crate::i18n::status(
+                Code::FailedPrecondition, "server-duplicate-movements-changed",
+            )),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct PlannedRow {
     original_id: i64,
     table_name: String,
@@ -84,6 +171,48 @@ struct PlannedRow {
     owner: Option<(usize, String)>,
     data: PhysicalRow<Cell>,
     terms: OriginalTerms,
+}
+
+struct Writer<'a> {
+    db: &'a DatabaseContext,
+    request: &'a RecordDuplicateRequest,
+    role: &'a str,
+    actor: Uuid,
+    preferences: &'a UserTablePreferences,
+    indexer: &'a mpsc::Sender<IndexCommand>,
+}
+
+impl Writer<'_> {
+    async fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        mut item: PlannedRow,
+        owner_id: i64,
+        phase: ReviewPhase<'_>,
+        cache: &mut LinkDisplayCache,
+    ) -> Result<PostTableDataResponse, Status> {
+        let owner_column = item.owner.map(|(_, column)| column);
+        if let Some(column) = &owner_column {
+            item.data.insert(column.clone(), Cell::Link { id: owner_id, version: None });
+        }
+        let row = IncomingRow::Duplicate {
+            data: item.data,
+            original: (!self.request.refresh_copied).then_some((item.original_id, item.terms)),
+            review: LedgerReview { role: self.role, owner_column, phase },
+        };
+        insert_row_in_transaction(
+            self.db, tx, TransactionalInsert {
+                profile_name: self.request.profile_name.clone(),
+                table_name: item.table_name,
+                row,
+                computed: ComputedValues::Server,
+                actor: self.actor,
+                user_timezone: self.preferences.timezone.clone(),
+                phone_country: self.preferences.phone_country.clone(),
+            },
+            self.indexer, cache,
+        ).await
+    }
 }
 
 struct Selection {
@@ -126,19 +255,21 @@ fn payload_hash(request: &RecordDuplicateRequest, actor: Uuid) -> Result<Vec<u8>
     let fields = request.data.iter().collect::<BTreeMap<_, _>>();
     let bytes = serde_json::to_vec(&(
         "duplicate-record", actor, &request.profile_name, &request.table_name,
-        request.id, request.expected_revision, fields,
+        request.id, request.expected_revision, fields, request.include_posting_children, request.refresh_copied,
     )).map_err(internal)?;
     Ok(Sha256::digest(bytes).to_vec())
 }
 
 async fn plan(
     tx: &mut Transaction<'_, Postgres>,
-    request: &RecordDuplicateRequest,
-    role: &str,
+    writer: &Writer<'_>,
     root_id: i64,
     schema_id: i64,
     payload: &[u8],
 ) -> Result<Plan, Status> {
+    let (request, role) = (writer.request, writer.role);
+    let mut cache = LinkDisplayCache::default();
+    let mut examined = 0;
     let mut digest = Sha256::new();
     digest.update(payload);
     let mut rows = Vec::new();
@@ -149,9 +280,7 @@ async fn plan(
         if !visited.insert(table_id) {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
-        for permission in [action::READ, action::INSERT] {
-            rbac::authorize_catalogue_on(tx, role, table_id, permission).await?;
-        }
+        rbac::authorize_catalogue_on(tx, role, table_id, action::READ).await?;
         let (kind, revision, stored): (ManagedTableKind, i64, serde_json::Value) = sqlx::query_as(
             "SELECT table_kind, row_revision, columns FROM table_definitions
              WHERE id = $1 AND schema_id = $2 AND NOT deleted FOR SHARE",
@@ -167,15 +296,16 @@ async fn plan(
         };
         // The parent lock serializes changes of membership, including moves.
         // Lock physical rows separately from reading their projected values.
-        let membership: Vec<(i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let mut membership: Vec<(i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT id, row_revision, {selector} FROM {}
              WHERE {selector} = ANY($1) AND NOT deleted AND {}
              ORDER BY id LIMIT $2 FOR SHARE",
             source.physical_relation(), source.scope_predicate(),
         )))
-        .bind(&ids).bind((MAX_ROWS - rows.len() + 1) as i64)
+        .bind(&ids).bind((MAX_ROWS - examined + 1) as i64)
         .fetch_all(&mut **tx).await.map_err(internal)?;
-        if rows.len() + membership.len() > MAX_ROWS {
+        examined += membership.len();
+        if examined > MAX_ROWS {
             return Err(crate::i18n::status_args(Code::ResourceExhausted, "server-duplicate-limit",
                 &[("limit", MAX_ROWS.to_string())]));
         }
@@ -186,6 +316,44 @@ async fn plan(
             continue;
         }
         digest.update(serde_json::to_vec(&membership).map_err(internal)?);
+
+        let can_post = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                 SELECT 1 FROM table_definition_ledger_postings posting
+                 JOIN table_definition_columns source ON source.id = posting.source_column_id
+                 WHERE source.table_definition_id = $1
+             ) OR EXISTS (
+                 SELECT 1 FROM table_scripts script
+                 JOIN script_dependencies dependency ON dependency.script_id = script.id
+                 WHERE script.table_definitions_id = $1 AND dependency.dependency_type = $2
+             )",
+        ).bind(table_id).bind(crate::table_script::dependencies::DependencyKind::LedgerEffect.as_str())
+            .fetch_one(&mut **tx).await.map_err(internal)?;
+        // Skip active contributions before preparing any copied inputs. An
+        // omitted receipt may reference retired data or require permissions
+        // that are irrelevant when creating just the card.
+        let mut omitted = 0;
+        if can_post && parent.is_some() && !request.include_posting_children {
+            let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+            let posting: HashSet<i64> = sqlx::query_scalar(
+                "SELECT source_row_id FROM quantity_ledger_contributions
+                 WHERE source_table_definition_id = $1 AND source_row_id = ANY($2) AND signed_amount <> 0
+                 UNION ALL
+                 SELECT source_row_id FROM boolean_ledger_contributions
+                 WHERE source_table_definition_id = $1 AND source_row_id = ANY($2)
+                 UNION ALL
+                 SELECT source_row_id FROM enum_ledger_contributions
+                 WHERE source_table_definition_id = $1 AND source_row_id = ANY($2)",
+            ).bind(table_id).bind(&ids).fetch_all(&mut **tx).await.map_err(internal)?
+                .into_iter().collect();
+            membership.retain(|(id, _, _)| !posting.contains(id));
+            omitted = (ids.len() - membership.len()) as u32;
+            if membership.is_empty() {
+                preview.omitted.push(DuplicateOmission { table_name: source.relation, count: omitted });
+                continue;
+            }
+        }
+        rbac::authorize_catalogue_on(tx, role, table_id, action::INSERT).await?;
 
         let stored: Vec<ColumnDefinition> = serde_json::from_value(stored).map_err(internal)?;
         let columns = load_table_column_mappings(&mut **tx, table_id, &stored).await.map_err(internal)?;
@@ -338,18 +506,36 @@ async fn plan(
                 }
                 terms.values.insert(output.clone(), (version_column.clone(), copied_value.clone()));
             }
+            let item = PlannedRow {
+                original_id: id, table_name: source.relation.clone(), owner, data, terms,
+            };
+            let mut movements = Vec::new();
+            if can_post {
+                // Use the source owner for linked reads during review. The
+                // real insert checks the effects again against the new owner.
+                writer.apply(tx, item.clone(), parent_id, ReviewPhase::Preview(&mut movements), &mut cache).await?;
+            }
+            if parent.is_some() && !request.include_posting_children && !movements.is_empty() {
+                omitted += 1;
+                continue;
+            }
             indices.insert(id, rows.len());
             preview.rows.push(DuplicateSourceRow {
-                table_name: source.relation.clone(), id, changes,
+                table_name: source.relation.clone(), id, changes, movements,
             });
-            rows.push(PlannedRow {
-                original_id: id, table_name: source.relation.clone(), owner, data, terms,
-            });
+            rows.push(item);
+        }
+        if omitted > 0 {
+            preview.omitted.push(DuplicateOmission { table_name: source.relation.clone(), count: omitted });
+        }
+        if indices.is_empty() {
+            continue;
         }
         for (child, _, owner) in owned_child_links(tx, table_id, schema_id).await? {
             queue.push_back(Selection { table_id: child, parent: Some((owner, indices.clone())) });
         }
     }
+    digest.update(preview.encode_to_vec());
     preview.preview_token = format!("{:x}", digest.finalize());
     Ok(Plan { rows, preview })
 }
@@ -365,7 +551,6 @@ async fn reserve(
 ) -> Result<Option<i64>, Status> {
     let mut hash = Sha256::new();
     hash.update(payload);
-    hash.update([u8::from(request.refresh_copied)]);
     hash.update(request.preview_token.as_bytes());
     let hash = hash.finalize().to_vec();
     let reserved = sqlx::query(
@@ -414,8 +599,9 @@ pub(crate) async fn duplicate(
             return Ok(RecordDuplicateResponse { new_id, ..Default::default() });
         }
     }
+    let writer = Writer { db, request: &request, role, actor, preferences, indexer };
     let Plan { rows, mut preview } = plan(
-        &mut tx, &request, role, root.table_definition_id, root.schema_id, &payload,
+        &mut tx, &writer, root.table_definition_id, root.schema_id, &payload,
     ).await?;
     let Some(key) = operation else {
         tx.rollback().await.map_err(internal)?;
@@ -428,27 +614,13 @@ pub(crate) async fn duplicate(
     let mut written = Vec::with_capacity(rows.len());
     let mut ids = Vec::with_capacity(rows.len());
     let mut cache = LinkDisplayCache::default();
-    for mut item in rows {
-        if let Some((parent, column)) = item.owner {
-            let id = *ids.get(parent).ok_or_else(stale)?;
-            item.data.insert(column, Cell::Link { id, version: None });
-        }
-        let row = if request.refresh_copied {
-            IncomingRow::Physical(item.data)
-        } else {
-            IncomingRow::Duplicate { data: item.data, original_id: item.original_id, terms: item.terms }
+    for (item, reviewed) in rows.into_iter().zip(&preview.rows) {
+        let owner_id = match &item.owner {
+            Some((parent, _)) => *ids.get(*parent).ok_or_else(stale)?,
+            None => request.id,
         };
-        let inserted = insert_row_in_transaction(
-            db, &mut tx, TransactionalInsert {
-                profile_name: request.profile_name.clone(),
-                table_name: item.table_name.clone(),
-                row,
-                computed: ComputedValues::Server,
-                actor,
-                user_timezone: preferences.timezone.clone(),
-                phone_country: Some(preferences.phone_country.clone()),
-            },
-            indexer, &mut cache,
+        let inserted = writer.apply(
+            &mut tx, item, owner_id, ReviewPhase::Confirm(&reviewed.movements), &mut cache,
         ).await?;
         if ids.is_empty() {
             preview.new_id = inserted.inserted_id;
@@ -461,7 +633,7 @@ pub(crate) async fn duplicate(
         ids.push(inserted.inserted_id);
         written.push(IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(),
-            table_name: item.table_name,
+            table_name: reviewed.table_name.clone(),
             row_id: inserted.inserted_id,
         }));
     }

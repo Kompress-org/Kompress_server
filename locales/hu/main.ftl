@@ -2797,6 +2797,7 @@ server-row-restore-stale = A rekord vagy a javasolt módosítások megváltoztak
 server-row-restore-ledger = A visszaállítás módosítaná a napló mozgásait. Módosítsa külön a forrástranzakciót.
 server-row-restore-module = A rekordok javításához használja az adott modul műveleteit.
 server-lookup-restore-stale = A kijelölés vagy az értékek megváltoztak. Visszaállítás előtt tekintse át újra a LOOKUP értékeket.
+server-duplicate-movements-changed = A másolat az előnézettől eltérő mozgásokat rögzítene. Semmit sem mentettünk. Ellenőrizze a másolatot, vagy hozza létre külön az érintett rekordokat.
 server-duplicate-stale = A forrásrekord vagy egy kapcsolt rekord megváltozott. Ellenőrizze újra a másolatot.
 server-duplicate-unsupported = Csak érvényes tulajdonosi szerkezetű normál rekordok másolhatók.
 server-duplicate-hidden = Nincs jogosultsága a másolat összes mezőjének megtekintéséhez.
