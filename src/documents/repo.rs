@@ -7,7 +7,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use common::proto::kompress::document_data::{DocumentEdition, PrepareDocumentRequest, SourceRecord};
+use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, SourceRecord};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -63,11 +63,10 @@ pub struct FinalizeDocumentInput {
 
 /// A finalized revision with its output, ready for the legal archive.
 #[derive(Clone, Debug)]
-pub(crate) struct FrozenDocument {
+pub(crate) struct IssuedDocument {
     pub snapshot: DocumentDataSnapshotRow,
     pub template_version: DocumentTemplateVersionRow,
-    pub format: DocumentFormat,
-    pub output: Vec<u8>,
+    pub output: DocumentOutput,
 }
 
 pub(crate) struct ProfileContext {
@@ -190,6 +189,16 @@ pub(super) async fn record_document(
 }
 
 // All draft, issue and archive transitions serialize on the same permanent ID.
+async fn lock_run(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    run: i64,
+) -> Result<()> {
+    sqlx::query("SELECT id FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE")
+        .bind(run).bind(context.schema_id).execute(&mut **tx).await?;
+    Ok(())
+}
+
 // Read the head after taking the lock so a concurrent save cannot be skipped.
 async fn lock_latest(
     tx: &mut Transaction<'_, Postgres>,
@@ -197,8 +206,7 @@ async fn lock_latest(
     run: i64,
     expected: i32,
 ) -> Result<DocumentDataSnapshotRow> {
-    sqlx::query("SELECT id FROM doc_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE")
-        .bind(run).bind(context.schema_id).execute(&mut **tx).await?;
+    lock_run(tx, context, run).await?;
     let snapshot = snapshot_on(tx, context, run, SnapshotSelection::Working).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_version(&snapshot, expected)?;
@@ -320,42 +328,50 @@ pub(super) fn ensure_format(context: &ProfileContext, template: &DocumentTemplat
     Ok(())
 }
 
-pub async fn render_text_document(
+pub async fn get_document_output(
     db: &PgPool,
     profile: &str,
     run: i64,
-    expected: i32,
-) -> Result<(String, String)> {
+    revision: i32,
+) -> Result<DocumentOutput> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
-    if context.format != DocumentFormat::PlainText {
-        return Err(
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-f10d8f9861e6").into(),
-        );
-    }
-    let snapshot = snapshot_on(&mut tx, &context, run, SnapshotSelection::Revision(expected))
-        .await?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    require_finalized(&snapshot)?;
-    let template = templates::get_on(&mut tx, snapshot.template_version_id)
-        .await?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb"))?;
-    ensure_format(&context, &template)?;
-    let output =
-        crate::modules::documents_text::template::render(&template.source_code, &snapshot.data)?;
+    let output = issued_output_on(&mut tx, &context, run, revision).await?;
     tx.commit().await?;
-    Ok((output, snapshot.data_sha256))
+    Ok(output)
 }
 
-fn require_finalized(snapshot: &DocumentDataSnapshotRow) -> Result<()> {
-    if snapshot.state != DocumentState::Finalized {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first").into());
+async fn issued_output_on(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    run: i64,
+    revision: i32,
+) -> Result<DocumentOutput> {
+    let (content, output_sha256): (Vec<u8>, String) = sqlx::query_as(
+        "SELECT issued_output, output_sha256 FROM doc_draft_cycles
+         WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
+           AND finalized_at IS NOT NULL AND discarded_at IS NULL",
+    ).bind(context.schema_id).bind(run).bind(revision)
+        .fetch_optional(&mut **tx).await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"))?;
+    if sha256_hex(&content) != output_sha256 {
+        return Err(crate::error::data_loss("Issued document output digest mismatch").into());
     }
-    Ok(())
+    Ok(DocumentOutput {
+        content,
+        format: common::proto::kompress::document_data::DocumentFormat::from(context.format) as i32,
+        output_sha256,
+    })
 }
 
 /// Publish only the latest revision of the active draft.
-pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput, actor: Uuid) -> Result<Timestamp> {
+pub async fn finalize_document(
+    db: &PgPool,
+    input: FinalizeDocumentInput,
+    actor: Uuid,
+    rendered_output: Vec<u8>,
+    renderer_version: &str,
+) -> Result<Timestamp> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
@@ -365,7 +381,8 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput, actor:
         tx.commit().await?;
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
     };
-    let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor).await?;
+    let output = render_issue(&mut tx, &context, &draft, rendered_output, renderer_version).await?;
+    let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output).await?;
     tx.commit().await?;
     Ok(finalized_at)
 }
@@ -376,14 +393,17 @@ async fn mark_finalized(
     draft: &DocumentDataSnapshotRow,
     sources: Vec<SourceRecord>,
     actor: Uuid,
+    output: &[u8],
 ) -> Result<Timestamp> {
     templates::release(tx, draft.template_version_id).await?;
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4
+        "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
+             issued_output = $5, output_sha256 = $6
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
-        .bind(serde_json::to_value(sources)?).fetch_one(&mut **tx).await?;
+        .bind(serde_json::to_value(sources)?).bind(output).bind(sha256_hex(output))
+        .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
         sqlx::query(
@@ -403,22 +423,36 @@ async fn mark_finalized(
     Ok(at.to_jiff())
 }
 
-/// Only the current issue can be archived. Lock it until the archive entry commits.
-pub(crate) async fn freeze_document(
+/// Serialize archive retries on the run, but always read the selected issue.
+pub(crate) async fn issued_document_for_archive(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
     run: i64,
-    expected: i32,
+    revision: i32,
+) -> Result<IssuedDocument> {
+    let context = profile_context(tx, profile).await?;
+    lock_run(tx, &context, run).await?;
+    let output = issued_output_on(tx, &context, run, revision).await?;
+    let snapshot = snapshot_on(tx, &context, run, SnapshotSelection::Revision(revision))
+        .await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+    let template_version = templates::get_on(tx, snapshot.template_version_id)
+        .await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
+    Ok(IssuedDocument { snapshot, template_version, output })
+}
+
+async fn render_issue(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    snapshot: &DocumentDataSnapshotRow,
     rendered_output: Vec<u8>,
     renderer_version: &str,
-) -> Result<FrozenDocument> {
-    let context = profile_context(tx, profile).await?;
-    let snapshot = lock_latest(tx, &context, run, expected).await?;
-    require_finalized(&snapshot)?;
+) -> Result<Vec<u8>> {
     let template = templates::get_on(tx, snapshot.template_version_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    ensure_format(&context, &template)?;
+    ensure_format(context, &template)?;
     let output = match context.format {
         DocumentFormat::PlainText => {
             if !rendered_output.is_empty() || !renderer_version.is_empty() {
@@ -439,7 +473,10 @@ pub(crate) async fn freeze_document(
                 )
                 .into());
             }
-            if !rendered_output.starts_with(b"%PDF-") || rendered_output.len() > 32 * 1024 * 1024 {
+            if rendered_output.len() > 32 * 1024 * 1024
+                || !rendered_output.starts_with(b"%PDF-")
+                || !rendered_output.trim_ascii_end().ends_with(b"%%EOF")
+            {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-ca51195c613f",
@@ -449,12 +486,7 @@ pub(crate) async fn freeze_document(
             rendered_output
         }
     };
-    Ok(FrozenDocument {
-        snapshot,
-        template_version: template,
-        format: context.format,
-        output,
-    })
+    Ok(output)
 }
 
 pub async fn get_latest_snapshot_for_run(
@@ -507,7 +539,8 @@ pub async fn list_documents(
                 cycle.document_version, cycle.first_revision, cycle.finalized_at
          FROM doc_runs run
          JOIN LATERAL (
-             SELECT * FROM doc_draft_cycles
+             SELECT last_revision, first_revision, document_version, issued_sources, finalized_at
+             FROM doc_draft_cycles
              WHERE schema_id = run.schema_id AND document_run_id = run.id AND discarded_at IS NULL
              ORDER BY (finalized_at IS NOT NULL) DESC, document_version DESC LIMIT 1
          ) cycle ON TRUE

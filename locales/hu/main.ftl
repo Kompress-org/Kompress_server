@@ -622,7 +622,6 @@ server-document-link-draft = A hivatkozás előtt hozza létre a dokumentumot. P
 server-document-finalize-first = Exportálás vagy archiválás előtt véglegesítse a dokumentumot.
 server-eaf7a715ee6a = A dokumentum megváltozott; folytatás előtt töltse be a legújabb verziót
 server-009b753047c5 = A sablon formátuma nem felel meg a profil dokumentummoduljának
-server-f10d8f9861e6 = Ez a profil nem használ egyszerű szöveges dokumentumokat
 server-d35ccdf171cb = A sablon nem található
 server-9610f6fca09e = Az egyszerű szöveges dokumentumokat a szerver állítja elő; ne adjon meg előállított kimenetet
 server-b743e2e42990 = A dokumentum véglegesítéséhez a rögzített Typst-fordítóverziót használja

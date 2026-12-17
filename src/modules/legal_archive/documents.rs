@@ -15,7 +15,7 @@ use super::{EntryKind, text};
 use crate::db::DatabaseContext;
 use crate::documents::DocumentFormat;
 
-/// Archives the latest finalized document version.
+/// Archives the selected issued document version.
 /// Retrying an archived revision returns its entry; different content for it
 /// is rejected as already existing.
 pub async fn store_document(
@@ -26,23 +26,20 @@ pub async fn store_document(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
-    let frozen = crate::documents::freeze_document(
+    let issued = crate::documents::issued_document_for_archive(
         &mut tx,
         &request.profile_name,
         request.document_id,
         request.expected_version_number,
-        request.rendered_output,
-        &request.renderer_version,
     )
     .await
     .map_err(crate::documents::status)?;
-    let snapshot = &frozen.snapshot;
-    let template = &frozen.template_version;
-    let output_sha256 = crate::digest::sha256_hex(&frozen.output);
+    let snapshot = &issued.snapshot;
+    let template = &issued.template_version;
     if let Some((existing_id, existing_sha256)) =
         find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id).await?
     {
-        if existing_sha256 != output_sha256 {
+        if existing_sha256 != issued.output.output_sha256 {
             return Err(crate::i18n::status(
                 tonic::Code::AlreadyExists,
                 "server-1fe5dd8501d2",
@@ -62,7 +59,7 @@ pub async fn store_document(
     // A PDF has no extractable words here, so Typst output is searched by the
     // data it was rendered from; plain text is searched by its own words.
     let search_text = match request.search_text.trim() {
-        "" => match frozen.format {
+        "" => match template.format {
             DocumentFormat::Typst => text::json_searchable(&snapshot.data),
             DocumentFormat::PlainText => String::new(),
         },
@@ -74,12 +71,12 @@ pub async fn store_document(
         Store {
             kind: EntryKind::Document,
             title,
-            media_type: match frozen.format {
+            media_type: match template.format {
                 DocumentFormat::Typst => "application/pdf",
                 DocumentFormat::PlainText => "text/plain",
             }
             .into(),
-            content: frozen.output,
+            content: issued.output.content,
             search_text,
             source: snapshot
                 .source_records
@@ -95,14 +92,14 @@ pub async fn store_document(
                 "template_version_id": template.id,
                 "template_version": template.version,
                 "template_name": template.template_name,
-                "format": frozen.format,
+                "format": template.format,
                 "source_records": snapshot.source_records,
                 "data": snapshot.data,
                 "data_sha256": snapshot.data_sha256,
                 "template_source": template.source_code,
                 "template_source_sha256": template.source_sha256,
                 "renderer_version": template.renderer_version,
-                "render_provenance": render_provenance(frozen.format),
+                "render_provenance": render_provenance(template.format),
             }),
             archived_by: actor,
         },

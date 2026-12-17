@@ -622,7 +622,6 @@ server-document-link-draft = Create the document before linking to it. Drafts ca
 server-document-finalize-first = Finalize the document before exporting or archiving it.
 server-eaf7a715ee6a = The document changed; reload the latest version before continuing
 server-009b753047c5 = Template format does not match the profile's document module
-server-f10d8f9861e6 = This profile does not use plain-text documents
 server-d35ccdf171cb = Template not found
 server-9610f6fca09e = Plain-text documents are rendered by the server; do not supply rendered output
 server-b743e2e42990 = Use the pinned Typst compiler version to finalize this document

@@ -622,7 +622,6 @@ server-document-link-draft = Pred prepojením vytvorte dokument. Na koncept sa n
 server-document-finalize-first = Pred exportom alebo archiváciou dokument uzavrite.
 server-eaf7a715ee6a = Dokument sa zmenil; pred pokračovaním načítajte najnovšiu verziu
 server-009b753047c5 = Formát šablóny nezodpovedá modulu dokumentov profilu
-server-f10d8f9861e6 = Tento profil nepoužíva dokumenty v obyčajnom texte
 server-d35ccdf171cb = Šablóna sa nenašla
 server-9610f6fca09e = Dokumenty v obyčajnom texte vykresľuje server; neposielajte vykreslený výstup
 server-b743e2e42990 = Na dokončenie dokumentu použite pevne určenú verziu prekladača Typst

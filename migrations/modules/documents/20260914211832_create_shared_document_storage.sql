@@ -169,6 +169,9 @@ CREATE TABLE doc_draft_cycles (
     last_revision INTEGER NOT NULL,
     -- Saved source versions belong to the issue. Draft snapshots stay immutable.
     issued_sources JSONB,
+    -- The finalized cycle owns the exact PDF or UTF-8 bytes presented on later reads.
+    issued_output BYTEA,
+    output_sha256 TEXT,
     finalized_at TIMESTAMPTZ,
     discarded_at TIMESTAMPTZ,
     PRIMARY KEY (schema_id, document_run_id, first_revision),
