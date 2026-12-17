@@ -4234,7 +4234,7 @@ mod tests {
             "name": "Skladova_karta",
             "columns": [
                 { "name": "Datum", "field_type": "date" },
-                { "name": "Pocet_MJ", "field_type": "number" },
+                { "name": "Pocet_MJ", "field_type": "numeric" },
             ],
         }));
         let tovar = declaration(serde_json::json!({
@@ -4260,7 +4260,7 @@ mod tests {
                 "Skladova_karta",
                 vec![
                     catalog_column(0, "Datum", FieldType::Date),
-                    catalog_column(1, "Pocet_MJ", FieldType::Number),
+                    catalog_column(1, "Pocet_MJ", FieldType::Numeric),
                 ],
                 &[],
             ))

@@ -1135,6 +1135,7 @@ mod tests {
             navigation: None,
             script_overrides: Vec::new(),
             owned_children: None,
+            lookups_suspended: false,
         };
 
         let restricted = restricted_link_version(2, response);
