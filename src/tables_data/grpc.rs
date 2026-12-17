@@ -1028,6 +1028,22 @@ impl TablesData for TablesDataService {
         read_authorized_table_data(&self.db_pool, request).await
     }
 
+    async fn get_row_history(
+        &self,
+        request: Request<GetTableDataVersionRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowHistoryResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
+        ).await?;
+        let readable = readable_link_targets(&self.db_pool, &role, table.table_definition_id).await?;
+        let history = crate::tables_data::operations::row_history::get(
+            &self.db_pool, request.into_inner(), table.table_definition_id, &readable,
+        ).await?;
+        Ok(Response::new(history))
+    }
+
     async fn get_table_data_version(
         &self,
         request: Request<GetTableDataVersionRequest>,

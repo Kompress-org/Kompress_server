@@ -153,6 +153,35 @@ pub(super) async fn preserve(
     actor_id: Uuid,
     purpose: SnapshotPurpose,
 ) -> Result<i64, Status> {
+    let protected = if purpose == SnapshotPurpose::BeforeChange {
+        false
+    } else if source.storage.is_none() {
+        !row_locks::owners_editable(tx, target.table_definition_id, row_id).await?
+    } else {
+        row_locks::list_row_locks(tx, target.schema_id, target.table_definition_id, row_id)
+            .await?.iter().any(|lock| lock.lock_level != RowLockLevel::Columns)
+    };
+    // A pin of a protected generation is immutable until the final lock
+    // release advances the live version. Reuse it even if the table gained
+    // a column or an empty owned collection since the original capture.
+    if protected {
+        let pinned = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT live.version FROM {} live WHERE live.id = $1 AND NOT live.deleted AND {}
+               AND EXISTS (SELECT 1 FROM table_row_versions saved
+                           WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
+                             AND saved.version_number = live.version)
+             FOR UPDATE",
+            source.physical_relation(), source.scope_predicate(),
+        )))
+        .bind(row_id)
+        .bind(target.table_definition_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(row_error)?;
+        if let Some(version) = pinned {
+            return Ok(version);
+        }
+    }
     let child_purpose = match purpose {
         SnapshotPurpose::Consumer => SnapshotPurpose::Consumer,
         _ => SnapshotPurpose::OwnedChild,
@@ -172,14 +201,6 @@ pub(super) async fn preserve(
             return Ok(version);
         }
     }
-    let protected = if purpose != SnapshotPurpose::Consumer {
-        false
-    } else if source.storage.is_none() {
-        !row_locks::owners_editable(tx, target.table_definition_id, row_id).await?
-    } else {
-        row_locks::list_row_locks(tx, target.schema_id, target.table_definition_id, row_id)
-            .await?.iter().any(|lock| lock.lock_level != RowLockLevel::Columns)
-    };
     let version = loaded.version;
     if protected {
         append_row_snapshot(tx, target, row_id, &loaded, actor_id).await?;
@@ -255,6 +276,7 @@ async fn load_row_snapshot(
     let mut extra =
         crate::tables_data::source_extra_columns(&mut **tx, target.table_definition_id).await?;
     let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, target.table_definition_id).await?;
+    let projected = (!virtual_columns.is_empty()).then(|| columns.clone());
     columns.retain(|column| !virtual_columns.contains(&column.physical_name));
     extra.retain(|column| !virtual_columns.contains(column));
     let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, target.table_definition_id, &columns).await?;
@@ -363,6 +385,9 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    super::row_history::capture_fields(
+        tx, target, source, row_id, &columns, projected.as_deref(), &row, &typed, &mut snapshot,
+    ).await?;
     if let Some(held) = sqlx::query_scalar::<_, Value>(
         "SELECT lookup_values FROM table_row_lookup_suspensions
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",

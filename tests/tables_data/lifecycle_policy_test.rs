@@ -1007,7 +1007,7 @@ async fn unlock_and_restore_advance_a_protected_pin_once() {
 }
 
 #[tokio::test]
-async fn owned_history_failed_child_snapshot_rolls_back_the_whole_tree() {
+async fn protected_children_can_be_captured_without_mutation_and_reused_after_schema_changes() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
     f.set_policy(&lines, owned_by("invoice")).await.unwrap();
@@ -1015,10 +1015,24 @@ async fn owned_history_failed_child_snapshot_rolls_back_the_whole_tree() {
     let a = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     let b = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     f.freeze(&lines, b).await.unwrap();
-    assert_refused(f.snapshot(&invoices, invoice).await);
-    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
-    assert!(f.saved_versions(&lines, a).await.is_empty());
-    assert_eq!(f.version(&lines, a).await, 1);
+    let revision = f.revision(&lines, b).await;
+    f.age_tree(&invoices, invoice).await;
+    f.put(&lines, a, vec![("memo", text("edited sibling"))]).await.unwrap();
+    assert_eq!(f.members(&invoices, invoice, 1, &lines).await, [(a, 1), (b, 1)]);
+    assert_eq!(f.version(&lines, b).await, 1);
+    assert_eq!(f.revision(&lines, b).await, revision);
+
+    let extras = suffixed("extras");
+    f.define(&extras, vec![column("line", &format!("link({lines})"))]).await;
+    f.set_policy(&extras, owned_by("line")).await.unwrap();
+    f.snapshot(&invoices, invoice).await.unwrap();
+    assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(a, 2), (b, 1)]);
+    assert!(f.saved_row(&lines, b, 1).await.owned_children.is_none());
+    assert_eq!(f.saved_versions(&lines, b).await, [1]);
+    assert_eq!(f.revision(&lines, b).await, revision);
+    assert_refused(f.put(&lines, b, vec![("memo", text("still locked"))]).await);
+    f.unfreeze(&lines, b, "").await.unwrap();
+    assert_eq!(f.version(&lines, b).await, 2);
 }
 
 #[tokio::test]
