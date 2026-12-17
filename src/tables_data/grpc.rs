@@ -180,7 +180,7 @@ impl TablesDataService {
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let response = crate::tables_data::operations::row_restore::run(
             &self.db_pool, request.into_inner(), table.table_definition_id, actor, &role,
-            &preferences.phone_country, apply.then_some(&self.indexer_tx),
+            &preferences.phone_country, &self.indexer_tx, apply,
         ).await?;
         Ok(Response::new(response))
     }

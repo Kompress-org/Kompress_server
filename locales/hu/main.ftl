@@ -3423,3 +3423,5 @@ server-owner-move-stale = A tulajdonos vagy a másolt értékek megváltoztak. E
 
 server-correction-stale = A kijelölés vagy az egyenlegek megváltoztak. Töltse be újra a rekordokat és ellenőrizze az áthelyezést.
 server-correction-unsupported = Az áthelyezés nem ellenőrizhető biztonságosan. Rekordonként egy hivatkozást válasszon, és csak a két kijelölt célt érintő rekordokat helyezzen át.
+server-row-restore-incomplete = Rendezze a tételekkel kapcsolatos problémákat, vagy csak ezt a rekordot állítsa vissza.
+server-row-restore-limit = A visszaállítás több mint 1000 tételt érint. Kisebb csoportokat állítson vissza külön.

@@ -241,10 +241,12 @@ pub(super) async fn restore_row_in_transaction(
     indexer: &mpsc::Sender<IndexCommand>,
     phone_country: &str,
     from_version: i64,
+    already_preserved: bool,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
-        Some(actor), ComputedValues::Server, Some(tx), UpdatePurpose::Restore(from_version), None,
+        Some(actor), ComputedValues::Server, Some(tx),
+        UpdatePurpose::Restore { version: from_version, already_preserved }, None,
     )).await
 }
 
@@ -323,6 +325,7 @@ struct EditHistory<'a> {
     row_version: i64,
     shared: bool,
     restore_from: Option<i64>,
+    already_preserved: bool,
     data_since: Option<jiff::Timestamp>,
     actor: Uuid,
     confirmed: bool,
@@ -355,7 +358,9 @@ impl EditHistory<'_> {
         let mut revision = None;
         if super::row_versioning::needs_snapshot_before_change(
             tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
-        ).await? {
+        ).await? && !self.already_preserved {
+            // A parent restored in this transaction may already have saved
+            // this child. Keep the edit clock update above in both cases.
             let saved = super::row_versioning::save_before_edit(
                 tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
             ).await?;
@@ -436,7 +441,7 @@ pub(super) async fn before_module_restore(
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
     EditHistory {
-        owners: None, target, source, record_id, row_version, shared, restore_from: None,
+        owners: None, target, source, record_id, row_version, shared, restore_from: None, already_preserved: false,
         data_since: since.map(|value| value.to_jiff()), actor,
         confirmed: false, expected_affected_profiles: &[],
     }.before_write(tx, changed).await?;
@@ -446,7 +451,7 @@ pub(super) async fn before_module_restore(
 #[derive(Clone, Copy)]
 pub(super) enum UpdatePurpose {
     Edit,
-    Restore(i64),
+    Restore { version: i64, already_preserved: bool },
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
 
@@ -466,7 +471,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     let restore_from = match purpose {
-        UpdatePurpose::Restore(version) => Some(version),
+        UpdatePurpose::Restore { version, .. } => Some(version),
         _ => None,
     };
     let profile_name = request.profile_name;
@@ -1210,6 +1215,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         owners,
         shared,
         restore_from,
+        already_preserved: matches!(purpose, UpdatePurpose::Restore { already_preserved: true, .. }),
         target: &resolved,
         source: &source,
         record_id,

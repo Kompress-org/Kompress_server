@@ -338,6 +338,7 @@ async fn prepare(
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let pins: HashSet<_> = copied_fields::restore_changed(tx, table_id, id, member.version)
         .await?.into_iter().collect();
+    copied_fields::authorize_restore(tx, role, table_id, &pins).await?;
     let mut expected = BTreeMap::new();
     let mut data = HashMap::new();
     let mut changes = Vec::new();

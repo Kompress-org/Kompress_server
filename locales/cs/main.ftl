@@ -3423,3 +3423,5 @@ server-owner-move-stale = Vlastník nebo kopírované hodnoty se změnily. Zkont
 
 server-correction-stale = Výběr nebo zůstatky se změnily. Načtěte záznamy a znovu zkontrolujte přesun.
 server-correction-unsupported = Tento přesun nelze bezpečně zkontrolovat. Vyberte jeden odkaz na záznam a přesouvejte pouze záznamy ovlivňující dva vybrané cíle.
+server-row-restore-incomplete = Vyřešte problémy s položkami nebo obnovte pouze tento záznam.
+server-row-restore-limit = Obnovení zahrnuje více než 1 000 položek. Obnovte menší skupiny samostatně.
