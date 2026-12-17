@@ -208,7 +208,7 @@ impl Writer<'_> {
                 computed: ComputedValues::Server,
                 actor: self.actor,
                 user_timezone: self.preferences.timezone.clone(),
-                phone_country: self.preferences.phone_country.clone(),
+                phone_country: Some(self.preferences.phone_country.clone()),
             },
             self.indexer, cache,
         ).await
