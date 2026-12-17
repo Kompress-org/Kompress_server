@@ -47,6 +47,7 @@ use common::proto::kompress::tables_data::{
     LookupRestoreRequest, LookupRestoreResponse,
     RecordDuplicateRequest, RecordDuplicateResponse,
     LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
+    CopiedFieldsRequest, CopiedFieldsResponse,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -135,6 +136,21 @@ fn require_positive_row_id(id: i64) -> Result<(), Status> {
 }
 
 impl TablesDataService {
+    async fn run_copied_fields(
+        &self,
+        request: Request<CopiedFieldsRequest>,
+        apply: bool,
+    ) -> Result<Response<CopiedFieldsResponse>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let result = super::operations::copied_fields::run(
+            &self.db_pool, &self.indexer_tx, &role, actor, &preferences, request.into_inner(), apply,
+        ).await?;
+        Ok(Response::new(result))
+    }
+
     async fn run_correction(
         &self,
         request: Request<LedgerCorrectionRequest>,
@@ -1145,6 +1161,20 @@ impl TablesData for TablesDataService {
             &self.db_pool, request.into_inner(), table.table_definition_id, &readable,
         ).await?;
         Ok(Response::new(history))
+    }
+
+    async fn preview_copied_fields(
+        &self,
+        request: Request<CopiedFieldsRequest>,
+    ) -> Result<Response<CopiedFieldsResponse>, Status> {
+        self.run_copied_fields(request, false).await
+    }
+
+    async fn apply_copied_fields(
+        &self,
+        request: Request<CopiedFieldsRequest>,
+    ) -> Result<Response<CopiedFieldsResponse>, Status> {
+        self.run_copied_fields(request, true).await
     }
 
     async fn preview_row_restore(

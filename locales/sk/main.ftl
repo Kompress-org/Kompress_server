@@ -3423,5 +3423,7 @@ server-owner-move-stale = Vlastník alebo kopírované hodnoty sa zmenili. Skont
 
 server-correction-stale = Výber alebo zostatky sa zmenili. Načítajte záznamy a znova skontrolujte presun.
 server-correction-unsupported = Tento presun nemožno bezpečne skontrolovať. Vyberte jeden odkaz na záznam a presúvajte len záznamy ovplyvňujúce dva vybrané ciele.
+server-copied-fields-stale = Skopírované hodnoty sa zmenili. Skontrolujte ich znova.
+server-copied-fields-unsupported = Tieto skopírované hodnoty nemožno bezpečne aktualizovať ani obnoviť. Skontrolujte zdrojové odkazy.
 server-row-restore-incomplete = Vyriešte problémy s položkami alebo obnovte len tento záznam.
 server-row-restore-limit = Obnova zahŕňa viac ako 1 000 položiek. Obnovte menšie skupiny samostatne.

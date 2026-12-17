@@ -3423,5 +3423,7 @@ server-owner-move-stale = The owner or its copied values changed. Review the mov
 
 server-correction-stale = The selection or balances changed. Reload the records and review the move again.
 server-correction-unsupported = This move cannot be reviewed safely. Select one link per record and move records that affect only the two selected targets.
+server-copied-fields-stale = The copied values changed. Review them again.
+server-copied-fields-unsupported = These copied values cannot be refreshed or restored safely. Check the source links.
 server-row-restore-incomplete = Resolve the issues with these items or restore this record only.
 server-row-restore-limit = This restore includes more than 1,000 items. Restore smaller groups separately.

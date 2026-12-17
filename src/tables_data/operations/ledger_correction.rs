@@ -40,22 +40,22 @@ pub(super) fn unsupported() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-correction-unsupported")
 }
 
-struct Table {
-    id: i64,
+pub(super) struct Table {
+    pub(super) id: i64,
     schema: i64,
-    name: String,
-    revision: i64,
-    source: TableSource,
-    columns: Vec<TableColumnMapping>,
+    pub(super) name: String,
+    pub(super) revision: i64,
+    pub(super) source: TableSource,
+    pub(super) columns: Vec<TableColumnMapping>,
     types: HashMap<String, FieldType>,
     required: HashSet<String>,
     select: String,
     ledgers: HashSet<String>,
 }
 
-struct Snapshot {
+pub(super) struct Snapshot {
     revision: i64,
-    values: PhysicalRow<Cell>,
+    pub(super) values: PhysicalRow<Cell>,
 }
 
 impl Table {
@@ -65,11 +65,20 @@ impl Table {
         profile: &str,
         name: &str,
     ) -> Result<Self, Status> {
+        let table = Self::for_review(tx, role, profile, name).await?;
+        rbac::authorize_catalogue_on(tx, role, table.id, action::UPDATE).await?;
+        Ok(table)
+    }
+
+    pub(super) async fn for_review(
+        tx: &mut Transaction<'_, Postgres>,
+        role: &str,
+        profile: &str,
+        name: &str,
+    ) -> Result<Self, Status> {
         let table = resolve_visible_table(&mut **tx, profile, name).await?;
         let id = table.table_definition_id;
-        for permission in [action::READ, action::UPDATE] {
-            rbac::authorize_catalogue_on(tx, role, id, permission).await?;
-        }
+        rbac::authorize_catalogue_on(tx, role, id, action::READ).await?;
         let source = table_source::load(&mut **tx, id).await?;
         let (kind, revision, stored): (ManagedTableKind, i64, serde_json::Value) = sqlx::query_as(
             "SELECT table_kind, row_revision, columns FROM table_definitions
@@ -103,7 +112,7 @@ impl Table {
         })
     }
 
-    async fn read(&self, tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Snapshot, Status> {
+    pub(super) async fn read(&self, tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Snapshot, Status> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {} live WHERE id = $1 AND NOT deleted", self.select, self.source.read_sql(),
         ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
@@ -113,7 +122,7 @@ impl Table {
         })
     }
 
-    fn changes(&self, id: i64, before: &Snapshot, after: &Snapshot, target: bool) -> DuplicateSourceRow {
+    pub(super) fn changes(&self, id: i64, before: &Snapshot, after: &Snapshot, target: bool) -> DuplicateSourceRow {
         let mut row = DuplicateSourceRow { table_name: self.name.clone(), id, ..Default::default() };
         for column in &self.columns {
             let name = &column.physical_name;
@@ -132,7 +141,7 @@ impl Table {
     }
 }
 
-fn display(value: &Cell) -> Option<String> {
+pub(super) fn display(value: &Cell) -> Option<String> {
     match value {
         Cell::Empty => None,
         Cell::Money(money) => Some(format!("{value} {}", money.currency().iso_alpha_code)),
@@ -241,7 +250,7 @@ pub(crate) async fn list(
     Ok(result)
 }
 
-fn negative(value: &Cell) -> bool {
+pub(super) fn negative(value: &Cell) -> bool {
     match value {
         Cell::Integer(value) => *value < 0,
         Cell::Decimal(value) => *value < rust_decimal::Decimal::ZERO,
@@ -334,7 +343,7 @@ pub(crate) async fn correct(
         Box::pin(put_table_data::put_table_data_attempt_with_transaction(
             pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
             false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
-            put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None,
+            put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None, None,
         )).await?;
     }
 

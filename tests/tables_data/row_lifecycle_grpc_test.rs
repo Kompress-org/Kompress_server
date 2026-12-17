@@ -1471,3 +1471,6 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     assert_eq!(f.read("lines", line, "price").await, "150");
     assert_eq!(f.read("products", product, "price").await, "200");
 }
+
+#[path = "copied_fields_grpc.rs"]
+mod copied_fields_grpc;
