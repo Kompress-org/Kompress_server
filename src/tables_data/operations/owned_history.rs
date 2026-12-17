@@ -23,7 +23,7 @@ struct SavedGroup {
     rows: Vec<OwnedChildVersion>,
 }
 
-// Ownership is restricted to dynamic tables in the same profile.
+// Owners and children use profile-local tables, including generated document collections.
 fn dynamic_table(source: &TableSource, id: i64) -> Result<ResolvedTable, Status> {
     if source.storage.is_some() {
         return Err(crate::error::data_loss("Invalid storage for an ownership link"));
@@ -45,6 +45,7 @@ pub(super) async fn capture(
     row_id: i64,
     snapshot: &mut serde_json::Value,
     actor: Uuid,
+    purpose: SnapshotPurpose,
 ) -> Result<(), Status> {
     let links = owned_child_links(tx, target.table_definition_id, target.schema_id).await?;
     let mut groups = Vec::with_capacity(links.len());
@@ -61,8 +62,8 @@ pub(super) async fn capture(
         .map_err(crate::error::internal)?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
-            let version = Box::pin(row_versioning::preserve_row_in_tx(
-                tx, &child, &source, id, actor,
+            let version = Box::pin(row_versioning::preserve(
+                tx, &child, &source, id, actor, purpose,
             )).await?;
             rows.push(OwnedChildVersion { id, version });
         }

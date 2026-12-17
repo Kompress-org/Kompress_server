@@ -606,6 +606,22 @@ fn validate_contract(
             }
         }
     }
+    if blueprint.enabled_templates.is_empty() && binding_paths.is_empty() {
+        return Ok(());
+    }
+    // Policies are restored before document families become system_editable.
+    // Check declared links against the actual columns before that promotion.
+    let mut owners = HashMap::new();
+    for table in tables.iter().filter(|table| !table.global && table.create) {
+        let Some(alias) = &table.lifecycle_policy.owner_link_column else { continue };
+        let parent = created.column(table, alias)
+            .and_then(|column| column.field_type.link_target())
+            .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+        owners.insert(
+            common::alias::canonical_table_name(&table.name),
+            common::alias::canonical_table_name(parent),
+        );
+    }
     let mut enabled_names = HashSet::new();
     for enabled in &blueprint.enabled_templates {
         validate_table_identifier(
@@ -664,6 +680,7 @@ fn validate_contract(
             })?;
         if !root.create
             || root.root_table.is_some()
+            || root.lifecycle_policy.owner_link_column.is_some()
             || common::alias::canonical_table_name(&root.name)
                 != common::alias::canonical_table_name(&enabled.input_table_name)
         {
@@ -680,34 +697,38 @@ fn validate_contract(
                 &[("v0", format!("{}", enabled.template_name))],
             ));
         }
+        let root_name = common::alias::canonical_table_name(&root.name);
+        let mut family = HashSet::from([root_name.clone()]);
+        for table in tables.iter().filter(|table| !table.global && table.create) {
+            if table.root_table.as_ref().is_some_and(|name| {
+                common::alias::canonical_table_name(name) == root_name
+            }) {
+                family.insert(common::alias::canonical_table_name(&table.name));
+            }
+        }
+        if owners.iter().any(|(child, parent)| family.contains(child) != family.contains(parent)) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let mut scopes = HashMap::from([(String::new(), root_name.clone())]);
         for binding in blueprint.invoice_bindings.iter().filter(|binding| {
             common::alias::canonical_table_name(&binding.template_name) == key.0
                 && binding.template_source_sha256 == key.1
         }) {
-            let table = tables
-                .iter()
-                .find(|table| {
-                    !table.global
-                        && common::alias::canonical_table_name(&table.name)
-                            == common::alias::canonical_table_name(&binding.table)
-                })
-                .expect("validated binding table");
+            let mut name = common::alias::canonical_table_name(&binding.table);
             let collection = common::typst_contract::collection_paths(&binding.field_path)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
-            let in_family = if collection.is_empty() {
-                common::alias::canonical_table_name(&table.name)
-                    == common::alias::canonical_table_name(&root.name)
-            } else {
-                table.root_table.as_ref().is_some_and(|name| {
-                    common::alias::canonical_table_name(name)
-                        == common::alias::canonical_table_name(&root.name)
-                })
-            };
-            if !table.create || !in_family {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-190074930fde",
-                ));
+            // An intermediate collection can have no fields of its own.
+            for path in collection.into_iter().rev().chain(std::iter::once(String::new())) {
+                if !family.contains(&name) || path.is_empty() != (name == root_name)
+                    || scopes.insert(path, name.clone()).is_some_and(|previous| previous != name)
+                {
+                    return Err(crate::i18n::status(
+                        tonic::Code::InvalidArgument,
+                        "server-190074930fde",
+                    ));
+                }
+                let Some(parent) = owners.get(&name) else { break };
+                name = parent.clone();
             }
         }
         let declared = template_fields

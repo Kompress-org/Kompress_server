@@ -704,6 +704,25 @@ async fn invoices_and_lines(fixture: &Fixture) -> (String, String) {
 }
 
 impl Fixture {
+    // Isolate lock release from document generation. A consumer has already
+    // saved the exact generation without advancing the protected live row.
+    async fn pin_protected_generation(&self, table: &str, id: i64) {
+        let result = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO table_row_versions
+                 (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, saved_by)
+             SELECT $1, id, version, row_revision, to_jsonb(live), $3
+             FROM {} live WHERE id = $2",
+            self.relation(table),
+        )))
+        .bind(self.table_id(&self.profile, table).await)
+        .bind(id)
+        .bind(Uuid::nil())
+        .execute(&*self.pool)
+        .await
+        .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+    }
+
     async fn saved_row(
         &self,
         table: &str,
@@ -883,6 +902,116 @@ async fn owned_history_ledger_changes_preserve_the_balance_before_the_movement()
     assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
     assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "5");
     assert_eq!(f.read("bins", bin, "stock").await, "7");
+}
+
+#[tokio::test]
+async fn releasing_an_owner_advances_only_pinned_and_editable_generations() {
+    let f = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&f).await;
+    f.set_policy(&lines, owned_by("invoice")).await.unwrap();
+    f.define("parts", vec![column("line", &format!("link({lines})"))]).await;
+    f.set_policy("parts", owned_by("line")).await.unwrap();
+    let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    let line = || vec![("invoice", link_cell(invoice)), ("memo", text("old"))];
+    let editable = f.post(&lines, line()).await.unwrap();
+    let locked = f.post(&lines, line()).await.unwrap();
+    let sealed = f.post(&lines, line()).await.unwrap();
+    let unpinned = f.post(&lines, line()).await.unwrap();
+    let part = f.post("parts", vec![("line", link_cell(locked))]).await.unwrap();
+    f.freeze(&lines, locked).await.unwrap();
+    server::tables_data::seal_row(
+        &f.pool, &f.profile, &lines, sealed, f.revision(&lines, sealed).await, None, "final",
+    ).await.unwrap();
+    f.freeze(&invoices, invoice).await.unwrap();
+    for id in [editable, locked, sealed] {
+        f.pin_protected_generation(&lines, id).await;
+    }
+    f.pin_protected_generation("parts", part).await;
+    assert_refused(f.snapshot(&lines, editable).await);
+    assert_refused(f.put(&lines, editable, vec![("memo", text("blocked"))]).await);
+    let sealed_revision = f.revision(&lines, sealed).await;
+    f.unfreeze(&invoices, invoice, "resume").await.unwrap();
+    assert_eq!(f.version(&invoices, invoice).await, 1);
+    assert_eq!(f.version(&lines, unpinned).await, 1);
+    assert_eq!(f.version(&lines, editable).await, 2);
+    assert_eq!(f.version(&lines, locked).await, 1);
+    assert_eq!(f.version(&lines, sealed).await, 1);
+    assert_eq!(f.revision(&lines, sealed).await, sealed_revision);
+    assert_eq!(f.version("parts", part).await, 1);
+    assert_refused(f.snapshot(&lines, sealed).await);
+    f.unfreeze(&lines, locked, "resume").await.unwrap();
+    assert_eq!(f.version(&lines, locked).await, 2);
+    assert_eq!(f.version("parts", part).await, 2);
+    f.put(&lines, editable, vec![("memo", text("new"))]).await.unwrap();
+    f.snapshot(&lines, editable).await.unwrap();
+    assert_eq!(f.saved_versions(&lines, editable).await, [1, 2]);
+    assert_eq!(f.saved_row(&lines, editable, 1).await.data["memo"], "old");
+    assert_eq!(f.saved_row(&lines, editable, 2).await.data["memo"], "new");
+}
+
+#[tokio::test]
+async fn only_the_last_full_lock_release_advances_a_pin_and_column_locks_remain() {
+    use server::tables_data::row_locks::{
+        RowLockLevel, RowLockSpec, acquire_row_locks_batch_in_tx, release_locks_by_owner_in_tx,
+    };
+    let f = Fixture::new().await;
+    let (invoices, _) = invoices_and_lines(&f).await;
+    let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    let target = resolve_visible_table(&*f.pool, &f.profile, &invoices).await.unwrap();
+    let title = f.physical(&invoices, "title").await;
+    f.freeze(&invoices, invoice).await.unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    for (owner, lock_level, locked_columns) in [
+        ("period", RowLockLevel::Frozen, vec![]),
+        ("title", RowLockLevel::Columns, vec![title]),
+    ] {
+        acquire_row_locks_batch_in_tx(
+            &mut tx, target.schema_id, target.table_definition_id, &[invoice],
+            &RowLockSpec {
+                owner_module: "tests".into(), owner_ref: owner.into(), lock_level,
+                locked_columns, locked_by: None, reason: String::new(),
+            },
+        ).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    f.pin_protected_generation(&invoices, invoice).await;
+    assert_eq!(f.unfreeze(&invoices, invoice, "resume").await.unwrap(), FreezeState::Frozen);
+    assert_eq!(f.version(&invoices, invoice).await, 1);
+    let mut tx = f.pool.begin().await.unwrap();
+    release_locks_by_owner_in_tx(&mut tx, target.schema_id, "tests", "period").await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(f.version(&invoices, invoice).await, 2);
+    assert_refused(f.put(&invoices, invoice, vec![("title", text("blocked"))]).await);
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
+}
+
+#[tokio::test]
+async fn audited_unlock_reuses_the_protected_pin_and_restore_advances_it_once() {
+    let f = Fixture::new().await;
+    let (invoices, _) = invoices_and_lines(&f).await;
+    f.set_policy(&invoices, TableLifecyclePolicy {
+        unfreeze_policy: UnfreezePolicy::AuditedWithReason,
+        ..Default::default()
+    }).await.unwrap();
+    let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    f.freeze(&invoices, invoice).await.unwrap();
+    f.pin_protected_generation(&invoices, invoice).await;
+    assert_code(f.unfreeze(&invoices, invoice, "").await, Code::InvalidArgument);
+    f.unfreeze(&invoices, invoice, "resume").await.unwrap();
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
+    assert_eq!(f.version(&invoices, invoice).await, 2);
+    f.put(&invoices, invoice, vec![("title", text("B"))]).await.unwrap();
+    server::tables_data::retire_row(
+        &f.pool, &f.profile, &invoices, invoice, f.revision(&invoices, invoice).await,
+        None, "inactive", &f.indexer,
+    ).await.unwrap();
+    f.pin_protected_generation(&invoices, invoice).await;
+    server::tables_data::unretire_row(
+        &f.pool, &f.profile, &invoices, invoice, f.revision(&invoices, invoice).await,
+        None, "active", &f.indexer,
+    ).await.unwrap();
+    assert_eq!(f.saved_versions(&invoices, invoice).await, [1, 2]);
+    assert_eq!(f.version(&invoices, invoice).await, 3);
 }
 
 #[tokio::test]

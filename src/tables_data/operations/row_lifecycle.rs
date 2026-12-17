@@ -112,6 +112,25 @@ pub async fn unfreeze_row(
         }
         UnfreezePolicy::AuditedWithReason | UnfreezePolicy::Allowed => {}
     }
+    // Releasing the last lock advances an existing consumer pin. Reuse that
+    // exact frozen version for the audit instead of saving it a second time.
+    let audited = row.policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason;
+    let pinned = if audited {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT live.version FROM {} live WHERE live.id = $1 AND {}
+             AND EXISTS (SELECT 1 FROM table_row_versions saved
+                         WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
+                           AND saved.version_number = live.version)",
+            row.source.physical_relation(), row.source.scope_predicate(),
+        )))
+        .bind(row_id)
+        .bind(row.target.table_definition_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?
+    } else {
+        None
+    };
     row_locks::release_row_lock(
         &mut tx,
         &row.source,
@@ -125,27 +144,29 @@ pub async fn unfreeze_row(
     // A row another lock keeps frozen cannot advance its version, and still
     // shows the frozen state anyway.
     let mut saved_version = None;
-    if row.policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason
+    if audited
         && row_state(&mut tx, &row.source, row_id).await?.freeze_state == FreezeState::Open
     {
-        let saved = super::row_versioning::save_row_version_in_tx(
-            &mut tx,
-            &row.target,
-            &row.source,
-            row_id,
-            actor_id.unwrap_or_else(Uuid::nil),
-        )
-        .await?;
+        let version = match pinned {
+            Some(version) => version,
+            None => super::row_versioning::save_row_version_in_tx(
+                &mut tx,
+                &row.target,
+                &row.source,
+                row_id,
+                actor_id.unwrap_or_else(Uuid::nil),
+            ).await?.saved_version,
+        };
         tracing::info!(
             profile = %row.target.schema_name,
             table = %row.target.table_name,
             row_id,
             actor = ?actor_id,
-            saved_version = saved.saved_version,
+            saved_version = version,
             reason = %reason.trim(),
             "Row unfrozen for amendment"
         );
-        saved_version = Some(saved.saved_version);
+        saved_version = Some(version);
     }
     let mut event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
     if let Some(saved_version) = saved_version {

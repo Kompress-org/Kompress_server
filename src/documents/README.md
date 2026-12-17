@@ -37,24 +37,29 @@ history, the frozen input preserves the values used.
    Supplying empty tables and bindings switches an existing installation to
    another layout with the same fields. New invoices use that layout. Existing
    documents keep their layout until the user applies the update.
-3. Saving an invoice or line automatically prepares or refreshes one draft per
-   invoice and template. A LOOKUP follows the current value until issuance.
-   A COPIED link freezes the rest of its path, including nested LOOKUP links.
-   Restoring the issued input and layout clears the pending draft.
-4. Opening an editable draft calls `RefreshDocumentDraft` to pick up live
-   changes using its existing layout. Applying a layout explicitly supplies
-   the profile's selected template version. `DiscardDocumentDraft` undoes a
-   pending layout change while keeping source edits.
-5. `FinalizeDocument` verifies the reviewed input and pins the records and
-   template in one transaction. If a live value changed, it saves the updated
-   preview and requires another review before issue. Records stay editable.
-   Default reads return the latest issue or the initial draft before first
-   issue. History exposes the pending draft and earlier issues. Printing,
-   exporting and saved links require an issue.
-6. `LegalArchive.StoreDocument` separately archives the current issue with no
-   outstanding draft. It renders text or accepts a Typst PDF and appends an
-   immutable, hash-chained entry. Archiving closes that document to further
-   drafts. The business rows remain editable.
+3. Each generated collection belongs to its immediate parent through an owner
+   link. Saving an invoice or line refreshes one draft per invoice and template.
+   Moving a line refreshes both invoices. A live LOOKUP follows its source.
+   Suspended and COPIED links retain the captured values along the entire path.
+4. Opening a document as an editor calls `RefreshDocumentDraft` on its working
+   revision. A changed LOOKUP can create a new draft even after issue. The
+   current issue stays visible. Opening a saved revision or reading without edit
+   access never refreshes data. Applying a layout explicitly selects a new
+   template revision. Reverting the input and layout clears the pending draft.
+5. `FinalizeDocument` verifies the reviewed input and pins the records, template
+   and output together. A changed input requires another review. Issuing leaves
+   source protections intact. A locked or sealed source can be preserved without
+   advancing its live version. The last unlock or restore advances that version
+   before the next edit. Unchanged inputs can reuse a saved version.
+6. Default reads return the latest issue or the initial draft before first issue.
+   Drafts are preview-only. `GetDocumentOutput` returns the exact bytes stored at
+   issue after checking their digest. The server renders UTF-8 text. The desktop
+   client supplies a PDF for Typst. The server checks its declared compiler,
+   size and PDF markers and does not independently reproduce the rendering.
+7. `LegalArchive.StoreDocument` copies the selected issue's stored bytes into an
+   immutable, hash-chained entry. A retry returns the existing entry. Earlier
+   issues can be archived during a new draft or after a later issue. Archiving
+   leaves the record, draft and document workflow unchanged.
 
 Document reads and archiving require access to every recorded source table.
 Disabling or switching a provider is rejected while the profile has applied

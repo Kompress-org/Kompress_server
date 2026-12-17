@@ -800,7 +800,7 @@ mod tests {
     };
     use crate::modules::accounting::schema::*;
     use common::proto::kompress::table_definition::{
-        BooleanLedgerOperator, GeneratedColumnAlias, MoneyRounding, RowCurrencyDefinition,
+        AccountingDefinition, BooleanLedgerOperator, GeneratedColumnAlias, MoneyRounding, RowCurrencyDefinition,
     };
     use common::system_column::ACCOUNT_API_COLUMN;
 

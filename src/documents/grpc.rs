@@ -207,15 +207,15 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(issued)).await? }))
     }
 
-    async fn render_text_document(
+    async fn get_document_output(
         &self,
-        request: Request<RenderTextDocumentRequest>,
-    ) -> Result<Response<RenderTextDocumentResponse>, Status> {
+        request: Request<DocumentRevisionRequest>,
+    ) -> Result<Response<DocumentOutput>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         self.require_document(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
-        let (text, data_sha256) = repo::render_text_document(
+        let output = repo::get_document_output(
             &self.db_pool,
             &request.profile_name,
             request.document_id,
@@ -223,25 +223,23 @@ impl DocumentDataService for DocumentDataServiceImpl {
         )
         .await
         .map_err(repo::status)?;
-        Ok(Response::new(RenderTextDocumentResponse {
-            text,
-            data_sha256,
-            renderer_version: crate::modules::documents_text::template::VERSION.into(),
-        }))
+        Ok(Response::new(output))
     }
 
     async fn finalize_document(
         &self,
-        request: Request<DocumentRevisionRequest>,
+        request: Request<FinalizeDocumentRequest>,
     ) -> Result<Response<FinalizeDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let request = request.into_inner();
+        let FinalizeDocumentRequest { revision, pdf } = request.into_inner();
+        let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
-        let finalized_at = repo::finalize_document(&self.db_pool, request.into(), actor)
-            .await.map_err(repo::status)?;
+        let finalized_at = repo::finalize_document(
+            &self.db_pool, request.into(), actor, pdf,
+        ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
         }))

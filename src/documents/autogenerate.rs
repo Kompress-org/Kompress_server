@@ -13,12 +13,12 @@ use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
 use tonic::Status;
 
 use crate::capabilities::contracts::RowContext;
-use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
 use crate::column_types::column_text::column_text;
 use crate::column_types::temporal::InstantText;
+use crate::tables_data::row_locks;
 
 use super::{repo, templates};
 
@@ -90,9 +90,9 @@ async fn generate(
         let links = &plan.links;
         // The invoices this write touches: the one the row belongs to now and,
         // for a line moved to another invoice, the one it left.
-        let mut roots = Vec::new();
+        let mut roots = BTreeSet::new();
         if table == root {
-            roots.push(record);
+            roots.insert(record);
         } else {
             let matches: Vec<_> = scopes
                 .iter()
@@ -106,21 +106,17 @@ async fn generate(
             let path = matches[0].0.as_str();
             let scope = &scopes[path];
             if let Some(root_record) = root_of(tx, scopes, links, path, record).await? {
-                roots.push(root_record);
+                roots.insert(root_record);
             }
             let left = context
                 .previous
                 .and_then(|row| row.get(&links[path]))
-                .and_then(|cell| match cell {
-                    Cell::Link { id, .. } | Cell::Integer(id) => Some(*id),
-                    _ => None,
-                });
+                .and_then(row_locks::linked_row_id);
             if let Some(parent) = left
                 && let Some(root_record) =
                     root_of(tx, scopes, links, &scope.parent, parent).await?
-                && !roots.contains(&root_record)
             {
-                roots.push(root_record);
+                roots.insert(root_record);
             }
         }
         let qualified = load(&mut **tx, root).await?.read_sql();
@@ -158,15 +154,13 @@ async fn generate(
             if let Some(run) = run {
                 let head = repo::snapshot_on(tx, &profile, run, repo::SnapshotSelection::Working)
                     .await?.ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?;
-                if !repo::is_archived(tx, &profile, &head).await? {
-                    // A change of profile default never silently changes an existing document.
-                    let version = head.template_version_id;
-                    if version == template_id {
-                        let (data, sources) = prepare_data(tx, &plan, root_record).await?;
-                        update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
-                    } else {
-                        refresh(tx, &profile, &head, version, context.actor_id).await?;
-                    }
+                // A change of profile default never silently changes an existing document.
+                let version = head.template_version_id;
+                if version == template_id {
+                    let (data, sources) = prepare_data(tx, &plan, root_record).await?;
+                    update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
+                } else {
+                    refresh(tx, &profile, &head, version, context.actor_id).await?;
                 }
             } else {
                 let (data, sources) = prepare_data(tx, &plan, root_record).await?;
@@ -392,31 +386,21 @@ async fn load_plan(
             source,
         });
     }
-    // A collection containing only subcollections has no binding of its own.
-    let mut missing = scopes.values()
-        .filter(|scope| !scopes.contains_key(&scope.parent))
-        .map(|scope| (scope.table, scope.parent.clone()))
-        .collect::<Vec<_>>();
-    while let Some((child, path)) = missing.pop() {
-        if scopes.contains_key(&path) {
-            continue;
-        }
-        let table = parent_table(tx, child, root).await?;
-        let parent = common::typst_contract::collection_paths(&path)?
-            .into_iter().rev().nth(1).unwrap_or_default();
-        if !scopes.contains_key(&parent) {
-            missing.push((table, parent.clone()));
-        }
-        scopes.insert(path.clone(), Scope::collection(table, &path, parent)?);
-    }
     let mut links = BTreeMap::new();
-    for (path, scope) in &scopes {
-        if path.is_empty() {
-            continue;
+    let mut pending = scopes.keys().filter(|path| !path.is_empty()).cloned().collect::<Vec<_>>();
+    while let Some(path) = pending.pop() {
+        let scope = &scopes[&path];
+        let parent = scope.parent.clone();
+        let expected = scopes.get(&parent).map(|scope| scope.table);
+        let (table, link) = collection_parent(tx, scope.table, expected, root).await?;
+        links.insert(path, link);
+        // A collection containing only subcollections has no binding of its own.
+        if expected.is_none() {
+            let ancestor = common::typst_contract::collection_paths(&parent)?
+                .into_iter().rev().nth(1).unwrap_or_default();
+            scopes.insert(parent.clone(), Scope::collection(table, &parent, ancestor)?);
+            pending.push(parent);
         }
-        let parent = scopes.get(&scope.parent)
-            .ok_or_else(|| anyhow::anyhow!("Missing parent binding scope"))?;
-        links.insert(path.clone(), parent_link(tx, scope.table, parent.table).await?);
     }
     Ok(DocumentPlan { money, scopes, links, bindings })
 }
@@ -522,6 +506,26 @@ fn relative_path<'a>(path: &'a str, scope: &str) -> Result<&'a str> {
     }
     path.strip_prefix(scope).and_then(|tail| tail.strip_prefix('.'))
         .ok_or_else(|| anyhow::anyhow!("Binding has no field path"))
+}
+
+async fn collection_parent(
+    tx: &mut Transaction<'_, Postgres>,
+    child: i64,
+    expected: Option<i64>,
+    root: i64,
+) -> Result<(i64, String)> {
+    if let Some((parent, link)) = row_locks::owner_link(tx, child).await? {
+        if expected.is_some_and(|table| table != parent) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner().into());
+        }
+        return Ok((parent, link));
+    }
+    // Older document families can have an ordinary link without a declared owner.
+    let parent = match expected {
+        Some(parent) => parent,
+        None => parent_table(tx, child, root).await?,
+    };
+    Ok((parent, parent_link(tx, child, parent).await?))
 }
 
 async fn parent_table(

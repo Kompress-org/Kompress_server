@@ -22,6 +22,7 @@ use common::system_column::{
     ROW_FREEZE_STATE_COLUMN, is_system_column,
 };
 
+use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source::{TableSource, quote};
@@ -305,7 +306,7 @@ async fn acquire_row_lock_changing(
     })?;
     let record = RowLockRecord::from_row(&row)?;
     if spec.lock_level != RowLockLevel::Columns {
-        lookup::suspend(tx, table_definition_id, source, &[row_id]).await?;
+        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups).await?;
     }
     sync_freeze_state(
         tx,
@@ -548,7 +549,7 @@ pub async fn acquire_row_locks_batch_in_tx(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     if spec.lock_level != RowLockLevel::Columns {
-        lookup::suspend(tx, table_definition_id, &source, &live).await?;
+        apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups).await?;
     }
     if changes_state {
         sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
@@ -782,7 +783,7 @@ async fn sync_freeze_states(
     table_definition_id: i64,
     row_ids: &[i64],
 ) -> Result<(), Status> {
-    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let updated = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
         "UPDATE {} target SET freeze_state = effective.state
          FROM (
              SELECT target_row.id,
@@ -794,17 +795,22 @@ async fn sync_freeze_states(
                ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id
              GROUP BY target_row.id
          ) effective
-         WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state",
+         WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state
+         RETURNING target.id, target.freeze_state",
         source.physical_relation(),
         source.scope_predicate()
     )))
     .bind(row_ids)
     .bind(schema_id)
     .bind(table_definition_id)
-    .execute(&mut *tx)
-    .await;
-    if let Err(error) = updated {
-        return Err(immutability_status(&error).unwrap_or_else(|| crate::error::internal(error)));
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| immutability_status(&error).unwrap_or_else(|| crate::error::internal(error)))?;
+    let reopened = updated.into_iter().filter_map(|(id, state)| {
+        (state == FreezeState::Open.as_str()).then_some(id)
+    }).collect::<Vec<_>>();
+    if !reopened.is_empty() {
+        apply_to_tree(tx, source, table_definition_id, &reopened, TreeAction::Reopen).await?;
     }
     Ok(())
 }
@@ -1077,7 +1083,7 @@ pub(crate) struct OwnerRow {
 /// Resolve only declared ownership. A deleted or broken owner definition
 /// must not turn a restricted child into a freely writable row.
 pub(crate) async fn owner_link(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     table_id: i64,
 ) -> Result<Option<(i64, String)>, Status> {
     let (column, parent): (Option<String>, Option<i64>) = sqlx::query_as(
@@ -1092,7 +1098,7 @@ pub(crate) async fn owner_link(
          WHERE child.id = $1 FOR SHARE OF child",
     )
     .bind(table_id)
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
     match column {
@@ -1111,7 +1117,7 @@ enum OwnerAccess {
 /// Walk live owner IDs even when the link's display values are COPIED.
 /// Row locks serialize the decision with ancestor moves and state changes.
 async fn lock_owners(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     mut table_id: i64,
     mut ids: BTreeSet<i64>,
     access: OwnerAccess,
@@ -1122,7 +1128,7 @@ async fn lock_owners(
         if !seen.insert(table_id) {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
-        let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+        let source = crate::catalog::shared::table_source::load(&mut *tx, table_id).await?;
         if source.storage.is_some() {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
@@ -1151,7 +1157,7 @@ async fn lock_owners(
         )))
         .bind(table_id)
         .bind(ids.iter().copied().collect::<Vec<_>>())
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
         if rows.len() != ids.len() {
@@ -1218,7 +1224,7 @@ pub(crate) async fn guard_owner_chain(
 /// A selection may begin midway through an ownership tree. Skip explicitly
 /// restricted branches, while propagating corruption and query failures.
 pub(crate) async fn owners_editable(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     table_id: i64,
     owner_id: i64,
 ) -> Result<bool, Status> {
@@ -1509,6 +1515,90 @@ async fn sync_freeze_state(
             "Locked row disappeared while changing its freeze state",
         ));
     }
+    if current != FreezeState::Open && effective == FreezeState::Open {
+        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreeAction {
+    SuspendLookups,
+    Reopen,
+}
+
+/// Traverse the same ownership edges on lock and release. A child's own
+/// protection keeps its whole subtree closed when an ancestor reopens.
+async fn apply_to_tree(
+    tx: &mut PgConnection,
+    source: &TableSource,
+    table_id: i64,
+    row_ids: &[i64],
+    action: TreeAction,
+) -> Result<(), Status> {
+    let reopen = action == TreeAction::Reopen;
+    if reopen && source.history() != HistoryPolicy::ManagedVersions {
+        return Ok(());
+    }
+    // A module may drop its own lock while an ancestor still protects the tree.
+    let mut roots = Vec::new();
+    if reopen && source.storage.is_none() && owner_link(tx, table_id).await?.is_some() {
+        for &id in row_ids {
+            if owners_editable(tx, table_id, id).await? {
+                roots.push(id);
+            }
+        }
+    } else {
+        roots.extend_from_slice(row_ids);
+    }
+    let mut pending = vec![(table_id, roots)];
+    let mut visited = BTreeSet::new();
+    while let Some((id, rows)) = pending.pop() {
+        if rows.is_empty() {
+            continue;
+        }
+        if !visited.insert(id) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let child;
+        let table = if id == table_id {
+            source
+        } else {
+            child = crate::catalog::shared::table_source::load(&mut *tx, id).await?;
+            &child
+        };
+        match action {
+            TreeAction::SuspendLookups => lookup::capture(tx, id, table, &rows).await?,
+            TreeAction::Reopen => advance_pins(tx, id, table, &rows).await?,
+        }
+        if table.storage.is_none() {
+            pending.extend(lookup::children(tx, source.schema_id, id, &rows, reopen).await?);
+        }
+    }
+    Ok(())
+}
+
+/// A consumer can save a protected generation without touching the live row.
+/// Advance it under the release lock before any writer can reuse its number.
+async fn advance_pins(
+    tx: &mut PgConnection,
+    table_id: i64,
+    source: &TableSource,
+    rows: &[i64],
+) -> Result<(), Status> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} live SET version = live.version + 1
+         WHERE live.id = ANY($1) AND NOT live.deleted AND live.freeze_state = 'open' AND {}
+           AND EXISTS (SELECT 1 FROM table_row_versions saved
+                       WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
+                         AND saved.version_number = live.version)",
+        source.physical_relation(), source.scope_predicate(),
+    )))
+    .bind(rows)
+    .bind(table_id)
+    .execute(tx)
+    .await
+    .map_err(crate::error::internal)?;
     Ok(())
 }
 

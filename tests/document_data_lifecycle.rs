@@ -6,6 +6,7 @@ use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
     InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
+use common::typst_contract::RenderInput;
 use serde_json::json;
 use server::documents::{
     DocumentFormat, DocumentState, DocumentTemplateVersionInput,
@@ -20,7 +21,28 @@ use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_n
 async fn finalize_document(pool: &sqlx::PgPool, input: FinalizeDocumentInput) -> anyhow::Result<jiff::Timestamp> {
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(pool).await?;
-    server::documents::finalize_document(pool, input, actor).await
+    let draft = get_snapshot_version_for_run(
+        pool, &input.profile_name, input.document_run_id, Some(input.expected_version_number),
+    ).await?.ok_or_else(|| anyhow::anyhow!("Missing test revision"))?;
+    let template = server::documents::get_document_template_version(
+        pool, &input.profile_name, draft.template_version_id,
+    ).await?.unwrap();
+    let pdf = match template.format {
+        DocumentFormat::Typst => {
+            let input = RenderInput {
+                snapshot_id: draft.id,
+                template_version_id: template.id,
+                template_source: &template.source_code,
+                data_json: &draft.data.to_string(),
+            };
+            Some(input.rendered_pdf(
+                format!("%PDF-1.7\nrevision {}\n%%EOF\n", draft.version_number).into_bytes(),
+                template.renderer_version,
+            ))
+        }
+        DocumentFormat::PlainText => None,
+    };
+    server::documents::finalize_document(pool, input, actor, pdf).await
 }
 
 async fn edit_source(
@@ -1351,8 +1373,8 @@ mod single_entry_scenarios {
             let finalized_at = finalize_document(&fixture.db, FinalizeDocumentInput {
                 profile_name: fixture.profile.clone(), document_run_id: draft.document_run_id, expected_version_number: 1,
             }).await.unwrap();
-            let (output, _) = server::documents::render_text_document(&fixture.db, &fixture.profile, draft.document_run_id, 1).await.unwrap();
-            assert_eq!(output, "Income EUR 123.00; inventory EUR 45.00; assets EUR 168.00");
+            let output = server::documents::get_document_output(&fixture.db, &fixture.profile, draft.document_run_id, 1).await.unwrap();
+            assert_eq!(output.content, b"Income EUR 123.00; inventory EUR 45.00; assets EUR 168.00");
             let frozen = get_latest_snapshot_for_run(&fixture.db, &fixture.profile, draft.document_run_id).await.unwrap().unwrap();
             assert_eq!(frozen.state, DocumentState::Finalized);
             assert_eq!(frozen.finalized_at, Some(finalized_at));
@@ -1742,11 +1764,13 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         server::modules::legal_archive::service::store_document(&db, archive(&profile_name), None)
             .await
             .unwrap();
-    assert!(refresh_document_draft(&pool, FinalizeDocumentInput {
+    let unchanged = refresh_document_draft(&pool, FinalizeDocumentInput {
         profile_name: profile_name.clone(),
         document_run_id: draft.document_run_id,
         expected_version_number: 2,
-    }, Some(template.id), None).await.is_err());
+    }, Some(template.id), None).await.unwrap();
+    assert_eq!(unchanged.state, DocumentState::Finalized);
+    assert_eq!(unchanged.version_number, 2);
     let archive_id = entry.id;
     assert_eq!(entry.content, b"Invoice INV-002");
     assert_eq!(entry.media_type, "text/plain");
@@ -2438,7 +2462,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     };
     use common::proto::kompress::tables_data::GetTableDataRequest;
     use server::documents::{
-        list_document_template_field_bindings, list_documents, render_text_document,
+        list_document_template_field_bindings, list_documents, get_document_output,
     };
 
     let pool = setup_isolated_db().await;
@@ -2560,7 +2584,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
                 .is_none()
         );
         assert!(
-            render_text_document(&pool, profile, other.document_run_id, 1)
+            get_document_output(&pool, profile, other.document_run_id, 1)
                 .await
                 .is_err()
         );
@@ -2863,9 +2887,9 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     });
     let printable = service.get_record_document(lookup()).await.unwrap().into_inner().document.unwrap();
     assert_eq!(printable.snapshot_id, draft.id);
-    let output = server::documents::render_text_document(&pool, &profile, draft.document_run_id, 1).await.unwrap();
-    assert_eq!(output.0, "Invoice F-1");
-    assert!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, edited.version_number).await.is_err());
+    let output = server::documents::get_document_output(&pool, &profile, draft.document_run_id, 1).await.unwrap();
+    assert_eq!(output.content, b"Invoice F-1");
+    assert!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, edited.version_number).await.is_err());
 
     let with_snapshot = |id| {
         let mut request = reference();
@@ -2882,7 +2906,17 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert_eq!(during.history.last().unwrap().last_revision, edited.version_number);
     assert!(!during.history.last().unwrap().finalized);
 
+    // Two issues can pin the same locked input, including a layout-only change.
+    let read_invoice = || server::tables_data::get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: source.record_id,
+    });
+    let row = read_invoice().await.unwrap();
+    let locked = server::tables_data::freeze_row(
+        &pool, &profile, "invoices", source.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
+    ).await.unwrap();
+    let protected = read_invoice().await.unwrap().data;
     finalize_document(&pool, revision(edited.version_number)).await.unwrap();
+    assert_eq!(read_invoice().await.unwrap().data, protected);
     let printable = service.get_record_document(lookup()).await.unwrap().into_inner().document.unwrap();
     assert_eq!(printable.snapshot_id, edited.id);
     assert_eq!(printable.document_id, draft.document_run_id);
@@ -2925,7 +2959,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert_eq!(preview.template_version_id, alternate.id);
     assert_eq!(preview.data, edited.data);
     assert_eq!(preview.state, DocumentState::Draft);
-    assert!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, preview.version_number).await.is_err());
+    assert!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, preview.version_number).await.is_err());
     let restored = discard_document_draft(&pool, revision(preview.version_number)).await.unwrap();
     assert_eq!(restored.id, edited.id);
     let next = refresh_document_draft(&pool, revision(edited.version_number), Some(alternate.id), None).await.unwrap();
@@ -2936,10 +2970,15 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     assert_eq!(third.document_version, 3);
     assert_eq!(third.source_records[0].row_version, Some(2));
     assert_eq!(third.history[2].template_version, Some(2));
-    assert_eq!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, edited.version_number)
-        .await.unwrap().0, "Invoice F-2");
-    assert_eq!(server::documents::render_text_document(&pool, &profile, draft.document_run_id, third.version_number)
-        .await.unwrap().0, "New F-2");
+    assert_eq!(read_invoice().await.unwrap().data, protected);
+    server::tables_data::unfreeze_row(
+        &pool, &profile, "invoices", source.record_id, locked.row_revision, None, "reviewed", &indexer,
+    ).await.unwrap();
+    assert_eq!(refresh_document_draft(&pool, revision(third.version_number), None, None).await.unwrap().id, third.id);
+    assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, edited.version_number)
+        .await.unwrap().content, b"Invoice F-2");
+    assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, third.version_number)
+        .await.unwrap().content, b"New F-2");
     let new_link = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap();
     for (row, issue) in [(first_link, 1), (second_link, 2), (new_link, 3)] {
         let linked = server::tables_data::get_table_data(&pool, GetTableDataRequest {
@@ -2976,6 +3015,8 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     let fourth = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(fourth.document_version, 4);
     assert_eq!(fourth.source_records[0].row_version, Some(3));
+    assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, third.version_number)
+        .await.unwrap().content, b"New F-2");
     let versions: Vec<_> = fourth.history.iter()
         .map(|issue| (issue.document_version, issue.row_version, issue.template_version))
         .collect();
@@ -3056,19 +3097,16 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
             insert_source_row(&pool, &profile, "invoices", &[("Number", Kind::Text("A-1".into()))])
                 .await;
         let generated = automatic_document(&pool, &profile, &template.template_name, invoice.record_id).await;
-        let request = |pdf: &[u8]| StoreDocumentRequest {
+        let request = |expected_version_number| StoreDocumentRequest {
             profile_name: profile.clone(),
             document_id: generated.document_run_id,
-            expected_version_number: generated.version_number,
-            rendered_output: match format {
-                DocumentFormat::Typst => pdf.to_vec(),
-                DocumentFormat::PlainText => Vec::new(),
-            },
-            renderer_version: match format {
-                DocumentFormat::Typst => "typst 0.13.1".into(),
-                DocumentFormat::PlainText => String::new(),
-            },
+            expected_version_number,
             ..Default::default()
+        };
+        let revision = |expected_version_number| FinalizeDocumentInput {
+            profile_name: profile.clone(),
+            document_run_id: generated.document_run_id,
+            expected_version_number,
         };
         async fn archived(db: &server::db::DatabaseContext, profile: &str) -> usize {
             list_entries(
@@ -3083,31 +3121,69 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
             .len()
         }
 
-        assert!(store_document(&db, request(b"%PDF-1.7 first"), None).await.is_err());
+        let run = generated.document_run_id;
+        assert!(store_document(&db, request(1), None).await.is_err());
         assert_eq!(archived(&db, &profile).await, 0);
-        finalize_document(&pool, FinalizeDocumentInput {
-            profile_name: profile.clone(),
-            document_run_id: generated.document_run_id,
-            expected_version_number: generated.version_number,
-        }).await.unwrap();
-        let first = store_document(&db, request(b"%PDF-1.7 first"), None).await.unwrap();
-        let again = store_document(&db, request(b"%PDF-1.7 first"), None).await.unwrap();
-        assert_eq!(again, first);
-        assert_eq!(archived(&db, &profile).await, 1);
-        edit_source(&pool, &invoice, "Number", "Changed after archiving").await;
-        let closed = get_latest_snapshot_for_run(&pool, &profile, generated.document_run_id).await.unwrap().unwrap();
-        assert_eq!(closed.id, generated.id);
-        assert_eq!(closed.history.len(), 1);
+        let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool).await.unwrap();
+        let reviewed = RenderInput {
+            snapshot_id: generated.id,
+            template_version_id: template.id,
+            template_source: &template.source_code,
+            data_json: &generated.data.to_string(),
+        };
+        let mut swapped = reviewed.rendered_pdf(b"%PDF-1.7\nA-1\n%%EOF".to_vec(), template.renderer_version.clone());
+        swapped.content = b"%PDF-1.7\nB-2\n%%EOF".to_vec();
+        for invalid in [
+            reviewed.rendered_pdf(b"%PDF-1.7\n%%EOF".to_vec(), "wrong version".into()),
+            reviewed.rendered_pdf(b"%PDF-1.7 truncated".to_vec(), template.renderer_version.clone()),
+            swapped,
+        ] {
+            assert!(server::documents::finalize_document(&pool, revision(1), actor, Some(invalid)).await.is_err());
+            assert!(server::documents::get_document_output(&pool, &profile, run, 1).await.is_err());
+        }
         if format == DocumentFormat::Typst {
-            assert_eq!(first.content, b"%PDF-1.7 first");
-            let error = store_document(&db, request(b"%PDF-1.7 second"), None)
-                .await
-                .unwrap_err();
-            assert_eq!(error.code(), tonic::Code::AlreadyExists);
-            assert_eq!(archived(&db, &profile).await, 1);
+            assert!(server::documents::finalize_document(&pool, revision(1), actor, None).await.is_err());
+        }
+        finalize_document(&pool, revision(1)).await.unwrap();
+        let original = server::documents::get_document_output(&pool, &profile, run, 1).await.unwrap();
+        assert_eq!(archived(&db, &profile).await, 0);
+        edit_source(&pool, &invoice, "Number", "A-1 updated").await;
+        let pending = get_latest_snapshot_for_run(&pool, &profile, run).await.unwrap().unwrap();
+        assert_eq!(pending.id, generated.id);
+        assert_eq!(pending.history.len(), 2);
+        assert!(!pending.history[1].finalized);
+        assert!(store_document(&db, request(2), None).await.is_err());
+        assert!(server::documents::get_document_output(&pool, &profile, run, 2).await.is_err());
+
+        let first = store_document(&db, request(1), None).await.unwrap();
+        assert_eq!(first.content, original.content);
+        assert_eq!(first.content_sha256, original.output_sha256);
+        assert_eq!(archived(&db, &profile).await, 1);
+        if format == DocumentFormat::Typst {
+            assert_eq!(first.content, b"%PDF-1.7\nrevision 1\n%%EOF\n");
+            let old = reviewed.rendered_pdf(first.content.clone(), template.renderer_version.clone());
+            let error = server::documents::finalize_document(&pool, revision(2), actor, Some(old)).await.unwrap_err();
+            assert_eq!(error.downcast_ref::<tonic::Status>().unwrap().code(), tonic::Code::FailedPrecondition);
+            assert!(server::documents::get_document_output(&pool, &profile, run, 2).await.is_err());
         } else {
             assert_eq!(first.content, b"Invoice A-1");
         }
+        finalize_document(&pool, revision(2)).await.unwrap();
+        let current = get_latest_snapshot_for_run(&pool, &profile, run).await.unwrap().unwrap();
+        assert_eq!(current.document_version, 2);
+        assert_eq!(store_document(&db, request(1), None).await.unwrap(), first);
+        assert_eq!(server::documents::get_document_output(&pool, &profile, run, 1).await.unwrap(), original);
+        let latest = store_document(&db, request(2), None).await.unwrap();
+        assert_ne!(latest.id, first.id);
+        assert_ne!(latest.content, first.content);
+        assert_eq!(latest.content, server::documents::get_document_output(&pool, &profile, run, 2).await.unwrap().content);
+        assert_eq!(archived(&db, &profile).await, 2);
+        edit_source(&pool, &invoice, "Number", "Changed after archiving").await;
+        let reopened = get_latest_snapshot_for_run(&pool, &profile, run).await.unwrap().unwrap();
+        assert_eq!(reopened.id, current.id);
+        assert_eq!(reopened.history.len(), 3);
+        assert!(!reopened.history[2].finalized);
         let metadata: serde_json::Value = serde_json::from_str(&first.metadata_json).unwrap();
         match format {
             DocumentFormat::Typst => {
@@ -3122,22 +3198,34 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
 
         let second = insert_source_row(&pool, &profile, "invoices", &[("Number", Kind::Text("A-2".into()))]).await;
         let other = automatic_document(&pool, &profile, &template.template_name, second.record_id).await;
+        let read_second = || server::tables_data::get_table_data(
+            &pool, common::proto::kompress::tables_data::GetTableDataRequest {
+                profile_name: profile.clone(), table_name: "invoices".into(), id: second.record_id,
+            },
+        );
+        let row = read_second().await.unwrap();
+        server::tables_data::seal_row(
+            &pool, &profile, "invoices", second.record_id, row.data["row_revision"].parse().unwrap(), None, "final",
+        ).await.unwrap();
+        let sealed = read_second().await.unwrap().data;
         finalize_document(&pool, FinalizeDocumentInput {
             profile_name: profile.clone(),
             document_run_id: other.document_run_id,
             expected_version_number: other.version_number,
         }).await.unwrap();
+        assert_eq!(read_second().await.unwrap().data, sealed);
+        let issued = get_latest_snapshot_for_run(&pool, &profile, other.document_run_id).await.unwrap().unwrap();
+        assert_eq!(issued.source_records[0].row_version, Some(1));
         let matches = server::documents::list_documents(
             &pool, &profile, None, Some(&profile), Some("invoices"), Some(invoice.record_id), 1,
         ).await.unwrap();
-        assert_eq!(matches[0].id, generated.id);
+        assert_eq!(matches[0].id, current.id);
         let supplied = store_document(
             &db,
             StoreDocumentRequest {
                 document_id: other.document_run_id,
-                expected_version_number: other.version_number,
                 search_text: "  supplied words  ".into(),
-                ..request(b"%PDF-1.7 other")
+                ..request(other.version_number)
             },
             None,
         )
@@ -3238,6 +3326,8 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
     .await
     .unwrap();
     for statement in [
+        "UPDATE doc_draft_cycles SET issued_output = NULL WHERE document_run_id = $1 AND schema_id = $2",
+        "UPDATE doc_draft_cycles SET output_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET finalized_at = NULL WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET version = version + 1 WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
@@ -3484,10 +3574,49 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     assert_eq!(issued.history[0].template_version, Some(1));
     assert_eq!(issued.source_records[0].row_version, Some(1));
     assert_eq!(issued.source_records[1].row_version, Some(1));
-    assert!(refresh_document_draft(&db, revision(3), None, None).await.is_err());
+    assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     edit_source(&db, &buyer, "Name", "Fourth").await;
-    let output = server::documents::render_text_document(&db, &profile, draft.document_run_id, 3).await.unwrap();
-    assert_eq!(output.0, "Buyer Third");
+    let unchanged = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.history.len(), 1);
+    let next = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
+    assert_eq!(next.state, DocumentState::Draft);
+    assert_eq!((next.document_version, next.version_number), (2, 4));
+    assert_eq!(next.template_version_id, original.id);
+    assert_eq!(next.data["buyer"]["name"], "Fourth");
+    assert!(refresh_document_draft(&db, revision(3), None, None).await.is_err());
+    assert_eq!(refresh_document_draft(&db, revision(4), None, None).await.unwrap().id, next.id);
+    let current = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(current.id, issued.id);
+    let output = server::documents::get_document_output(&db, &profile, draft.document_run_id, 3).await.unwrap();
+    assert_eq!(output.content, b"Buyer Third");
+
+    edit_source(&db, &buyer, "Name", "Third").await;
+    assert_eq!(refresh_document_draft(&db, revision(4), None, None).await.unwrap().id, issued.id);
+    let row = server::tables_data::get_table_data(&db, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.record_id,
+    }).await.unwrap();
+    let locked = server::tables_data::freeze_row(
+        &db, &profile, "invoices", invoice.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
+    ).await.unwrap();
+    edit_source(&db, &buyer, "Name", "Fifth").await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::unfreeze_row(
+        &db, &profile, "invoices", invoice.record_id, locked.row_revision, None, "reviewed", &indexer,
+    ).await.unwrap();
+    assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
+    let mut restore = common::proto::kompress::tables_data::LookupRestoreRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), ids: vec![invoice.record_id],
+        preview_token: String::new(),
+    };
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&db).await.unwrap();
+    restore.preview_token = server::tables_data::preview_lookup_restore(&db, restore.clone(), actor, None)
+        .await.unwrap().preview_token;
+    server::tables_data::restore_lookups(&db, restore, actor, None, &indexer).await.unwrap();
+    let restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
+    assert_eq!(restored.state, DocumentState::Draft);
+    assert_eq!(restored.data["buyer"]["name"], "Fifth");
+    assert_eq!(restored.template_version_id, original.id);
 }
 
 #[tokio::test]
@@ -3607,7 +3736,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     assert_eq!(second.data, draft.data);
     assert_eq!(
         second.source_records.iter().map(|source| source.row_version).collect::<Vec<_>>(),
-        vec![Some(1), Some(1), Some(2)],
+        vec![Some(2); 3],
     );
 
     let stale = PrepareDocumentRequest { expected_template_version_id: template.id + 1, ..request.clone() };
@@ -4003,4 +4132,132 @@ fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionI
         renderer_version: compiler.to_string(),
         created_by: None,
     }
+}
+
+#[tokio::test]
+async fn generated_collection_ownership_survives_copy_import_and_line_moves() {
+    use common::proto::kompress::table_definition::{
+        CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest,
+    };
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
+    use server::table_definition::{
+        copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+    };
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    let template = register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: format!("owned_{}", uuid::Uuid::new_v4().simple()),
+        input_table_name: "invoices".into(),
+        format: DocumentFormat::PlainText,
+        source_code: "{{number}} {{#lines}}{{item}}{{/lines}}".into(),
+        renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None,
+        created_by: None,
+    }).await.unwrap();
+    let column = |name: &str, kind: &str, required| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), required, ..Default::default()
+    };
+    let table = |name: &str, path: &str, columns: Vec<ColumnDefinition>| InvoiceTemplateTableDefinition {
+        collection_path: path.into(),
+        definition: Some(PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: name.into(),
+            row_display_columns: vec![columns.last().unwrap().name.clone()],
+            columns, ..Default::default()
+        }),
+    };
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: template.template_name.clone(),
+        template_version_id: template.id,
+        tables: vec![
+            table("invoices", "", vec![column("Number", "text", true)]),
+            table("items", "lines[]", vec![
+                column("Other invoice", "link(invoices)", false),
+                column("Owner", "link(invoices)", true),
+                column("Item", "text", true),
+            ]),
+        ],
+        field_bindings: vec![
+            regular_binding("number", "", "Number"),
+            regular_binding("lines[].item", "lines[]", "Item"),
+        ],
+    }).await.unwrap();
+
+    let copied = unique_profile_name();
+    copy_profile(&db, CopyProfileRequest {
+        source_profile_name: profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
+    }).await.unwrap();
+    let exported = export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: profile.clone(), table_names: vec![],
+    }).await.unwrap();
+    let imported = unique_profile_name();
+    let plan = plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), keep_existing_tables: vec![],
+        blueprint_json: exported.blueprint_json.clone(),
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&db).await.unwrap();
+    import_profile_blueprint(&db, ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), keep_existing_tables: vec![],
+        blueprint_json: exported.blueprint_json, expected_plan_sha256: plan.plan_sha256,
+    }, actor).await.unwrap();
+    for target in [&profile, &copied, &imported] {
+        let (owner, revision): (String, i64) = sqlx::query_as(
+            "SELECT col.display_name, child.row_revision FROM table_definitions child
+             JOIN schemas profile ON profile.id = child.schema_id
+             JOIN table_definitions root ON root.id = child.root_table_definition_id
+             JOIN table_definition_columns col ON col.table_definition_id = child.id
+                AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
+             WHERE profile.name = $1 AND child.table_name = 'items' AND root.table_name = 'invoices'
+               AND child.table_kind = 'system_editable' AND root.table_kind = 'system_editable'",
+        ).bind(target).fetch_one(&db).await.unwrap();
+        assert_eq!(owner, "Owner");
+        let rewired = common::lifecycle_policy::TableLifecyclePolicy {
+            owner_link_column: Some("Other invoice".into()),
+            ..Default::default()
+        };
+        assert!(server::table_definition::set_table_lifecycle_policy(
+            &db, target, "items", rewired, revision,
+        ).await.is_err());
+    }
+
+    let first = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("A".into()))]).await;
+    let second = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("B".into()))]).await;
+    let link = |id| Kind::Link(LinkValue { id, version: None });
+    let item = insert_source_row(&db, &imported, "items", &[
+        ("Owner", link(first.record_id)), ("Other invoice", link(second.record_id)),
+        ("Item", Kind::Text("Mouse".into())),
+    ]).await;
+    let before = automatic_document(&db, &imported, &template.template_name, first.record_id).await;
+    let other = automatic_document(&db, &imported, &template.template_name, second.record_id).await;
+    assert_eq!(before.data["lines"], json!([{"item": "Mouse"}]));
+    assert_eq!(other.data["lines"], json!([]));
+    finalize_document(&db, FinalizeDocumentInput {
+        profile_name: imported.clone(), document_run_id: before.document_run_id,
+        expected_version_number: before.version_number,
+    }).await.unwrap();
+
+    let row = server::tables_data::get_table_data(&db, GetTableDataRequest {
+        profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
+    }).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::put_table_data(&db, PutTableDataRequest {
+        profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
+        expected_revision: row.data["row_revision"].parse().unwrap(),
+        data: std::collections::HashMap::from([("Owner".into(), CellValue {
+            kind: Some(link(second.record_id)),
+        })]),
+    }, &indexer).await.unwrap();
+    let issue = get_latest_snapshot_for_run(&db, &imported, before.document_run_id).await.unwrap().unwrap();
+    assert_eq!(issue.id, before.id);
+    assert_eq!(issue.data, before.data);
+    let left = get_snapshot_version_for_run(
+        &db, &imported, before.document_run_id, Some(before.version_number + 1),
+    ).await.unwrap().unwrap();
+    assert_eq!(left.data["lines"], json!([]));
+    let joined = get_latest_snapshot_for_run(&db, &imported, other.document_run_id).await.unwrap().unwrap();
+    assert_eq!(joined.data["lines"], before.data["lines"]);
 }
