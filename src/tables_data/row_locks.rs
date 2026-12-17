@@ -1264,109 +1264,24 @@ pub(crate) async fn guard_stored_owners(
 
 /// Check the final physical cells, including imports and script results. A
 /// partial update inherits the old owner only when the field was omitted.
-pub(crate) async fn guard_write_parents(
+pub(crate) async fn guard_write_owners(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     policy: &TableLifecyclePolicy,
     previous: Option<&PhysicalRow<Cell>>,
     changes: &PhysicalRow<Cell>,
 ) -> Result<Option<OwnerChain>, Status> {
-    let owners = if let Some(column) = &policy.owner_link_column {
-        let old = previous.and_then(|row| row.get(column));
-        let next = changes.get(column).or(old).and_then(linked_row_id).ok_or_else(missing_owner)?;
-        let mut ids = BTreeSet::from([next]);
-        if let Some(id) = old.and_then(linked_row_id) {
-            ids.insert(id);
-        }
-        let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-        Some(guard_owner_chain(tx, parent, ids).await?)
-    } else {
-        None
-    };
-    if let Some(column) = &policy.parent_freeze_link_column
-        && Some(column) != policy.owner_link_column.as_ref()
-    {
-        let ids = [previous.and_then(|row| row.get(column)), changes.get(column)]
-            .into_iter().flatten().filter_map(linked_row_id).collect::<Vec<_>>();
-        guard_parent_freeze_in_tx(tx, table_id, policy, &ids).await?;
+    let Some(column) = &policy.owner_link_column else { return Ok(None) };
+    let old = previous.and_then(|row| row.get(column));
+    let next = changes.get(column).or(old).and_then(linked_row_id).ok_or_else(missing_owner)?;
+    let mut ids = BTreeSet::from([next]);
+    if let Some(id) = old.and_then(linked_row_id) {
+        ids.insert(id);
     }
-    Ok(owners)
+    let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
+    guard_owner_chain(tx, parent, ids).await.map(Some)
 }
 
-/// Refuses a write on a row whose parent, the row its policy's parent freeze
-/// link points at, is frozen or sealed. `parent_row_ids` are every parent the
-/// write touches: the row's current parent and any parent it moves to. The
-/// parents are held `FOR SHARE`, in id order, so none can freeze before the
-/// write commits.
-pub async fn guard_parent_freeze_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    policy: &TableLifecyclePolicy,
-    parent_row_ids: &[i64],
-) -> Result<(), Status> {
-    let Some(link_column) = &policy.parent_freeze_link_column else {
-        return Ok(());
-    };
-    let parents = parent_row_ids
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    if parents.is_empty() {
-        return Ok(());
-    }
-    let link = crate::table_definition::lifecycle_policy::parent_freeze_link(
-        tx,
-        table_definition_id,
-        link_column,
-    )
-    .await?
-    .ok_or_else(|| {
-        crate::i18n::status(
-            Code::FailedPrecondition,
-            "server-lifecycle-parent-link-missing",
-        )
-    })?;
-    let parent_source =
-        crate::catalog::shared::table_source::load(&mut **tx, link.parent_table_definition_id)
-            .await?;
-    if supports_row_locks(tx, &parent_source).await? {
-        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id, freeze_state FROM {} WHERE id = ANY($1) AND {} ORDER BY id FOR SHARE",
-            parent_source.physical_relation(),
-            parent_source.scope_predicate()
-        )))
-        .bind(&parents)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-        for (id, state) in rows {
-            let state = FreezeState::parse(&state)?;
-            if state != FreezeState::Open {
-                return Err(parent_frozen(id, state));
-            }
-        }
-    }
-    let locked: Option<(i64, String)> = sqlx::query_as(
-        "SELECT row_id, lock_level FROM table_row_locks
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)
-           AND lock_level IN ('frozen', 'sealed')
-         ORDER BY row_id LIMIT 1",
-    )
-    .bind(link.parent_schema_id)
-    .bind(link.parent_table_definition_id)
-    .bind(&parents)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    if let Some((id, level)) = locked {
-        return Err(parent_frozen(id, RowLockLevel::parse(&level)?.freeze_state()));
-    }
-    Ok(())
-}
-
-/// The owner of a deleted child must also allow removing it.
 pub(crate) async fn guard_owner_on_delete(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -1375,10 +1290,6 @@ pub(crate) async fn guard_owner_on_delete(
     row_id: i64,
 ) -> Result<Option<OwnerChain>, Status> {
     let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
-    if policy.parent_freeze_link_column != policy.owner_link_column {
-        guard_parent_freeze_of_row(tx, source, table_id, policy, row_id).await?;
-    }
-
     for (child_id, _, column) in owned_child_links(tx, table_id, source.schema_id).await? {
         let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
         let used: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -1421,21 +1332,6 @@ pub(crate) async fn owned_child_links(
     }).collect())
 }
 
-/// [`guard_parent_freeze_in_tx`] for the parent the stored row points at.
-pub async fn guard_parent_freeze_of_row(
-    tx: &mut Transaction<'_, Postgres>,
-    source: &TableSource,
-    table_definition_id: i64,
-    policy: &TableLifecyclePolicy,
-    row_id: i64,
-) -> Result<(), Status> {
-    let Some(link_column) = &policy.parent_freeze_link_column else {
-        return Ok(());
-    };
-    let parent = stored_parent(tx, source, link_column, row_id).await?;
-    guard_parent_freeze_in_tx(tx, table_definition_id, policy, parent.as_slice()).await
-}
-
 async fn stored_parent(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -1452,15 +1348,6 @@ async fn stored_parent(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)
-}
-
-fn parent_frozen(row_id: i64, state: FreezeState) -> Status {
-    let key = if state == FreezeState::Sealed {
-        "server-lifecycle-parent-sealed"
-    } else {
-        "server-lifecycle-parent-frozen"
-    };
-    crate::i18n::status_args(Code::FailedPrecondition, key, &[("row", row_id.to_string())])
 }
 
 /// Moves the row's `freeze_state` to the strongest lock still held.

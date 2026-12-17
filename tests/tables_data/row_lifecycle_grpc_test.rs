@@ -1,7 +1,6 @@
 use common::proto::kompress::table_definition::{
     CreateOwnedTableRequest, GetTableLifecyclePolicyRequest, PostTableDefinitionRequest, SetTableLifecyclePolicyRequest,
-    TableFreezeMode, TableLifecyclePolicy, TableProfileApprovalPolicy, TableRetirementPolicy,
-    TableUnfreezePolicy, table_definition_server::TableDefinition,
+    TableLifecyclePolicy, TableProfileApprovalPolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
     ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, PostTableDataRequest,
@@ -126,22 +125,17 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         .unwrap()
         .into_inner();
     let default = initial.policy.unwrap();
-    assert_eq!(default.freeze_mode(), TableFreezeMode::Manual);
-    assert!(default.parent_freeze_link_column.is_none());
+    assert_eq!(default.on_profile_approval(), TableProfileApprovalPolicy::SealAllRows);
+    assert!(default.owner_link_column.is_none());
 
     let policy = TableLifecyclePolicy {
-        freeze_mode: TableFreezeMode::WorkflowOrModule.into(),
-        unfreeze_policy: TableUnfreezePolicy::AuditedWithReason.into(),
-        parent_freeze_link_column: Some("Order link".into()),
         owner_link_column: Some("Order link".into()),
-        retirement: TableRetirementPolicy::Disabled.into(),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),
         table_name: get.table_name.clone(),
         policy: Some(TableLifecyclePolicy {
-            parent_freeze_link_column: Some("ORDER LINK".into()),
             owner_link_column: Some("ORDER LINK".into()),
             ..policy.clone()
         }),
@@ -157,27 +151,15 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     for invalid in [
         None,
         Some(TableLifecyclePolicy {
-            freeze_mode: 0,
-            ..policy.clone()
-        }),
-        Some(TableLifecyclePolicy {
-            unfreeze_policy: 0,
-            ..policy.clone()
-        }),
-        Some(TableLifecyclePolicy {
-            retirement: 0,
-            ..policy.clone()
-        }),
-        Some(TableLifecyclePolicy {
             on_profile_approval: 0,
             ..policy.clone()
         }),
         Some(TableLifecyclePolicy {
-            freeze_mode: i32::MAX,
+            on_profile_approval: i32::MAX,
             ..policy.clone()
         }),
         Some(TableLifecyclePolicy {
-            parent_freeze_link_column: Some(" 	".into()),
+            owner_link_column: Some(" ".into()),
             ..policy.clone()
         }),
     ] {
@@ -251,7 +233,6 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         .unwrap()
         .into_inner();
     let renamed_policy = TableLifecyclePolicy {
-        parent_freeze_link_column: Some(display_alias.into()),
         owner_link_column: Some(display_alias.into()),
         ..policy
     };
@@ -264,29 +245,22 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         ..set
     };
     for invalid_alias in ["Order link", "unknown", &physical_link] {
-        for invalid in [
-            TableLifecyclePolicy {
-                parent_freeze_link_column: Some(invalid_alias.into()),
-                ..renamed_policy.clone()
-            },
-            TableLifecyclePolicy {
-                owner_link_column: Some(invalid_alias.into()),
-                ..renamed_policy.clone()
-            },
-        ] {
-            assert_code(
-                service
-                    .set_table_lifecycle_policy(authenticated(
-                        admin,
-                        SetTableLifecyclePolicyRequest {
-                            policy: Some(invalid),
-                            ..set.clone()
-                        },
-                    ))
-                    .await,
-                Code::InvalidArgument,
-            );
-        }
+        let invalid = TableLifecyclePolicy {
+            owner_link_column: Some(invalid_alias.into()),
+            ..renamed_policy.clone()
+        };
+        assert_code(
+            service
+                .set_table_lifecycle_policy(authenticated(
+                    admin,
+                    SetTableLifecyclePolicyRequest {
+                        policy: Some(invalid),
+                        ..set.clone()
+                    },
+                ))
+                .await,
+            Code::InvalidArgument,
+        );
     }
     let saved_again = service
         .set_table_lifecycle_policy(authenticated(admin, set))

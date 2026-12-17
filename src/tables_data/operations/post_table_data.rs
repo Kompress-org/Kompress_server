@@ -1050,7 +1050,7 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    let owners = crate::tables_data::row_locks::guard_write_parents(
+    let owners = crate::tables_data::row_locks::guard_write_owners(
         &mut *tx, table_def.id, &lifecycle, None, &data,
     )
     .await?;
@@ -1312,53 +1312,11 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    // An append-only row is sealed once everything its insert writes is in place.
-    let sealed_on_insert = lifecycle.freeze_mode
-        == crate::table_definition::lifecycle_policy::FreezeMode::OnInsert
-        && crate::tables_data::row_locks::supports_row_locks(&mut *tx, &source).await?;
-    if sealed_on_insert {
-        crate::tables_data::row_locks::acquire_row_lock(
-            &mut *tx,
-            &source,
-            schema_id,
-            table_def.id,
-            inserted_id,
-            crate::tables_data::row_locks::RowLockSpec {
-                owner_module: "lifecycle".into(),
-                owner_ref: "append_only".into(),
-                lock_level: crate::tables_data::row_locks::RowLockLevel::Sealed,
-                locked_columns: Vec::new(),
-                locked_by: None,
-                reason: "append_only_table".into(),
-            },
-        )
-        .await?;
-    }
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    if sealed_on_insert {
-        crate::tables_data::audit_events::record_row_audit_event(
-            &mut **tx,
-            crate::tables_data::audit_events::RowAuditEventSpec {
-                schema_id,
-                table_definition_id: Some(table_def.id),
-                row_id: Some(inserted_id),
-                event_kind: crate::tables_data::audit_events::RowAuditEventKind::RowSealed,
-                actor_id: selected_by_user_id,
-                row_revision: Some(row_revision),
-                version_number: Some(1),
-                reason: "append_only_table".into(),
-                details: serde_json::json!({
-                    "sealed_on_insert": true,
-                    "resulting_freeze_state": "sealed",
-                }),
-            },
-        )
-        .await?;
-    }
     enqueue_search_index_job(
         &mut *tx,
         &profile_name,

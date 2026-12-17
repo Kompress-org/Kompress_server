@@ -11,7 +11,7 @@ use server::catalog::shared::table_resolution::{ResolvedTable, resolve_visible_t
 use server::db::DatabaseContext;
 use server::ledgers::numeric::{ColumnLedgerEntry, get_column_ledger_entry, get_current_quantity};
 use server::table_definition::lifecycle_policy::{
-    FreezeMode, ProfileApprovalPolicy, TableLifecyclePolicy, TableLifecyclePreset, UnfreezePolicy,
+    ProfileApprovalPolicy, TableLifecyclePolicy,
 };
 use server::table_definition::{
     copy_profile, load_table_lifecycle_policy, post_table_definition, set_table_lifecycle_policy,
@@ -202,7 +202,7 @@ impl Fixture {
         .map(|_| ())
     }
 
-    async fn snapshot(&self, table: &str, id: i64) -> Result<(), Status> {
+    pub(super) async fn snapshot(&self, table: &str, id: i64) -> Result<(), Status> {
         let expected_revision = self.revision(table, id).await;
         save_row_version(
             &self.pool,
@@ -243,7 +243,6 @@ impl Fixture {
             expected_revision,
             None,
             reason,
-            &self.indexer,
         )
         .await
         .map(|outcome| outcome.freeze_state)
@@ -677,13 +676,6 @@ async fn a_concurrent_child_insert_and_owner_delete_cannot_both_commit() {
     assert_ne!(insert.is_ok(), delete.is_ok(), "{insert:?} {delete:?}");
 }
 
-fn parent_link(alias: &str) -> TableLifecyclePolicy {
-    TableLifecyclePolicy {
-        parent_freeze_link_column: Some(alias.to_string()),
-        ..TableLifecyclePolicy::default()
-    }
-}
-
 /// An invoice table and its lines, each line linked to its invoice.
 async fn invoices_and_lines(fixture: &Fixture) -> (String, String) {
     let invoices = suffixed("invoices");
@@ -986,18 +978,13 @@ async fn only_the_last_full_lock_release_advances_a_pin_and_column_locks_remain(
 }
 
 #[tokio::test]
-async fn audited_unlock_reuses_the_protected_pin_and_restore_advances_it_once() {
+async fn unlock_and_restore_advance_a_protected_pin_once() {
     let f = Fixture::new().await;
     let (invoices, _) = invoices_and_lines(&f).await;
-    f.set_policy(&invoices, TableLifecyclePolicy {
-        unfreeze_policy: UnfreezePolicy::AuditedWithReason,
-        ..Default::default()
-    }).await.unwrap();
     let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
     f.freeze(&invoices, invoice).await.unwrap();
     f.pin_protected_generation(&invoices, invoice).await;
-    assert_code(f.unfreeze(&invoices, invoice, "").await, Code::InvalidArgument);
-    f.unfreeze(&invoices, invoice, "resume").await.unwrap();
+    f.unfreeze(&invoices, invoice, "").await.unwrap();
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
     assert_eq!(f.version(&invoices, invoice).await, 2);
     f.put(&invoices, invoice, vec![("title", text("B"))]).await.unwrap();
@@ -1030,16 +1017,11 @@ async fn owned_history_failed_child_snapshot_rolls_back_the_whole_tree() {
 }
 
 #[tokio::test]
-async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically() {
+async fn only_explicit_ownership_is_stored_and_copied_by_physical_column() {
     let fixture = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&fixture).await;
     let policy = fixture.policy(&fixture.profile, &lines).await;
-    assert_eq!(
-        policy,
-        TableLifecyclePolicy::from_preset(TableLifecyclePreset::Record)
-    );
-    assert_eq!(policy.freeze_mode, FreezeMode::Manual);
-    assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Allowed);
+    assert_eq!(policy, TableLifecyclePolicy::default());
     assert_eq!(
         policy.on_profile_approval,
         ProfileApprovalPolicy::SealAllRows
@@ -1048,19 +1030,19 @@ async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically()
     let physical = fixture.physical(&lines, "invoice").await;
     // Only a link column, and only by its alias.
     assert_code(
-        fixture.set_policy(&lines, parent_link("memo")).await,
+        fixture.set_policy(&lines, owned_by("memo")).await,
         Code::InvalidArgument,
     );
     assert!(
         fixture
-            .set_policy(&lines, parent_link("unknown"))
+            .set_policy(&lines, owned_by("unknown"))
             .await
             .is_err()
     );
     if physical != "invoice" {
         assert!(
             fixture
-                .set_policy(&lines, parent_link(&physical))
+                .set_policy(&lines, owned_by(&physical))
                 .await
                 .is_err()
         );
@@ -1079,21 +1061,11 @@ async fn the_default_policy_is_record_and_the_parent_link_is_stored_physically()
     .unwrap();
     assert!(
         fixture
-            .set_policy(&lines, parent_link("invoice"))
+            .set_policy(&lines, owned_by("invoice"))
             .await
             .is_err()
     );
-    let stored = fixture
-        .set_policy(&lines, TableLifecyclePolicy {
-            owner_link_column: Some("Parent_Invoice".into()),
-            ..parent_link("Parent_Invoice")
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        stored.parent_freeze_link_column.as_deref(),
-        Some(physical.as_str())
-    );
+    let stored = fixture.set_policy(&lines, owned_by("Parent_Invoice")).await.unwrap();
     assert_eq!(stored.owner_link_column.as_deref(), Some(physical.as_str()));
     assert_eq!(fixture.policy(&fixture.profile, &lines).await, stored);
 
@@ -1509,7 +1481,7 @@ async fn a_concurrent_posting_cannot_move_the_saved_balance_or_its_entry_id() {
 }
 
 #[tokio::test]
-async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_allows() {
+async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings() {
     let fixture = Fixture::new().await;
     let goods = suffixed("goods");
     let moves = suffixed("moves");
@@ -1542,8 +1514,6 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
             ],
         )
         .await;
-    let document = TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document);
-    fixture.set_policy(&goods, document.clone()).await.unwrap();
     let id = fixture
         .post(&goods, vec![("name", text("Chair"))])
         .await
@@ -1587,39 +1557,12 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
     );
     assert_eq!(fixture.read(&goods, id, "stock").await, "3");
     assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
-    assert_refused(fixture.unfreeze(&goods, id, "typo").await);
+    assert_eq!(fixture.unfreeze(&goods, id, "").await.unwrap(), FreezeState::Open);
+    assert!(fixture.saved_versions(&goods, id).await.is_empty());
+    assert_eq!(fixture.version(&goods, id).await, 1);
 
-    fixture
-        .set_policy(
-            &goods,
-            TableLifecyclePolicy {
-                unfreeze_policy: UnfreezePolicy::AuditedWithReason,
-                ..document
-            },
-        )
-        .await
-        .unwrap();
-    assert_code(
-        fixture.unfreeze(&goods, id, "  ").await,
-        Code::InvalidArgument,
-    );
-    assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
-    sqlx::query(
-        "DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2 AND row_id = $3",
-    )
-    .bind(&fixture.profile)
-    .bind(&goods)
-    .bind(id)
-    .execute(&*fixture.pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        fixture.unfreeze(&goods, id, "typo in name").await.unwrap(),
-        FreezeState::Open
-    );
-    // The audited unfreeze preserves the frozen state before amendment.
-    assert_eq!(fixture.saved_versions(&goods, id).await, [1]);
-    assert_eq!(fixture.version(&goods, id).await, 2);
+    // A real snapshot still pins the ledger movement.
+    fixture.snapshot(&goods, id).await.unwrap();
     let target = resolve_visible_table(&*fixture.pool, &fixture.profile, &goods).await.unwrap();
     let stock = fixture.physical(&goods, "stock").await;
     let stream = format!("column:{}:{id}:{stock}", target.table_definition_id);
@@ -1628,22 +1571,7 @@ async fn documents_keep_rapid_edits_in_place_and_unfreeze_only_as_the_policy_all
     let ids = row_version_ledger_entry_ids(&mut conn, target.schema_id, target.table_definition_id, id, 1)
         .await.unwrap();
     assert_eq!(ids[&stock], Some(movement.id));
-    let queued_for_search: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM search_index_outbox
-             WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
-         )",
-    )
-    .bind(&fixture.profile)
-    .bind(&goods)
-    .bind(id)
-    .fetch_one(&*fixture.pool)
-    .await
-    .unwrap();
-    assert!(
-        queued_for_search,
-        "audited unfreeze that saves a version must enqueue search indexing"
-    );
+    drop(conn);
     fixture
         .put(&goods, id, vec![("name", text("Chair, amended"))])
         .await
@@ -1713,13 +1641,6 @@ async fn locked_documents_reject_postings_and_keep_derived_values() {
         .await
         .unwrap();
     }
-    fixture
-        .set_policy(
-            &invoices,
-            TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document),
-        )
-        .await
-        .unwrap();
     let id = fixture
         .post(
             &invoices,
@@ -1767,11 +1688,26 @@ async fn locked_documents_reject_postings_and_keep_derived_values() {
 }
 
 #[tokio::test]
-async fn a_frozen_parent_freezes_its_lines() {
+async fn locking_an_ordinary_reference_leaves_the_referring_row_editable() {
+    let fixture = Fixture::new().await;
+    let (invoices, lines) = invoices_and_lines(&fixture).await;
+    let invoice = fixture.post(&invoices, vec![("title", text("A"))]).await.unwrap();
+    let line = fixture
+        .post(&lines, vec![("invoice", link_cell(invoice)), ("memo", text("first"))])
+        .await
+        .unwrap();
+
+    fixture.freeze(&invoices, invoice).await.unwrap();
+    fixture.put(&lines, line, vec![("memo", text("updated"))]).await.unwrap();
+    assert_eq!(fixture.read(&lines, line, "memo").await, "updated");
+}
+
+#[tokio::test]
+async fn a_locked_owner_protects_its_lines() {
     let fixture = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&fixture).await;
     fixture
-        .set_policy(&lines, parent_link("invoice"))
+        .set_policy(&lines, owned_by("invoice"))
         .await
         .unwrap();
     let issued = fixture
@@ -1850,33 +1786,19 @@ async fn a_frozen_parent_freezes_its_lines() {
 }
 
 #[tokio::test]
-async fn append_only_rows_are_sealed_on_insert() {
+async fn newly_created_rows_are_editable_until_explicitly_sealed() {
     let fixture = Fixture::new().await;
     let events = suffixed("events");
     fixture.define(&events, vec![column("title", "text")]).await;
-    assert_code(
-        fixture
-            .set_policy(
-                &events,
-                TableLifecyclePolicy {
-                    unfreeze_policy: UnfreezePolicy::Allowed,
-                    ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly)
-                },
-            )
-            .await,
-        Code::InvalidArgument,
-    );
-    fixture
-        .set_policy(
-            &events,
-            TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly),
-        )
-        .await
-        .unwrap();
     let id = fixture
         .post(&events, vec![("title", text("Logged"))])
         .await
         .unwrap();
+    assert_eq!(fixture.freeze_state(&events, id).await, "open");
+    fixture.put(&events, id, vec![("title", text("Reviewed"))]).await.unwrap();
+    server::tables_data::seal_row(
+        &fixture.pool, &fixture.profile, &events, id, fixture.revision(&events, id).await, None, "final",
+    ).await.unwrap();
     assert_eq!(fixture.freeze_state(&events, id).await, "sealed");
 
     assert_refused(
@@ -1885,7 +1807,9 @@ async fn append_only_rows_are_sealed_on_insert() {
             .await,
     );
     assert_refused(fixture.delete(&events, id).await);
-    assert_refused(fixture.unfreeze(&events, id, "mistake").await);
+    // Sealing never creates a reversible manual lock.
+    assert_code(fixture.unfreeze(&events, id, "mistake").await, Code::NotFound);
+    assert_eq!(fixture.freeze_state(&events, id).await, "sealed");
     let title = fixture.physical(&events, "title").await;
     let error = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET \"{title}\" = 'raw' WHERE id = $1",
@@ -1903,5 +1827,5 @@ async fn append_only_rows_are_sealed_on_insert() {
         Some("55000"),
         "{error:?}"
     );
-    assert_eq!(fixture.read(&events, id, "title").await, "Logged");
+    assert_eq!(fixture.read(&events, id, "title").await, "Reviewed");
 }

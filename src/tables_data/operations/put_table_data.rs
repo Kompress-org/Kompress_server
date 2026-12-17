@@ -1152,7 +1152,7 @@ async fn put_table_data_attempt_with_transaction(
 
     let written_changes = data.clone();
 
-    let owners = crate::tables_data::row_locks::guard_write_parents(
+    let owners = crate::tables_data::row_locks::guard_write_owners(
         &mut tx, table_def.id, &lifecycle, Some(&current_row_data), &data,
     )
     .await?;

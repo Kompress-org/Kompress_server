@@ -25,6 +25,5 @@ pub use operations::{
 };
 pub use repo::{TableDefRow, get_table_definition};
 pub use lifecycle_policy::{
-    TableLifecyclePolicy, TableLifecyclePreset, load_table_lifecycle_policy,
-    set_table_lifecycle_policy,
+    TableLifecyclePolicy, load_table_lifecycle_policy, set_table_lifecycle_policy,
 };

@@ -1,20 +1,10 @@
-//! Per-table rules for freezing, sealing and retiring rows.
-//!
-//! The policy lives in `table_definitions.lifecycle_policy`; `{}` is the
-//! default [`TableLifecyclePreset::Record`] policy. Its parent freeze link is
-//! stored by its physical column name. The public API speaks column aliases
-//! and resolves them once, in [`set_table_lifecycle_policy`].
+//! Table ownership and profile approval. Owner links use physical column
+//! names in storage and public aliases in blueprints and RPCs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub use common::lifecycle_policy::{
-    FreezeMode, ProfileApprovalPolicy, RetirementPolicy, TableLifecyclePolicy,
-    TableLifecyclePreset, UnfreezePolicy,
-};
-use common::proto::kompress::table_definition::{
-    self as proto, TableFreezeMode, TableProfileApprovalPolicy, TableRetirementPolicy,
-    TableUnfreezePolicy,
-};
+pub use common::lifecycle_policy::{ProfileApprovalPolicy, TableLifecyclePolicy};
+use common::proto::kompress::table_definition::{self as proto, TableProfileApprovalPolicy};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tonic::{Code, Status};
 
@@ -25,11 +15,11 @@ use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 
-/// The table a parent freeze link points at.
+/// The table targeted by a stored owner link.
 #[derive(Clone, Debug)]
-pub(crate) struct ParentFreezeLink {
-    pub parent_table_definition_id: i64,
-    pub parent_schema_id: i64,
+struct OwnerLinkTarget {
+    parent_table_definition_id: i64,
+    parent_schema_id: i64,
 }
 
 pub async fn load_table_lifecycle_policy(
@@ -43,12 +33,13 @@ pub async fn load_table_lifecycle_policy(
             .await
             .map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
-    read_lifecycle_policy(value)
+    read_lifecycle_policy(table_definition_id, value)
 }
 
-fn read_lifecycle_policy(value: serde_json::Value) -> Result<TableLifecyclePolicy, Status> {
+fn read_lifecycle_policy(table_id: i64, value: serde_json::Value) -> Result<TableLifecyclePolicy, Status> {
     TableLifecyclePolicy::deserialize_stored(value).map_err(|error| {
-        crate::error::internal(format!("Stored lifecycle policy is invalid: {error}"))
+        tracing::error!(table_id, %error, "Review stored lifecycle settings before editing this table");
+        crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-policy-review")
     })
 }
 
@@ -148,11 +139,11 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
 }
 
 /// The link `physical` declares on the table, when it is a stored link.
-pub(crate) async fn parent_freeze_link(
+async fn owner_link_target(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     physical: &str,
-) -> Result<Option<ParentFreezeLink>, Status> {
+) -> Result<Option<OwnerLinkTarget>, Status> {
     let row: Option<(i64, i64)> = sqlx::query_as(
         "SELECT parent.id, parent.schema_id
          FROM table_definition_links link
@@ -173,64 +164,14 @@ pub(crate) async fn parent_freeze_link(
         return Ok(None);
     }
     Ok(row.map(
-        |(parent_table_definition_id, parent_schema_id)| ParentFreezeLink {
+        |(parent_table_definition_id, parent_schema_id)| OwnerLinkTarget {
             parent_table_definition_id,
             parent_schema_id,
         },
     ))
 }
 
-/// Checks the policy against the table it is meant for.
-pub(crate) async fn validate_lifecycle_policy_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    table_definition_id: i64,
-    policy: &TableLifecyclePolicy,
-) -> Result<(), Status> {
-    policy.validate_invariants().map_err(invalid_policy)?;
-    if policy.freeze_mode == FreezeMode::OnInsert {
-        let source =
-            crate::catalog::shared::table_source::load(&mut **tx, table_definition_id).await?;
-        if !crate::tables_data::row_locks::supports_row_locks(tx, &source).await? {
-            return Err(crate::i18n::status(
-                Code::FailedPrecondition,
-                "server-row-lock-unsupported",
-            ));
-        }
-    }
-    if policy.unfreeze_policy == UnfreezePolicy::AuditedWithReason {
-        crate::catalog::shared::features::require(
-            &mut **tx,
-            table_definition_id,
-            common::proto::kompress::table_definition::CatalogFeature::SaveRowVersions,
-        )
-        .await?;
-    }
-    if let Some(physical) = &policy.parent_freeze_link_column
-        && parent_freeze_link(tx, table_definition_id, physical)
-            .await?
-            .is_none()
-    {
-        let label = sqlx::query_scalar::<_, String>(
-            "SELECT display_name FROM table_definition_columns
-             WHERE table_definition_id = $1 AND physical_name = $2 AND child_link_column_id IS NULL",
-        )
-        .bind(table_definition_id)
-        .bind(physical)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?
-        .ok_or_else(|| crate::error::internal("Parent freeze link has no public alias mapping"))?;
-        return Err(crate::i18n::status_args(
-            Code::InvalidArgument,
-            "server-lifecycle-parent-link",
-            &[("column", label)],
-        ));
-    }
-    Ok(())
-}
-
-/// Sets a table's lifecycle policy. The policy's parent freeze link names a
-/// column by its public alias.
+/// The owner column is supplied by its public alias.
 pub async fn set_table_lifecycle_policy(
     db_pool: &DatabaseContext,
     profile_name: &str,
@@ -277,14 +218,10 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     executor: impl PgExecutor<'_>,
     table: &ResolvedTable,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (value, row_revision, parent_alias, owner_alias): (serde_json::Value, i64, Option<String>, Option<String>) =
+    let (value, row_revision, owner_alias): (serde_json::Value, i64, Option<String>) =
         sqlx::query_as(
-            "SELECT definition.lifecycle_policy, definition.row_revision, parent_link.display_name, owner_link.display_name
+            "SELECT definition.lifecycle_policy, definition.row_revision, owner_link.display_name
              FROM table_definitions definition
-             LEFT JOIN table_definition_columns parent_link
-               ON parent_link.table_definition_id = definition.id
-              AND parent_link.child_link_column_id IS NULL
-              AND parent_link.physical_name = definition.lifecycle_policy->>'parent_freeze_link_column'
              LEFT JOIN table_definition_columns owner_link
                ON owner_link.table_definition_id = definition.id
               AND owner_link.child_link_column_id IS NULL
@@ -297,41 +234,31 @@ pub(crate) async fn get_table_lifecycle_policy_public(
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
-    let mut policy = read_lifecycle_policy(value)?;
-    if policy.parent_freeze_link_column.is_some() && parent_alias.is_none() {
-        return Err(crate::error::internal("Parent freeze link has no public alias mapping"));
-    }
+    let mut policy = read_lifecycle_policy(table.table_definition_id, value)?;
     if policy.owner_link_column.is_some() && owner_alias.is_none() {
         return Err(crate::error::internal("Owner link has no public alias mapping"));
     }
     policy.owner_link_column = owner_alias;
-    policy.parent_freeze_link_column = parent_alias;
     Ok((policy, row_revision))
 }
 
-async fn resolve_policy_links(
+async fn resolve_owner_alias(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     policy: &mut TableLifecyclePolicy,
 ) -> Result<TableLifecyclePolicy, Status> {
     let mut public = policy.clone();
-    if policy.parent_freeze_link_column.is_some() || policy.owner_link_column.is_some() {
+    policy.validate_invariants().map_err(invalid_policy)?;
+    if let Some(alias) = &mut policy.owner_link_column {
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
             &mut **tx, table_id, &[],
         )
         .await
         .map_err(crate::error::internal)?;
         let names = ColumnNames::from_mappings(&mappings)?;
-        for (stored, display) in [
-            (&mut policy.parent_freeze_link_column, &mut public.parent_freeze_link_column),
-            (&mut policy.owner_link_column, &mut public.owner_link_column),
-        ] {
-            if let Some(alias) = stored {
-                let physical = names.physical(alias)?;
-                *display = Some(names.alias(physical)?.to_owned());
-                *alias = physical.to_owned();
-            }
-        }
+        let physical = names.physical(alias)?;
+        public.owner_link_column = Some(names.alias(physical)?.to_owned());
+        *alias = physical.to_owned();
     }
     Ok(public)
 }
@@ -385,8 +312,7 @@ async fn save_lifecycle_policy(
         ));
     }
 
-    let public = resolve_policy_links(&mut tx, resolved.table_definition_id, &mut policy).await?;
-    validate_lifecycle_policy_in_tx(&mut tx, resolved.table_definition_id, &policy).await?;
+    let public = resolve_owner_alias(&mut tx, resolved.table_definition_id, &mut policy).await?;
     let existing = load_table_lifecycle_policy(&mut *tx, resolved.table_definition_id).await?;
     // A generated collection's parent is part of the template definition.
     // Other policy edits must leave this relationship intact.
@@ -411,7 +337,7 @@ async fn save_lifecycle_policy(
     Ok((policy, row_version, public))
 }
 
-/// Refuses removing a column referenced by the table's `parent_freeze_link_column`.
+/// Ownership must be removed before its column can be removed.
 pub(crate) async fn guard_column_removal(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
@@ -424,30 +350,7 @@ pub(crate) async fn guard_column_removal(
     if policy.owner_link_column.as_ref().is_some_and(|link| removed_physical_columns.contains(link)) {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-remove-link"));
     }
-    let Some(parent_physical) = policy.parent_freeze_link_column else {
-        return Ok(());
-    };
-    if !removed_physical_columns
-        .iter()
-        .any(|column| column == &parent_physical)
-    {
-        return Ok(());
-    }
-    let label = sqlx::query_scalar::<_, String>(
-        "SELECT display_name FROM table_definition_columns
-         WHERE table_definition_id = $1 AND physical_name = $2 AND child_link_column_id IS NULL",
-    )
-    .bind(table_definition_id)
-    .bind(&parent_physical)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?
-    .unwrap_or(parent_physical);
-    Err(crate::i18n::status_args(
-        Code::FailedPrecondition,
-        "server-lifecycle-parent-link-remove",
-        &[("column", label)],
-    ))
+    Ok(())
 }
 
 async fn profile_is_approved(
@@ -519,7 +422,7 @@ async fn validate_owner_change(
         }
     }
     let Some(physical) = proposed.owner_link_column.as_deref() else { return Ok(()) };
-    let link = parent_freeze_link(tx, child_id, physical).await?.ok_or_else(invalid_owner)?;
+    let link = owner_link_target(tx, child_id, physical).await?.ok_or_else(invalid_owner)?;
     if child.schema_id != link.parent_schema_id {
         return Err(invalid_owner());
     }
@@ -613,17 +516,14 @@ async fn store_lifecycle_policy(
     Ok(Some(row_revision))
 }
 
-/// Restores a lifecycle policy from a blueprint declaration (where
-/// `parent_freeze_link_column` is a public display alias) onto a newly imported
-/// table inside the import transaction.
+/// Resolve the blueprint owner alias within the import transaction.
 pub(crate) async fn restore_lifecycle_policy_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     declared: &TableLifecyclePolicy,
 ) -> Result<(), Status> {
     let mut policy = declared.clone();
-    resolve_policy_links(tx, table_definition_id, &mut policy).await?;
-    validate_lifecycle_policy_in_tx(tx, table_definition_id, &policy).await?;
+    resolve_owner_alias(tx, table_definition_id, &mut policy).await?;
     store_lifecycle_policy(tx, table_definition_id, &policy).await?;
     Ok(())
 }
@@ -640,13 +540,12 @@ pub(crate) async fn apply_declared_lifecycle_policy(
     {
         return Ok(());
     }
-    validate_lifecycle_policy_in_tx(tx, table_definition_id, declared).await?;
+    declared.validate_invariants().map_err(invalid_policy)?;
     store_lifecycle_policy(tx, table_definition_id, declared).await?;
     Ok(())
 }
 
-/// Copies each source table's policy to its copy. A copy keeps physical
-/// names, so the parent freeze link is kept as long as its link was copied.
+/// Copies retain physical column names. The copied owner must still resolve.
 pub(crate) async fn copy_lifecycle_policies(
     tx: &mut Transaction<'_, Postgres>,
     table_id_map: &HashMap<i64, i64>,
@@ -654,18 +553,10 @@ pub(crate) async fn copy_lifecycle_policies(
     let mut pairs = table_id_map.iter().collect::<Vec<_>>();
     pairs.sort();
     for (source_id, target_id) in pairs {
-        let mut policy = load_table_lifecycle_policy(&mut **tx, *source_id).await?;
+        let policy = load_table_lifecycle_policy(&mut **tx, *source_id).await?;
         if policy == TableLifecyclePolicy::default() {
             continue;
         }
-        if let Some(physical) = &policy.parent_freeze_link_column
-            && parent_freeze_link(tx, *target_id, physical)
-                .await?
-                .is_none()
-        {
-            policy.parent_freeze_link_column = None;
-        }
-        validate_lifecycle_policy_in_tx(tx, *target_id, &policy).await?;
         store_lifecycle_policy(tx, *target_id, &policy).await?;
     }
     Ok(())
@@ -683,72 +574,26 @@ pub(crate) fn lifecycle_policy_from_proto(
     policy: Option<proto::TableLifecyclePolicy>,
 ) -> Result<TableLifecyclePolicy, Status> {
     let policy = policy.ok_or_else(|| invalid_policy("policy is required"))?;
-    let freeze_mode = match TableFreezeMode::try_from(policy.freeze_mode) {
-        Ok(TableFreezeMode::None) => FreezeMode::None,
-        Ok(TableFreezeMode::Manual) => FreezeMode::Manual,
-        Ok(TableFreezeMode::WorkflowOrModule) => FreezeMode::WorkflowOrModule,
-        Ok(TableFreezeMode::OnInsert) => FreezeMode::OnInsert,
-        _ => return Err(invalid_policy("freeze_mode must be a known, specified value")),
-    };
-    let unfreeze_policy = match TableUnfreezePolicy::try_from(policy.unfreeze_policy) {
-        Ok(TableUnfreezePolicy::Allowed) => UnfreezePolicy::Allowed,
-        Ok(TableUnfreezePolicy::AuditedWithReason) => UnfreezePolicy::AuditedWithReason,
-        Ok(TableUnfreezePolicy::Forbidden) => UnfreezePolicy::Forbidden,
-        _ => return Err(invalid_policy("unfreeze_policy must be a known, specified value")),
-    };
-    let retirement = match TableRetirementPolicy::try_from(policy.retirement) {
-        Ok(TableRetirementPolicy::Enabled) => RetirementPolicy::Enabled,
-        Ok(TableRetirementPolicy::Disabled) => RetirementPolicy::Disabled,
-        _ => return Err(invalid_policy("retirement must be a known, specified value")),
-    };
     let on_profile_approval = match TableProfileApprovalPolicy::try_from(policy.on_profile_approval) {
         Ok(TableProfileApprovalPolicy::SealAllRows) => ProfileApprovalPolicy::SealAllRows,
         Ok(TableProfileApprovalPolicy::KeepOpen) => ProfileApprovalPolicy::KeepOpen,
         _ => return Err(invalid_policy("on_profile_approval must be a known, specified value")),
     };
-    if policy
-        .parent_freeze_link_column
-        .as_deref()
-        .is_some_and(|alias| alias.trim().is_empty())
-    {
-        return Err(invalid_policy("parent_freeze_link_column must not be blank"));
-    }
-    Ok(TableLifecyclePolicy {
-        freeze_mode,
-        unfreeze_policy,
-        parent_freeze_link_column: policy.parent_freeze_link_column,
+    let policy = TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
-        retirement,
         on_profile_approval,
-    })
+    };
+    policy.validate_invariants().map_err(invalid_policy)?;
+    Ok(policy)
 }
 
 pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::TableLifecyclePolicy {
-    let freeze_mode = match policy.freeze_mode {
-        FreezeMode::None => TableFreezeMode::None,
-        FreezeMode::Manual => TableFreezeMode::Manual,
-        FreezeMode::WorkflowOrModule => TableFreezeMode::WorkflowOrModule,
-        FreezeMode::OnInsert => TableFreezeMode::OnInsert,
-    };
-    let unfreeze_policy = match policy.unfreeze_policy {
-        UnfreezePolicy::Allowed => TableUnfreezePolicy::Allowed,
-        UnfreezePolicy::AuditedWithReason => TableUnfreezePolicy::AuditedWithReason,
-        UnfreezePolicy::Forbidden => TableUnfreezePolicy::Forbidden,
-    };
-    let retirement = match policy.retirement {
-        RetirementPolicy::Enabled => TableRetirementPolicy::Enabled,
-        RetirementPolicy::Disabled => TableRetirementPolicy::Disabled,
-    };
     let on_profile_approval = match policy.on_profile_approval {
         ProfileApprovalPolicy::SealAllRows => TableProfileApprovalPolicy::SealAllRows,
         ProfileApprovalPolicy::KeepOpen => TableProfileApprovalPolicy::KeepOpen,
     };
     proto::TableLifecyclePolicy {
-        freeze_mode: freeze_mode.into(),
-        unfreeze_policy: unfreeze_policy.into(),
-        parent_freeze_link_column: policy.parent_freeze_link_column,
         owner_link_column: policy.owner_link_column,
-        retirement: retirement.into(),
         on_profile_approval: on_profile_approval.into(),
     }
 }
@@ -758,43 +603,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_policy_is_the_record_preset_and_reads_from_an_empty_object() {
-        let record = TableLifecyclePolicy::from_preset(TableLifecyclePreset::Record);
-        assert_eq!(TableLifecyclePolicy::default(), record);
-        assert_eq!(
-            serde_json::from_value::<TableLifecyclePolicy>(serde_json::json!({})).unwrap(),
-            record
-        );
-        assert_eq!(
-            record.on_profile_approval,
-            ProfileApprovalPolicy::SealAllRows
-        );
+    fn stored_restrictions_cannot_be_silently_removed() {
+        let value = serde_json::json!({ "freeze_mode": "on_insert", "unfreeze_policy": "forbidden" });
+        assert_eq!(read_lifecycle_policy(1, value).unwrap_err().code(), Code::FailedPrecondition);
     }
 
     #[test]
-    fn policies_round_trip_in_snake_case_and_reject_unknown_fields() {
+    fn only_ownership_and_profile_approval_are_configurable() {
         let policy = TableLifecyclePolicy {
-            parent_freeze_link_column: Some("col_3".into()),
-            ..TableLifecyclePolicy::from_preset(TableLifecyclePreset::Document)
+            owner_link_column: Some("Order".into()),
+            on_profile_approval: ProfileApprovalPolicy::KeepOpen,
         };
-        let value = serde_json::to_value(&policy).unwrap();
-        assert_eq!(value["freeze_mode"], "workflow_or_module");
-        assert_eq!(value["unfreeze_policy"], "forbidden");
-        assert_eq!(
-            serde_json::from_value::<TableLifecyclePolicy>(value).unwrap(),
-            policy
-        );
-        assert!(
-            serde_json::from_value::<TableLifecyclePolicy>(serde_json::json!({"freeze": "manual"}))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn the_append_only_preset_seals_on_insert() {
-        let policy = TableLifecyclePolicy::from_preset(TableLifecyclePreset::AppendOnly);
-        assert_eq!(policy.freeze_mode, FreezeMode::OnInsert);
-        assert_eq!(policy.unfreeze_policy, UnfreezePolicy::Forbidden);
-        assert_eq!(policy.retirement, RetirementPolicy::Disabled);
+        let wire = lifecycle_policy_to_proto(policy.clone());
+        assert_eq!(lifecycle_policy_from_proto(Some(wire.clone())).unwrap(), policy);
+        for invalid in [
+            proto::TableLifecyclePolicy { on_profile_approval: 0, ..wire.clone() },
+            proto::TableLifecyclePolicy { owner_link_column: Some(" ".into()), ..wire },
+        ] {
+            assert_eq!(lifecycle_policy_from_proto(Some(invalid)).unwrap_err().code(), Code::InvalidArgument);
+        }
     }
 }

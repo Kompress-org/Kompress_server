@@ -662,18 +662,6 @@ fn validate_declaration_references(
             &[("detail", detail.to_string())],
         ));
     }
-    if let Some(parent_link) = &table.lifecycle_policy.parent_freeze_link_column {
-        let valid_link = created
-            .column(table, parent_link)
-            .is_some_and(|column| column.field_type.link_target().is_some());
-        if !valid_link {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-lifecycle-parent-link",
-                &[("column", parent_link.clone())],
-            ));
-        }
-    }
     if let Err(detail) = table.qr_input_config.validate_invariants() {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -1400,10 +1388,7 @@ fn declare_from_recipe(
         .map(|column| (column.physical_name.as_str(), column))
         .collect::<HashMap<_, _>>();
     let mut lifecycle_policy = contract.lifecycle_policy.clone();
-    for physical in [
-        &mut lifecycle_policy.parent_freeze_link_column,
-        &mut lifecycle_policy.owner_link_column,
-    ].into_iter().flatten() {
+    if let Some(physical) = &mut lifecycle_policy.owner_link_column {
         let column = by_physical.get(physical.as_str()).ok_or_else(|| {
             export_error(&contract.name, format!("unknown lifecycle link column {physical}"))
         })?;

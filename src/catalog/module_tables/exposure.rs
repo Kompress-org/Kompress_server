@@ -290,7 +290,7 @@ impl ExposedTable {
     }
 
     /// The table's lifecycle policy, stored on registration while the table
-    /// still has the default one. Its parent freeze link is a physical name.
+    /// still has the default one. Its owner link is a physical name.
     pub fn lifecycle_policy(
         mut self,
         policy: crate::table_definition::lifecycle_policy::TableLifecyclePolicy,

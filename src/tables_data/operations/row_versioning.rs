@@ -119,14 +119,6 @@ async fn guard_version_save(
     crate::tables_data::row_locks::guard_stored_owners(
         tx, source, target.table_definition_id, &lifecycle, row_id,
     ).await?;
-    crate::tables_data::row_locks::guard_parent_freeze_of_row(
-        tx,
-        source,
-        target.table_definition_id,
-        &lifecycle,
-        row_id,
-    )
-    .await?;
     guard_locked_row(tx, profile, target, source, &loaded.columns, row_id, loaded.revision, actor_id)
         .await?;
     Ok(())
