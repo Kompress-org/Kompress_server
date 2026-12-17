@@ -365,8 +365,9 @@ async fn save_lifecycle_policy(
             .await
             .map_err(crate::error::internal)?;
     }
-    let row_revision: i64 = sqlx::query_scalar(
-        "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+    let (row_revision, system): (i64, bool) = sqlx::query_as(
+        "SELECT row_revision, table_kind <> 'dynamic' FROM table_definitions
+         WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
     .fetch_optional(&mut *tx)
@@ -387,6 +388,11 @@ async fn save_lifecycle_policy(
     let public = resolve_policy_links(&mut tx, resolved.table_definition_id, &mut policy).await?;
     validate_lifecycle_policy_in_tx(&mut tx, resolved.table_definition_id, &policy).await?;
     let existing = load_table_lifecycle_policy(&mut *tx, resolved.table_definition_id).await?;
+    // A generated collection's parent is part of the template definition.
+    // Other policy edits must leave this relationship intact.
+    if system && existing.owner_link_column != policy.owner_link_column {
+        return Err(invalid_owner());
+    }
     if existing.on_profile_approval == ProfileApprovalPolicy::SealAllRows
         && policy.on_profile_approval != ProfileApprovalPolicy::SealAllRows
         && profile_is_approved(&mut tx, resolved.schema_id).await?
@@ -525,7 +531,12 @@ async fn validate_owner_change(
              JOIN table_definitions child ON child.id = col.table_definition_id
              JOIN table_definitions parent ON parent.id = $3
              WHERE child.id = $1 AND col.physical_name = $2 AND col.child_link_column_id IS NULL
-               AND child.table_kind = $4 AND parent.table_kind = $4 AND child.is_global = parent.is_global
+               AND child.is_global = parent.is_global
+               AND child.table_kind = parent.table_kind
+               AND (child.table_kind = $4 OR (
+                   child.table_kind = $5 AND NOT child.is_global
+                   AND child.root_table_definition_id = COALESCE(parent.root_table_definition_id, parent.id)
+               ))
                AND col.generated_from_physical_column IS NULL
                AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = col.id)
          )",
@@ -534,6 +545,7 @@ async fn validate_owner_change(
     .bind(physical)
     .bind(parent_id)
     .bind(ManagedTableKind::Dynamic.as_str())
+    .bind(ManagedTableKind::SystemEditable.as_str())
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

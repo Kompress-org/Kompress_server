@@ -130,22 +130,8 @@ pub async fn apply_invoice_template_table(
             sql: result.sql,
         });
     }
-    // The generated tables are one thing to a user and one thing to the
-    // permission system: a grant on the root covers every child. Record that
-    // relationship, since it is otherwise only known while generating.
-    let child_table_names: Vec<String> = tables
-        .iter()
-        .filter(|table| !table.collection_path.is_empty())
-        .map(|table| table.table_name.clone())
-        .collect();
-
-    if !child_table_names.is_empty()
-        && let Err(error) =
-            link_children_to_root(&mut tx, &profile_name, &root_table_name, &child_table_names)
-                .await
-    {
-        let _ = tx.rollback().await;
-        return Err(error);
+    if !approved.owners.is_empty() {
+        register_collections(&mut tx, &profile_name, &root_table_name, &approved.owners).await?;
     }
 
     let root_table_definition_id = sqlx::query_scalar!(
@@ -245,6 +231,7 @@ async fn apply_layout_revision(
 struct ApprovedBundle {
     tables: Vec<ApprovedTable>,
     bindings: Vec<ApprovedBinding>,
+    owners: HashMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -359,6 +346,7 @@ fn validate_admin_bundle(
         ));
     }
     let mut table_names = HashSet::new();
+    let mut owners = HashMap::new();
     for table in &approved_tables {
         if !table_names.insert(canonical_table_name(&table.table_name)) {
             return Err(crate::i18n::status_args(
@@ -384,9 +372,10 @@ fn validate_admin_bundle(
                     )
                 })?;
             let expected_link = FieldType::Link(parent.table_name.clone());
-            if !table.definition.columns.iter().any(|column| {
-                column.field_type == expected_link && column.required
-            }) {
+            let mut candidates = table.definition.columns.iter().filter(|column| {
+                column.field_type == expected_link && column.required && column.linked_value.is_none()
+            });
+            let Some(owner) = candidates.next() else {
                 return Err(crate::i18n::status_args(
                     tonic::Code::InvalidArgument,
                     "server-template-a14840c4cbea",
@@ -395,7 +384,11 @@ fn validate_admin_bundle(
                         ("v1", format!("{}", parent.table_name)),
                     ],
                 ));
+            };
+            if candidates.next().is_some() {
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7453f1de2747"));
             }
+            owners.insert(table.table_name.clone(), owner.name.clone());
         }
     }
 
@@ -564,6 +557,7 @@ fn validate_admin_bundle(
     Ok(ApprovedBundle {
         tables: approved_tables,
         bindings: approved_bindings,
+        owners,
     })
 }
 
@@ -758,13 +752,15 @@ async fn load_global_template(
     })
 }
 
-async fn link_children_to_root(
+async fn register_collections(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile_name: &str,
     root_table_name: &str,
-    child_table_names: &[String],
+    owners: &HashMap<String, String>,
 ) -> Result<(), Status> {
-    let linked = sqlx::query!(
+    // Permission grants follow the family root. Record ownership follows
+    // each collection's immediate parent, including nested collections.
+    let children = sqlx::query_as::<_, (i64, String)>(
         r#"
         UPDATE table_definitions child
         SET root_table_definition_id = root.id
@@ -774,23 +770,33 @@ async fn link_children_to_root(
           AND schema.name = $1
           AND root.table_name = $2
           AND child.schema_id = root.schema_id
+          AND NOT child.deleted
           AND child.table_name = ANY($3::text[])
+        RETURNING child.id, child.table_name
         "#,
-        profile_name,
-        root_table_name,
-        child_table_names,
     )
-    .execute(&mut **tx)
+    .bind(profile_name)
+    .bind(root_table_name)
+    .bind(owners.keys().cloned().collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to record table family: {error}")))?
-    .rows_affected();
+    .map_err(|error| crate::error::internal(format!("Failed to record table family: {error}")))?;
 
-    if linked as usize != child_table_names.len() {
+    if children.len() != owners.len() {
         return Err(crate::error::internal(
             "Failed to record the generated table family completely",
         ));
     }
-
+    for (child, name) in children {
+        crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
+            tx,
+            child,
+            &common::lifecycle_policy::TableLifecyclePolicy {
+                owner_link_column: Some(owners[&name].clone()),
+                ..Default::default()
+            },
+        ).await?;
+    }
     Ok(())
 }
 
@@ -1119,5 +1125,26 @@ mod tests {
                 .message()
                 .contains("required link to parent table 'invoice'")
         );
+    }
+
+    #[test]
+    fn two_required_links_to_the_same_parent_do_not_choose_an_owner_by_order() {
+        let parent = |name| ColumnDefinition {
+            required: true,
+            ..column(name, FieldType::Link("invoice".into()))
+        };
+        let error = validate_admin_bundle(
+            "sales",
+            "invoice",
+            &["number".into(), "items[].quantity".into()],
+            vec![
+                table("", "invoice", vec![column("number", FieldType::Text)]),
+                table("items[]", "invoice_items", vec![
+                    parent("First"), parent("Second"), column("quantity", FieldType::Int),
+                ]),
+            ],
+            vec![regular("number", "", "number"), regular("items[].quantity", "items[]", "quantity")],
+        ).unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-7453f1de2747");
     }
 }

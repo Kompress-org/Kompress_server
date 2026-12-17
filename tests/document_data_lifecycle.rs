@@ -3607,7 +3607,7 @@ async fn manual_preparation_matches_the_automatic_draft_without_creating_a_run()
     assert_eq!(second.data, draft.data);
     assert_eq!(
         second.source_records.iter().map(|source| source.row_version).collect::<Vec<_>>(),
-        vec![Some(1), Some(1), Some(2)],
+        vec![Some(2); 3],
     );
 
     let stale = PrepareDocumentRequest { expected_template_version_id: template.id + 1, ..request.clone() };
@@ -4003,4 +4003,132 @@ fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionI
         renderer_version: compiler.to_string(),
         created_by: None,
     }
+}
+
+#[tokio::test]
+async fn generated_collection_ownership_survives_copy_import_and_line_moves() {
+    use common::proto::kompress::table_definition::{
+        CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest,
+    };
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
+    use server::table_definition::{
+        copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+    };
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    let template = register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: format!("owned_{}", uuid::Uuid::new_v4().simple()),
+        input_table_name: "invoices".into(),
+        format: DocumentFormat::PlainText,
+        source_code: "{{number}} {{#lines}}{{item}}{{/lines}}".into(),
+        renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None,
+        created_by: None,
+    }).await.unwrap();
+    let column = |name: &str, kind: &str, required| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), required, ..Default::default()
+    };
+    let table = |name: &str, path: &str, columns: Vec<ColumnDefinition>| InvoiceTemplateTableDefinition {
+        collection_path: path.into(),
+        definition: Some(PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: name.into(),
+            row_display_columns: vec![columns.last().unwrap().name.clone()],
+            columns, ..Default::default()
+        }),
+    };
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: template.template_name.clone(),
+        template_version_id: template.id,
+        tables: vec![
+            table("invoices", "", vec![column("Number", "text", true)]),
+            table("items", "lines[]", vec![
+                column("Other invoice", "link(invoices)", false),
+                column("Owner", "link(invoices)", true),
+                column("Item", "text", true),
+            ]),
+        ],
+        field_bindings: vec![
+            regular_binding("number", "", "Number"),
+            regular_binding("lines[].item", "lines[]", "Item"),
+        ],
+    }).await.unwrap();
+
+    let copied = unique_profile_name();
+    copy_profile(&db, CopyProfileRequest {
+        source_profile_name: profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
+    }).await.unwrap();
+    let exported = export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: profile.clone(), table_names: vec![],
+    }).await.unwrap();
+    let imported = unique_profile_name();
+    let plan = plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), keep_existing_tables: vec![],
+        blueprint_json: exported.blueprint_json.clone(),
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&db).await.unwrap();
+    import_profile_blueprint(&db, ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), keep_existing_tables: vec![],
+        blueprint_json: exported.blueprint_json, expected_plan_sha256: plan.plan_sha256,
+    }, actor).await.unwrap();
+    for target in [&profile, &copied, &imported] {
+        let (owner, revision): (String, i64) = sqlx::query_as(
+            "SELECT col.display_name, child.row_revision FROM table_definitions child
+             JOIN schemas profile ON profile.id = child.schema_id
+             JOIN table_definitions root ON root.id = child.root_table_definition_id
+             JOIN table_definition_columns col ON col.table_definition_id = child.id
+                AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
+             WHERE profile.name = $1 AND child.table_name = 'items' AND root.table_name = 'invoices'
+               AND child.table_kind = 'system_editable' AND root.table_kind = 'system_editable'",
+        ).bind(target).fetch_one(&db).await.unwrap();
+        assert_eq!(owner, "Owner");
+        let rewired = common::lifecycle_policy::TableLifecyclePolicy {
+            owner_link_column: Some("Other invoice".into()),
+            ..Default::default()
+        };
+        assert!(server::table_definition::set_table_lifecycle_policy(
+            &db, target, "items", rewired, revision,
+        ).await.is_err());
+    }
+
+    let first = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("A".into()))]).await;
+    let second = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("B".into()))]).await;
+    let link = |id| Kind::Link(LinkValue { id, version: None });
+    let item = insert_source_row(&db, &imported, "items", &[
+        ("Owner", link(first.record_id)), ("Other invoice", link(second.record_id)),
+        ("Item", Kind::Text("Mouse".into())),
+    ]).await;
+    let before = automatic_document(&db, &imported, &template.template_name, first.record_id).await;
+    let other = automatic_document(&db, &imported, &template.template_name, second.record_id).await;
+    assert_eq!(before.data["lines"], json!([{"item": "Mouse"}]));
+    assert_eq!(other.data["lines"], json!([]));
+    finalize_document(&db, FinalizeDocumentInput {
+        profile_name: imported.clone(), document_run_id: before.document_run_id,
+        expected_version_number: before.version_number,
+    }).await.unwrap();
+
+    let row = server::tables_data::get_table_data(&db, GetTableDataRequest {
+        profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
+    }).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::put_table_data(&db, PutTableDataRequest {
+        profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
+        expected_revision: row.data["row_revision"].parse().unwrap(),
+        data: std::collections::HashMap::from([("Owner".into(), CellValue {
+            kind: Some(link(second.record_id)),
+        })]),
+    }, &indexer).await.unwrap();
+    let issue = get_latest_snapshot_for_run(&db, &imported, before.document_run_id).await.unwrap().unwrap();
+    assert_eq!(issue.id, before.id);
+    assert_eq!(issue.data, before.data);
+    let left = get_snapshot_version_for_run(
+        &db, &imported, before.document_run_id, Some(before.version_number + 1),
+    ).await.unwrap().unwrap();
+    assert_eq!(left.data["lines"], json!([]));
+    let joined = get_latest_snapshot_for_run(&db, &imported, other.document_run_id).await.unwrap().unwrap();
+    assert_eq!(joined.data["lines"], before.data["lines"]);
 }
