@@ -53,7 +53,7 @@ pub(super) fn text(value: &str) -> Value {
     }
 }
 
-fn integer(value: i64) -> Value {
+pub(super) fn integer(value: i64) -> Value {
     Value {
         kind: Some(Kind::Integer(value)),
     }
@@ -1300,7 +1300,7 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
     assert_eq!(saved, ["Original", "Third"]);
 }
 
-async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
+pub(super) async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
     use common::proto::kompress::table_definition::BooleanLedgerOperator;
 
     let goods = suffixed("goods");

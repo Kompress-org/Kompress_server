@@ -977,6 +977,15 @@ impl TablesData for TablesDataService {
         }))
     }
 
+    async fn get_ledger_position(
+        &self,
+        request: Request<common::proto::kompress::tables_data::LedgerPositionRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::LedgerPosition>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        super::ledger_position::get_ledger_position(&self.db_pool, &role, args).await.map(Response::new)
+    }
+
     async fn list_schema_audit_events(
         &self,
         request: Request<ListSchemaAuditEventsRequest>,

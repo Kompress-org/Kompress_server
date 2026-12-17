@@ -935,3 +935,40 @@ async fn restore_preview_is_revision_bound_and_restoration_preserves_both_genera
     f.freeze(table, id).await.unwrap();
     assert_code(service.preview_row_restore(restore(String::new())).await, Code::FailedPrecondition);
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream() {
+    use common::proto::kompress::tables_data::{GetTableDataVersionRequest, LedgerPositionRequest};
+    use super::lifecycle_policy_test::{copied, integer, ledger_goods};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    let (goods, moves, id) = ledger_goods(&f).await;
+    f.define("receipts", vec![copied("product", &goods.table_name)]).await;
+    let post = |n| vec![("goods", link_cell(id)), ("count", integer(n))];
+    f.post(&moves, post(3)).await.unwrap();
+    let first = f.post("receipts", vec![("product", link_cell(id))]).await.unwrap();
+    f.post(&moves, post(5)).await.unwrap();
+    let second = f.post("receipts", vec![("product", link_cell(id))]).await.unwrap();
+    f.snapshot("receipts", first).await.unwrap();
+    let admin = actor(&f, "ledger_history_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut entries = Vec::new();
+    for (receipt, version, balance) in [(first, 1, "3"), (second, 0, "8")] {
+        let request = LedgerPositionRequest {
+            origin: Some(GetTableDataVersionRequest {
+                profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt, version,
+            }),
+            path: vec!["product".into()],
+        };
+        let position = service.get_ledger_position(authenticated(admin, request)).await.unwrap().into_inner();
+        assert_eq!(position.row_id, id);
+        assert_eq!(position.pinned_values["stock"], balance);
+        let stock = position.movements.iter().find(|m| m.column == "stock").unwrap();
+        assert_eq!(stock.balance, balance);
+        entries.push(stock.entry_id.unwrap());
+        assert!(position.movements.iter().any(|m| m.column == "weight" && m.entry_id.is_none()));
+    }
+    assert_ne!(entries[0], entries[1]);
+}

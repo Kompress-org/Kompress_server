@@ -7,6 +7,7 @@ pub mod changes;
 mod direct_navigation;
 mod record_status;
 mod deletion_blockers;
+mod ledger_position;
 pub mod grpc;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
