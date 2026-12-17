@@ -2630,7 +2630,8 @@ server-row-currency-fill = A soronkénti pénznemnél meg kell adni, ki tölti k
 server-row-currency-source = A(z) „{ $v0 }” pénznemforrás nem használható: ennek a táblának egy hivatkozása és a hivatkozott tábla pénznem oszlopa kell legyen.
 server-row-currency-or-fixed = A(z) „{ $v0 }” oszlopnak nem lehet egyszerre rögzített és soronkénti pénzneme.
 server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot használó pénzoszlopoknak egyformán kell kitöltődniük.
-server-copied-ledger-column = A(z) „{ $v0 }” oszlop élő naplóérték, ezért COPIED hivatkozással nem rögzíthető, és szkriptbemenetként vagy dokumentumforrásként sem használható.
+server-copied-ledger-column = A(z) „{ $v0 }” naplóoszlop használatához adjon hozzá egy COPIED kapcsolt értéket, és ezt olvassa be a szkriptben.
+server-link-history-limit = A rekordhoz túl sok más rekord kapcsolódik az előzmények biztonságos mentéséhez.
 
 server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ, ezért szkriptek nem olvashatják.
 

@@ -838,6 +838,38 @@ async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() 
 }
 
 #[tokio::test]
+async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
+    let f = Fixture::new().await;
+    f.define("cards", vec![column("name", "text")]).await;
+    f.define("receipts", vec![copied("card", "cards"), column("note", "text")]).await;
+    f.set_policy("receipts", owned_by("card")).await.unwrap();
+    let card = f.post("cards", vec![("name", text("A"))]).await.unwrap();
+    let first = f.post("receipts", vec![("card", link_cell(card)), ("note", text("one"))]).await.unwrap();
+    f.put("receipts", first, vec![("note", text("updated"))]).await.unwrap();
+    assert!(f.saved_versions("cards", card).await.is_empty());
+
+    // Adding the second receipt ages out the first membership. The new
+    // receipt must point at the generation that actually contains it.
+    f.age_tree("cards", card).await;
+    let second = f.post("receipts", vec![("card", link_cell(card)), ("note", text("two"))]).await.unwrap();
+    assert_eq!(f.members("cards", card, 1, "receipts").await, [(first, 1)]);
+    assert_eq!(f.version("cards", card).await, 2);
+    let load = |id| GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "receipts".into(), id,
+    };
+    let receipt = get_table_data(&f.pool, load(second)).await.unwrap();
+    assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().version, 2);
+
+    // An actual change to a COPIED owner is still protected.
+    f.put("cards", card, vec![("name", text("B"))]).await.unwrap();
+    assert_eq!(f.saved_versions("cards", card).await, [1, 2]);
+    for id in [first, second] {
+        let receipt = get_table_data(&f.pool, load(id)).await.unwrap();
+        assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().data["name"], "A");
+    }
+}
+
+#[tokio::test]
 async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     let f = Fixture::new().await;
     f.define("orders", vec![column("title", "text")]).await;
@@ -1305,6 +1337,38 @@ async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
     let id = fixture.post(&goods, vec![("name", text("Chair"))]).await.unwrap();
     let target = resolve_visible_table(&*fixture.pool, &fixture.profile, &goods).await.unwrap();
     (target, moves, id)
+}
+
+#[tokio::test]
+async fn two_links_to_one_generation_keep_separate_movements_after_unlock_and_snapshot() {
+    let fixture = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&fixture).await;
+    let goods = &target.table_name;
+    let observations = suffixed("observations");
+    fixture.define(&observations, vec![
+        copied("picked", goods),
+        column("reviewed", &format!("link({goods})")),
+    ]).await;
+    let movement = |quantity| vec![("goods", link_cell(id)), ("count", integer(quantity))];
+    fixture.post(&moves, movement(3)).await.unwrap();
+    let observation = fixture.post(&observations, vec![
+        ("picked", link_cell(id)), ("reviewed", link_cell(id)),
+    ]).await.unwrap();
+    fixture.post(&moves, movement(5)).await.unwrap();
+    fixture.freeze(&observations, observation).await.unwrap();
+    fixture.unfreeze(&observations, observation, "reviewed").await.unwrap();
+    fixture.post(&moves, movement(9)).await.unwrap();
+    fixture.snapshot(&observations, observation).await.unwrap();
+    assert_eq!(fixture.read(goods, id, "stock").await, "17");
+    assert!(fixture.saved_versions(goods, id).await.is_empty());
+    let live = get_table_data(&fixture.pool, GetTableDataRequest {
+        profile_name: fixture.profile.clone(), table_name: observations.clone(), id: observation,
+    }).await.unwrap();
+    let saved = fixture.saved_row(&observations, observation, 1).await;
+    for row in [live, saved] {
+        assert_eq!(row.resolved_links["picked"].saved.as_ref().unwrap().data["stock"], "3");
+        assert_eq!(row.resolved_links["reviewed"].saved.as_ref().unwrap().data["stock"], "8");
+    }
 }
 
 #[tokio::test]

@@ -1176,6 +1176,9 @@ async fn put_table_data_attempt_with_transaction(
     )
     .await?;
 
+    let owner_version = super::link_positions::owner_version(
+        tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, Some(&current_row_data),
+    ).await?;
     let history = EditHistory {
         owners,
         shared,
@@ -1239,11 +1242,15 @@ async fn put_table_data_attempt_with_transaction(
         param_idx += 1;
     }
 
+    let writes_links = !link_version_writes.is_empty();
     for (version_column, version) in link_version_writes {
         params.add(version).map_err(|e| {
             crate::error::internal(format!("Failed to add link version parameter: {}", e))
         })?;
-        assignments.push((version_column, format!("${}", param_idx)));
+        let value = super::link_positions::version_parameter(
+            owner_version.as_ref(), &version_column, version, param_idx,
+        );
+        assignments.push((version_column, value));
         param_idx += 1;
     }
     params
@@ -1392,7 +1399,7 @@ async fn put_table_data_attempt_with_transaction(
 
     let wrote_data = !changed.is_empty();
     if wrote_data {
-        let mut affected = changed.into_iter().collect::<BTreeSet<_>>();
+        let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
         affected.extend(accepted_link_versions.keys().cloned());
         affected.extend(
             projection_writes
@@ -1475,6 +1482,10 @@ async fn put_table_data_attempt_with_transaction(
             return Err(crate::error::internal("Failed to update the row"));
         }
     };
+
+    if writes_links && wrote_data {
+        super::link_positions::after_write(tx, table_def.id, &source, updated_id, Some(&changed)).await?;
+    }
 
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut tx, capability_values).await?;

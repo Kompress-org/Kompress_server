@@ -201,6 +201,11 @@ pub(super) async fn preserve(
         if let Some(version) = previous {
             return Ok(version);
         }
+        if super::link_positions::unchanged_owned_child(
+            tx, target.table_definition_id, row_id, loaded.version, &loaded.snapshot,
+        ).await? {
+            return Ok(loaded.version - 1);
+        }
     }
     let version = loaded.version;
     if protected {
@@ -399,6 +404,7 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    super::link_positions::snapshot(tx, target.table_definition_id, source, row_id, &mut snapshot).await?;
     super::row_history::capture_fields(
         tx, target, source, row_id, &columns, projected.as_deref(), &row, &typed, &mut snapshot,
     ).await?;
@@ -434,7 +440,7 @@ async fn load_row_snapshot(
     })
 }
 
-async fn ledger_balances(
+pub(super) async fn ledger_balances(
     conn: &mut sqlx::PgConnection,
     table_id: i64,
     columns: &[TableColumnMapping],
@@ -581,6 +587,9 @@ async fn append_row_snapshot(
              JOIN table_definition_columns col ON col.id = link.column_id
              WHERE saved.snapshot ->> col.physical_name IS NOT NULL
                AND saved.snapshot ->> link.version_column_name IS NOT NULL
+             UNION ALL
+             SELECT (pin ->> 'table')::bigint, (pin ->> 'id')::bigint, (pin ->> 'version')::bigint
+             FROM saved CROSS JOIN LATERAL jsonb_array_elements(saved.snapshot -> '$link_pins') pin
              UNION ALL
              SELECT (pin ->> 'table')::bigint, (pin ->> 'id')::bigint, (pin ->> 'version')::bigint
              FROM saved CROSS JOIN LATERAL jsonb_array_elements(saved.snapshot -> '$suspended_lookups' -> '$pins') pin
@@ -795,6 +804,12 @@ async fn saved_rows_reference(
              WHERE saved.target_table_id = $1
          ) OR ($4 AND EXISTS (
              SELECT 1 FROM UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
+             JOIN table_row_link_positions copied
+               ON copied.nested_pins @> jsonb_build_array(
+                  jsonb_build_object('table', $1::bigint, 'id', target.id, 'version', target.version)
+               )
+         )) OR ($4 AND EXISTS (
+             SELECT 1 FROM UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
              JOIN table_row_lookup_suspensions held
                ON (held.lookup_values -> '$pins') @> jsonb_build_array(
                   jsonb_build_object('table', $1::bigint, 'id', target.id, 'version', target.version)
@@ -954,13 +969,23 @@ fn walk_impact<'a, 'c: 'a>(
         }
         for link in load_incoming_links(tx, table_definition_id).await? {
             let copied = link.mode == common::proto::kompress::table_definition::LinkMode::Copied;
+            // The child's owner link cannot pin its own membership. Ordinary
+            // COPIED consumers of the parent still pin the entire generation.
+            if !affects_lookup && copied
+                && row_locks::owner_link(tx, link.source_table_id).await?
+                    .is_some_and(|(_, name)| name == link.link_column)
+            {
+                continue;
+            }
+            // A live LOOKUP follows the id through later generations. Its
+            // stored generation matters only for individual COPIED outputs.
+            let matches_version = format!("referencing_rows.{} = target.version", quote(&link.version_column));
+            let version_filter = if copied { format!(" AND {matches_version}") } else { String::new() };
             let references = format!(
                 "FROM {} referencing_rows JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) target(id, version)
-                   ON referencing_rows.{} = target.id AND referencing_rows.{} = target.version
+                   ON referencing_rows.{} = target.id{version_filter}
                  WHERE NOT referencing_rows.deleted",
-                link.read_source,
-                quote(&link.link_column),
-                quote(&link.version_column),
+                link.read_source, quote(&link.link_column),
             );
             if direct && copied && report.is_none() {
                 let pinned = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -985,8 +1010,9 @@ fn walk_impact<'a, 'c: 'a>(
             if values.is_empty() && !label {
                 continue;
             }
-            let referencing = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
-                "SELECT DISTINCT referencing_rows.id, referencing_rows.version {references}"
+            let referencing = sqlx::query_as::<_, (i64, i64, bool)>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT referencing_rows.id, referencing_rows.version,
+                        COALESCE({matches_version}, FALSE) {references}"
             )))
             .bind(&ids)
             .bind(&versions)
@@ -996,7 +1022,8 @@ fn walk_impact<'a, 'c: 'a>(
             if referencing.is_empty() {
                 continue;
             }
-            if copied || !copied_values.is_empty() {
+            let pinned_outputs = !copied_values.is_empty() && referencing.iter().any(|r| r.2);
+            if copied || pinned_outputs {
                 let Some(impact) = report.as_deref_mut() else {
                     return Ok(true);
                 };
@@ -1011,12 +1038,16 @@ fn walk_impact<'a, 'c: 'a>(
                 }
                 // The preview still names the profile; the put refuses. A COPIED
                 // link carries only COPIED values, so these are all the pinned ones.
-                if !copied_values.is_empty() {
+                if pinned_outputs {
                     impact.refused = true;
                     return Ok(true);
                 }
             }
+            let referencing = referencing.into_iter().map(|(id, version, _)| (id, version)).collect();
             let mut next = values;
+            if !copied {
+                next.retain(|name| !copied_values.contains(name));
+            }
             if label {
                 next.insert(link.link_column.clone());
             }

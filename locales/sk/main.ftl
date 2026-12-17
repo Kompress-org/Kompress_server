@@ -2630,7 +2630,8 @@ server-row-currency-fill = Mena na riadok musí určovať, kto ju vypĺňa, a me
 server-row-currency-source = Zdroj meny „{ $v0 }“ sa nedá použiť: musí to byť odkaz tejto tabuľky a menový stĺpec prepojenej tabuľky.
 server-row-currency-or-fixed = Stĺpec „{ $v0 }“ nemôže mať pevnú menu aj menu na riadok.
 server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „{ $v0 }“ musia mať rovnaký spôsob vypĺňania.
-server-copied-ledger-column = Stĺpec „{ $v0 }“ je živá hodnota denníka a nemožno ho zmraziť cez odkaz COPIED ani použiť ako vstup skriptu alebo zdroj dokumentu.
+server-copied-ledger-column = Ak chcete v skripte použiť stĺpec denníka „{ $v0 }“, pridajte prepojenú hodnotu COPIED a čítajte ju v skripte.
+server-link-history-limit = Záznam má príliš veľa prepojených záznamov na bezpečné uloženie histórie.
 
 server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho nemôžu čítať.
 

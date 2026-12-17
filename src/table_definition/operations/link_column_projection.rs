@@ -712,57 +712,31 @@ fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
 }
 
-pub(crate) async fn validate_ledger_input(
+pub(crate) async fn reject_direct_ledger_input(
     connection: &mut sqlx::PgConnection,
     column_id: i64,
-    require_stable: bool,
 ) -> Result<(), Status> {
-    let dependencies = sqlx::query!(
-        r#"WITH RECURSIVE dependencies(id) AS (
+    let dependencies: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "WITH RECURSIVE dependencies(id) AS (
              SELECT $1::BIGINT
              UNION
              SELECT dependency.id FROM dependencies parent
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
-         SELECT column_definition.display_name AS "display_name!", owner.columns AS "columns!", link.mode AS "mode?", projection.mode AS "projection_mode?"
-         FROM dependencies
-         JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id
-         JOIN table_definitions owner ON owner.id = column_definition.table_definition_id
-         LEFT JOIN table_definition_links link ON link.column_id = column_definition.id
-         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = column_definition.id"#,
-        column_id,
-    ).fetch_all(connection).await.map_err(crate::error::internal)?;
-    let mut ledger = None;
-    let mut copied = require_stable;
-    for dependency in dependencies {
-        let display_name = dependency.display_name;
-        let columns = crate::table_script::validation::read_columns(dependency.columns)
-            .map_err(crate::error::internal)?;
-        let column = columns.iter().find(|column| column.name == display_name)
+         SELECT col.display_name, owner.columns FROM dependencies
+         JOIN table_definition_columns col ON col.id = dependencies.id
+         JOIN table_definitions owner ON owner.id = col.table_definition_id",
+    ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    for (name, columns) in dependencies {
+        let declarations = crate::table_script::validation::read_columns(columns)?;
+        let column = declarations.iter().find(|column| column.name == name)
             .ok_or_else(|| crate::error::internal("Missing linked value declaration"))?;
         if crate::table_definition::models::is_ledger_backed(column) {
-            ledger = Some(display_name);
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-copied-ledger-column", &[("v0", name)],
+            ));
         }
-        if let Some(mode) = dependency.mode
-            && crate::table_definition::models::parse_link_mode(mode)?
-                == common::proto::kompress::table_definition::LinkMode::Copied
-        {
-            copied = true;
-        }
-        if let Some(mode) = dependency.projection_mode
-            && crate::table_definition::models::parse_link_mode(mode)?
-                == common::proto::kompress::table_definition::LinkMode::Copied
-        {
-            copied = true;
-        }
-    }
-    if let Some(column) = ledger.filter(|_| copied) {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-copied-ledger-column",
-            &[("v0", column)],
-        ));
     }
     Ok(())
 }

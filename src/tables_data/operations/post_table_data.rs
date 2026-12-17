@@ -1055,6 +1055,9 @@ async fn post_table_data_attempt(
     )
     .await?;
 
+    let owner_version = super::link_positions::owner_version(
+        tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, None,
+    ).await?;
     if let Some(owners) = owners {
         super::owned_history::before_change(
             tx, &owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
@@ -1092,12 +1095,15 @@ async fn post_table_data_attempt(
         param_idx += 1;
     }
 
+    let writes_links = !link_version_writes.is_empty();
     for (version_column, version) in link_version_writes {
         params.add(version).map_err(|e| {
             crate::error::internal(format!("Failed to add link version parameter: {}", e))
         })?;
         columns_list.push(format!("\"{}\"", version_column));
-        placeholders.push(format!("${}", param_idx));
+        placeholders.push(super::link_positions::version_parameter(
+            owner_version.as_ref(), &version_column, version, param_idx,
+        ));
         param_idx += 1;
     }
 
@@ -1180,6 +1186,10 @@ async fn post_table_data_attempt(
             )));
         }
     };
+
+    if writes_links {
+        super::link_positions::after_write(tx, table_def.id, &source, inserted_id, None).await?;
+    }
 
     for entry in &script_overrides {
         super::script_overrides::upsert(&mut **tx, table_def.id, inserted_id, entry).await?;

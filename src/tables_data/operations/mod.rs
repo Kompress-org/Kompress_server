@@ -6,6 +6,7 @@ pub mod get_last_table_data;
 pub mod get_table_data;
 pub mod get_table_data_by_position;
 pub mod get_table_data_count;
+pub(crate) mod link_positions;
 pub(crate) mod link_projections;
 pub(crate) mod lookup_restore;
 pub(crate) mod owned_history;

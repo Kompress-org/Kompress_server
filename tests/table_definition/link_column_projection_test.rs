@@ -2017,7 +2017,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
 
 #[rstest]
 #[tokio::test]
-async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] pool: DatabaseContext) {
+async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_movements(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let mut stock = column("stock", "numeric");
@@ -2032,14 +2032,11 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         ..Default::default()
     }).await.unwrap();
     for (name, target, source) in [("direct_copy", "products", "stock"), ("nested_copy", "balances", "balance")] {
-        let error = post_table_definition(&pool, PostTableDefinitionRequest {
+        post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: name.into(),
             columns: vec![copied_link("target", &format!("link({target})")), linked_value_as("value", "target", source, LinkMode::Copied)],
             ..Default::default()
-        }).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
-        assert!(error.message().contains("stock"));
+        }).await.unwrap();
     }
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "delivery".into(),
@@ -2065,6 +2062,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         profile_name: profile.clone(), table_name: "balances".into(),
         data: HashMap::from([("product".into(), row_id(product.inserted_id))]),
     }, &indexer).await.unwrap();
+    let mut copies = Vec::new();
     for amount in ["3", "7"] {
         post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "delivery".into(),
@@ -2083,7 +2081,35 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         assert_eq!(linked.data["balance"], target.data["stock"]);
         assert_eq!(target.row_version, 1);
         assert_eq!(linked.data["balance"].parse::<f64>().unwrap(), if amount == "3" { 3.0 } else { 10.0 });
+        for (table, id, field) in [
+            ("direct_copy", product.inserted_id, "stock"),
+            ("nested_copy", balance.inserted_id, "balance"),
+        ] {
+            let copy = post_table_data(&pool, PostTableDataRequest {
+                profile_name: profile.clone(), table_name: table.into(),
+                data: HashMap::from([("target".into(), row_id(id))]),
+            }, &indexer).await.unwrap();
+            copies.push((table, copy.inserted_id, field, target.data["stock"].clone()));
+        }
     }
+    for (table, id, field, amount) in copies {
+        let copy = get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: table.into(), id,
+        }).await.unwrap();
+        assert_eq!(copy.data["value"], amount);
+        let saved = copy.resolved_links["target"].saved.as_ref().unwrap();
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.data[field], amount);
+    }
+    let table = details.tables.iter().find(|table| table.name == "direct_copy").unwrap();
+    let pointers: Vec<i64> = sqlx::query_scalar(
+        "SELECT (movement.value #>> '{}')::bigint FROM table_row_link_positions p
+         CROSS JOIN LATERAL jsonb_each(p.positions) link
+         CROSS JOIN LATERAL jsonb_each(link.value -> 'ledger_entry_ids') movement
+         WHERE p.table_definition_id = $1 ORDER BY p.row_id",
+    ).bind(table.id).fetch_all(&*pool).await.unwrap();
+    assert_eq!(pointers.len(), 2);
+    assert!(pointers[1] > pointers[0]);
 }
 
 #[rstest]
@@ -2092,7 +2118,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
 #[case("boolean", false, 1)]
 #[case("enum_ledger(expected, received)", false, 0)]
 #[tokio::test]
-async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
+async fn ledger_kinds_allow_both_link_modes_and_refuse_unpinned_script_inputs(
     #[future] pool: DatabaseContext,
     #[case] field_type: &str,
     #[case] quantity_ledger: bool,
@@ -2126,27 +2152,34 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         target.link_mode = mode as i32;
         let definition = post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: if mode == LinkMode::Lookup { "lookup_owners" } else { "copied_owners" }.into(),
-            columns: vec![target, linked_value_as("value", "target", "ledger_value", mode), column("result", "text")],
+            columns: vec![target, linked_value_as("value", "target", "ledger_value", mode),
+                if field_type == "money" {
+                    ColumnDefinition { currency: "USD".into(), ..column("result", "money") }
+                } else {
+                    column("result", "text")
+                }],
             ..Default::default()
         }).await;
-        if mode == LinkMode::Copied {
-            let error = definition.unwrap_err();
-            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
-            continue;
-        }
         definition.unwrap();
         let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
             profile_name: profile.clone(),
         })).await.unwrap().into_inner();
-        let owner = details.tables.iter().find(|table| table.name == "lookup_owners").unwrap();
-        for script in [r#"(steel_get_column "value")"#, r#"(steel_get_column "target" "ledger_value")"#] {
-            let error = server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        let name = if mode == LinkMode::Lookup { "lookup_owners" } else { "copied_owners" };
+        let owner = details.tables.iter().find(|table| table.name == name).unwrap();
+        for (direct, script) in [(true, r#"(steel_get_column "target" "ledger_value")"#), (false, r#"(steel_get_column "value")"#)] {
+            let result = server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: owner.id, target_column: "result".into(), script: script.into(),
                 description: String::new(),
                 enforcement: Default::default(),
                 display_equation: String::new(),
-            }).await.unwrap_err();
-            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
+            }).await;
+            if direct {
+                assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
+            } else if mode == LinkMode::Lookup {
+                assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-input-requires-copied");
+            } else {
+                result.unwrap();
+            }
         }
     }
 }
@@ -2185,22 +2218,37 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     let address = post_table_data(&pool, insert("addresses", HashMap::from([
         ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main")),
     ])), &indexer).await.unwrap();
-    let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
+    // Advance the country while the address still carries version 1 in
+    // its physical link. The invoice must capture the live version 2.
+    let saved_country = save_row_version(&pool, SaveRowVersionRequest {
+        profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id,
+        expected_revision: country.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
     let put = |name: &str, id: i64, revision: i64, column: &str, value: &str| PutTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), id, expected_revision: revision,
         data: HashMap::from([(column.into(), text(value))]),
     };
 
+    let updated = put_table_data(&pool, put("countries", country.inserted_id, saved_country.row_revision, "name", "Midland"), &indexer)
+        .await.unwrap();
+    let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
     put_table_data(&pool, put("addresses", address.inserted_id, address.row_revision, "note", "Back door"), &indexer)
         .await.unwrap();
-    put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"), &indexer)
+    put_table_data(&pool, put("countries", country.inserted_id, updated.row_revision, "name", "Newland"), &indexer)
         .await.unwrap();
     let saved = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
     }).await.unwrap();
-    assert_eq!(saved.row_display_values, ["Oldland"]);
+    assert_eq!(saved.row_display_values, ["Midland"]);
+    assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().data["country_name"], "Midland");
+    let historical_country = server::tables_data::get_table_data_version_for_timezone(
+        &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
+            profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id, version: 2,
+        }, "UTC",
+    ).await.unwrap();
+    assert_eq!(historical_country.data["name"], "Midland");
     if invoice_value == "country_name" {
-        assert_eq!(saved.data["shown_value"], "Oldland");
+        assert_eq!(saved.data["shown_value"], "Midland");
     }
 }
 

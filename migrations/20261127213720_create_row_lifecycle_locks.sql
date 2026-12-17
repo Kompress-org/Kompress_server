@@ -24,6 +24,19 @@ CREATE TABLE table_row_locks (
 
 CREATE INDEX table_row_locks_target ON table_row_locks (schema_id, table_definition_id, row_id);
 
+-- Two receipts can copy the same stock card version at different ledger positions.
+-- This belongs to the referencing row. Its saved versions embed their own positions.
+CREATE TABLE table_row_link_positions (
+    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    row_id BIGINT NOT NULL,
+    positions JSONB NOT NULL,
+    nested_pins JSONB NOT NULL,
+    PRIMARY KEY (table_definition_id, row_id)
+);
+
+CREATE INDEX table_row_link_position_targets
+    ON table_row_link_positions USING GIN (nested_pins jsonb_path_ops);
+
 -- A suspension outlives the lock and is removed only on explicit restoration
 -- or row deletion. The snapshot contains physical output names, including
 -- captured SQL NULLs. A lookup target remains protected until restoration.

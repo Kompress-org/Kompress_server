@@ -255,6 +255,12 @@ async fn delete_table_data_attempt_with_transaction(
         ).await?;
     }
 
+    sqlx::query("DELETE FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2")
+        .bind(resolved.table_definition_id)
+        .bind(request.record_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
     // Retain suspended values in any snapshot taken above, then release
     // this live consumer's temporary pins as part of the same transaction.
     sqlx::query(

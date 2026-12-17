@@ -269,6 +269,9 @@ async fn read_rows(
             if let Some(version) = versions.get(&id) {
                 fields["$links"][key] = json!(version);
                 fields["$pins"].as_array_mut().expect("lookup pins").push(json!({"table": target, "id": id, "version": version}));
+                crate::tables_data::operations::link_positions::suspend(
+                    tx, table_id, row, key, target, id, *version, fields,
+                ).await?;
             }
         }
     }
