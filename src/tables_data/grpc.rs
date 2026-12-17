@@ -46,6 +46,7 @@ use common::proto::kompress::tables_data::{
     ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
     LookupRestoreRequest, LookupRestoreResponse,
     RecordDuplicateRequest, RecordDuplicateResponse,
+    LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -134,6 +135,20 @@ fn require_positive_row_id(id: i64) -> Result<(), Status> {
 }
 
 impl TablesDataService {
+    async fn run_correction(
+        &self,
+        request: Request<LedgerCorrectionRequest>,
+        apply: bool,
+    ) -> Result<Response<LedgerCorrectionResponse>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let response = super::operations::ledger_correction::correct(
+            &self.db_pool, &self.indexer_tx, &role, actor, &preferences, request.into_inner(), apply,
+        ).await?;
+        Ok(Response::new(response))
+    }
+
     async fn run_duplicate(
         &self,
         request: Request<RecordDuplicateRequest>,
@@ -927,6 +942,31 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(outcome.into()))
+    }
+
+    async fn list_ledger_sources(
+        &self,
+        request: Request<LedgerSourcesRequest>,
+    ) -> Result<Response<LedgerSourcesResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let rows = super::operations::ledger_correction::list(
+            &self.db_pool, &role, request.into_inner(),
+        ).await?;
+        Ok(Response::new(rows))
+    }
+
+    async fn preview_ledger_correction(
+        &self,
+        request: Request<LedgerCorrectionRequest>,
+    ) -> Result<Response<LedgerCorrectionResponse>, Status> {
+        self.run_correction(request, false).await
+    }
+
+    async fn apply_ledger_correction(
+        &self,
+        request: Request<LedgerCorrectionRequest>,
+    ) -> Result<Response<LedgerCorrectionResponse>, Status> {
+        self.run_correction(request, true).await
     }
 
     async fn preview_record_duplicate(

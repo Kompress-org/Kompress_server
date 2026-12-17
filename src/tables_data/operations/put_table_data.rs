@@ -226,7 +226,7 @@ pub(super) async fn update_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        computed, Some(transaction), None, None,
+        computed, Some(transaction), UpdatePurpose::Edit, None,
     ))
     .await
 }
@@ -244,7 +244,7 @@ pub(super) async fn restore_row_in_transaction(
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
-        Some(actor), ComputedValues::Server, Some(tx), Some(from_version), None,
+        Some(actor), ComputedValues::Server, Some(tx), UpdatePurpose::Restore(from_version), None,
     )).await
 }
 
@@ -266,7 +266,7 @@ pub(crate) async fn put_table_data_attempt(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None, None, review,
+        selected_by_user_id, computed, None, UpdatePurpose::Edit, review,
     ))
     .await
 }
@@ -443,7 +443,14 @@ pub(super) async fn before_module_restore(
     Ok(())
 }
 
-async fn put_table_data_attempt_with_transaction(
+#[derive(Clone, Copy)]
+pub(super) enum UpdatePurpose {
+    Edit,
+    Restore(i64),
+    CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
+}
+
+pub(super) async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     mut request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -455,9 +462,13 @@ async fn put_table_data_attempt_with_transaction(
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
-    restore_from: Option<i64>,
+    purpose: UpdatePurpose,
     review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
+    let restore_from = match purpose {
+        UpdatePurpose::Restore(version) => Some(version),
+        _ => None,
+    };
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
@@ -1554,6 +1565,13 @@ async fn put_table_data_attempt_with_transaction(
         &mut touched_ledger_targets,
     )
     .await?;
+    // A correction must show every affected ledger. Do not silently include
+    // a third target reached through a script or another posting.
+    if let UpdatePurpose::CorrectLedgers(allowed) = purpose
+        && touched_ledger_targets.iter().any(|target| !allowed.contains(target))
+    {
+        return Err(super::ledger_correction::unsupported());
+    }
     // A restore must never replay or reverse historical ledger effects,
     // including contributions produced indirectly by recalculated scripts.
     if restore_from.is_some() && !touched_ledger_targets.is_empty() {

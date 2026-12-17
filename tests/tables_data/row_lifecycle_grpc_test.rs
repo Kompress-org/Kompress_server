@@ -1213,3 +1213,77 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
     service.put_table_data_confirmed(request(current, "C")).await.unwrap();
     assert_eq!(f.read("receipts", id, "item").await, "C");
 }
+
+#[tokio::test]
+async fn correcting_a_receipt_and_selected_sales_checks_only_the_final_balances() {
+    use common::proto::kompress::table_definition::{
+        ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, LinkMode,
+    };
+    use common::proto::kompress::tables_data::{LedgerCorrectionRequest, LedgerSourcesRequest};
+    use super::lifecycle_policy_test::{copied, integer, ledger_goods};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    let (goods, receipts, first) = ledger_goods(&f).await;
+    let cards = &goods.table_name;
+    let second = f.post(cards, vec![("name", text("Desk"))]).await.unwrap();
+    f.set_policy(cards, server::table_definition::lifecycle_policy::TableLifecyclePolicy {
+        nonnegative_ledger_columns: ["stock".into()].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap();
+    f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    f.define("outgoing", vec![
+        copied("goods", cards),
+        projected("product", "goods", "name", LinkMode::Copied),
+        ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "goods".into(), target_column: "stock".into(),
+                direction: LedgerPostingDirection::Subtract.into(), date_column: String::new(),
+            }],
+            ..column("quantity", "int")
+        },
+    ]).await;
+    let receipt = f.post(&receipts, vec![("goods", link_cell(first)), ("count", integer(100))]).await.unwrap();
+    let sale = f.post("outgoing", vec![("goods", link_cell(first)), ("quantity", integer(30))]).await.unwrap();
+    let admin = actor(&f, "correction_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let sources = service.list_ledger_sources(authenticated(admin, LedgerSourcesRequest {
+        profile_name: f.profile.clone(), table_name: cards.clone(), id: first, offset: 0,
+    })).await.unwrap().into_inner();
+    assert_eq!(sources.rows.len(), 2);
+    let select = |name: &str| sources.rows.iter().filter_map(|row| row.source.clone())
+        .find(|row| row.table_name == name).unwrap();
+    let mut args = LedgerCorrectionRequest {
+        profile_name: f.profile.clone(), table_name: cards.clone(), id: first, destination_id: second,
+        selections: vec![select(&receipts)], preview_token: String::new(),
+    };
+    let blocked = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    assert!(blocked.balances.iter().any(|b| b.id == first && b.column == "stock" && b.blocked));
+    assert_eq!(f.read(cards, first, "stock").await, "70");
+    assert_eq!(f.read(&receipts, receipt, "goods").await, first.to_string());
+    args.selections.push(select("outgoing"));
+    let preview = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    assert!(preview.rows.iter().any(|row| row.table_name == "outgoing" && row.changes.iter()
+        .any(|c| c.column == "product" && c.before.as_deref() == Some("Chair") && c.after.as_deref() == Some("Desk"))));
+    args.preview_token = preview.preview_token;
+    let mut tampered = args.clone();
+    tampered.selections.pop();
+    assert_code(service.apply_ledger_correction(authenticated(admin, tampered)).await, Code::FailedPrecondition);
+    f.put(cards, second, vec![("name", text("Table"))]).await.unwrap();
+    assert_code(service.apply_ledger_correction(authenticated(admin, args.clone())).await, Code::FailedPrecondition);
+    assert_eq!(f.read(cards, first, "stock").await, "70");
+    assert_eq!(f.read("outgoing", sale, "product").await, "Chair");
+    args.preview_token.clear();
+    let preview = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    args.preview_token = preview.preview_token;
+    service.apply_ledger_correction(authenticated(admin, args.clone())).await.unwrap();
+    assert_eq!(f.read(cards, first, "stock").await, "0");
+    assert_eq!(f.read(cards, second, "stock").await, "70");
+    assert_eq!(f.read("outgoing", sale, "product").await, "Table");
+    assert_eq!(f.read(&receipts, receipt, "goods").await, second.to_string());
+    assert_code(service.apply_ledger_correction(authenticated(admin, args)).await, Code::FailedPrecondition);
+    assert_eq!(f.read(cards, second, "stock").await, "70");
+}

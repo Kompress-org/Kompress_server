@@ -3420,3 +3420,6 @@ server-template-9439eb2e80e0 = jeho cieľ sa vedie v { $v0 }; množstvo sa neupl
 server-template-eb332186ec48 = Dotaz „{ $v0 }“: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
 server-owner-move-stale = Vlastník alebo kopírované hodnoty sa zmenili. Skontrolujte presun znova.
+
+server-correction-stale = Výber alebo zostatky sa zmenili. Načítajte záznamy a znova skontrolujte presun.
+server-correction-unsupported = Tento presun nemožno bezpečne skontrolovať. Vyberte jeden odkaz na záznam a presúvajte len záznamy ovplyvňujúce dva vybrané ciele.

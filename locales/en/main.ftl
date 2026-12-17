@@ -3420,3 +3420,6 @@ server-template-9439eb2e80e0 = its target is kept in { $v0 }; a quantity does no
 server-template-eb332186ec48 = Query '{ $v0 }': { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
 server-owner-move-stale = The owner or its copied values changed. Review the move again.
+
+server-correction-stale = The selection or balances changed. Reload the records and review the move again.
+server-correction-unsupported = This move cannot be reviewed safely. Select one link per record and move records that affect only the two selected targets.
