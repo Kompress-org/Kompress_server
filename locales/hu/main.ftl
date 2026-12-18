@@ -3430,3 +3430,6 @@ server-copied-fields-stale = A másolt értékek megváltoztak. Ellenőrizze ők
 server-copied-fields-unsupported = Ezek a másolt értékek nem frissíthetők vagy állíthatók vissza biztonságosan. Ellenőrizze a forráshivatkozásokat.
 server-row-restore-incomplete = Rendezze a tételekkel kapcsolatos problémákat, vagy csak ezt a rekordot állítsa vissza.
 server-row-restore-limit = A visszaállítás több mint 1000 tételt érint. Kisebb csoportokat állítson vissza külön.
+
+server-data-menu-invalid = A DataMenu elrendezése érvénytelen.
+server-data-menu-conflict = A DataMenu egy másik eszközön módosult. Mentés előtt töltse be újra.

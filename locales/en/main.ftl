@@ -3430,3 +3430,6 @@ server-copied-fields-stale = The copied values changed. Review them again.
 server-copied-fields-unsupported = These copied values cannot be refreshed or restored safely. Check the source links.
 server-row-restore-incomplete = Resolve the issues with these items or restore this record only.
 server-row-restore-limit = This restore includes more than 1,000 items. Restore smaller groups separately.
+
+server-data-menu-invalid = The DataMenu layout is invalid.
+server-data-menu-conflict = DataMenu changed on another device. Reload before saving.

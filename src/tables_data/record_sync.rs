@@ -1,0 +1,412 @@
+//! One PostgreSQL listener per database. Only committed identifiers reach the
+//! listener. Each stream filters them by active profile, actor and read grant.
+use common::proto::kompress::table_definition::LinkMode;
+use common::proto::kompress::tables_data::{
+    RecordChange, RecordChangeKind, WatchRecordChangesRequest,
+};
+use sqlx::PgPool;
+use sqlx::postgres::{PgListener, PgPoolOptions};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::time::Duration;
+use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Request, Status};
+use uuid::Uuid;
+
+use super::data_menu;
+use crate::auth::{middleware, rbac};
+use crate::catalog::shared::table_resolution::require_data_scope;
+use crate::db::DatabaseContext;
+use crate::error::internal;
+
+const CHANNEL: &str = "kompress_record_change";
+const CAPACITY: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Notice {
+    Resync,
+    Records { table: i64, scope: ChangeScope },
+    Menu { actor: Uuid, profile: i64, table: i64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangeScope {
+    Row(i64),
+    Table,
+}
+
+fn parse(channel: &str, payload: &str) -> Option<Notice> {
+    let (first, rest) = payload.split_once(':')?;
+    let positive = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
+    match channel {
+        CHANNEL => Some(Notice::Records {
+            table: positive(first)?,
+            scope: if rest == "0" { ChangeScope::Table } else { ChangeScope::Row(positive(rest)?) },
+        }),
+        data_menu::CHANNEL => {
+            let (profile, table) = rest.split_once(':')?;
+            Some(Notice::Menu {
+                actor: first.parse().ok()?,
+                profile: positive(profile)?,
+                table: positive(table)?,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RecordChanges(Mutex<Option<broadcast::WeakSender<Notice>>>);
+
+impl RecordChanges {
+    async fn subscribe(&self, db: &PgPool) -> Result<broadcast::Receiver<Notice>, Status> {
+        let mut current = self.0.lock().await;
+        if let Some(sender) = current.as_ref().and_then(broadcast::WeakSender::upgrade) {
+            return Ok(sender.subscribe());
+        }
+        // LISTEN holds a connection for its lifetime. Keep even a single-slot
+        // application pool available to service the reads that notices trigger.
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with((*db.connect_options()).clone());
+        let mut listener = PgListener::connect_with(&pool).await.map_err(internal)?;
+        listener.listen(CHANNEL).await.map_err(internal)?;
+        listener.listen(data_menu::CHANNEL).await.map_err(internal)?;
+        let (sender, receiver) = broadcast::channel(CAPACITY);
+        *current = Some(sender.downgrade());
+        let closed = db.close_event();
+        tokio::spawn(async move {
+            tokio::pin!(closed);
+            loop {
+                let result = tokio::select! {
+                    _ = &mut closed => break,
+                    _ = sender.closed() => break,
+                    result = listener.try_recv() => result,
+                };
+                let notice = match result {
+                    Ok(Some(event)) => parse(event.channel(), event.payload()),
+                    // PgListener re-LISTENs before reporting the gap.
+                    Ok(None) => Some(Notice::Resync),
+                    Err(error) => {
+                        // Closing the broadcast ends all streams. A reconnect
+                        // creates a new listener before sending its first resync.
+                        tracing::warn!(%error, "Lost record change listener");
+                        break;
+                    }
+                };
+                if let Some(notice) = notice {
+                    let _ = sender.send(notice);
+                }
+            }
+        });
+        Ok(receiver)
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    records: Option<ChangeScope>,
+    menu: bool,
+}
+
+impl Pending {
+    // Repeated writes to one row stay targeted. A burst across several rows
+    // needs just one table invalidation.
+    fn add(&mut self, change: ChangeScope) {
+        self.records = Some(match self.records {
+            Some(previous) if previous != change => ChangeScope::Table,
+            _ => change,
+        });
+    }
+}
+
+fn resync() -> RecordChange {
+    RecordChange { kind: RecordChangeKind::Resync.into(), ..Default::default() }
+}
+
+fn collect(
+    actor: Uuid,
+    profile: i64,
+    changes: &mut broadcast::Receiver<Notice>,
+    first: Notice,
+) -> Option<BTreeMap<i64, Pending>> {
+    let mut pending = BTreeMap::<i64, Pending>::new();
+    let notices = std::iter::once(first).chain(std::iter::from_fn(|| match changes.try_recv() {
+        Ok(notice) => Some(notice),
+        Err(broadcast::error::TryRecvError::Lagged(_)) => Some(Notice::Resync),
+        Err(_) => None,
+    }));
+    for notice in notices.take(CAPACITY) {
+        match notice {
+            Notice::Resync => return None,
+            Notice::Records { table, scope } => pending.entry(table).or_default().add(scope),
+            Notice::Menu { actor: user, profile: selected, table } => {
+                if actor == user && selected == profile {
+                    pending.entry(table).or_default().menu = true;
+                }
+            }
+        }
+    }
+    Some(pending)
+}
+
+// A row can change what another record displays or whether it is editable
+// without writing that record. Only follow readable edges, once per table.
+// A child count is a display dependency, not a change to the parent's values.
+fn expand(
+    pending: &mut BTreeMap<i64, Pending>,
+    readable: &HashSet<i64>,
+    links: &[(i64, i64, bool)],
+) {
+    pending.retain(|id, _| readable.contains(id));
+    let mut queue = pending.iter().filter_map(|(&id, p)| p.records.map(|_| id)).collect::<VecDeque<_>>();
+    if queue.is_empty() { return }
+    let mut outgoing = BTreeMap::<i64, Vec<i64>>::new();
+    let mut counts = Vec::new();
+    for &(source, target, follows) in links {
+        if !readable.contains(&source) || !readable.contains(&target) { continue }
+        if follows {
+            outgoing.entry(source).or_default().push(target);
+        } else if pending.get(&source).is_some_and(|p| p.records.is_some()) {
+            counts.push(target);
+        }
+    }
+    while let Some(source) = queue.pop_front() {
+        for target in outgoing.remove(&source).unwrap_or_default() {
+            let change = pending.entry(target).or_default();
+            if change.records.is_none() {
+                queue.push_back(target);
+            }
+            change.add(ChangeScope::Table);
+        }
+    }
+    for target in counts {
+        pending.entry(target).or_default().add(ChangeScope::Table);
+    }
+}
+
+async fn batch(
+    pool: &PgPool,
+    request: &mut Request<WatchRecordChangesRequest>,
+    profile: i64,
+    changes: &mut broadcast::Receiver<Notice>,
+    first: Notice,
+) -> Result<Vec<RecordChange>, Status> {
+    let actor = rbac::claims(request)?.sub;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let Some(mut pending) = collect(actor, profile, changes, first) else {
+        *changes = changes.resubscribe();
+        middleware::authenticate(pool, request).await?;
+        return Ok(vec![resync()]);
+    };
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let ids = pending.keys().copied().collect::<Vec<_>>();
+    let changed = pending.iter().filter_map(|(&id, p)| p.records.map(|_| id)).collect::<Vec<_>>();
+    // Keep the walk in the active profile. Ownership affects restrictions even
+    // when an owner link is COPIED. An ordinary COPIED link ends the walk.
+    // UNION deduplicates edges in cyclic LOOKUP graphs.
+    let tables: Vec<(i64, String, Option<i64>, bool)> = sqlx::query_as(
+        "WITH RECURSIVE direct AS (
+             SELECT id FROM active_table_definitions
+             WHERE id = ANY($1) AND (schema_id = $2 OR is_global)
+         ), affected(id, via) AS (
+             SELECT id, NULL::bigint FROM direct WHERE id = ANY($3)
+             UNION
+             SELECT child.id, parent.id
+             FROM affected parent
+             JOIN table_definition_links link ON link.linked_table_id = parent.id
+             JOIN active_table_definitions child ON child.id = link.source_table_id
+             JOIN table_definition_columns col ON col.id = link.column_id
+             WHERE (child.schema_id = $2 OR child.is_global)
+               AND (link.mode = $4 OR col.physical_name = child.lifecycle_policy->>'owner_link_column')
+         ), events(id, via, follows) AS (
+             SELECT id, NULL::bigint, FALSE FROM direct
+             UNION ALL
+             SELECT id, via, TRUE FROM affected WHERE via IS NOT NULL
+             UNION ALL
+             SELECT DISTINCT count_col.table_definition_id, child.id, FALSE
+             FROM direct child
+             JOIN table_definition_links link ON link.source_table_id = child.id
+             JOIN table_definition_columns count_col ON count_col.child_link_column_id = link.column_id
+             WHERE child.id = ANY($3)
+               AND (count_col.scope_schema_id IS NULL OR count_col.scope_schema_id = $2)
+         )
+         SELECT t.id, t.table_name, e.via, e.follows
+         FROM events e JOIN active_table_definitions t ON t.id = e.id
+         WHERE t.schema_id = $2 OR t.is_global",
+    )
+    .bind(ids)
+    .bind(profile)
+    .bind(changed)
+    .bind(LinkMode::Lookup as i16)
+    .fetch_all(pool)
+    .await
+    .map_err(internal)?;
+    if tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    middleware::authenticate(pool, request).await?;
+    let role = rbac::role_of(pool, request).await?;
+    let mut names = BTreeMap::new();
+    let mut links = Vec::new();
+    for (id, name, via, follows) in tables {
+        names.insert(id, name);
+        if let Some(source) = via { links.push((source, id, follows)); }
+    }
+    let ids = names.keys().copied().collect::<Vec<_>>();
+    let readable = rbac::guard::readable_table_definitions(pool, &role, &ids).await?;
+    expand(&mut pending, &readable, &links);
+    let mut visible = Vec::new();
+    for (id, change) in pending {
+        let Some(table_name) = names.remove(&id) else { continue };
+        if let Some(scope) = change.records {
+            let (kind, row_id) = match scope {
+                ChangeScope::Row(row) => (RecordChangeKind::Row, Some(row)),
+                ChangeScope::Table => (RecordChangeKind::Table, None),
+            };
+            visible.push(RecordChange {
+                kind: kind.into(),
+                table_name: table_name.clone(),
+                row_id,
+            });
+        }
+        if change.menu {
+            visible.push(RecordChange {
+                kind: RecordChangeKind::DataMenu.into(),
+                table_name,
+                row_id: None,
+            });
+        }
+    }
+    Ok(visible)
+}
+
+pub(super) async fn watch(
+    db: &DatabaseContext,
+    mut request: Request<WatchRecordChangesRequest>,
+) -> Result<ReceiverStream<Result<RecordChange, Status>>, Status> {
+    rbac::claims(&request)?;
+    let profile = require_data_scope(db.pool(), &request.get_ref().profile_name).await?;
+    let mut changes = db.record_changes.subscribe(db.pool()).await?;
+    let pool = db.pool().clone();
+    let (sender, receiver) = mpsc::channel(16);
+    tokio::spawn(async move {
+        if sender.send(Ok(resync())).await.is_err() {
+            return;
+        }
+        loop {
+            let first = tokio::select! {
+                _ = sender.closed() => return,
+                result = changes.recv() => match result {
+                    Ok(notice) => notice,
+                    Err(broadcast::error::RecvError::Lagged(_)) => Notice::Resync,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+            };
+            match batch(&pool, &mut request, profile, &mut changes, first).await {
+                Ok(events) => {
+                    for event in events {
+                        if sender.send(Ok(event)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(error) => {
+                    let _ = sender.send(Err(error)).await;
+                    return;
+                }
+            }
+        }
+    });
+    Ok(ReceiverStream::new(receiver))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_valid_invalidation_ids_cross_the_channel() {
+        assert_eq!(parse(CHANNEL, "2:0"), Some(Notice::Records { table: 2, scope: ChangeScope::Table }));
+        assert_eq!(parse(CHANNEL, "2:9223372036854775807"),
+            Some(Notice::Records { table: 2, scope: ChangeScope::Row(i64::MAX) }));
+        for payload in ["0:1", "-1:2", "2:-1", "3:1:4", "2:", "2:row"] {
+            assert_eq!(parse(CHANNEL, payload), None);
+        }
+        let actor = Uuid::nil();
+        assert_eq!(
+            parse(data_menu::CHANNEL, &format!("{actor}:3:7")),
+            Some(Notice::Menu { actor, profile: 3, table: 7 })
+        );
+        assert_eq!(parse(data_menu::CHANNEL, "2:1"), None);
+    }
+
+    #[test]
+    fn only_the_same_user_and_active_profile_receive_preference_changes() {
+        let (sender, mut changes) = broadcast::channel(4);
+        let actor = Uuid::nil();
+        let other = Uuid::from_u128(1);
+        let mine = Notice::Menu { actor, profile: 4, table: 1 };
+        sender.send(Notice::Menu { actor: other, profile: 4, table: 2 }).unwrap();
+        sender.send(Notice::Menu { actor, profile: 7, table: 3 }).unwrap();
+        let pending = collect(actor, 4, &mut changes, mine).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[&1].menu);
+    }
+
+    #[test]
+    fn lag_or_listener_reconnect_demands_a_full_refresh() {
+        let (sender, mut changes) = broadcast::channel(2);
+        let row = Notice::Records { table: 2, scope: ChangeScope::Row(1) };
+        sender.send(Notice::Resync).unwrap();
+        assert!(collect(Uuid::nil(), 1, &mut changes, row).is_none());
+        for _ in 0..3 {
+            sender.send(row).unwrap();
+        }
+        assert!(collect(Uuid::nil(), 1, &mut changes, row).is_none());
+    }
+
+    #[test]
+    fn coalescing_preserves_whole_table_invalidation() {
+        let mut pending = Pending::default();
+        pending.add(ChangeScope::Row(12));
+        pending.add(ChangeScope::Row(12));
+        assert_eq!(pending.records, Some(ChangeScope::Row(12)));
+        pending.add(ChangeScope::Row(6));
+        pending.add(ChangeScope::Row(7));
+        assert_eq!(pending.records, Some(ChangeScope::Table));
+    }
+
+    #[test]
+    fn ownership_and_lookup_refresh_is_recursive_and_stops_at_unreadable_tables() {
+        let mut pending = BTreeMap::<i64, Pending>::new();
+        pending.entry(1).or_default().add(ChangeScope::Row(45));
+        pending.entry(2).or_default().menu = true;
+        pending.entry(6).or_default().menu = true;
+        let links = [
+            (1, 2, true), (2, 3, true), (3, 2, true), // Live links may form a cycle.
+            (1, 4, true), (4, 5, true), (6, 7, true),
+        ];
+        expand(&mut pending, &HashSet::from([1, 2, 3, 5, 6, 7]), &links);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [1, 2, 3, 6]);
+        assert_eq!(pending[&1].records, Some(ChangeScope::Row(45)));
+        assert_eq!(pending[&2].records, Some(ChangeScope::Table));
+        assert!(pending[&2].menu);
+        assert_eq!(pending[&3].records, Some(ChangeScope::Table));
+        assert_eq!(pending[&6].records, None);
+    }
+
+    #[test]
+    fn refreshing_a_parent_count_does_not_reload_siblings_or_block_a_live_path() {
+        let mut pending = BTreeMap::<i64, Pending>::new();
+        pending.entry(1).or_default().add(ChangeScope::Row(4));
+        let links = [(1, 2, false), (2, 3, true), (1, 4, false), (1, 4, true), (4, 5, true)];
+        expand(&mut pending, &HashSet::from([1, 2, 3, 4, 5]), &links);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [1, 2, 4, 5]);
+        assert_eq!(pending[&2].records, Some(ChangeScope::Table));
+        assert_eq!(pending[&5].records, Some(ChangeScope::Table));
+    }
+}

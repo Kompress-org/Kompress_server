@@ -3430,3 +3430,6 @@ server-copied-fields-stale = Skopírované hodnoty sa zmenili. Skontrolujte ich 
 server-copied-fields-unsupported = Tieto skopírované hodnoty nemožno bezpečne aktualizovať ani obnoviť. Skontrolujte zdrojové odkazy.
 server-row-restore-incomplete = Vyriešte problémy s položkami alebo obnovte len tento záznam.
 server-row-restore-limit = Obnova zahŕňa viac ako 1 000 položiek. Obnovte menšie skupiny samostatne.
+
+server-data-menu-invalid = Rozloženie DataMenu je neplatné.
+server-data-menu-conflict = DataMenu sa zmenilo na inom zariadení. Pred uložením ho znova načítajte.

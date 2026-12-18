@@ -210,6 +210,11 @@ async fn commit_attempt(
         rows.push((table_name, decoded));
     }
 
+    // One invalidation per affected table, including indirect ledger targets.
+    sqlx::query("SET LOCAL kompress.bulk_import = 'on'")
+        .execute(&mut *transaction)
+        .await
+        .map_err(crate::error::internal)?;
     let responses = with_search_index_priority(
         SearchIndexPriority::Import,
         apply_rows_in_transaction(

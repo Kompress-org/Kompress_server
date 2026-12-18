@@ -11,12 +11,14 @@ use std::sync::Arc;
 pub struct DatabaseContext {
     pool: PgPool,
     pub(crate) read_plans: Arc<DatabaseReadPlans>,
+    pub(crate) record_changes: Arc<crate::tables_data::record_sync::RecordChanges>,
 }
 
 impl DatabaseContext {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            record_changes: Arc::default(),
             read_plans: Arc::new(DatabaseReadPlans::new(true)),
         }
     }
@@ -25,6 +27,7 @@ impl DatabaseContext {
     pub fn uncached(pool: PgPool) -> Self {
         Self {
             pool,
+            record_changes: Arc::default(),
             read_plans: Arc::new(DatabaseReadPlans::new(false)),
         }
     }

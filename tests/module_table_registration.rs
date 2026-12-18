@@ -1200,6 +1200,95 @@ async fn tracked_jobs(pool: &PgPool) -> Vec<(String, i64, String, i64)> {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn data_menu_concurrent_devices_cannot_overwrite_a_newer_layout(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db, indexer_tx };
+    let get = |profile: &str| request(actor, data::GetDataMenuRequest {
+        profile_name: profile.into(),
+        table_name: "notes".into(),
+    });
+    let put = |expected_revision, layout| request(actor, data::PutDataMenuRequest {
+        profile_name: "first".into(),
+        table_name: "notes".into(),
+        expected_revision,
+        layout,
+    });
+    let layout = data::DataMenuLayout {
+        order: vec![data::DataMenuField { column: "Note".into(), link_column: String::new() }],
+        hidden: vec![],
+    };
+    let (a, b) = tokio::join!(
+        rows.put_data_menu(put(0, Some(layout.clone()))),
+        rows.put_data_menu(put(0, Some(layout.clone()))),
+    );
+    let (ok, stale) = if a.is_ok() { (a, b) } else { (b, a) };
+    assert_eq!(ok.unwrap().into_inner().revision, 1);
+    assert_eq!(stale.unwrap_err().code(), Code::Aborted);
+    assert_eq!(rows.get_data_menu(get("first")).await.unwrap().into_inner().layout, Some(layout.clone()));
+    assert_eq!(rows.get_data_menu(get("second")).await.unwrap().into_inner(), data::DataMenuState::default());
+
+    let reset = rows.put_data_menu(put(1, None)).await.unwrap().into_inner();
+    assert_eq!(reset, data::DataMenuState { revision: 2, layout: None });
+    let stale = rows.put_data_menu(put(1, Some(layout))).await.unwrap_err();
+    assert_eq!(stale.code(), Code::Aborted);
+    assert_eq!(rows.get_data_menu(get("first")).await.unwrap().into_inner(), reset);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn record_changes_follow_committed_managed_and_exposed_writes(pool: PgPool) {
+    let (db, _) = setup(&pool).await;
+    let notes: i64 = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = 'first' AND t.table_name = 'notes'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE public.live_reports (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT)")
+        .execute(&pool).await.unwrap();
+    let reports = ExposedTable::shared("live_reports").scope_by_profile("owner_id");
+    attach_exposed(&db, "first", &reports).await;
+    let second = attach_exposed(&db, "second", &reports).await;
+
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    listener.listen("kompress_record_change").await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO first.notes (id) VALUES (9)").execute(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    sqlx::query("INSERT INTO first.notes (id) VALUES (1)").execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL kompress.bulk_import = 'on'").execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO first.notes (id) VALUES (2), (3)").execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE first.notes SET deleted = TRUE WHERE id = 2").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM first.notes WHERE id = 3").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO public.live_reports SELECT 4, id, 'private' FROM schemas WHERE name = 'second'")
+        .execute(&pool).await.unwrap();
+
+    // A final write fences the stream without a timing-dependent "no message" check.
+    sqlx::query("UPDATE first.notes SET freeze_state = 'frozen' WHERE id = 1")
+        .execute(&pool).await.unwrap();
+    for expected in [
+        format!("{notes}:1"),
+        format!("{notes}:0"),
+        format!("{notes}:2"),
+        format!("{notes}:3"),
+        format!("{second}:4"),
+        format!("{notes}:1"),
+    ] {
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(3), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(notice.payload(), expected);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn exposed_writes_automatically_track_search_and_profile_moves(pool: PgPool) {
     let (db, _) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.search_tracked_rows (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE)")
