@@ -149,7 +149,7 @@ pub(super) async fn before_changes(
         let target = dynamic_table(&level.source, table_id)?;
         for row in &level.rows {
             #[cfg(feature = "custom_eshop")]
-            let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision).await?;
+            let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision, row.version).await?;
             #[cfg(not(feature = "custom_eshop"))]
             let shared = false;
             let mut changed = columns.get(&(table_id, row.id)).cloned().unwrap_or_default();

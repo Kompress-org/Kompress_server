@@ -428,7 +428,7 @@ async fn load_row_snapshot(
     })
 }
 
-pub(super) async fn ledger_column_names(
+pub(crate) async fn ledger_column_names(
     conn: &mut sqlx::PgConnection,
     table_id: i64,
     columns: &[TableColumnMapping],

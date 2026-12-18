@@ -241,7 +241,7 @@ async fn delete_table_data_attempt_with_transaction(
     #[cfg(feature = "custom_eshop")]
     if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
         && crate::modules::eshop::shared_revision(
-            &mut tx, resolved.table_definition_id, request.record_id, current_revision,
+            &mut tx, resolved.table_definition_id, request.record_id, current_revision, current_version,
         ).await?
     {
         super::row_versioning::save_row_version_in_tx(

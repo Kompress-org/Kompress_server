@@ -446,7 +446,7 @@ pub(super) async fn before_module_restore(
         .await
         .map_err(crate::error::internal)?;
     #[cfg(feature = "custom_eshop")]
-    let shared = crate::modules::eshop::shared_revision(tx, target.table_definition_id, record_id, _revision).await?;
+    let shared = crate::modules::eshop::shared_revision(tx, target.table_definition_id, record_id, _revision, row_version).await?;
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
     EditHistory {
@@ -869,7 +869,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     #[cfg(feature = "custom_eshop")]
     let shared = source.history() == HistoryPolicy::ManagedVersions
         && capability_state.iter().any(|state| matches!(state, crate::capabilities::ModuleWriteState::Eshop(..)))
-        && crate::modules::eshop::shared_revision(&mut tx, table_def.id, record_id, current_revision).await?;
+        && crate::modules::eshop::shared_revision(
+            &mut tx, table_def.id, record_id, current_revision,
+            current_row.try_get("__row_version").map_err(crate::error::internal)?,
+        ).await?;
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
     let saved_conversions =

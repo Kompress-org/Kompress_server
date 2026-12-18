@@ -614,13 +614,13 @@ async fn lock_target_row(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &ResolvedTarget,
-) -> Result<i64, Status> {
+) -> Result<(), Status> {
     let sql = format!(
-        "SELECT deleted, row_revision FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
         quote_identifier(profile_name),
         quote_identifier(&target.table_name)
     );
-    let (deleted, revision) = sqlx::query_as::<_, (bool, i64)>(sqlx::AssertSqlSafe(sql))
+    let deleted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
         .bind(target.row_id)
         .fetch_optional(&mut **tx)
         .await
@@ -649,7 +649,7 @@ async fn lock_target_row(
             ],
         ));
     }
-    Ok(revision)
+    Ok(())
 }
 
 async fn apply_delta(
@@ -664,7 +664,7 @@ async fn apply_delta(
     if delta.is_zero() {
         return Ok(None);
     }
-    let _revision = lock_target_row(tx, profile_name, target).await?;
+    lock_target_row(tx, profile_name, target).await?;
     crate::tables_data::row_locks::guard_ledger_projection(
         tx,
         target.table_definition_id,
@@ -672,10 +672,6 @@ async fn apply_delta(
         std::slice::from_ref(&target.physical_column),
     )
     .await?;
-    #[cfg(feature = "custom_eshop")]
-    crate::modules::eshop::preserve_shared_balance(
-        tx, profile_name, &target.table_name, target.table_definition_id, target.row_id, _revision,
-    ).await?;
     owned_history::guard_projection(tx, target.table_definition_id, target.row_id).await?;
     touched.insert((target.table_definition_id, target.row_id));
     let name = super::column_ledger_name(

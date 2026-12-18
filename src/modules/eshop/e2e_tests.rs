@@ -1097,7 +1097,9 @@ async fn starter(pool: sqlx::PgPool) {
     assert_eq!(current.data["stock"], "8");
     assert_eq!(current.data["shop_stock"], "8");
     let saved = read_variant(before_sale.row_version).await;
-    assert_eq!(saved.data["stock"], "9");
+    // The local movement was already posted before the independently
+    // stored shop balance changed. Its preceding position is on the exchange.
+    assert_eq!(saved.data["stock"], "8");
     assert_eq!(saved.data["shop_stock"], "9");
 }
 
@@ -1282,15 +1284,71 @@ async fn history_follows_incoming_balances_and_the_actual_movement_target(pool: 
     assert!(shop.incoming("stock_movements", "1", 1, movement("6")).await);
     assert!(shop.incoming("stock_movements", "2", 1, movement("-2")).await);
     assert!(!shop.incoming("stock_movements", "2", 1, movement("-2")).await);
-    assert_eq!(shop.saved(table, row, "stock").await, ["0", "6"]);
+    assert!(shop.saved(table, row, "stock").await.is_empty());
+    let positions: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+        "SELECT p.table_id, p.record_version, col.physical_name, (p.ledger_entry_ids ->> col.physical_name)::BIGINT
+         FROM eshop_ledger_positions p
+         JOIN active_table_definitions t ON t.id = p.table_id AND t.schema_id = p.schema_id
+         JOIN table_definition_columns col ON col.table_definition_id = t.id
+         WHERE p.schema_id = $1 AND t.table_name = $2 AND p.row_id = $3 AND p.resource = 'stock_movements'
+           AND col.display_name = 'stock' ORDER BY p.shop_key",
+    )
+    .bind(shop.connection.schema).bind(table).bind(row).fetch_all(&pool).await.unwrap();
+    assert_eq!(positions.len(), 2);
+    assert_eq!(positions[0].1, positions[1].1);
+    assert_ne!(positions[0].3, positions[1].3);
+    let mut conn = pool.acquire().await.unwrap();
+    for ((table_id, _, name, id), expected) in positions.into_iter().zip([6, 4]) {
+        let entry = crate::ledgers::numeric::get_column_ledger_entry(
+            &mut conn, shop.connection.schema, table_id, row, &name, id,
+        ).await.unwrap();
+        let crate::ledgers::numeric::ColumnLedgerEntry::Quantity(entry) = entry else { panic!() };
+        assert_eq!(entry.balance, Decimal::from(expected));
+    }
+    drop(conn);
     let next = json!({ "label": "Each", "stock": "4" });
     assert!(shop.incoming(variants, "10", 2, next.clone()).await);
     assert!(shop.incoming(variants, "10", 3, next).await);
     assert!(shop.saved(table, other, "shop_stock").await.is_empty());
-    assert_eq!(shop.saved(table, row, "stock").await, ["0", "6", "4"]);
+    assert_eq!(shop.saved(table, row, "stock").await, ["4"]);
     erp_edit(&shop.db, &shop.indexer, table, row, "shop_label", "Box").await;
-    assert_eq!(shop.saved(table, row, "shop_stock").await, ["6", "6", "6", "4"]);
+    assert_eq!(shop.saved(table, row, "shop_stock").await, ["6", "4"]);
     assert_eq!(erp_row(&shop.db, table, row).await.0["stock"], "4");
+}
+
+#[sqlx::test(migrations = false)]
+async fn delayed_variant_reply_keeps_the_sent_ledger_position(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    let resource = "product_variants";
+    let table = "shop_product_variants";
+    let schema = shop.connection.schema;
+    assert!(shop.incoming(resource, "10", 1, json!({"label": "Each", "stock": "0"})).await);
+    let row = row_of(&shop.db, resource, "10").await;
+    erp_edit(&shop.db, &shop.indexer, table, row, "shop_label", "Box").await;
+    let map = super::mapping::Mapping::load(
+        &shop.db, schema, shop.connection.currency, &shop.connection.manifest.resources[1],
+        storage::binding(&shop.db, schema, resource).await.unwrap(),
+    ).await.unwrap();
+    let outbox = sqlx::query_scalar("SELECT id FROM eshop_outbox WHERE schema_id = $1 AND table_id = $2 AND row_id = $3")
+        .bind(schema).bind(map.binding.table_id).bind(row).fetch_one(&pool).await.unwrap();
+    let (key, body) = sync::prepare(&shop.db, PROFILE, &shop.connection, &map, outbox, row).await.unwrap().unwrap();
+    let sent = erp_version(&shop.db, table, row, 0).await;
+    assert!(shop.incoming("stock_movements", "1", 1, json!({"variant_id": "10", "delta": "4"})).await);
+    assert_eq!(erp_version(&shop.db, table, row, 0).await.row_version, sent.row_version);
+    let reply = Record {
+        resource: resource.into(), key: "10".into(), version: "2".into(),
+        data: serde_json::from_value(body["body"]["data"].clone()).unwrap(),
+    };
+    sync::store_record(&shop.db, &shop.connection, &map, row, &reply, key).await.unwrap();
+    let pinned: serde_json::Value = sqlx::query_scalar(
+        "SELECT ledger_entry_ids FROM eshop_ledger_positions WHERE schema_id = $1 AND table_id = $2
+         AND row_id = $3 AND resource = $4 AND shop_revision = 2",
+    ).bind(schema).bind(map.binding.table_id).bind(row).bind(resource).fetch_one(&pool).await.unwrap();
+    let ids = pinned.as_object().unwrap();
+    assert_eq!(ids.len(), 1);
+    assert!(ids.values().all(serde_json::Value::is_null));
+    erp_edit(&shop.db, &shop.indexer, table, row, "shop_label", "Next").await;
+    assert_eq!(shop.saved(table, row, "shop_label").await, ["Each", "Box"]);
 }
 
 #[sqlx::test(migrations = false)]
