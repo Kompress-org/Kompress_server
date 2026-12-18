@@ -392,7 +392,7 @@ async fn plan(
                 continue;
             }
             let mapping = columns.iter().find(|c| &c.physical_name == name).ok_or_else(unsupported)?;
-            if mapping.generated_from_physical_column.is_some() && !mapping.field_type.is_currency() {
+            if !mapping.accepts_record_input() && !mapping.field_type.is_currency() {
                 continue;
             }
             if !visible.is_visible(&mapping.display_name) {

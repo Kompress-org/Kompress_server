@@ -407,8 +407,7 @@ async fn prepare(
             }
             continue;
         }
-        let editable = column.generated_from_physical_column.is_none()
-            && column.generated_role.is_none() && !table.ignored.contains(name);
+        let editable = column.accepts_record_input() && !table.ignored.contains(name);
         if !editable && !source_changed { continue }
         let after = old.public_cell(&table.aliases, &column.display_name);
         if editable && old.value != now.value {

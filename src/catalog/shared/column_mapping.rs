@@ -27,6 +27,18 @@ pub struct TableColumnMapping {
     pub generated_role: Option<String>,
 }
 
+impl TableColumnMapping {
+    /// Ordinary user inputs, including editable companions such as a phone
+    /// extension. Module-specific outputs need their own replay rules.
+    pub(crate) fn accepts_record_input(&self) -> bool {
+        let semantics = crate::table_definition::models::column_semantics(
+            &self.field_type, self.generated_from_physical_column.as_deref(),
+        );
+        !semantics.read_only && (semantics.generated
+            || (self.generated_from_physical_column.is_none() && self.generated_role.is_none()))
+    }
+}
+
 /// Which physical column plays each role for a physical parent column.
 ///
 /// The answer comes from what was written when the column was created, so it

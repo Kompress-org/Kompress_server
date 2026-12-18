@@ -1000,6 +1000,56 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn duplicate_and_restore_editable_phone_extensions_by_identity() {
+    use common::proto::kompress::tables_data::{RecordDuplicateRequest, RowRestoreRequest};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("offices", vec![column("main", "phone")]).await;
+    f.define("staff", vec![column("office", "link(offices)"), column("work", "phone")]).await;
+    f.set_policy("staff", owned_by("office")).await.unwrap();
+    let office = f.post("offices", vec![
+        ("main", text("+421905123456")), ("main_ext", text("201")),
+    ]).await.unwrap();
+    let person = f.post("staff", vec![
+        ("office", link_cell(office)), ("work", text("+421905123457")), ("work_ext", text("104")),
+    ]).await.unwrap();
+    f.snapshot("staff", person).await.unwrap();
+    set_single_column_alias(&f.pool, SingleColumnAliasChange {
+        profile_name: f.profile.clone(), table_name: "staff".into(),
+        old_column_name: "work_ext".into(), new_column_name: "klapka".into(),
+    }).await.unwrap();
+    let admin = actor(&f, "phone_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "offices".into(),
+        id: office, expected_revision: f.revision("offices", office).await,
+        data: [("main_ext".to_owned(), text("202"))].into(), ..Default::default()
+    };
+    args.preview_token = service.preview_record_duplicate(authenticated(admin, args.clone()))
+        .await.unwrap().into_inner().preview_token;
+    let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4()))
+        .await.unwrap().into_inner();
+    assert_eq!(f.read("offices", copy.new_id, "main_ext").await, "202");
+    let child = duplicate_ids(&f, "staff").await[1];
+    assert_eq!(f.read("staff", child, "klapka").await, "104");
+
+    f.put("staff", person, vec![("klapka", text("205"))]).await.unwrap();
+    let mut restore = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "staff".into(),
+        id: person, version: 1, ..Default::default()
+    };
+    let review = service.preview_row_restore(authenticated(admin, restore.clone()))
+        .await.unwrap().into_inner();
+    assert!(review.changes.iter().any(|change| change.column == "klapka"
+        && change.before == Some(text("205")) && change.after == Some(text("104"))));
+    restore.preview_token = review.preview_token;
+    service.restore_row_version(authenticated(admin, restore)).await.unwrap();
+    assert_eq!(f.read("staff", person, "klapka").await, "104");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn duplicate_preserves_both_instants_in_a_repeated_bratislava_hour() {
     use common::proto::kompress::tables_data::RecordDuplicateRequest;
     use crate::common::{link_cell, temporal_cell};
