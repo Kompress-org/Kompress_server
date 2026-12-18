@@ -4,12 +4,14 @@ use common::field_type::FieldType;
 
 pub mod audit_events;
 pub mod changes;
+mod data_menu;
 mod direct_navigation;
 pub mod grpc;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
 pub(crate) mod navigation_index;
 pub(crate) mod operations;
+pub(crate) mod record_sync;
 pub(crate) mod retry;
 pub mod row_locks;
 pub(crate) mod status;

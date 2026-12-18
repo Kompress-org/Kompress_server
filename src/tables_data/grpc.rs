@@ -37,6 +37,7 @@ use common::proto::kompress::common::CountResponse;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
 use common::proto::kompress::tables_data::{
+    DataMenuState, GetDataMenuRequest, PutDataMenuRequest, RecordChange, WatchRecordChangesRequest,
     AbortTableDataImportRequest, AbortTableDataImportResponse, BeginTableDataImportRequest,
     BeginTableDataImportResponse, SaveRowVersionRequest, SaveRowVersionResponse,
     CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
@@ -347,6 +348,29 @@ async fn ensure_pricing_conversion_links(
 
 #[tonic::async_trait]
 impl TablesData for TablesDataService {
+    type WatchRecordChangesStream = tokio_stream::wrappers::ReceiverStream<Result<RecordChange, Status>>;
+
+    async fn watch_record_changes(
+        &self,
+        request: Request<WatchRecordChangesRequest>,
+    ) -> Result<Response<Self::WatchRecordChangesStream>, Status> {
+        super::record_sync::watch(&self.db_pool, request).await.map(Response::new)
+    }
+
+    async fn get_data_menu(
+        &self,
+        request: Request<GetDataMenuRequest>,
+    ) -> Result<Response<DataMenuState>, Status> {
+        super::data_menu::get(&self.db_pool, request).await.map(Response::new)
+    }
+
+    async fn put_data_menu(
+        &self,
+        request: Request<PutDataMenuRequest>,
+    ) -> Result<Response<DataMenuState>, Status> {
+        super::data_menu::put(&self.db_pool, request).await.map(Response::new)
+    }
+
     async fn post_table_data(
         &self,
         request: Request<PostTableDataRequest>,

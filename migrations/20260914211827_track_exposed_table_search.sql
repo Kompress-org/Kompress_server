@@ -1,3 +1,21 @@
+-- Only table and row identities cross the channel. PostgreSQL discards rolled
+-- back notifications and folds identical payloads within one transaction.
+CREATE FUNCTION public.notify_record_change(definition_id BIGINT, row_id BIGINT)
+RETURNS VOID LANGUAGE SQL AS $$
+    SELECT pg_notify('kompress_record_change', definition_id::TEXT || ':' ||
+        CASE WHEN current_setting('kompress.bulk_import', TRUE) = 'on' THEN '0' ELSE row_id::TEXT END)
+$$;
+
+CREATE FUNCTION public.track_managed_record_change()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM public.notify_record_change(
+        TG_ARGV[0]::BIGINT, CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END
+    );
+    RETURN NULL;
+END;
+$$;
+
 CREATE FUNCTION public.enqueue_exposed_table_search(
     control_schema TEXT, storage_schema TEXT, storage_relation TEXT,
     previous_row JSONB, current_row JSONB
@@ -35,6 +53,7 @@ BEGIN
             UNION ALL
             SELECT (current_row->>'id')::BIGINT, 'upsert'::TEXT WHERE new_visible
         LOOP
+            PERFORM public.notify_record_change(binding.id, change.row_id);
             EXECUTE format(
                 'INSERT INTO %I.search_index_outbox AS pending
                     (profile_name, table_name, row_id, operation, priority)

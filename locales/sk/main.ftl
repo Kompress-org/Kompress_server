@@ -3405,3 +3405,6 @@ server-template-4c8a03aadf51 = jeho cieľ sa vedie v { $v0 }; zadajte množstvo
 server-template-9439eb2e80e0 = jeho cieľ sa vedie v { $v0 }; množstvo sa neuplatňuje
 server-template-eb332186ec48 = Dotaz „{ $v0 }“: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+
+server-data-menu-invalid = Rozloženie DataMenu je neplatné.
+server-data-menu-conflict = DataMenu sa zmenilo na inom zariadení. Pred uložením ho znova načítajte.

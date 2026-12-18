@@ -172,11 +172,11 @@ pub(crate) fn managed_system_ddl(profile_name: &str, table_name: &str) -> Manage
     }
 }
 
-pub(crate) fn navigation_index_sql(
+fn table_tracking_sql(
     profile_name: &str,
     table_name: &str,
     table_definition_id: i64,
-) -> [String; 2] {
+) -> [String; 3] {
     let qualified_table = format!(
         "{}.{}",
         quote_identifier(profile_name),
@@ -192,6 +192,12 @@ pub(crate) fn navigation_index_sql(
             "CREATE TRIGGER track_table_navigation_visibility \
              AFTER INSERT OR DELETE OR UPDATE OF deleted, retired_at ON {} \
              FOR EACH ROW EXECUTE FUNCTION public.track_table_navigation_visibility('{}')",
+            qualified_table, table_definition_id
+        ),
+        format!(
+            "CREATE TRIGGER track_managed_record_change \
+             AFTER INSERT OR UPDATE OR DELETE ON {} \
+             FOR EACH ROW EXECUTE FUNCTION public.track_managed_record_change('{}')",
             qualified_table, table_definition_id
         ),
     ]
@@ -327,7 +333,7 @@ pub(crate) async fn create_table_storage(
     for statement in system
         .post_create_statements
         .into_iter()
-        .chain(navigation_index_sql(profile, table, table_id))
+        .chain(table_tracking_sql(profile, table, table_id))
     {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut **tx)
