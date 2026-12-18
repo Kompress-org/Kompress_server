@@ -1383,6 +1383,26 @@ async fn only_current_negative_balances_block_enabling_a_column_restriction() {
 }
 
 #[tokio::test]
+async fn ledger_failures_use_the_postgres_condition_and_constraint_even_when_wrapped() {
+    let pool = setup_isolated_db().await;
+    for (sql, expected) in [
+        ("DO $$ BEGIN RAISE EXCEPTION 'changed diagnostic' USING ERRCODE = '23514',
+            CONSTRAINT = 'quantity_ledger_nonnegative'; END; $$", Code::FailedPrecondition),
+        ("DO $$ BEGIN RAISE EXCEPTION 'kompress_negative_column_balance' USING ERRCODE = '23514',
+            CONSTRAINT = 'unrelated_check'; END; $$", Code::Internal),
+        ("DO $$ BEGIN RAISE EXCEPTION 'kompress_negative_column_balance' USING ERRCODE = '23505',
+            CONSTRAINT = 'quantity_ledger_nonnegative'; END; $$", Code::Internal),
+    ] {
+        let failure = sqlx::query(sql).execute(&pool).await.unwrap_err();
+        let wrapped = anyhow::Error::new(failure).context("Import failed");
+        let status = server::error::from_error(wrapped.as_ref());
+        assert_eq!(status.code(), expected, "{status:?}");
+    }
+    let text = server::error::internal("error returned from database: kompress_negative_column_balance");
+    assert_eq!(text.code(), Code::Internal);
+}
+
+#[tokio::test]
 async fn restricted_money_decimals_and_direct_ledger_entries_cannot_overdraw() {
     use server::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind, post_quantity_entry};
     let f = Fixture::new().await;
@@ -1409,12 +1429,14 @@ async fn restricted_money_decimals_and_direct_ledger_entries_cannot_overdraw() {
         nonnegative_ledger_columns: ["stock".into()].into_iter().collect(),
         ..Default::default()
     }).await.unwrap();
-    assert_refused(post_quantity_entry(&f.pool, QuantityEntry {
+    let error = post_quantity_entry(&f.pool, QuantityEntry {
         source: None, corrects_entry_id: None, profile_name: f.profile.clone(),
         name: format!("column:{}:{id}:{stock}", target.table_definition_id),
         kind: QuantityKind::Integer, unit: "unit".into(),
         change: QuantityChange::Subtract(rust_decimal::Decimal::ONE),
-    }).await);
+    }).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-negative-balance");
 }
 
 #[tokio::test]

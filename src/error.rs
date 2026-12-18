@@ -27,13 +27,18 @@ pub fn internal(detail: impl Display) -> Status {
 
 /// Deferred ledger constraints can fail on either SET CONSTRAINTS or COMMIT.
 /// Classify them while SQLx still exposes PostgreSQL's structured diagnostics.
+fn ledger_violation(error: &sqlx::Error) -> Option<Status> {
+    let db = error.as_database_error()?;
+    (db.is_check_violation() && db.constraint() == Some("quantity_ledger_nonnegative"))
+        .then(|| crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance"))
+}
+
 pub(crate) fn database(error: sqlx::Error) -> Status {
-    if error.as_database_error().is_some_and(|db| {
-        db.is_check_violation() && db.constraint() == Some("quantity_ledger_nonnegative")
-    }) {
-        return crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance");
-    }
-    internal(error)
+    ledger_violation(&error).unwrap_or_else(|| internal(error))
+}
+
+pub(crate) fn database_with(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
+    move |error| ledger_violation(&error).unwrap_or_else(|| internal(format!("{context}: {error}")))
 }
 
 pub fn data_loss(detail: impl Display) -> Status {
@@ -56,6 +61,9 @@ pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Status {
     let mut detail = error.to_string();
     let mut source = Some(error);
     while let Some(cause) = source {
+        if let Some(status) = cause.downcast_ref::<sqlx::Error>().and_then(ledger_violation) {
+            return status;
+        }
         if let Some(status) = cause.downcast_ref::<Status>() {
             let recorded = std::error::Error::source(status)
                 .is_some_and(|source| source.is::<InternalErrorDetail>());

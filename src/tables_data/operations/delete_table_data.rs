@@ -411,7 +411,7 @@ async fn delete_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database)?;
+        tx.commit().await.map_err(crate::error::database_with("Failed to commit delete transaction"))?;
     }
     if success && owns_transaction {
         let command = IndexCommand::Delete(IndexCommandData {
