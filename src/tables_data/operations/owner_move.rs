@@ -135,7 +135,6 @@ pub(crate) async fn run(
     rbac::authorize_catalogue_on(&mut tx, &role, table.id, action::UPDATE).await?;
     let before = table.read(&mut tx, id).await?;
     let original_positions = super::link_positions::stored(&mut tx, table.id, id).await?;
-    let copies = super::copied_fields::overrides(&mut tx, table.id, id).await?;
     let owner = if let Some(destination) = &review.owner {
         let (parent, link) = crate::tables_data::row_locks::owner_link(&mut tx, table.id)
             .await?.ok_or_else(stale)?;
@@ -161,13 +160,12 @@ pub(crate) async fn run(
         options.values().rows_written(&mut tx).await?;
     }
     let after = table.read(&mut tx, id).await?;
-    let updated = super::copied_fields::overrides(&mut tx, table.id, id).await?;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut preview = OwnerMovePreview {
         refreshed_sources: super::copied_fields::refreshed_sources(
             &mut tx, table.id, &table.columns, &original_positions, &positions,
         ).await?,
-        underlying_copies: super::copied_fields::underlying_changes(&table.columns, &copies, &updated),
+        underlying_copies: super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies),
         changes: table.changes(id, &before, &after, false).changes,
         ledgers: effects.changes,
         preview_token: String::new(),

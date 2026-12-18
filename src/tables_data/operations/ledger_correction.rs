@@ -6,7 +6,7 @@ use common::field_type::FieldType;
 use common::proto::kompress::tables_data::{
     DuplicateMovement, DuplicateSourceRow, DuplicateValueChange, LedgerBalanceChange,
     LedgerCorrectionRequest, LedgerCorrectionResponse, LedgerMove, LedgerSourceChoice,
-    LedgerSourcesRequest, LedgerSourcesResponse, PutTableDataRequest,
+    LedgerSourcesRequest, LedgerSourcesResponse, PutTableDataRequest, RecordValueMode,
 };
 use prost::Message;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -56,6 +56,38 @@ pub(super) struct Table {
 pub(super) struct Snapshot {
     pub(super) revision: i64,
     pub(super) values: PhysicalRow<Cell>,
+    pub(super) copies: HashMap<String, super::link_projections::StoredCopy>,
+    scripts: BTreeMap<String, bool>,
+}
+
+impl Snapshot {
+    fn mode(&self, name: &str) -> RecordValueMode {
+        value_mode(self.scripts.get(name).copied(), self.copies.get(name))
+    }
+}
+
+pub(super) fn value_mode(
+    manual: Option<bool>, copy: Option<&super::link_projections::StoredCopy>,
+) -> RecordValueMode {
+    match (manual, copy) {
+        (Some(true), _) => RecordValueMode::Manual,
+        (Some(false), _) => RecordValueMode::Calculated,
+        (_, Some(value)) if value.stored.is_empty() => RecordValueMode::Copied,
+        (_, Some(_)) => RecordValueMode::Manual,
+        _ => RecordValueMode::Unspecified,
+    }
+}
+
+/// A reset changes how the next edit behaves even if today's amount is identical.
+pub(super) fn value_change(
+    column: &TableColumnMapping, old: &Cell, new: &Cell, before: RecordValueMode, after: RecordValueMode,
+) -> Option<DuplicateValueChange> {
+    (old != new || before != after).then(|| DuplicateValueChange {
+        column: column.display_name.clone(),
+        field_type: row_history::public_type(&column.field_type).into(),
+        before: Some(old.to_proto()), after: Some(new.to_proto()),
+        mode_before: before.into(), mode_after: after.into(), retained_manual: None,
+    })
 }
 
 impl Table {
@@ -119,6 +151,8 @@ impl Table {
         Ok(Snapshot {
             revision: row.try_get("row_revision").map_err(internal)?,
             values: read_stored_row(&row, &self.required, &self.types, &self.columns)?,
+            scripts: super::script_overrides::manual_modes(tx, self.id, id).await?,
+            copies: super::copied_fields::overrides(tx, self.id, id).await?,
         })
     }
 
@@ -127,16 +161,10 @@ impl Table {
         for column in &self.columns {
             let name = &column.physical_name;
             let (old, new) = (&before.values[name], &after.values[name]);
-            if old == new || (target && self.ledgers.contains(name)) {
+            if target && self.ledgers.contains(name) {
                 continue;
             }
-            row.changes.push(DuplicateValueChange {
-                column: column.display_name.clone(),
-                field_type: row_history::public_type(&column.field_type).into(),
-                before: Some(old.to_proto()),
-                after: Some(new.to_proto()),
-                retained_manual: None,
-            });
+            row.changes.extend(value_change(column, old, new, before.mode(name), after.mode(name)));
         }
         row
     }
@@ -313,14 +341,13 @@ pub(crate) async fn correct(
         for movement in movements {
             movement.encode_length_delimited(&mut proof).map_err(internal)?;
         }
-        let copies = super::copied_fields::overrides(&mut tx, table.id, selection.id).await?;
-        if planned.insert((table.id, selection.id), (selection, before, copies)).is_some() {
+        if planned.insert((table.id, selection.id), (selection, before)).is_some() {
             return Err(unsupported());
         }
     }
 
     let mut result = LedgerCorrectionResponse::default();
-    for (selection, _, _) in planned.values() {
+    for (selection, _) in planned.values() {
         // Preserving an owner can advance another selected child's revision.
         // Every original revision was checked above in this serializable
         // snapshot. An outside write still causes a serialization failure.
@@ -343,12 +370,11 @@ pub(crate) async fn correct(
 
     // Read the final state after all scripts, copied terms and ledger postings
     // have settled. Intermediate balances are never used to reject the batch.
-    for (selection, before, copies) in planned.values() {
+    for (selection, before) in planned.values() {
         let table = &tables[&selection.table_name];
         let after = table.read(&mut tx, selection.id).await?;
         let mut row = table.changes(selection.id, before, &after, false);
-        let updated = super::copied_fields::overrides(&mut tx, table.id, selection.id).await?;
-        row.underlying_copies = super::copied_fields::underlying_changes(&table.columns, copies, &updated);
+        row.underlying_copies = super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies);
         row.movements = contributions(&mut tx, &target, ids[1], table, selection.id, &after).await?
             .remove(&selection.link_column).ok_or_else(unsupported)?;
         result.rows.push(row);

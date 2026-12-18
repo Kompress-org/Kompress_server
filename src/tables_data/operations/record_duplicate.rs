@@ -6,7 +6,7 @@ use common::blueprint::ScriptEnforcement;
 use common::field_type::FieldType;
 use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::kompress::tables_data::{
-    DuplicateMovement, DuplicateOmission, DuplicateSourceRow, DuplicateValueChange,
+    DuplicateMovement, DuplicateOmission, DuplicateSourceRow,
     PostTableDataResponse, RecordDuplicateRequest, RecordDuplicateResponse,
 };
 use prost::Message;
@@ -36,6 +36,7 @@ use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::row_locks::owned_child_links;
 
 use super::computed_value::ComputedValues;
+use super::ledger_correction::{value_change, value_mode};
 use super::link_projections::{self, LinkWrites};
 use super::post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction};
 
@@ -581,6 +582,13 @@ async fn plan(
                     "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
                 ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
                 let saved = read_stored_row(&row, &required, &types, &columns)?;
+                let modes = if scripts.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    super::script_overrides::manual_modes(tx, table_id, new_id).await?
+                };
+                let mut copies = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
+                let updated = copies.remove(&new_id);
                 for version in pin_columns.values() {
                     digest.update(serde_json::to_vec(&saved[version].to_proto()).map_err(internal)?);
                 }
@@ -590,23 +598,19 @@ async fn plan(
                         continue;
                     }
                     let (old, new) = (&original[name], &saved[name]);
-                    digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto())).map_err(internal)?);
-                    if old != new {
+                    let manual = scripts.get(name).and_then(|(mode, rows)| (!mode.is_strict()).then(|| rows.contains(&id)));
+                    let before = value_mode(manual, previous.and_then(|values| values.get(name)));
+                    let after = value_mode(modes.get(name).copied(), updated.as_ref().and_then(|values| values.get(name)));
+                    digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto(), before, after)).map_err(internal)?);
+                    if let Some(change) = value_change(column, old, new, before, after) {
                         if !visible.is_visible(&column.display_name) {
                             return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
                         }
-                        reviewed.changes.push(DuplicateValueChange {
-                            column: column.display_name.clone(),
-                            field_type: super::row_history::public_type(&column.field_type).into(),
-                            before: Some(old.to_proto()),
-                            after: Some(new.to_proto()),
-                            retained_manual: None,
-                        });
+                        reviewed.changes.push(change);
                     }
                 }
                 if let Some(previous) = previous {
-                    let mut updated = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
-                    let updated = updated.remove(&new_id).ok_or_else(stale)?;
+                    let updated = updated.ok_or_else(stale)?;
                     for (name, expected) in &manual_copies {
                         if updated.get(name).is_none_or(|new| !expected.same_value(&new.stored)) {
                             return Err(stale());

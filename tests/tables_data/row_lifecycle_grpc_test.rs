@@ -982,16 +982,25 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         id: order, expected_revision: f.revision("orders", order).await,
         data: [("base".into(), integer(20))].into(), ..Default::default()
     };
-    for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (Some(20), false, 20), (None, true, 20)] {
+    use common::proto::kompress::tables_data::RecordValueMode;
+    for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (Some(20), false, 20), (None, true, 20), (None, true, 15)] {
         let mut args = request.clone();
         if let Some(value) = value {
             args.data.insert("discount".into(), integer(value));
         }
         if reset {
+            args.data.insert("base".into(), integer(expected));
             args.reset_script_columns.push("DISCOUNT".into());
         }
         let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
-        assert_eq!(preview.rows[0].changes.iter().any(|change| change.column == "discount"), expected != 15);
+        let discount = preview.rows[0].changes.iter().find(|change| change.column == "discount");
+        assert_eq!(discount.is_some(), reset || expected != 15);
+        if let Some(change) = discount {
+            assert_eq!(change.before, Some(integer(15)));
+            assert_eq!(change.after, Some(integer(expected)));
+            assert_eq!(change.mode_before(), RecordValueMode::Manual);
+            assert_eq!(change.mode_after(), if reset { RecordValueMode::Calculated } else { RecordValueMode::Manual });
+        }
         let total = preview.rows[0].changes.iter().find(|change| change.column == "total");
         assert_eq!(total.and_then(|change| change.after.clone()), (expected != 15).then_some(integer(expected * 2)));
         args.preview_token = preview.preview_token;
@@ -1008,6 +1017,17 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
             profile_name: f.profile.clone(), table_name: "orders".into(), id: copied.new_id,
         }).await.unwrap();
         assert_eq!(row.script_overrides.iter().any(|entry| entry.column == "discount"), !reset);
+        if reset && expected == 15 {
+            let pin = RecordDuplicateRequest {
+                id: copied.new_id, expected_revision: f.revision("orders", copied.new_id).await,
+                data: [("discount".into(), integer(15))].into(), ..request.clone()
+            };
+            let preview = service.preview_record_duplicate(authenticated(admin, pin)).await.unwrap().into_inner();
+            let change = preview.rows[0].changes.iter().find(|change| change.column == "discount").unwrap();
+            assert_eq!(change.before, change.after);
+            assert_eq!(change.mode_before(), RecordValueMode::Calculated);
+            assert_eq!(change.mode_after(), RecordValueMode::Manual);
+        }
         let child = *duplicate_ids(&f, "lines").await.last().unwrap();
         assert_eq!(f.read("lines", child, "order").await, copied.new_id.to_string());
         assert_eq!(f.read("lines", child, "discount").await, "9");

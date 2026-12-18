@@ -332,6 +332,7 @@ pub(super) fn underlying_changes(
             // An explicitly re-entered old copy can become a new manual price
             // while the effective value stays identical.
             retained_manual: (!new.stored.is_empty()).then(|| new.stored.to_proto()),
+            ..Default::default()
         })
     }).collect()
 }
@@ -637,7 +638,7 @@ pub(crate) async fn run(
     let new_values = read(
         &mut tx, table.id, &table.source, &table.columns, &required, &candidate,
     ).await?;
-    let stored = overrides(&mut tx, table.id, id).await?;
+    let stored = &before.copies;
     let mut plan = Plan::default();
     // Generated companions (e.g. a money amount's currency) travel with
     // their user-facing field and cannot be refreshed independently.
