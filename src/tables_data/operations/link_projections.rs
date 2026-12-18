@@ -751,7 +751,6 @@ pub(crate) fn settle_overrides(
             .map(|projection| projection.cell.clone())
             .or_else(|| current.map(|current| current.copied.clone()))
             .unwrap_or(Cell::Empty);
-        let previous_copy = current.map(|value| &value.copied);
         let current = current.map_or(Cell::Empty, |current| current.stored.clone());
         let mapping = mappings
             .iter()
@@ -761,8 +760,8 @@ pub(crate) fn settle_overrides(
             // A grid save can echo the negotiated price just as the source
             // catches up to it. Only an explicit reset removes that override.
             Some(written) if !current.is_empty() && written.same_value(&current) => current.clone(),
-            Some(written) if current.is_empty() && projection.is_some()
-                && previous_copy.is_some_and(|old| written.same_value(old)) => Cell::Empty,
+            // An explicit price can match the old copy after a source change.
+            // Compare it only to the copy that will back this write.
             Some(written) if written.is_empty()
                 || super::computed_value::values_match(
                     written, &copied, mapping, super::computed_value::ComparedValueSource::Request,

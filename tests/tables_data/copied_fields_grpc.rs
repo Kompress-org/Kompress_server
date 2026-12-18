@@ -8,7 +8,7 @@ use tonic::Code;
 
 use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
-use crate::common::link_cell;
+use crate::common::{link_cell, money_cell};
 
 fn choose(column: &str, action: CopiedFieldAction) -> CopiedFieldSelection {
     CopiedFieldSelection { column: column.into(), action: action as i32 }
@@ -20,6 +20,43 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
         expected_revision: f.revision("lines", id).await,
         selections: vec![choose(column, action)], preview_token: String::new(),
     }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_price() {
+    let f = Fixture::new().await;
+    let mut price = column("price", "money");
+    price.currency = "EUR".into();
+    f.define("products", vec![price]).await;
+    let mut purchase = projected("purchase", "product", "price", LinkMode::Copied);
+    purchase.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![column("product", "link(products)"), purchase]).await;
+    let first = f.post("products", vec![("price", money_cell("100.00", "EUR"))]).await.unwrap();
+    let second = f.post("products", vec![("price", money_cell("150.00", "EUR"))]).await.unwrap();
+    let negotiated = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
+    let automatic = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
+
+    f.put("lines", negotiated, vec![
+        ("product", link_cell(second)), ("purchase", money_cell("100.00", "EUR")),
+    ]).await.unwrap();
+    f.put("lines", automatic, vec![("product", link_cell(second))]).await.unwrap();
+    assert_eq!(f.read("lines", negotiated, "purchase").await, "100.00");
+    assert_eq!(f.read("lines", automatic, "purchase").await, "150.00");
+
+    // Resetting the manual price must reveal the second product's copy.
+    let admin = actor(&f, "negotiated_price", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut reset = review(&f, negotiated, "purchase", CopiedFieldAction::ResetOverride).await;
+    let preview = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
+    let field = preview.fields.iter().find(|field| field.column == "purchase").unwrap();
+    assert_eq!(field.manual.as_deref(), Some("100.00 EUR"));
+    assert_eq!(field.copied.as_deref(), Some("150.00 EUR"));
+    assert_eq!(field.after.as_deref(), Some("150.00 EUR"));
+    reset.preview_token = preview.preview_token;
+    service.apply_copied_fields(authenticated(admin, reset)).await.unwrap();
+    assert_eq!(f.read("lines", negotiated, "purchase").await, "150.00");
 }
 
 #[tokio::test]
