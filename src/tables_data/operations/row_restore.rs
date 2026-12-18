@@ -535,6 +535,7 @@ fn restore_conflicts(
     historic: &BTreeMap<i64, row_history::Field>,
     live: &BTreeMap<i64, &row_history::Field>,
     aliases: &OutputAliases,
+    posting_inputs: Option<&HashSet<String>>,
     row: RowRestoreKeepCurrent,
     decisions: &mut HashSet<RowRestoreKeepCurrent>,
 ) -> Vec<RowRestoreConflict> {
@@ -543,6 +544,9 @@ fn restore_conflicts(
             let current = live.get(&old.id).copied();
             let kind = match current {
                 None => RowRestoreConflictKind::Removed,
+                Some(now) if old.can_restore_into(now) && old.value != now.value
+                    && posting_inputs.is_some_and(|inputs| inputs.contains(&old.physical)) =>
+                    RowRestoreConflictKind::LedgerInput,
                 Some(now) if old.can_restore_into(now) => return None,
                 Some(now) if old.field_type == now.field_type && old.currency != now.currency =>
                     RowRestoreConflictKind::CurrencyChanged,
@@ -587,7 +591,8 @@ async fn prepare(
     let historic = row_history::saved_fields(snapshot, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
-    let conflicts = restore_conflicts(&historic, &live, &table.aliases, RowRestoreKeepCurrent {
+    let posting_inputs = member.slot.is_none().then_some(&table.posting_inputs);
+    let conflicts = restore_conflicts(&historic, &live, &table.aliases, posting_inputs, RowRestoreKeepCurrent {
         table_id, row_id: id, version: member.version, row_revision: before.revision,
         schema_revision: table.schema_revision, column_id: 0,
     }, decisions);
@@ -630,8 +635,9 @@ async fn prepare(
             && column.accepts_record_input();
         if !source_changed && !mode_change && old.value == now.value { continue }
         if table.posting_inputs.contains(name) && (mode_change || old.value != now.value) {
-            // Posting inputs are deliberately excluded in a single-record
-            // restore. Never present an unchanged receipt as fully restored.
+            // The root review requires keeping each current posting input.
+            // A child with a posting difference must be left intact as a unit.
+            expected.insert(column.id, now.value.clone());
             if member.slot.is_some() { issue = RowRestoreIssue::Ledger }
             if source_changed && member.slot.is_none() {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-ledger"));
@@ -946,7 +952,7 @@ mod compatibility_tests {
             table_id: 83, row_id: i64::MAX, version: 1, row_revision: 10, schema_revision: 5, column_id: 0,
         };
         let aliases = OutputAliases::default();
-        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, row, decisions);
+        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, None, row, decisions);
         let conflicts = review(identity, &mut HashSet::new());
         assert_eq!(conflicts.len(), 3);
         assert!(conflicts.iter().all(|field| !field.resolved));

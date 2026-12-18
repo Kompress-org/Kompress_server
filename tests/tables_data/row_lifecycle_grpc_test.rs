@@ -1943,6 +1943,23 @@ async fn restoring_a_stock_card_cannot_replay_its_owned_receipt() {
     assert!(tree.preview_token.is_empty());
     assert_eq!(tree.items.len(), 1);
     assert_eq!(tree.items[0].issue, RowRestoreIssue::Ledger as i32);
+    let mut receipt_request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: receipts.clone(), id: receipt, version: 1,
+        ..Default::default()
+    };
+    let only_receipt = service.preview_row_restore(authenticated(admin, receipt_request.clone()))
+        .await.unwrap().into_inner();
+    assert!(only_receipt.preview_token.is_empty());
+    let difference = only_receipt.conflicts.iter().find(|field|
+        field.saved.as_ref().is_some_and(|saved| saved.name == "count")
+    ).unwrap();
+    assert_eq!(difference.kind(), common::proto::kompress::tables_data::RowRestoreConflictKind::LedgerInput);
+    assert_eq!(difference.saved.as_ref().unwrap().value, Some(integer(100)));
+    assert_eq!(difference.current.as_ref().unwrap().value, Some(integer(90)));
+    receipt_request.keep_current = only_receipt.conflicts.iter().map(|field| field.keep.unwrap()).collect();
+    let review = service.preview_row_restore(authenticated(admin, receipt_request)).await.unwrap().into_inner();
+    assert!(review.conflicts.iter().all(|field| field.resolved));
+    assert!(review.preview_token.is_empty());
     assert_eq!(f.read(&goods.table_name, id, "stock").await, "90");
     assert_eq!(f.read(&receipts, receipt, "count").await, "90");
 }
