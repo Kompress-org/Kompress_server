@@ -14,6 +14,63 @@ use common::proto::kompress::tables_data::{
 use std::collections::BTreeSet;
 use tonic::{Code, Status};
 
+/// Project retirement without changing a descendant's revision, independent
+/// retirement timestamp or seal. Navigation, search and browsing use the
+/// same owner path. No ancestor values or ids are returned to the caller.
+pub(crate) struct RetirementView {
+    pub relation: String,
+    pub owned: bool,
+}
+
+impl RetirementView {
+    pub(crate) async fn load(
+        conn: &mut sqlx::PgConnection, table_id: i64, source: &table_source::TableSource,
+    ) -> Result<Self, Status> {
+        let mut current = table_id;
+        let mut visited = BTreeSet::from([current]);
+        let mut joins = String::new();
+        let mut dates = Vec::new();
+        // Only same-profile physical tables can participate in ownership.
+        if source.storage.is_none() {
+            while let Some((parent, column)) = row_locks::owner_link(conn, current).await? {
+                if !visited.insert(parent) {
+                    return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+                }
+                let owner = table_source::load(&mut *conn, parent).await?;
+                if owner.schema_id != source.schema_id || owner.storage.is_some() {
+                    return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+                }
+                let child = dates.len();
+                let next = child + 1;
+                joins.push_str(&format!(
+                    " LEFT JOIN {} r{next} ON r{next}.id = r{child}.{} AND NOT r{next}.deleted",
+                    owner.physical_relation(), quote(&column),
+                ));
+                dates.push(format!("r{next}.retired_at"));
+                current = parent;
+            }
+        }
+        let physical = source.physical_relation();
+        let scope = source.scope_predicate();
+        let owned = !dates.is_empty();
+        let relation = if owned {
+            let ancestors = dates.join(", ");
+            format!(
+                "(SELECT r0.id, r0.row_revision, r0.freeze_state, r0.deleted,
+                         COALESCE(r0.retired_at, {ancestors}) AS retired_at,
+                         COALESCE({ancestors}) IS NOT NULL AS owner_retired
+                  FROM {physical} r0{joins})",
+            )
+        } else {
+            format!(
+                "(SELECT id, row_revision, freeze_state, deleted, retired_at, FALSE AS owner_retired
+                  FROM {physical} WHERE {scope})",
+            )
+        };
+        Ok(Self { relation, owned })
+    }
+}
+
 fn state_code(state: FreezeState) -> RowFreezeState {
     match state {
         FreezeState::Open => RowFreezeState::Open,
@@ -87,14 +144,13 @@ pub(super) async fn get_record_status(
                     Err(error) => return Err(error),
                 }
             }
-            if state != FreezeState::Open || row.2.is_some() {
+            // A nearer lock cannot hide an inherited retirement higher up.
+            if row.2.is_some() || (!result.inherited && state != FreezeState::Open) {
                 result.inherited = true;
                 result.owner_retired = row.2.is_some();
-                if disclose {
-                    result.owner_table = Some(source.relation);
-                    result.owner_id = Some(id);
-                }
-                break;
+                result.owner_table = disclose.then_some(source.relation);
+                result.owner_id = disclose.then_some(id);
+                if result.owner_retired { break }
             }
         }
         let Some((next, _)) = parent else { break };
@@ -117,11 +173,12 @@ pub(super) async fn list_retired_records(
     if !source.has_retirement_columns() {
         return Ok(RetiredRecords::default());
     }
-    let mut rows: Vec<(i64, i64, jiff_sqlx::Timestamp, String)> =
+    let view = RetirementView::load(&mut tx, target.table_definition_id, &source).await?;
+    let mut rows: Vec<(i64, i64, jiff_sqlx::Timestamp, String, bool)> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id, row_revision, retired_at, freeze_state FROM {}
-             WHERE id > $1 AND retired_at IS NOT NULL AND NOT deleted AND {} ORDER BY id LIMIT 51",
-            source.physical_relation(), source.scope_predicate(),
+            "SELECT id, row_revision, retired_at, freeze_state, owner_retired FROM {} retired
+             WHERE id > $1 AND retired_at IS NOT NULL AND NOT deleted ORDER BY id LIMIT 51",
+            view.relation,
         ))).bind(args.after_id.max(0)).fetch_all(&mut *tx).await.map_err(internal)?;
     let has_more = rows.len() > 50;
     rows.truncate(50);
@@ -130,9 +187,9 @@ pub(super) async fn list_retired_records(
         &mut tx, target.table_definition_id, &ids, None, link_paths::MAX_DEPTH, InstantText::Canonical,
     ).await?;
     tx.commit().await.map_err(internal)?;
-    let rows = rows.into_iter().map(|(id, row_revision, at, state)| {
+    let rows = rows.into_iter().map(|(id, row_revision, at, state, owner_retired)| {
         Ok(RetiredRecord {
-            id, row_revision, retired_at: Some(record_timestamp(at.to_jiff())),
+            id, row_revision, owner_retired, retired_at: Some(record_timestamp(at.to_jiff())),
             label: labels.remove(&(id, 0)).unwrap_or_default(),
             sealed: FreezeState::parse(&state)? == FreezeState::Sealed,
         })

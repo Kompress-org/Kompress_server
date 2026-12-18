@@ -6,6 +6,7 @@ pub mod audit_events;
 pub mod changes;
 mod direct_navigation;
 mod record_status;
+pub(crate) use record_status::RetirementView;
 mod deletion_blockers;
 mod ledger_position;
 pub mod grpc;

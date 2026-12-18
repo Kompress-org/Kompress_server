@@ -315,9 +315,7 @@ pub(crate) struct LinkColumnPlan {
 pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
-    physical_relation: String,
-    scope_predicate: String,
-    has_retirement_columns: bool,
+    retirement_relation: Option<String>,
     snapshot_source: String,
     at_version: String,
     current_snapshot_source: String,
@@ -428,12 +426,16 @@ pub(crate) async fn load_table_read_plan(
     let current_snapshot_source = source.snapshot_sql(&current_snapshot(
         &source, resolved.table_definition_id, "current_source",
     ));
+    let retirement_relation = if source.has_retirement_columns() {
+        let mut conn = db_pool.acquire().await.map_err(crate::error::internal)?;
+        Some(crate::tables_data::RetirementView::load(&mut conn, resolved.table_definition_id, &source).await?.relation)
+    } else {
+        None
+    };
     Ok(TableReadPlan {
         resolved,
         qualified_table,
-        physical_relation: source.physical_relation(),
-        scope_predicate: source.scope_predicate(),
-        has_retirement_columns: source.has_retirement_columns(),
+        retirement_relation,
         snapshot_source: source.snapshot_sql("saved_snapshot.snapshot"),
         current_snapshot_source,
         at_version,
@@ -504,7 +506,7 @@ pub(crate) async fn load_link_rows_batch(
         "requested.saved_version AS __saved_version".to_string(),
         "current_row.version AS __current_version".to_string(),
         "current_row.deleted AS __current_deleted".to_string(),
-        if plan.has_retirement_columns {
+        if plan.retirement_relation.is_some() {
             "__retirement.retired_at IS NOT NULL AS __current_retired".to_string()
         } else {
             "FALSE AS __current_retired".to_string()
@@ -605,14 +607,9 @@ pub(crate) async fn load_link_rows_batch(
             }
         }
     }
-    let retirement_join = if plan.has_retirement_columns {
-        format!(
-            " LEFT JOIN (SELECT id, retired_at FROM {} WHERE {}) __retirement ON __retirement.id = requested.id",
-            plan.physical_relation, plan.scope_predicate,
-        )
-    } else {
-        String::new()
-    };
+    let retirement_join = plan.retirement_relation.as_ref().map(|relation| {
+        format!(" LEFT JOIN {relation} __retirement ON __retirement.id = requested.id")
+    }).unwrap_or_default();
     let sql = if plan.history == HistoryPolicy::CurrentOnly {
         format!(
             "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))

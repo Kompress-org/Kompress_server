@@ -1220,10 +1220,10 @@ async fn prepare_index_batch(
         projections.apply(*row_id, &mut indexed.values)?;
     }
     let retired_ids: HashSet<i64> = if source.has_retirement_columns() {
+        let view = crate::tables_data::RetirementView::load(connection, resolved.table_definition_id, &source).await?;
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} WHERE id = ANY($1) AND {} AND retired_at IS NOT NULL",
-            source.physical_relation(),
-            source.scope_predicate(),
+            "SELECT id FROM {} retired WHERE id = ANY($1) AND retired_at IS NOT NULL",
+            view.relation,
         )))
         .bind(&data.row_ids)
         .fetch_all(&mut *connection)

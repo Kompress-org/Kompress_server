@@ -378,6 +378,13 @@ async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
     let mut list = RetiredRecordsRequest { profile_name: f.profile.clone(), table_name: "orders".into(), after_id: 0 };
     let page = service.list_retired_records(authenticated(admin, list.clone())).await.unwrap().into_inner();
     assert_eq!(page.rows[0].row_revision, retired.row_revision);
+    assert!(!page.rows[0].owner_retired);
+    let lines = RetiredRecordsRequest { table_name: "lines".into(), ..list.clone() };
+    let inherited = service.list_retired_records(authenticated(admin, lines)).await.unwrap().into_inner();
+    assert_eq!(inherited.rows.len(), 1);
+    assert_eq!(inherited.rows[0].id, child);
+    assert!(inherited.rows[0].owner_retired);
+    assert_eq!(inherited.rows[0].retired_at, page.rows[0].retired_at);
     list.after_id = id;
     assert!(service.list_retired_records(authenticated(admin, list)).await.unwrap().into_inner().rows.is_empty());
 }
