@@ -1524,9 +1524,20 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
             origin: Some(GetTableDataVersionRequest {
                 profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt, version,
             }),
-            path: vec!["PRODUCT".into()], copied: None,
+            path: vec!["PRODUCT".into()], copied: None, source_path_ids: Vec::new(),
         };
-        let position = service.get_ledger_position(authenticated(admin, request)).await.unwrap().into_inner();
+        let position = service.get_ledger_position(authenticated(admin, request.clone())).await.unwrap().into_inner();
+        if version > 0 {
+            let source = service.get_row_history(authenticated(admin, request.origin.clone().unwrap()))
+                .await.unwrap().into_inner();
+            let column_id = source.fields.iter().find(|field| field.name == "product").unwrap().key;
+            let mut document = request.clone();
+            document.path.clear();
+            document.source_path_ids = vec![column_id];
+            assert_eq!(service.get_ledger_position(authenticated(admin, document.clone())).await.unwrap().into_inner(), position);
+            document.source_path_ids = vec![i64::MAX];
+            assert_eq!(service.get_ledger_position(authenticated(admin, document)).await.unwrap().into_inner().row_id, 0);
+        }
         assert_eq!(position.row_id, id);
         let loaded = service.get_table_data(authenticated(admin, common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt,

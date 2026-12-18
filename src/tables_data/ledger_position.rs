@@ -39,7 +39,9 @@ pub(super) async fn get_ledger_position(
     db: &DatabaseContext, role: &str, args: LedgerPositionRequest,
 ) -> Result<LedgerPosition, Status> {
     let origin = args.origin.ok_or_else(invalid)?;
-    if origin.id < 1 || origin.version < 0 || args.path.len() > 32 {
+    if origin.id < 1 || origin.version < 0 || args.path.len() + args.source_path_ids.len() > 32
+        || (!args.source_path_ids.is_empty() && (origin.version == 0 || args.source_path_ids.iter().any(|id| *id < 1)))
+    {
         return Err(invalid());
     }
     let access = rbac::guard::authorize_table_read_for_role(
@@ -75,12 +77,28 @@ pub(super) async fn get_ledger_position(
         copied_column = Some(saved.column);
         position = Some(saved.position);
     }
-    for alias in args.path {
+    enum Step {
+        Saved(i64),
+        Alias(String),
+    }
+    let path = args.source_path_ids.into_iter().map(Step::Saved)
+        .chain(args.path.into_iter().map(Step::Alias));
+    for step in path {
         let columns = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
         let visibility = crate::capabilities::for_table_on(&mut tx, table).await?
             .column_visibility(&name, &columns)?;
         let names = ColumnNames::from_mappings(&columns)?;
-        let physical = names.physical(&alias)?;
+        // A renamed link keeps its identity. Never follow a new link that
+        // happens to reuse the original alias. Both paths use the same guards.
+        let physical = match step {
+            Step::Alias(alias) => names.physical(&alias)?,
+            Step::Saved(id) => {
+                let Some(column) = columns.iter().find(|c| c.id == id) else {
+                    return Ok(LedgerPosition::default());
+                };
+                column.physical_name.as_str()
+            }
+        };
         if !visibility.is_visible(names.alias(physical)?) {
             return Ok(LedgerPosition::default());
         }

@@ -18,6 +18,7 @@ fn source(request: &CopiedFieldsRequest, column: &str) -> common::proto::kompres
         }),
         copied: Some(CopiedFieldOrigin { column: column.into(), expected_revision: request.expected_revision }),
         path: vec![],
+        source_path_ids: vec![],
     }
 }
 

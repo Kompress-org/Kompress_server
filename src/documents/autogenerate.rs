@@ -6,7 +6,7 @@ use anyhow::{Result, bail, ensure};
 use common::catalog_storage::HistoryPolicy;
 use common::field_type::FieldType;
 use common::proto::kompress::document_data::{
-    PrepareDocumentRequest, PrepareDocumentResponse, SourceRecord,
+    PrepareDocumentRequest, PrepareDocumentResponse, SourceLink, SourcePath, SourceRecord,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
@@ -187,9 +187,20 @@ fn matches_input(
     sources: &DocumentSources,
 ) -> bool {
     // Issuance adds version numbers to the same records without changing the preview.
-    let identity = |record: &SourceRecord| (record.table_def_id, record.record_id);
     snapshot.template_version_id == template && &snapshot.data == data
-        && snapshot.source_records.iter().map(identity).eq(sources.records.iter().map(identity))
+        && snapshot.source_records.len() == sources.records.len()
+        && snapshot.source_records.iter().zip(&sources.records).all(|(a, b)| {
+            a.table_def_id == b.table_def_id && a.record_id == b.record_id && match (&a.via, &b.via) {
+                (Some(a), Some(b)) => {
+                    // A display alias change alone does not create another draft.
+                    a.origin_index == b.origin_index && a.position_version == b.position_version
+                        && a.movement_digest == b.movement_digest
+                        && a.links.iter().map(|l| l.column_id).eq(b.links.iter().map(|l| l.column_id))
+                }
+                (None, None) => true,
+                _ => false,
+            }
+        })
 }
 
 async fn update_draft(
@@ -254,6 +265,7 @@ pub(super) async fn preserve_reviewed_sources(
 
     let stale = || crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
     let mut tables = BTreeMap::new();
+    let mut locked = HashSet::new();
     for record in &draft.source_records {
         let table = record.table_def_id;
         if !tables.contains_key(&table) {
@@ -264,7 +276,7 @@ pub(super) async fn preserve_reviewed_sources(
             tables.insert(table, (target, load(&mut **tx, table).await?));
         }
         let (_, source) = &tables[&table];
-        if record.row_version.is_some() {
+        if record.row_version.is_some() || !locked.insert((table, record.record_id)) {
             continue;
         }
         let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
@@ -286,12 +298,21 @@ pub(super) async fn preserve_reviewed_sources(
         return Ok(None);
     }
     let mut records = sources.records;
+    let mut preserved = HashMap::new();
     for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
         // COPIED references can already name an earlier immutable version.
         // Current-only module data stays in the document's frozen input.
         if record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
-            record.row_version = Some(preserve_row_in_tx(tx, target, source, record.record_id, actor).await?);
+            let key = (record.table_def_id, record.record_id);
+            record.row_version = Some(match preserved.get(&key) {
+                Some(&version) => version,
+                None => {
+                    let version = preserve_row_in_tx(tx, target, source, record.record_id, actor).await?;
+                    preserved.insert(key, version);
+                    version
+                }
+            });
         }
     }
     Ok(Some(records))
@@ -403,10 +424,20 @@ async fn load_plan(
     Ok(DocumentPlan { money, scopes, links, bindings })
 }
 
+// Two lines can read different movements on the same business version.
+// Several fields on a single line can share the exact same link.
+#[derive(PartialEq, Eq, Hash)]
+struct SourceIdentity {
+    table: i64,
+    record: i64,
+    row_version: Option<i64>,
+    via: Option<(u32, Vec<i64>)>,
+}
+
 #[derive(Default)]
 pub(super) struct DocumentSources {
     pub(super) records: Vec<SourceRecord>,
-    seen: HashSet<(i64, i64, Option<i64>)>,
+    seen: HashMap<SourceIdentity, u32>,
     // A nested column need not be part of a link label or projection. Protect
     // the versions a saved draft actually reads through a COPIED ancestor.
     pub(super) copied: BTreeSet<(i64, i64, i64)>,
@@ -596,26 +627,35 @@ async fn source_record(
     record: i64,
     sources: &mut DocumentSources,
     row_version: Option<i64>,
-) -> Result<()> {
-    if sources.seen.insert((table, record, row_version)) {
-        if sources.records.len() >= repo::MAX_SOURCE_RECORDS {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
-        }
-        let crate::catalog::repo::tables::QualifiedName {
-            schema_name: profile_name,
-            table_name,
-        } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table)
-            .await
-            .and_then(crate::catalog::repo::required)?;
-        sources.records.push(SourceRecord {
-            profile_name,
-            table_name,
-            table_def_id: table,
-            record_id: record,
-            row_version,
-        });
+    via: Option<SourcePath>,
+) -> Result<u32> {
+    let key = SourceIdentity {
+        table, record, row_version,
+        via: via.as_ref().map(|path| (path.origin_index, path.links.iter().map(|link| link.column_id).collect())),
+    };
+    if let Some(&index) = sources.seen.get(&key) {
+        return Ok(index);
     }
-    Ok(())
+    if sources.records.len() >= repo::MAX_SOURCE_RECORDS {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
+    }
+    let crate::catalog::repo::tables::QualifiedName {
+        schema_name: profile_name,
+        table_name,
+    } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table)
+        .await
+        .and_then(crate::catalog::repo::required)?;
+    let index = sources.records.len() as u32;
+    sources.seen.insert(key, index);
+    sources.records.push(SourceRecord {
+        profile_name,
+        table_name,
+        table_def_id: table,
+        record_id: record,
+        row_version,
+        via,
+    });
+    Ok(index)
 }
 
 enum ReadVersion {
@@ -726,7 +766,7 @@ fn hydrate<'a>(
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
-        source_record(tx, scope.table, record, sources, None).await?;
+        let origin_index = source_record(tx, scope.table, record, sources, None, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
             let mut column = columns.iter().find(|column| column.id == binding.column)
@@ -735,10 +775,12 @@ fn hydrate<'a>(
             let mut current = record;
             let mut linked_row = None;
             let mut parent_frozen = false;
+            let mut route = Vec::new();
             let mut position: Option<crate::tables_data::operations::link_positions::LinkPosition> = None;
             let mut linked_columns;
             for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
+                route.push(SourceLink { column_id: column.id, column_name: column.display_name.clone() });
                 let input = linked_row.as_ref().unwrap_or(&row);
                 let held: Option<Value> = input.try_get("__lookup_versions")?;
                 let key = source.version_column.as_str();
@@ -790,7 +832,22 @@ fn hydrate<'a>(
                     _ => None,
                 };
                 parent_frozen = version.is_some();
-                source_record(tx, table, current, sources, saved).await?;
+                let via = if let Some(pin) = position.as_ref().filter(|pin| has_pinned_values(pin)) {
+                    use sha2::{Digest, Sha256};
+                    // Identical balances may be different movements. Bind the reviewed
+                    // path to those movements without bypassing ledger read permissions.
+                    let movement_digest = if pin.ledger_entry_ids.is_empty() {
+                        Vec::new()
+                    } else {
+                        Sha256::digest(serde_json::to_vec(&pin.ledger_entry_ids)?).to_vec()
+                    };
+                    Some(SourcePath {
+                        origin_index, links: route.clone(), position_version: pin.version, movement_digest,
+                    })
+                } else {
+                    None
+                };
+                source_record(tx, table, current, sources, saved, via).await?;
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
@@ -818,6 +875,11 @@ fn hydrate<'a>(
         }
         Ok(data)
     })
+}
+
+fn has_pinned_values(position: &crate::tables_data::operations::link_positions::LinkPosition) -> bool {
+    !position.ledger_entry_ids.is_empty() || !position.cells.is_empty()
+        || position.links.values().any(has_pinned_values)
 }
 
 #[cfg(test)]
