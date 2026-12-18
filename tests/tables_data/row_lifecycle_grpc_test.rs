@@ -2042,5 +2042,100 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     assert_eq!(f.read("products", product, "price").await, "200");
 }
 
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn keeping_copied_money_keeps_its_position_while_a_sibling_returns_to_history() {
+    use common::proto::kompress::common::CurrencyFill;
+    use common::proto::kompress::table_definition::{LinkMode, RowCurrencyDefinition};
+    use common::proto::kompress::tables_data::{CopiedFieldsRequest, RowRestoreConflictKind, RowRestoreRequest};
+    use super::lifecycle_policy_test::copied;
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let mut price = column("price", "money");
+    price.row_currency = Some(RowCurrencyDefinition {
+        column: "currency".into(), fill: CurrencyFill::Manual.into(), ..Default::default()
+    });
+    f.define("products", vec![price, column("name", "text")]).await;
+    let mut label = projected("label", "product", "name", LinkMode::Copied);
+    label.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![
+        copied("product", "products"),
+        projected("cost", "product", "price", LinkMode::Copied),
+        label, column("note", "text"),
+    ]).await;
+    let product = f.post("products", vec![
+        ("currency", text("EUR")), ("price", money_cell("150.00", "EUR")), ("name", text("Original")),
+    ]).await.unwrap();
+    let line = f.post("lines", vec![("product", link_cell(product)), ("note", text("Saved"))]).await.unwrap();
+    f.snapshot("lines", line).await.unwrap();
+    f.put("products", product, vec![
+        ("currency", text("USD")), ("price", money_cell("200.00", "USD")), ("name", text("New")),
+    ]).await.unwrap();
+    f.refresh_link("lines", line, "product", product, 2).await;
+
+    let admin = actor(&f, "keep_copied_currency", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line, version: 1, ..Default::default()
+    };
+    let blocked = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    assert!(blocked.conflicts.iter().any(|field| field.kind() == RowRestoreConflictKind::CurrencyChanged));
+    request.keep_current = blocked.conflicts.iter().map(|field| field.keep.unwrap()).collect();
+    let preview = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    assert!(preview.conflicts.iter().all(|field| field.resolved));
+    assert!(preview.changes.iter().any(|field| field.column == "label" && field.source_changed));
+    assert!(!preview.changes.iter().any(|field| field.column == "cost" || field.column == "cost_currency"));
+    assert_eq!(f.read("lines", line, "label").await, "New");
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+
+    let result = service.preview_copied_fields(authenticated(admin, CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+        expected_revision: f.revision("lines", line).await, ..Default::default()
+    })).await.unwrap().into_inner();
+    let cost = result.fields.iter().find(|field| field.column == "cost").unwrap();
+    let label = result.fields.iter().find(|field| field.column == "label").unwrap();
+    assert_eq!(cost.source_version, 2);
+    assert_eq!(cost.copied, Some(money_cell("200.00", "USD")));
+    assert_eq!(label.source_version, 1);
+    assert_eq!(label.copied, Some(text("Original")));
+
+    // Keeping a price from a different product must keep that product
+    // and its other terms together. Unrelated inputs still restore.
+    let other = f.post("products", vec![
+        ("currency", text("USD")), ("price", money_cell("250.00", "USD")), ("name", text("Other")),
+    ]).await.unwrap();
+    f.replace_link("lines", line, "product", other, None).await;
+    f.put("lines", line, vec![("label", text("Negotiated")), ("note", text("Later"))]).await.unwrap();
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line, version: 1, ..Default::default()
+    };
+    let blocked = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    for column in ["product", "cost", "label"] {
+        assert!(blocked.conflicts.iter().any(|field| field.saved.as_ref().unwrap().name == column));
+    }
+    request.keep_current = blocked.conflicts.iter().map(|field| field.keep.unwrap()).collect();
+    let preview = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    assert_eq!(preview.changes.len(), 1);
+    assert_eq!(preview.changes[0].column, "note");
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+    assert_eq!(f.read("lines", line, "note").await, "Saved");
+    let result = service.preview_copied_fields(authenticated(admin, CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+        expected_revision: f.revision("lines", line).await, ..Default::default()
+    })).await.unwrap().into_inner();
+    let label = result.fields.iter().find(|field| field.column == "label").unwrap();
+    assert_eq!(label.source_id, other);
+    assert_eq!(label.copied, Some(text("Other")));
+    assert_eq!(label.manual, Some(text("Negotiated")));
+}
+
 #[path = "copied_fields_grpc.rs"]
 mod copied_fields_grpc;

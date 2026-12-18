@@ -244,12 +244,13 @@ pub(super) async fn restore_row_in_transaction(
     from_version: i64,
     already_preserved: bool,
     manual_modes: &HashMap<String, bool>,
+    copies: &super::copied_fields::Plan,
     owner_review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), ComputedValues::Server, Some(tx),
-        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes }, owner_review, None,
+        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes, copies }, owner_review, None,
     )).await
 }
 
@@ -462,7 +463,12 @@ pub(super) async fn before_module_restore(
 pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
-    Restore { version: i64, already_preserved: bool, manual_modes: &'a HashMap<String, bool> },
+    Restore {
+        version: i64,
+        already_preserved: bool,
+        manual_modes: &'a HashMap<String, bool>,
+        copies: &'a super::copied_fields::Plan,
+    },
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
 
@@ -816,13 +822,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         &data, Some(&current_row_data),
     ).await?;
 
-    let restored = match restore_from {
-        Some(version) => Some(super::copied_fields::restore(tx, table_def.id, record_id, version).await?),
-        None => None,
-    };
+    // The restore planner has already excluded the fields the user chose
+    // to keep. Replaying the entire snapshot would discard those choices.
     let terms = match purpose {
         UpdatePurpose::Refresh(plan) => Some(plan),
-        _ => restored.as_ref().filter(|plan| !plan.changed.is_empty()),
+        UpdatePurpose::Restore { copies, .. } if !copies.changed.is_empty() => Some(copies),
+        _ => None,
     };
     let mut link_writes = super::link_projections::resolve_writes_with_versions(
         &mut tx,

@@ -99,6 +99,8 @@ struct Table {
     schema_revision: i64,
     policy: TableLifecyclePolicy,
     columns: Vec<TableColumnMapping>,
+    copies: Vec<copied_fields::Term>,
+    dependencies: Vec<RestoreDependency>,
     aliases: OutputAliases,
     visibility: crate::capabilities::ColumnVisibility,
     ignored: HashSet<String>,
@@ -122,6 +124,8 @@ impl Table {
         ).bind(id).bind(target.schema_id).fetch_one(&mut **tx).await.map_err(internal)?;
         let policy = load_table_lifecycle_policy(&mut **tx, id).await?;
         let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
+        let copies = copied_fields::terms(tx, id).await?;
+        let dependencies = restore_dependencies(&columns, &copies)?;
         let visibility = crate::capabilities::for_table_on(tx, id).await?
             .column_visibility(&target.table_name, &columns)?;
         let aliases = load_output_aliases(&mut **tx, id).await?;
@@ -132,7 +136,8 @@ impl Table {
             posting_inputs.extend(posting.row_columns().map(str::to_owned));
         }
         Ok(Arc::new(Self {
-            target, source, schema_revision, policy, columns, aliases, visibility, ignored, posting_inputs,
+            target, source, schema_revision, policy, columns, copies, dependencies,
+            aliases, visibility, ignored, posting_inputs,
             posts: super::ledger_review::can_post(tx, id).await?,
         }))
     }
@@ -156,8 +161,7 @@ struct Edit {
     member: Member,
     before: row_history::Live,
     update: PutTableDataRequest,
-    pins: HashSet<String>,
-    sources: copied_fields::RestoreSources,
+    copies: copied_fields::Plan,
     manual_before: BTreeMap<String, bool>,
     manual_modes: HashMap<String, bool>,
     expected: BTreeMap<i64, Cell>,
@@ -165,7 +169,7 @@ struct Edit {
 
 impl Edit {
     fn writes(&self) -> bool {
-        !self.update.data.is_empty() || !self.pins.is_empty() || !self.manual_modes.is_empty()
+        !self.update.data.is_empty() || !self.copies.changed.is_empty() || !self.manual_modes.is_empty()
     }
 
     /// Show actual effective values, including script outputs and overrides.
@@ -178,9 +182,7 @@ impl Edit {
         let after = table.current(conn, self.member.id).await?;
         // Matching effective values alone does not prove that removing an
         // override later will reveal the same original copy.
-        if !self.pins.is_empty() && !copied_fields::restore_changed(
-            conn, table.target.table_definition_id, self.member.id, self.member.version,
-        ).await?.is_empty() {
+        if !self.copies.matches_restore(conn, table.target.table_definition_id, self.member.id).await? {
             return Err(stale());
         }
         let modes = super::script_overrides::manual_modes(
@@ -193,7 +195,7 @@ impl Edit {
         let mut changes = Vec::new();
         for before in &self.before.fields {
             let now = fields.get(&before.id).ok_or_else(stale)?;
-            let source_changed = self.pins.contains(&before.physical);
+            let source_changed = self.copies.changed.contains(&before.physical);
             if table.policy.owner_link_column.as_ref() == Some(&before.physical) {
                 let owner = self.member.destination.as_ref().map(|(_, owner)| *owner)
                     .or_else(|| before.value.link_id());
@@ -211,7 +213,7 @@ impl Edit {
             {
                 continue;
             }
-            let (copy_before, copy_after) = self.sources.get(&before.physical).cloned().unwrap_or_default();
+            let (copy_before, copy_after) = self.copies.sources.get(&before.physical).cloned().unwrap_or_default();
             changes.push(RowRestoreChange {
                 copy_before, copy_after, manual_before, manual_after,
                 column: before.name.clone(),
@@ -367,11 +369,16 @@ async fn children(
                 if permitted(tx, role, table_id, action::UPDATE).await?
                     && row_locks::owners_editable(tx, table_id, row.id).await?
                 {
-                    // Both owners' revisions participate in the confirmation,
-                    // even if the resulting visible links happen to be equal.
-                    let old = member.table.current(tx, old_owner).await?;
-                    proof.extend_from_slice(&old.revision.to_be_bytes());
-                    Some(RowRestoreAction::MoveBack)
+                    if can_move_back(tx, &child, column_id).await? {
+                        // Both owners' revisions participate in the confirmation,
+                        // even if the resulting visible links happen to be equal.
+                        let old = member.table.current(tx, old_owner).await?;
+                        proof.extend_from_slice(&old.revision.to_be_bytes());
+                        Some(RowRestoreAction::MoveBack)
+                    } else {
+                        item.issue = RowRestoreIssue::Unavailable.into();
+                        None
+                    }
                 } else {
                     item.issue = RowRestoreIssue::Restricted.into();
                     None
@@ -434,6 +441,26 @@ async fn children(
     Ok(())
 }
 
+// A moved child cannot both keep today's owner-dependent copy and move
+// back to another owner. Offer Keep for this item from the first preview.
+async fn can_move_back(conn: &mut PgConnection, member: &Member, owner: i64) -> Result<bool, Status> {
+    let table = &member.table;
+    if !table.dependencies.iter().any(|dependency| {
+        matches!(dependency, RestoreDependency::Copy { link, .. } if *link == owner)
+    }) {
+        return Ok(true);
+    }
+    let Some(snapshot) = row_history::snapshot(
+        conn, table.target.table_definition_id, member.id, member.version,
+    ).await? else { return Ok(false) };
+    let historic = row_history::saved_fields(&snapshot, &table.columns, &table.visibility)?
+        .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
+    let current = table.current(conn, member.id).await?;
+    let live = current.fields.iter().map(|field| (field.id, field)).collect();
+    Ok(historic.contains_key(&owner)
+        && !conflict_kinds(&historic, &live, None, &HashSet::new(), &table.dependencies).contains_key(&owner))
+}
+
 /// Recreating a missing child always allocates a new identity. A former
 /// subtree cannot safely be reparented to that identity without reviewing
 /// every reference. Offer Keep for those cases.
@@ -489,11 +516,13 @@ async fn recreate(
         data.insert(name.clone(), cell);
     }
     if !data.contains_key(owner_column) { return Err(stale()) }
-    let terms = copied_fields::restore(tx, table_id, member.id, member.version).await?;
+    let terms = copied_fields::restore(
+        tx, table_id, member.id, &original, &table.source, &table.columns, &table.copies, &HashSet::new(),
+    ).await?;
     if terms.changed.iter().any(|name| !saved.values().any(|field| &field.physical == name)) {
         return Err(incomplete());
     }
-    copied_fields::authorize_restore(tx, role, table_id, &terms.changed.iter().cloned().collect()).await?;
+    copied_fields::authorize_restore(tx, role, table_id, &terms.changed).await?;
     let inserted = insert_row_in_transaction(pool, tx, TransactionalInsert {
         profile_name: request.profile_name.clone(), table_name: table.target.table_name.clone(),
         row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), terms: &terms },
@@ -529,18 +558,40 @@ async fn recreate(
     Ok(id)
 }
 
-// Inspect only saved identities. Columns added later have no value to restore.
-// Each choice is consumed once and applies to exactly one row and schema.
-fn restore_conflicts(
+enum RestoreDependency {
+    Copy { link: i64, output: i64 },
+    Companion { parent: i64, member: i64 },
+}
+
+fn restore_dependencies(
+    columns: &[TableColumnMapping], copies: &[copied_fields::Term],
+) -> Result<Vec<RestoreDependency>, Status> {
+    let names = columns.iter().map(|column| (column.physical_name.as_str(), column.id)).collect::<HashMap<_, _>>();
+    let id = |name: &str| names.get(name).copied().ok_or_else(incomplete);
+    let mut dependencies = Vec::new();
+    for term in copies {
+        dependencies.push(RestoreDependency::Copy { link: id(&term.link)?, output: term.output_id });
+    }
+    for column in columns {
+        if let Some(currency) = column.row_currency.stored_currency_column() {
+            dependencies.push(RestoreDependency::Companion { parent: column.id, member: id(currency)? });
+        } else if let Some(parent) = &column.generated_from_physical_column
+            && copies.iter().any(|term| term.output_id == column.id)
+        {
+            dependencies.push(RestoreDependency::Companion { parent: id(parent)?, member: column.id });
+        }
+    }
+    Ok(dependencies)
+}
+
+fn conflict_kinds(
     historic: &BTreeMap<i64, row_history::Field>,
     live: &BTreeMap<i64, &row_history::Field>,
-    aliases: &OutputAliases,
     posting_inputs: Option<&HashSet<String>>,
     incompatible_modes: &HashSet<i64>,
-    row: RowRestoreKeepCurrent,
-    decisions: &mut HashSet<RowRestoreKeepCurrent>,
-) -> Vec<RowRestoreConflict> {
-    historic.values().filter(|old| !common::system_column::is_system_column(&old.physical))
+    dependencies: &[RestoreDependency],
+) -> BTreeMap<i64, RowRestoreConflictKind> {
+    let mut kinds = historic.values().filter(|old| !common::system_column::is_system_column(&old.physical))
         .filter_map(|old| {
             let current = live.get(&old.id).copied();
             let kind = match current {
@@ -554,18 +605,59 @@ fn restore_conflicts(
                     RowRestoreConflictKind::CurrencyChanged,
                 Some(_) => RowRestoreConflictKind::DefinitionChanged,
             };
-            let keep = RowRestoreKeepCurrent { column_id: old.id, ..row };
-            let saved = old.history_field(current.map(|now| now.name.clone()));
-            let current = current.map(|now| {
-                let mut field = now.history_field(Some(now.name.clone()));
-                field.value = Some(now.public_cell(aliases, &now.name).to_proto());
-                field
-            });
-            Some(RowRestoreConflict {
-                keep: Some(keep), kind: kind.into(), saved: Some(saved), current,
-                resolved: decisions.remove(&keep),
-            })
-        }).collect()
+            Some((old.id, kind))
+        }).collect::<BTreeMap<_, _>>();
+
+    // Keep an amount and its currency together. Independent copies can
+    // retain different versions of one product, but a retained price must
+    // never be attached to a different product. Follow nested copies too.
+    loop {
+        let count = kinds.len();
+        for dependency in dependencies {
+            let retained = |id| kinds.contains_key(&id) || !historic.contains_key(&id);
+            let (a, b) = match *dependency {
+                RestoreDependency::Companion { parent, member } if retained(parent) || retained(member) =>
+                    (parent, member),
+                RestoreDependency::Copy { link, output } if retained(link)
+                    || retained(output) && historic.get(&link).and_then(|field| field.value.link_id())
+                        != live.get(&link).and_then(|field| field.value.link_id()) =>
+                    (link, output),
+                _ => continue,
+            };
+            for id in [a, b] {
+                if historic.contains_key(&id) {
+                    kinds.entry(id).or_insert(RowRestoreConflictKind::DefinitionChanged);
+                }
+            }
+        }
+        if count == kinds.len() { return kinds }
+    }
+}
+
+// Each choice is consumed once and applies to exactly one row and schema.
+fn restore_conflicts(
+    historic: &BTreeMap<i64, row_history::Field>,
+    live: &BTreeMap<i64, &row_history::Field>,
+    aliases: &OutputAliases,
+    kinds: &BTreeMap<i64, RowRestoreConflictKind>,
+    row: RowRestoreKeepCurrent,
+    decisions: &mut HashSet<RowRestoreKeepCurrent>,
+) -> Vec<RowRestoreConflict> {
+    kinds.iter().map(|(&id, &kind)| {
+        let old = &historic[&id];
+        let current = live.get(&id).copied();
+        let keep = RowRestoreKeepCurrent { column_id: old.id, ..row };
+        let saved = old.history_field(current.map(|now| now.name.clone()));
+        let current = current.map(|now| {
+            let mut field = now.history_field(Some(now.name.clone()));
+            field.value = Some(now.public_cell(aliases, &now.name).to_proto());
+            field
+        });
+        RowRestoreConflict {
+            keep: Some(keep), kind: kind.into(), saved: Some(saved), current,
+            resolved: decisions.remove(&keep),
+        }
+    }).collect()
 }
 
 async fn prepare(
@@ -603,8 +695,11 @@ async fn prepare(
         let overridable = manual_before.contains_key(&old.physical);
         (saved == Some(true) && !overridable)
             || (saved.is_none() && overridable && live.get(&old.id).is_some_and(|now| now.value != old.value))
+            || (member.destination.is_none() && table.policy.owner_link_column.as_ref() == Some(&old.physical)
+                && live.get(&old.id).is_some_and(|now| now.value.link_id() != old.value.link_id()))
     }).map(|old| old.id).collect::<HashSet<_>>();
-    let conflicts = restore_conflicts(&historic, &live, &table.aliases, posting_inputs, &incompatible_modes, RowRestoreKeepCurrent {
+    let kinds = conflict_kinds(&historic, &live, posting_inputs, &incompatible_modes, &table.dependencies);
+    let conflicts = restore_conflicts(&historic, &live, &table.aliases, &kinds, RowRestoreKeepCurrent {
         table_id, row_id: id, version: member.version, row_revision: before.revision,
         schema_revision: table.schema_revision, column_id: 0,
     }, decisions);
@@ -616,10 +711,11 @@ async fn prepare(
         response.conflicts = conflicts;
     }
     if unresolved { return Ok(None) }
-    let plan = copied_fields::restore(tx, table_id, id, member.version).await?;
-    let pins: HashSet<_> = plan.changed.into_iter().collect();
-    let sources = plan.sources;
-    copied_fields::authorize_restore(tx, role, table_id, &pins).await?;
+    let copies = copied_fields::restore(
+        tx, table_id, id, snapshot, &table.source, &table.columns, &table.copies, &kinds.keys().copied().collect(),
+    ).await?;
+    let pins = &copies.changed;
+    copied_fields::authorize_restore(tx, role, table_id, pins).await?;
     let mut manual_modes = HashMap::new();
     let mut expected = BTreeMap::new();
     let mut data = HashMap::new();
@@ -631,7 +727,7 @@ async fn prepare(
         let name = &column.physical_name;
         let source_changed = pins.contains(name);
         if common::system_column::is_system_column(name) { continue }
-        if incompatible_modes.contains(&column.id) || !old.can_restore_into(now) {
+        if kinds.contains_key(&column.id) {
             // Even indirect changes (for example a recalculated value) must
             // respect an explicit choice to keep the current value.
             expected.insert(column.id, now.value.clone());
@@ -681,7 +777,7 @@ async fn prepare(
         if !move_owner && (!script_input || saved_mode == Some(true)) {
             expected.insert(column.id, old.value.clone());
         }
-        let (copy_before, copy_after) = sources.get(name).cloned().unwrap_or_default();
+        let (copy_before, copy_after) = copies.sources.get(name).cloned().unwrap_or_default();
         changes.push(RowRestoreChange {
             copy_before, copy_after, manual_before: current_mode,
             manual_after: saved_mode.filter(|_| script_input).or(current_mode),
@@ -727,7 +823,7 @@ async fn prepare(
         table_name: target.table_name.clone(),
         id, expected_revision: before.revision, data,
     };
-    Ok(Some(Edit { member, before, update, pins, sources, expected, manual_before, manual_modes }))
+    Ok(Some(Edit { member, before, update, copies, expected, manual_before, manual_modes }))
 }
 
 pub(crate) async fn run(
@@ -852,7 +948,7 @@ pub(crate) async fn run(
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
-            already_preserved, &edit.manual_modes, owner_review,
+            already_preserved, &edit.manual_modes, &edit.copies, owner_review,
         ).await?;
     }
 
@@ -940,6 +1036,38 @@ mod compatibility_tests {
     use serde_json::json;
 
     #[test]
+    fn retaining_a_copy_keeps_its_source_identity_only_when_the_product_would_change() {
+        let fields = |product: i64, kind: &str| {
+            row_history::saved_fields(&json!({
+                "$history_fields": [
+                    {"id":1, "name":"Product", "physical":"p", "field_type":"link(products)"},
+                    {"id":2, "name":"Price", "physical":"x", "field_type":kind},
+                    {"id":3, "name":"Code", "physical":"y", "field_type":"text"},
+                    {"id":4, "name":"Note", "physical":"z", "field_type":"text"}
+                ],
+                "p": product, "x": null, "y": "abc", "z": "old"
+            }), &[], &crate::capabilities::ColumnVisibility::default()).unwrap()
+        };
+        let saved = fields(7, "int").into_iter().map(|field| (field.id, field)).collect();
+        let review = |product, kind, output| {
+            let current = fields(product, kind);
+            let live = current.iter().map(|field| (field.id, field)).collect();
+            let dependencies = [
+                RestoreDependency::Copy { link: 1, output: 3 },
+                RestoreDependency::Copy { link: 1, output },
+            ];
+            conflict_kinds(&saved, &live, None, &HashSet::new(), &dependencies)
+                .into_keys().collect::<Vec<_>>()
+        };
+        // A type conflict keeps just that field if the product is the same.
+        assert_eq!(review(7, "text", 2), [2]);
+        assert_eq!(review(8, "text", 2), [1, 2, 3]);
+        // Output 5 was added later. It has no saved value to ask about.
+        assert!(review(7, "int", 5).is_empty());
+        assert_eq!(review(8, "int", 5), [1, 3]);
+    }
+
+    #[test]
     fn incompatible_fields_require_decisions_specific_to_the_row_and_schema() {
         let fields = |schema: serde_json::Value| {
             row_history::saved_fields(&json!({
@@ -963,8 +1091,10 @@ mod compatibility_tests {
             table_id: 83, row_id: i64::MAX, version: 1, row_revision: 10, schema_revision: 5, column_id: 0,
         };
         let aliases = OutputAliases::default();
-        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, None, &HashSet::new(), row, decisions);
-        let strict = restore_conflicts(&saved, &live, &aliases, None, &HashSet::from([1]), identity, &mut HashSet::new());
+        let kinds = conflict_kinds(&saved, &live, None, &HashSet::new(), &[]);
+        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, &kinds, row, decisions);
+        let strict_kinds = conflict_kinds(&saved, &live, None, &HashSet::from([1]), &[]);
+        let strict = restore_conflicts(&saved, &live, &aliases, &strict_kinds, identity, &mut HashSet::new());
         assert_eq!(strict[0].kind(), RowRestoreConflictKind::DefinitionChanged);
         assert_eq!(strict[0].keep.unwrap().column_id, 1);
         let conflicts = review(identity, &mut HashSet::new());
