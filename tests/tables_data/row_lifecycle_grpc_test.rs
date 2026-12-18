@@ -56,6 +56,32 @@ async fn reload_permissions(fixture: &Fixture) {
     rbac::reload(&fixture.pool).await.unwrap();
 }
 
+impl Fixture {
+    pub(super) async fn move_owned(&self, table: &str, id: i64, link: &str, parent: &str, destination: i64) {
+        use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
+
+        let user = actor(self, "move_owner", rbac::ADMIN).await;
+        reload_permissions(self).await;
+        let service = TablesDataService { db_pool: self.pool.clone(), indexer_tx: self.indexer.clone() };
+        let mut request = PutTableDataConfirmedRequest {
+            update: Some(PutTableDataRequest {
+                profile_name: self.profile.clone(), table_name: table.into(), id,
+                data: [(link.into(), crate::common::link_cell(destination))].into(),
+                expected_revision: self.revision(table, id).await,
+            }),
+            owner_move: Some(OwnerMoveReview {
+                destination_id: destination,
+                destination_revision: self.revision(parent, destination).await,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let preview = service.preview_owner_move(authenticated(user, request.clone())).await.unwrap().into_inner();
+        request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+        service.put_table_data_confirmed(authenticated(user, request)).await.unwrap();
+    }
+}
+
 fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
     let error = result.unwrap_err();
     assert_eq!(error.code(), code, "{error:?}");
@@ -1205,6 +1231,13 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
         }),
     });
     let old = f.revision("cards", next).await;
+    let mut unreviewed = request(old, "B").into_inner();
+    unreviewed.owner_move = None;
+    let ordinary = unreviewed.update.clone().unwrap();
+    assert_code(service.put_table_data(authenticated(admin, ordinary)).await, Code::FailedPrecondition);
+    assert_code(service.put_table_data_confirmed(authenticated(admin, unreviewed)).await, Code::FailedPrecondition);
+    assert_eq!(f.revision("receipts", id).await, revision);
+    assert_eq!(f.read("receipts", id, "card").await, first.to_string());
     f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
     let current = f.revision("cards", next).await;
     assert_code(service.preview_owner_move(request(old, "B")).await, Code::Aborted);
@@ -1415,7 +1448,7 @@ async fn restore_lists_every_membership_conflict_and_never_undoes_a_move_or_dele
     f.put("orders", id, vec![("title", text("Current"))]).await.unwrap();
     f.put("lines", locked, vec![("label", text("Locked"))]).await.unwrap();
     f.freeze("lines", locked).await.unwrap();
-    f.put("lines", moved, vec![("order", link_cell(other))]).await.unwrap();
+    f.move_owned("lines", moved, "order", "orders", other).await;
     f.delete("lines", removed).await.unwrap();
     let extra = f.post("lines", line()).await.unwrap();
 

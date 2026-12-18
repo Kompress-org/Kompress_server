@@ -1229,6 +1229,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let owner_version = super::link_positions::owner_version(
         tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, Some(&current_row_data),
     ).await?;
+    // Combined corrections validate their own preview for the entire transaction.
+    if owner_version.is_some() && review.is_none() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-move-review-required"));
+    }
     if let Some(review) = &review {
         let destination = lifecycle.owner_link_column.as_ref()
             .and_then(|column| data.get(column))

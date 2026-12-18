@@ -497,7 +497,7 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
     f.unfreeze(&lines, line, "reopen").await.unwrap();
     reconnect(&f, &lines, line).await;
-    f.put(&lines, line, vec![("invoice", link_cell(second))]).await.unwrap();
+    f.move_owned(&lines, line, "invoice", &orders, second).await;
     assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
     f.delete(&orders, first).await.unwrap();
     assert!(f.post(&lines, vec![("invoice", link_cell(first))]).await.is_err());
@@ -777,7 +777,7 @@ async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_re
     f.put(&lines, a, vec![("memo", text("Laptop 3"))]).await.unwrap();
     let c = f.post(&lines, line("Keyboard 1")).await.unwrap();
     f.snapshot(&invoices, invoice).await.unwrap();
-    f.put(&lines, a, vec![("invoice", link_cell(other))]).await.unwrap();
+    f.move_owned(&lines, a, "invoice", &invoices, other).await;
     f.delete(&lines, b).await.unwrap();
     set_single_column_alias(
         &f.pool,
@@ -889,7 +889,7 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     f.age_tree("boxes", a).await;
     f.age_tree("boxes", b).await;
     f.age_tree("orders", order).await;
-    f.put("items", first, vec![("box", link_cell(b))]).await.unwrap();
+    f.move_owned("items", first, "box", "boxes", b).await;
     assert_eq!(f.saved_versions("orders", order).await, [1]);
     assert_eq!(f.members("orders", order, 1, "boxes").await, [(a, 1), (b, 1)]);
     assert_eq!(f.members("boxes", a, 1, "items").await, [(first, 1)]);
@@ -1939,10 +1939,7 @@ async fn a_locked_owner_protects_its_lines() {
         .await
         .unwrap();
     fixture.snapshot(&lines, line).await.unwrap();
-    fixture
-        .put(&lines, draft_line, vec![("invoice", link_cell(issued))])
-        .await
-        .unwrap();
+    fixture.move_owned(&lines, draft_line, "invoice", &invoices, issued).await;
     fixture.delete(&lines, line).await.unwrap();
 }
 
