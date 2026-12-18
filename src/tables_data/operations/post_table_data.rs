@@ -910,10 +910,12 @@ async fn post_table_data_attempt(
         // Script target columns are required for INSERT, unless the server
         // supplies computed values for this writer.
         let user_value = match script_data.get(&target_column) {
-            // An overridable value left empty is filled like one left out.
+            // A duplicate only includes a script target for a manual override.
+            // An explicit empty cell there is distinct from a request to recalculate.
             Some(value)
                 if value.is_empty()
                     && computed == ComputedValues::Server
+                    && duplicate_review.is_none()
                     && !script_record.enforcement.is_strict() =>
             {
                 None

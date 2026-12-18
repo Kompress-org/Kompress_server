@@ -924,6 +924,82 @@ async fn duplicate_ids(f: &Fixture, table: &str) -> Vec<i64> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_checks_resets() {
+    use common::blueprint::ScriptEnforcement;
+    use common::proto::kompress::{table_script::PostTableScriptRequest, tables_data::RecordDuplicateRequest};
+    use server::catalog::shared::table_resolution::resolve_visible_table;
+    use super::lifecycle_policy_test::integer;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("base", "int"), column("discount", "int"), column("total", "int")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("base", "int"), column("discount", "int")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    for (table, target, script, mode) in [
+        ("orders", "discount", r#"(steel_get_column "base")"#, ScriptEnforcement::Overridable),
+        ("lines", "discount", r#"(steel_get_column "base")"#, ScriptEnforcement::Overridable),
+        ("orders", "total", r#"(decimal-mul (steel_get_column "discount") 2)"#, ScriptEnforcement::Strict),
+    ] {
+        let target_table = resolve_visible_table(&*f.pool, &f.profile, table).await.unwrap();
+        server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+            table_definition_id: target_table.table_definition_id,
+            target_column: target.into(), script: script.into(), enforcement: mode.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let order = f.post("orders", vec![
+        ("base", integer(10)), ("discount", integer(15)), ("total", integer(30)),
+    ]).await.unwrap();
+    f.post("lines", vec![
+        ("order", link_cell(order)), ("base", integer(12)), ("discount", integer(9)),
+    ]).await.unwrap();
+    let admin = actor(&f, "duplicate_scripts", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        data: [("base".into(), integer(20))].into(), ..Default::default()
+    };
+    for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (None, true, 20)] {
+        let mut args = request.clone();
+        if let Some(value) = value {
+            args.data.insert("discount".into(), integer(value));
+        }
+        if reset {
+            args.reset_script_columns.push("DISCOUNT".into());
+        }
+        let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+        assert_eq!(preview.rows[0].changes.iter().any(|change| change.column == "discount"), expected != 15);
+        args.preview_token = preview.preview_token;
+        if reset {
+            let mut changed = args.clone();
+            changed.reset_script_columns.clear();
+            assert_code(service.duplicate_record(duplicate_confirmation(admin, changed, Uuid::new_v4())).await,
+                Code::FailedPrecondition);
+        }
+        let copied = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+        assert_eq!(f.read("orders", copied.new_id, "discount").await, expected.to_string());
+        assert_eq!(f.read("orders", copied.new_id, "total").await, (expected * 2).to_string());
+        let child = *duplicate_ids(&f, "lines").await.last().unwrap();
+        assert_eq!(f.read("lines", child, "order").await, copied.new_id.to_string());
+        assert_eq!(f.read("lines", child, "discount").await, "9");
+    }
+    for (input, resets) in [
+        (Some("total"), vec![]), (Some("discount"), vec!["discount"]), (None, vec!["base"]),
+        (None, vec!["discount", "DISCOUNT"]), (None, vec!["missing"]),
+    ] {
+        let mut invalid = request.clone();
+        if let Some(input) = input {
+            invalid.data.insert(input.into(), integer(88));
+        }
+        invalid.reset_script_columns = resets.into_iter().map(String::from).collect();
+        assert_code(service.preview_record_duplicate(authenticated(admin, invalid)).await, Code::InvalidArgument);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn duplicate_preserves_both_instants_in_a_repeated_bratislava_hour() {
     use common::proto::kompress::tables_data::RecordDuplicateRequest;
     use crate::common::{link_cell, temporal_cell};

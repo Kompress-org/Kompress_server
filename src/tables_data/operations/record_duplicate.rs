@@ -2,6 +2,7 @@
 //! a serializable transaction. Only a matching confirmation may commit.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+use common::blueprint::ScriptEnforcement;
 use common::field_type::FieldType;
 use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::kompress::tables_data::{
@@ -246,6 +247,7 @@ fn payload_hash(request: &RecordDuplicateRequest, actor: Uuid) -> Result<Vec<u8>
     let bytes = serde_json::to_vec(&(
         "duplicate-record", actor, &request.profile_name, &request.table_name,
         request.id, request.expected_revision, fields, request.include_posting_children, request.refresh_copied,
+        &request.reset_script_columns,
     )).map_err(internal)?;
     Ok(Sha256::digest(bytes).to_vec())
 }
@@ -351,9 +353,20 @@ async fn plan(
         let names = ColumnNames::from_mappings(&columns)?;
         let visible = crate::capabilities::for_table_on(tx, table_id).await?
             .column_visibility(&source.relation, &columns)?;
-        let scripts: HashSet<String> = sqlx::query_scalar(
-            "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
-        ).bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?.into_iter().collect();
+        // The override table identifies manual cells. Read their typed values from the
+        // source row, never from the display text stored with an override warning.
+        let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+        let scripts = sqlx::query_as::<_, (String, String, Vec<i64>)>(
+            "SELECT script.target_column, script.enforcement, ARRAY(
+                 SELECT entry.row_id FROM table_row_script_overrides entry
+                 WHERE entry.table_definition_id = script.table_definitions_id
+                   AND entry.target_column = script.target_column AND entry.row_id = ANY($2)
+             ) FROM table_scripts script WHERE script.table_definitions_id = $1",
+        ).bind(table_id).bind(&ids).fetch_all(&mut **tx).await.map_err(internal)?
+            .into_iter().map(|(column, enforcement, rows)| {
+                let mode = ScriptEnforcement::try_from(enforcement).map_err(internal)?;
+                Ok((column, (mode, rows.into_iter().collect::<HashSet<_>>())))
+            }).collect::<Result<HashMap<_, _>, Status>>()?;
         let projection_rows: Vec<(String, String, i16)> = sqlx::query_as(
             "SELECT output.physical_name, link.physical_name, projection.mode
              FROM table_definition_link_projections projection
@@ -372,7 +385,8 @@ async fn plan(
         for column in physical_column_definitions(&stored, &columns)? {
             let column = ColumnDeclaration::from_request(column)?;
             let name = &column.name;
-            if common::system_column::is_system_column(name) || scripts.contains(name)
+            if common::system_column::is_system_column(name)
+                || scripts.get(name).is_some_and(|(mode, _)| mode.is_strict())
                 || is_ledger_backed(&column) || projections.contains_key(name)
             {
                 continue;
@@ -408,7 +422,6 @@ async fn plan(
         }
         let required = types.keys().cloned().chain(["id".to_owned()]).collect::<HashSet<_>>();
         let (select, _) = stored_row_select(tx, table_id, &required, &types, &columns, "live.").await?;
-        let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
         let overrides = link_projections::overridable_values(tx, table_id).await?;
         let stored_copies = link_projections::stored_copies(tx, table_id, &overrides, &ids).await?;
         let live_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -431,7 +444,10 @@ async fn plan(
             let mut data = original.clone();
             // Editable unique keys must come from the draft. A child's unique
             // owner key is remapped to the new parent below.
-            data.retain(|column, _| editable.contains(column) && !unique.contains(column));
+            data.retain(|column, _| {
+                editable.contains(column) && !unique.contains(column)
+                    && scripts.get(column).is_none_or(|(_, rows)| rows.contains(&id))
+            });
             let mut stored_instants = HashSet::new();
             for (name, field_type) in &types {
                 if matches!(field_type, FieldType::Instant(_))
@@ -444,6 +460,16 @@ async fn plan(
             }
             if parent.is_none() {
                 let supplied = PhysicalRow::from_public(request_cells(request.data.clone())?, &names, &[])?;
+                for alias in &request.reset_script_columns {
+                    let column = names.physical(alias)?;
+                    // Each reset must consume one inherited override. Reject a duplicate
+                    // alias, a simultaneous replacement or resetting any other field.
+                    if !scripts.contains_key(column) || supplied.contains_key(column) || data.remove(column).is_none() {
+                        return Err(crate::i18n::status_args(Code::InvalidArgument, "server-duplicate-input",
+                            &[("column", alias.clone())]));
+                    }
+                    stored_instants.remove(column);
+                }
                 for (column, value) in supplied.into_inner() {
                     if !editable.contains(&column) {
                         return Err(crate::i18n::status_args(Code::InvalidArgument, "server-duplicate-input",
@@ -507,7 +533,7 @@ async fn plan(
             let mut reviewed = DuplicateSourceRow {
                 table_name: source.relation.clone(), id, movements, ..Default::default()
             };
-            if !copied.is_empty() {
+            if !copied.is_empty() || scripts.keys().any(|name| editable.contains(name)) {
                 let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
                 ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
@@ -517,7 +543,9 @@ async fn plan(
                 }
                 for column in &columns {
                     let name = &column.physical_name;
-                    if !copied.contains_key(name) { continue }
+                    if !(copied.contains_key(name) || editable.contains(name) && scripts.contains_key(name)) {
+                        continue;
+                    }
                     let (old, new) = (&original[name], &saved[name]);
                     digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto())).map_err(internal)?);
                     if old != new {
