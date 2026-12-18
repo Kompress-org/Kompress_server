@@ -1346,6 +1346,12 @@ async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_ed
         OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
     };
     use super::lifecycle_policy_test::{integer, ledger_goods};
+    let mut changed = request(current, "C");
+    let review = changed.get_mut().owner_move.as_mut().unwrap();
+    review.preview_token = preview.preview_token.clone();
+    review.expected_values.clear();
+    assert_code(service.put_table_data_confirmed(changed).await, Code::Aborted);
+    assert_eq!(f.read("receipts", id, "card").await, first.to_string());
     use crate::common::link_cell;
     let f = Fixture::new().await;
     let (goods, receipts, first) = ledger_goods(&f).await;

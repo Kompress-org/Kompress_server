@@ -62,6 +62,7 @@ pub(crate) async fn run(
         "move", actor, &profile, table.id, table.revision, id, request.expected_revision,
         parent, old, review.destination_id, review.destination_revision,
         request.data.iter().collect::<BTreeMap<_, _>>(),
+        review.expected_values.iter().collect::<BTreeMap<_, _>>(),
         options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
     )).map_err(internal)?;
     let mut effects = Effects::new(&role, &profile);
@@ -84,6 +85,10 @@ pub(crate) async fn run(
     let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
     if !blocked {
         crate::ledgers::numeric::require_final_balances(&mut tx).await?;
+        // Equal balances can come from different ledger movements. Bind the
+        // actual copied positions even if the visible totals are unchanged.
+        let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
+        serde_json::to_writer(&mut proof, &positions).map_err(internal)?;
         preview.encode_length_delimited(&mut proof).map_err(internal)?;
         preview.preview_token = crate::digest::sha256_hex(&proof);
     }
