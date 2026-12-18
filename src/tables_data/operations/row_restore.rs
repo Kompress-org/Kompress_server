@@ -255,17 +255,30 @@ struct Membership {
 }
 
 enum MembershipWrite {
-    Recreate { member: Member, owner: i64 },
+    Recreate(Vec<Recreation>),
     Delete { table: Arc<Table>, id: i64 },
+}
+
+struct Recreation {
+    member: Member,
+    original_owner: i64,
+    // Branch-local index. Parents always precede the rows that depend on them.
+    parent: Option<usize>,
 }
 
 impl Membership {
     fn choose(
         &mut self, item: &mut RowRestoreItem, table_id: i64, schema: i64,
-        revision: i64, allowed: Option<RowRestoreAction>,
+        revision: i64, allowed: Option<RowRestoreAction>, branch: &[Recreation],
     ) -> Result<RowRestoreAction, Status> {
+        let identities = branch.iter().map(|node| {
+            let member = &node.member;
+            (member.table.target.table_definition_id, member.table.schema_revision,
+                member.id, member.version, node.original_owner, node.parent)
+        }).collect::<Vec<_>>();
         item.decision_key = crate::digest::sha256_hex(&serde_json::to_vec(&(
             table_id, schema, item.id, revision, item.version, item.issue, item.original_owner, item.current_owner,
+            identities,
         )).map_err(internal)?);
         item.choices = vec![RowRestoreAction::Keep.into()];
         if let Some(action) = allowed {
@@ -290,6 +303,33 @@ async fn permitted(
     }
 }
 
+async fn child_table(
+    tx: &mut Transaction<'_, Postgres>, role: &str, tables: &mut HashMap<i64, Arc<Table>>,
+    schema: i64, table_id: i64, column_id: i64,
+) -> Result<Arc<Table>, Status> {
+    let table = if let Some(table) = tables.get(&table_id) {
+        table.clone()
+    } else {
+        rbac::authorize_catalogue_on(tx, role, table_id, action::READ).await?;
+        let source = table_source::load(&mut **tx, table_id).await?;
+        let target = owned_history::dynamic_table(&source, table_id)?;
+        if target.schema_id != schema { return Err(stale()) }
+        let table = Table::load(tx, target, source).await?;
+        tables.insert(table_id, table.clone());
+        table
+    };
+    if !table.columns.iter().any(|column| {
+        column.id == column_id && table.visibility.is_visible(&column.display_name)
+            && table.policy.owner_link_column.as_ref() == Some(&column.physical_name)
+    }) { return Err(incomplete()) }
+    Ok(table)
+}
+
+fn saved_groups(snapshot: &serde_json::Value) -> Result<Vec<owned_history::SavedGroup>, Status> {
+    snapshot.get(owned_history::CHILDREN).cloned().map(serde_json::from_value)
+        .transpose().map(Option::unwrap_or_default).map_err(crate::error::data_loss)
+}
+
 /// Both the table and owner column must be the same physical identities.
 /// A reused table name or a newly configured ownership link cannot substitute
 /// for an old collection. Lock live members and previously moved rows too.
@@ -305,10 +345,7 @@ async fn children(
     proof: &mut Vec<u8>,
 ) -> Result<(), Status> {
     let parent = &member.table.target;
-    let groups: Vec<owned_history::SavedGroup> = match snapshot.get(owned_history::CHILDREN) {
-        Some(value) => serde_json::from_value(value.clone()).map_err(crate::error::data_loss)?,
-        None => Vec::new(),
-    };
+    let groups = saved_groups(snapshot)?;
     let mut saved = groups.into_iter()
         .map(|group| ((group.table_id, group.column_id), group.rows))
         .collect::<BTreeMap<_, _>>();
@@ -318,22 +355,7 @@ async fn children(
         let rows = saved.remove(&(table_id, column_id)).unwrap_or_default();
         if rows.len() > MAX_ITEMS - response.items.len() { return Err(limit()) }
         let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
-        let table = if let Some(table) = tables.get(&table_id) {
-            table.clone()
-        } else {
-            // Access to a parent cannot expose its restricted child rows.
-            rbac::authorize_catalogue_on(tx, role, table_id, action::READ).await?;
-            let source = table_source::load(&mut **tx, table_id).await?;
-            let target = owned_history::dynamic_table(&source, table_id)?;
-            if target.schema_id != parent.schema_id { return Err(stale()) }
-            let table = Table::load(tx, target, source).await?;
-            tables.insert(table_id, table.clone());
-            table
-        };
-        let owner_visible = table.columns.iter().any(|column| {
-            column.id == column_id && table.visibility.is_visible(&column.display_name)
-        });
-        if !owner_visible { return Err(incomplete()) }
+        let table = child_table(tx, role, tables, parent.schema_id, table_id, column_id).await?;
         let foreign_key = quote(&owner);
         let live: Vec<(i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT id, {foreign_key}, row_revision FROM {}
@@ -359,50 +381,54 @@ async fn children(
                 pending.push_back(child);
                 continue;
             }
+            response.items[slot].original_owner = Some(member.id);
+            let Some((old_owner, owner_revision)) = existing else {
+                let mut branch = match plan_recreation(
+                    tx, role, child, member.id, tables, MAX_ITEMS - slot,
+                ).await? {
+                    BranchPlan::Ready(nodes) => nodes,
+                    BranchPlan::Blocked(issue) => {
+                        response.items[slot].issue = issue.into();
+                        Vec::new()
+                    }
+                };
+                let allowed = (!branch.is_empty()).then_some(RowRestoreAction::Recreate);
+                let choice = membership.choose(&mut response.items[slot], table_id, table.schema_revision, 0, allowed, &branch)?;
+                for node in branch.iter_mut().skip(1) {
+                    let nested = &mut node.member;
+                    let index = add_item(response, &nested.table.target.table_name, nested.id,
+                        nested.version, RowRestoreIssue::Unspecified)?;
+                    nested.slot = Some(index);
+                    response.items[index].original_owner = Some(node.original_owner);
+                    response.items[index].recreate_parent_index = Some((slot + node.parent.ok_or_else(incomplete)?) as u32);
+                }
+                if choice == RowRestoreAction::Recreate {
+                    membership.operations.push(MembershipWrite::Recreate(branch));
+                }
+                continue;
+            };
             let item = &mut response.items[slot];
-            item.original_owner = Some(member.id);
-            item.current_owner = existing.map(|(owner, _)| owner);
+            item.current_owner = Some(old_owner);
             let allowed = if table.posts {
                 item.issue = RowRestoreIssue::Ledger.into();
                 None
-            } else if let Some((old_owner, _)) = existing {
-                if permitted(tx, role, table_id, action::UPDATE).await?
-                    && row_locks::owners_editable(tx, table_id, row.id).await?
-                {
-                    if can_move_back(tx, &child, column_id).await? {
-                        // Both owners' revisions participate in the confirmation,
-                        // even if the resulting visible links happen to be equal.
-                        let old = member.table.current(tx, old_owner).await?;
-                        proof.extend_from_slice(&old.revision.to_be_bytes());
-                        Some(RowRestoreAction::MoveBack)
-                    } else {
-                        item.issue = RowRestoreIssue::Unavailable.into();
-                        None
-                    }
-                } else {
-                    item.issue = RowRestoreIssue::Restricted.into();
-                    None
-                }
-            } else if permitted(tx, role, table_id, action::INSERT).await? {
-                let old = row_history::snapshot(tx, table_id, row.id, row.version).await?;
-                if let Some(old) = old && can_recreate(&old, &table)? {
-                    Some(RowRestoreAction::Recreate)
-                } else {
-                    item.issue = RowRestoreIssue::Unavailable.into();
-                    None
-                }
-            } else {
+            } else if !permitted(tx, role, table_id, action::UPDATE).await?
+                || !row_locks::owners_editable(tx, table_id, row.id).await?
+            {
                 item.issue = RowRestoreIssue::Restricted.into();
                 None
+            } else if can_move_back(tx, &child, column_id).await? {
+                let old = member.table.current(tx, old_owner).await?;
+                proof.extend_from_slice(&old.revision.to_be_bytes());
+                Some(RowRestoreAction::MoveBack)
+            } else {
+                item.issue = RowRestoreIssue::Unavailable.into();
+                None
             };
-            match membership.choose(item, table_id, table.schema_revision, existing.map_or(0, |(_, rev)| rev), allowed)? {
-                RowRestoreAction::MoveBack => pending.push_back(Member {
+            if membership.choose(item, table_id, table.schema_revision, owner_revision, allowed, &[])? == RowRestoreAction::MoveBack {
+                pending.push_back(Member {
                     destination: Some((member.table.clone(), member.id)), ..child
-                }),
-                RowRestoreAction::Recreate => membership.operations.push(MembershipWrite::Recreate {
-                    member: child, owner: member.id,
-                }),
-                _ => {}
+                });
             }
         }
         for (id, (_, revision)) in live {
@@ -420,7 +446,7 @@ async fn children(
                 item.issue = RowRestoreIssue::Restricted.into();
                 None
             };
-            if membership.choose(item, table_id, table.schema_revision, revision, allowed)? == RowRestoreAction::DeleteExtra {
+            if membership.choose(item, table_id, table.schema_revision, revision, allowed, &[])? == RowRestoreAction::DeleteExtra {
                 membership.operations.push(MembershipWrite::Delete { table: table.clone(), id });
             }
         }
@@ -435,7 +461,7 @@ async fn children(
         rbac::authorize_catalogue_on(tx, role, id, action::READ).await?;
         for row in rows {
             let slot = add_item(response, &name, row.id, row.version, RowRestoreIssue::Unavailable)?;
-            membership.choose(&mut response.items[slot], id, member.table.schema_revision, 0, None)?;
+            membership.choose(&mut response.items[slot], id, member.table.schema_revision, 0, None, &[])?;
         }
     }
     Ok(())
@@ -461,25 +487,82 @@ async fn can_move_back(conn: &mut PgConnection, member: &Member, owner: i64) -> 
         && !conflict_kinds(&historic, &live, None, &HashSet::new(), &table.dependencies).contains_key(&owner))
 }
 
-/// Recreating a missing child always allocates a new identity. A former
-/// subtree cannot safely be reparented to that identity without reviewing
-/// every reference. Offer Keep for those cases.
-fn can_recreate(snapshot: &serde_json::Value, table: &Table) -> Result<bool, Status> {
-    let Some(schema) = snapshot.get("$history_fields") else { return Ok(false) };
-    let saved: Vec<row_history::StoredField> = serde_json::from_value(schema.clone())
-        .map_err(crate::error::data_loss)?;
-    let groups: Vec<owned_history::SavedGroup> = snapshot.get(owned_history::CHILDREN).cloned()
-        .map(serde_json::from_value).transpose().map_err(crate::error::data_loss)?.unwrap_or_default();
-    Ok(groups.iter().all(|group| group.rows.is_empty())
-        && saved.iter().all(|old| common::system_column::is_system_column(&old.physical)
+enum BranchPlan {
+    Ready(Vec<Recreation>),
+    Blocked(RowRestoreIssue),
+}
+
+/// Walk only the verified historical ownership edges. A moved descendant still
+/// exists, so recreating a copy of it would silently duplicate business data.
+async fn plan_recreation(
+    tx: &mut Transaction<'_, Postgres>, role: &str, root: Member, owner: i64,
+    tables: &mut HashMap<i64, Arc<Table>>, capacity: usize,
+) -> Result<BranchPlan, Status> {
+    let mut branch = vec![Recreation { member: root, original_owner: owner, parent: None }];
+    let mut seen = HashSet::new();
+    let mut index = 0;
+    while index < branch.len() {
+        let member = &branch[index].member;
+        let table = member.table.clone();
+        let table_id = table.target.table_definition_id;
+        let id = member.id;
+        if !seen.insert((table_id, id)) { return Err(incomplete()) }
+        if table.posts { return Ok(BranchPlan::Blocked(RowRestoreIssue::Ledger)) }
+        if !permitted(tx, role, table_id, action::INSERT).await? {
+            return Ok(BranchPlan::Blocked(RowRestoreIssue::Restricted));
+        }
+        let Some(snapshot) = row_history::snapshot(tx, table_id, id, member.version).await? else {
+            return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
+        };
+        let Some(schema) = snapshot.get("$history_fields") else {
+            return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
+        };
+        let saved: Vec<row_history::StoredField> = serde_json::from_value(schema.clone())
+            .map_err(crate::error::data_loss)?;
+        if !saved.iter().all(|old| common::system_column::is_system_column(&old.physical)
             || table.columns.iter().any(|column| {
                 column.id == old.id && column.physical_name == old.physical
                     && column.field_type == old.field_type && table.visibility.is_visible(&column.display_name)
-            })))
+            }))
+        {
+            return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
+        }
+        let groups = saved_groups(&snapshot)?;
+        if groups.iter().any(|group| !group.rows.is_empty()) {
+            let schema = table.target.schema_id;
+            let links = row_locks::owned_child_links(tx, table_id, schema).await?;
+            for group in groups.into_iter().filter(|group| !group.rows.is_empty()) {
+                if group.rows.len() > capacity - branch.len() { return Err(limit()) }
+                if !links.iter().any(|(t, c, _)| (*t, *c) == (group.table_id, group.column_id)) {
+                    return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
+                }
+                if !permitted(tx, role, group.table_id, action::READ).await? {
+                    return Ok(BranchPlan::Blocked(RowRestoreIssue::Restricted));
+                }
+                let child = child_table(tx, role, tables, schema, group.table_id, group.column_id).await?;
+                let ids = group.rows.iter().map(|row| row.id).collect::<Vec<_>>();
+                let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE NOT deleted AND {} AND id = ANY($1))",
+                    child.source.physical_relation(), child.source.scope_predicate(),
+                ))).bind(&ids).fetch_one(&mut **tx).await.map_err(internal)?;
+                if exists { return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable)) }
+                for row in group.rows {
+                    branch.push(Recreation {
+                        member: Member {
+                            table: child.clone(), id: row.id, version: row.version, slot: None, destination: None,
+                        },
+                        original_owner: id, parent: Some(index),
+                    });
+                }
+            }
+        }
+        index += 1;
+    }
+    Ok(BranchPlan::Ready(branch))
 }
 
 async fn recreate(
-    pool: &PgPool, tx: &mut Transaction<'_, Postgres>, member: &Member, owner: i64,
+    pool: &PgPool, tx: &mut Transaction<'_, Postgres>, node: &Recreation, owner: i64,
     request: &RowRestoreRequest, actor: Uuid, role: &str, phone_country: &str,
     indexer: &mpsc::Sender<IndexCommand>, response: &mut RowRestoreResponse, proof: &mut Vec<u8>,
 ) -> Result<i64, Status> {
@@ -487,6 +570,7 @@ async fn recreate(
     use crate::catalog::shared::row_data::PhysicalRow;
     use super::post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction};
 
+    let member = &node.member;
     let table = &member.table;
     let table_id = table.target.table_definition_id;
     let original = row_history::snapshot(tx, table_id, member.id, member.version).await?.ok_or_else(stale)?;
@@ -502,7 +586,7 @@ async fn recreate(
         let manual = original["$script_manual"].get(name).and_then(serde_json::Value::as_bool) == Some(true);
         if manual && !modes.contains_key(name) { return Err(incomplete()) }
         if name == owner_column {
-            if old.value.link_id() != Some(owner) { return Err(stale()) }
+            if old.value.link_id() != Some(node.original_owner) { return Err(stale()) }
             data.insert(name.clone(), Cell::Link { id: owner, version: None });
             continue;
         }
@@ -516,9 +600,12 @@ async fn recreate(
         data.insert(name.clone(), cell);
     }
     if !data.contains_key(owner_column) { return Err(stale()) }
-    let terms = copied_fields::restore(
-        tx, table_id, member.id, &original, &table.source, &table.columns, &table.copies, &HashSet::new(),
+    let mut terms = copied_fields::restore(
+        tx, table_id, None, &original, &table.source, &table.columns, &table.copies, &HashSet::new(),
     ).await?;
+    if node.parent.is_some() {
+        terms.remap_owner(owner_column, owner, &table.copies);
+    }
     if terms.changed.iter().any(|name| !saved.values().any(|field| &field.physical == name)) {
         return Err(incomplete());
     }
@@ -530,6 +617,7 @@ async fn recreate(
         user_timezone: "UTC".into(), phone_country: Some(phone_country.to_owned()),
     }, indexer, &mut LinkDisplayCache::default()).await?;
     let id = inserted.inserted_id;
+    if !terms.matches_restore(tx, table_id, id).await? { return Err(incomplete()) }
     let after = table.current(tx, id).await?;
     let actual_modes = super::script_overrides::manual_modes(tx, table_id, id).await?;
     if !after.fields.iter().any(|field| &field.physical == owner_column && field.value.link_id() == Some(owner)) {
@@ -538,11 +626,14 @@ async fn recreate(
     let item = &mut response.items[member.slot.ok_or_else(incomplete)?];
     for field in after.fields {
         if common::system_column::is_system_column(&field.physical) { continue }
+        // The parent index already names this link. The preview's generated
+        // primary key will be different when the confirmed transaction runs.
+        if node.parent.is_some() && &field.physical == owner_column { continue }
         let manual_after = actual_modes.get(&field.physical).copied();
         if let Some(old) = saved.get(&field.id) {
             let manual = original["$script_manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
             if !old.can_restore_into(&field)
-                || terms.changed.contains(&field.physical) && !old.value.same_value(&field.value)
+                || terms.changed.contains(&field.physical) && !copied_fields::same_copy(&old.value, &field.value)
                 || manual == Some(true) && (manual_after != manual || old.value != field.value)
             {
                 return Err(incomplete());
@@ -712,7 +803,7 @@ async fn prepare(
     }
     if unresolved { return Ok(None) }
     let copies = copied_fields::restore(
-        tx, table_id, id, snapshot, &table.source, &table.columns, &table.copies, &kinds.keys().copied().collect(),
+        tx, table_id, Some(id), snapshot, &table.source, &table.columns, &table.copies, &kinds.keys().copied().collect(),
     ).await?;
     let pins = &copies.changed;
     copied_fields::authorize_restore(tx, role, table_id, pins).await?;
@@ -880,7 +971,7 @@ pub(crate) async fn run(
             if let Some(slot) = member.slot {
                 let item = &mut response.items[slot];
                 item.issue = RowRestoreIssue::Unavailable.into();
-                membership.choose(item, table_id, member.table.schema_revision, 0, None)?;
+                membership.choose(item, table_id, member.table.schema_revision, 0, None, &[])?;
                 continue;
             }
             return Err(row_history::missing());
@@ -899,7 +990,7 @@ pub(crate) async fn run(
                 if matches!(item.issue(), RowRestoreIssue::Ledger | RowRestoreIssue::Restricted) {
                     if edit.member.destination.is_some() { return Err(incomplete()) }
                     item.changes.clear();
-                    membership.choose(item, table_id, edit.member.table.schema_revision, edit.before.revision, None)?;
+                    membership.choose(item, table_id, edit.member.table.schema_revision, edit.before.revision, None, &[])?;
                     continue;
                 }
             }
@@ -955,15 +1046,23 @@ pub(crate) async fn run(
     let mut notifications = Vec::new();
     for operation in membership.operations {
         match operation {
-            MembershipWrite::Recreate { member, owner } => {
-                let id = recreate(
-                    pool, &mut tx, &member, owner, &request, actor, role, phone_country, indexer,
-                    &mut response, &mut proof,
-                ).await?;
-                notifications.push(IndexCommand::AddOrUpdate(IndexCommandData {
-                    profile_name: request.profile_name.clone(),
-                    table_name: member.table.target.table_name.clone(), row_id: id,
-                }));
+            MembershipWrite::Recreate(branch) => {
+                let mut created = Vec::with_capacity(branch.len());
+                for node in &branch {
+                    let owner = match node.parent {
+                        Some(index) => *created.get(index).ok_or_else(incomplete)?,
+                        None => node.original_owner,
+                    };
+                    let id = recreate(
+                        pool, &mut tx, node, owner, &request, actor, role, phone_country, indexer,
+                        &mut response, &mut proof,
+                    ).await?;
+                    created.push(id);
+                    notifications.push(IndexCommand::AddOrUpdate(IndexCommandData {
+                        profile_name: request.profile_name.clone(),
+                        table_name: node.member.table.target.table_name.clone(), row_id: id,
+                    }));
+                }
             }
             MembershipWrite::Delete { table, id } => {
                 // A move within this same tree may also appear as an extra

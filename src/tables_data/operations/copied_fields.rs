@@ -151,6 +151,7 @@ fn source_details(
         entry_id: position.ledger_entry_ids.get(column).copied().flatten(),
         overridden,
         underlying_value: if overridden { copied.map(Cell::to_proto) } else { None },
+        from_recreated_owner: false,
     }
 }
 
@@ -163,9 +164,31 @@ pub(super) struct Plan {
     // Physical link versions only change on restore, never on a field refresh.
     roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
     positions: BTreeMap<String, Option<LinkPosition>>,
+    remapped_outputs: BTreeSet<String>,
+    remapped_owner: Option<(String, i64)>,
 }
 
 impl Plan {
+    /// A newly recreated parent has its own identity and generation. Let the
+    /// insert resolve that edge, while retaining the historical manual values.
+    pub(super) fn remap_owner(&mut self, owner: &str, id: i64, fields: &[Term]) {
+        if let Some((key, _, _)) = self.roots.remove(owner) {
+            self.positions.remove(&key);
+            self.remapped_owner = Some((key, id));
+            self.sources.remove(owner);
+        }
+        for field in fields.iter().filter(|term| term.link == owner) {
+            self.positions.remove(&field.pin());
+            if let Some((_, Some(source))) = self.sources.get_mut(&field.output) {
+                source.from_recreated_owner = true;
+            }
+            if let Some(replacement) = self.replacements.get_mut(&field.output) {
+                replacement.target = Some(id);
+                self.remapped_outputs.insert(field.output.clone());
+            }
+        }
+    }
+
     pub(super) fn prepare(
         &self,
         writes: &mut LinkWrites,
@@ -185,6 +208,15 @@ impl Plan {
         // retained outputs out of the recalculation context as well.
         writes.projections.retain(|write| !self.retained.contains_key(&write.output_physical_name));
         for (output, replacement) in &self.replacements {
+            if self.remapped_outputs.contains(output) {
+                // Never claim that a new source supplied a different old value.
+                if !writes.projections.iter().any(|write| &write.output_physical_name == output
+                    && write.target_row_id == replacement.target && same_copy(&write.cell, &replacement.copied))
+                {
+                    return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-incomplete"));
+                }
+                continue;
+            }
             writes.projections.retain(|write| &write.output_physical_name != output);
             writes.projections.push(ProjectionWrite {
                 target_row_id: replacement.target,
@@ -370,14 +402,28 @@ pub(super) async fn authorize_restore(
     Ok(())
 }
 
+// Link generations are checked in the position map. For scalar copies, keep
+// even the distinction between an empty string and a database NULL.
+pub(super) fn same_copy(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Link { id: left, .. }, Cell::Link { id: right, .. }) => left == right,
+        _ => a == b,
+    }
+}
+
 impl Plan {
     // Verify both sides of a partial restore. A matching displayed value
     // can hide a different ledger movement or a lost manual override.
     pub(super) async fn matches_restore(
         &self, conn: &mut PgConnection, table: i64, id: i64,
     ) -> Result<bool, Status> {
-        if !self.changed.is_empty() {
+        if !self.changed.is_empty() || self.remapped_owner.is_some() {
             let positions = link_positions::stored(conn, table, id).await?;
+            if let Some((key, owner)) = &self.remapped_owner
+                && positions.get(key).map(|pos| pos.id) != Some(*owner)
+            {
+                return Ok(false);
+            }
             if self.positions.iter().any(|(key, expected)| positions.get(key) != expected.as_ref()) {
                 return Ok(false);
             }
@@ -400,7 +446,7 @@ impl Plan {
 pub(super) async fn restore(
     conn: &mut PgConnection,
     table: i64,
-    id: i64,
+    current_id: Option<i64>,
     snapshot: &Value,
     source: &TableSource,
     columns: &[TableColumnMapping],
@@ -413,7 +459,12 @@ pub(super) async fn restore(
         return Ok(plan);
     }
     let saved = saved_positions(snapshot)?;
-    let live = link_positions::stored(conn, table, id).await?;
+    // A replacement row starts empty. A deleted row may still have stored
+    // positions, but none of them are already present on its replacement.
+    let (live, manual) = match current_id {
+        Some(id) => (link_positions::stored(conn, table, id).await?, overrides(conn, table, id).await?),
+        None => (Positions::new(), HashMap::new()),
+    };
     let saved_schema: Vec<row_history::StoredField> = serde_json::from_value(
         snapshot.get("$history_fields").cloned().ok_or_else(unsupported)?,
     ).map_err(crate::error::data_loss)?;
@@ -437,7 +488,6 @@ pub(super) async fn restore(
         let raw = without_manual(candidate, fields)?;
         copied = read(conn, table, source, columns, &required, &raw).await?;
     }
-    let manual = overrides(conn, table, id).await?;
     for root in roots.into_iter().filter(|edge| edge.copied_values || edge.mode == LinkMode::Copied) {
         let Some(link) = columns.iter().find(|c| c.physical_name == root.column) else {
             return Err(unsupported());

@@ -2046,6 +2046,134 @@ async fn restore_requires_explicit_review_for_each_membership_difference() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn restore_missing_line_rebuilds_its_branch_with_fresh_owners_and_historical_terms() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::{RowRestoreAction, RowRestoreDecision, RowRestoreRequest};
+    use super::lifecycle_policy_test::{copied, integer};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("label", "text")]).await;
+    f.define("products", vec![column("price", "int")]).await;
+    let mut price = projected("price", "product", "price", LinkMode::Copied);
+    price.linked_value.as_mut().unwrap().overridable = true;
+    let mut label = projected("label", "line", "label", LinkMode::Copied);
+    label.linked_value.as_mut().unwrap().overridable = true;
+    f.define("discounts", vec![
+        column("line", "link(lines)"), copied("product", "products"), price, label,
+    ]).await;
+    f.define("notes", vec![column("discount", "link(discounts)"), column("reason", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    f.set_policy("notes", owned_by("discount")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
+    let product = f.post("products", vec![("price", integer(150))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id)), ("label", text("Lamp"))]).await.unwrap();
+    let discount = f.post("discounts", vec![
+        ("line", link_cell(line)), ("product", link_cell(product)), ("price", integer(130)),
+        ("label", text("Desk lamp")),
+    ]).await.unwrap();
+    let note = f.post("notes", vec![("discount", link_cell(discount)), ("reason", text("Summer"))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.delete("notes", note).await.unwrap();
+    f.delete("discounts", discount).await.unwrap();
+    f.delete("lines", line).await.unwrap();
+    f.put("products", product, vec![("price", integer(250))]).await.unwrap();
+
+    let admin = actor(&f, "restore_deleted_branch", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        version: 1, include_owned: true, ..Default::default()
+    };
+    let first = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(first.preview_token.is_empty());
+    assert_eq!(first.items.len(), 3);
+    assert_eq!(first.items[0].recreate_parent_index, None);
+    assert_eq!(first.items[1].recreate_parent_index, Some(0));
+    assert_eq!(first.items[2].recreate_parent_index, Some(1));
+    assert!(first.items[1..].iter().all(|item| item.decision_key.is_empty() && item.choices.is_empty()));
+    request.item_decisions.push(RowRestoreDecision {
+        key: first.items[0].decision_key.clone(), action: RowRestoreAction::Keep.into(),
+    });
+    let keep = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(keep.items.iter().all(|item| item.changes.is_empty()));
+    request.item_decisions[0].action = RowRestoreAction::Recreate.into();
+    let preview = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    let price = preview.items[1].changes.iter().find(|change| change.column == "price").unwrap();
+    assert_eq!(price.after, Some(integer(130)));
+    assert_eq!(price.copy_after.as_ref().unwrap().underlying_value, Some(integer(150)));
+    assert!(!price.copy_after.as_ref().unwrap().from_recreated_owner);
+    let label = preview.items[1].changes.iter().find(|change| change.column == "label").unwrap();
+    assert_eq!(label.after, Some(text("Desk lamp")));
+    let copy = label.copy_after.as_ref().unwrap();
+    assert!(copy.from_recreated_owner && copy.overridden);
+    assert_eq!(copy.underlying_value, Some(text("Lamp")));
+    assert!(preview.items[2].changes.iter().any(|change| change.after == Some(text("Summer"))));
+    // Both the preview and a failed confirmation consume real sequences.
+    // The next successful attempt must bind children to that attempt's IDs.
+    request.preview_token = "invalid".into();
+    assert_code(service.restore_row_version(authenticated(admin, request.clone())).await, Code::FailedPrecondition);
+    for table in ["lines", "discounts", "notes"] {
+        assert!(duplicate_ids(&f, table).await.is_empty());
+    }
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+    let new_line = duplicate_ids(&f, "lines").await;
+    let new_discount = duplicate_ids(&f, "discounts").await;
+    let new_note = duplicate_ids(&f, "notes").await;
+    assert_eq!((new_line.len(), new_discount.len(), new_note.len()), (1, 1, 1));
+    assert_ne!(line, new_line[0]);
+    assert_ne!(discount, new_discount[0]);
+    assert_ne!(note, new_note[0]);
+    assert_eq!(f.read("lines", new_line[0], "order").await, id.to_string());
+    assert_eq!(f.read("discounts", new_discount[0], "line").await, new_line[0].to_string());
+    assert_eq!(f.read("discounts", new_discount[0], "label").await, "Desk lamp");
+    assert_eq!(f.read("discounts", new_discount[0], "product").await, product.to_string());
+    assert_eq!(f.read("discounts", new_discount[0], "price").await, "130");
+    assert_eq!(f.read("notes", new_note[0], "discount").await, new_discount[0].to_string());
+    assert_eq!(f.read("notes", new_note[0], "reason").await, "Summer");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_missing_line_never_duplicates_a_discount_moved_elsewhere() {
+    use common::proto::kompress::tables_data::{RowRestoreAction, RowRestoreIssue, RowRestoreRequest};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("discounts", vec![column("line", "link(lines)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
+    let other = f.post("orders", vec![("title", text("Another order"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id))]).await.unwrap();
+    let destination = f.post("lines", vec![("order", link_cell(other))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", link_cell(line))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.move_owned("discounts", discount, "line", "lines", destination).await;
+    f.delete("lines", line).await.unwrap();
+    let admin = actor(&f, "restore_moved_discount", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let preview = service.preview_row_restore(authenticated(admin, RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, version: 1,
+        include_owned: true, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(preview.items[0].issue(), RowRestoreIssue::Unavailable);
+    assert_eq!(preview.items[0].choices, vec![RowRestoreAction::Keep as i32]);
+    assert!(preview.preview_token.is_empty());
+    assert_eq!(duplicate_ids(&f, "discounts").await, [discount]);
+    assert_eq!(f.read("discounts", discount, "line").await, destination.to_string());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn restoring_a_stock_card_cannot_replay_its_owned_receipt() {
     use common::proto::kompress::tables_data::{RowRestoreIssue, RowRestoreRequest};
     use super::lifecycle_policy_test::{integer, ledger_goods};
