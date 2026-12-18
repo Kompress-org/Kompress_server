@@ -65,8 +65,7 @@ fn restored_value(
     // Saved instants are UTC timestamps. The normal row writer binds civil
     // input in the provided zone, so feed it UTC civil values consistently.
     if matches!(column.field_type, FieldType::Instant(_)) {
-        let instant: jiff::Timestamp = value.parse().map_err(crate::error::data_loss)?;
-        return Ok(Cell::Temporal(instant.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string()));
+        return Ok(Cell::Temporal(crate::column_types::temporal::stored_instant_input(value)?));
     }
     if Storage::of(&column.field_type) == Some(Storage::Text) {
         return Ok(Cell::Text(value.to_owned()));

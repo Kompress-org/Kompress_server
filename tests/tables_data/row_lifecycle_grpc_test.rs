@@ -924,6 +924,40 @@ async fn duplicate_ids(f: &Fixture, table: &str) -> Vec<i64> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn duplicate_preserves_both_instants_in_a_repeated_bratislava_hour() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::{link_cell, temporal_cell};
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("arrival", "instant"), column("departure", "instant")]).await;
+    f.define("items", vec![column("order", "link(orders)"), column("scanned", "instant")]).await;
+    f.set_policy("items", owned_by("order")).await.unwrap();
+    let order = f.post("orders", vec![("arrival", temporal_cell("2026-10-25T00:30:00"))]).await.unwrap();
+    let item = f.post("items", vec![
+        ("order", link_cell(order)), ("scanned", temporal_cell("2026-10-25T01:30:00")),
+    ]).await.unwrap();
+    let admin = actor(&f, "duplicate_instants", rbac::ADMIN).await;
+    sqlx::query("UPDATE users SET timezone = 'Europe/Bratislava' WHERE id = $1")
+        .bind(admin).execute(&f.pool).await.unwrap();
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        data: [("departure".to_owned(), temporal_cell("2026-10-25T03:30:00"))].into(),
+        ..Default::default()
+    };
+    args.preview_token = service.preview_record_duplicate(authenticated(admin, args.clone()))
+        .await.unwrap().into_inner().preview_token;
+    let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+    let child = duplicate_ids(&f, "items").await[1];
+    assert_eq!(f.read("orders", copy.new_id, "arrival").await, f.read("orders", order, "arrival").await);
+    assert_eq!(f.read("items", child, "scanned").await, f.read("items", item, "scanned").await);
+    let departure = f.read("orders", copy.new_id, "departure").await;
+    assert_eq!(departure.parse::<jiff::Timestamp>().unwrap(), "2026-10-25T02:30:00Z".parse::<jiff::Timestamp>().unwrap());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_previews() {
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::tables_data::RecordDuplicateRequest;

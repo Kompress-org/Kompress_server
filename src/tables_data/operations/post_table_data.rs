@@ -317,6 +317,7 @@ pub(crate) enum IncomingRow<'a> {
     /// Editable data and trusted COPIED values read by the duplication planner.
     Duplicate {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
+        stored_instants: std::collections::HashSet<String>,
         original: Option<(i64, super::record_duplicate::OriginalTerms)>,
         review: super::record_duplicate::LedgerReview<'a>,
     },
@@ -549,6 +550,7 @@ async fn post_table_data_attempt(
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut duplicate_terms = None;
+    let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
@@ -568,7 +570,8 @@ async fn post_table_data_attempt(
             // Rows are created live; deletion goes through `delete_table_data`.
             &[],
         )?,
-        IncomingRow::Duplicate { data, original, review } => {
+        IncomingRow::Duplicate { data, original, review, stored_instants } => {
+            inherited_instants = stored_instants;
             duplicate_terms = original;
             duplicate_review = Some(review);
             data
@@ -1123,8 +1126,9 @@ async fn post_table_data_attempt(
             storage,
             mapping: money_mappings.get(col.as_str()).copied(),
         };
+        let zone = if inherited_instants.contains(&col) { "UTC" } else { user_timezone };
         if let Some((raw_value, source_timezone)) =
-            bind_cell(&mut params, cell, &column, user_timezone)?
+            bind_cell(&mut params, cell, &column, zone)?
         {
             raw_temporal_values.push((sql_column_name.to_string(), raw_value, source_timezone));
         }

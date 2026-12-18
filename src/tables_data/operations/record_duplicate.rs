@@ -171,6 +171,7 @@ struct PlannedRow {
     owner: Option<(usize, String)>,
     data: PhysicalRow<Cell>,
     terms: OriginalTerms,
+    stored_instants: HashSet<String>,
 }
 
 struct Writer<'a> {
@@ -197,6 +198,7 @@ impl Writer<'_> {
         }
         let row = IncomingRow::Duplicate {
             data: item.data,
+            stored_instants: item.stored_instants,
             original: (!self.request.refresh_copied).then_some((item.original_id, item.terms)),
             review: LedgerReview { role: self.role, owner_column, phase },
         };
@@ -441,6 +443,16 @@ async fn plan(
             // Editable unique keys must come from the draft. A child's unique
             // owner key is remapped to the new parent below.
             data.retain(|column, _| editable.contains(column) && !unique.contains(column));
+            let mut stored_instants = HashSet::new();
+            for (name, field_type) in &types {
+                if matches!(field_type, FieldType::Instant(_))
+                    && let Some(Cell::Temporal(value)) = data.get(name)
+                {
+                    let utc = crate::column_types::temporal::stored_instant_input(value)?;
+                    data.insert(name.clone(), Cell::Temporal(utc));
+                    stored_instants.insert(name.clone());
+                }
+            }
             if parent.is_none() {
                 let supplied = PhysicalRow::from_public(request_cells(request.data.clone())?, &names, &[])?;
                 for (column, value) in supplied.into_inner() {
@@ -448,6 +460,7 @@ async fn plan(
                         return Err(crate::i18n::status_args(Code::InvalidArgument, "server-duplicate-input",
                             &[("column", names.alias(&column)?.to_owned())]));
                     }
+                    stored_instants.remove(&column);
                     data.insert(column, value);
                 }
             }
@@ -507,7 +520,7 @@ async fn plan(
                 terms.values.insert(output.clone(), (version_column.clone(), copied_value.clone()));
             }
             let item = PlannedRow {
-                original_id: id, table_name: source.relation.clone(), owner, data, terms,
+                original_id: id, table_name: source.relation.clone(), owner, data, terms, stored_instants,
             };
             let mut movements = Vec::new();
             if can_post {
