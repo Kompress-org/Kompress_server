@@ -251,3 +251,38 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     ambiguous.path.push("product".into());
     assert_code(service.get_ledger_position(authenticated(admin, ambiguous)).await, Code::InvalidArgument);
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_refresh() {
+    let f = Fixture::new().await;
+    f.define("products", vec![column("price", "int")]).await;
+    f.define("lines", vec![
+        copied("product", "products"), projected("amount", "product", "price", LinkMode::Copied),
+    ]).await;
+    let product = f.post("products", vec![("price", integer(100))]).await.unwrap();
+    let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    f.freeze("lines", line).await.unwrap();
+    f.put("products", product, vec![("price", integer(150))]).await.unwrap();
+    let admin = actor(&f, "copy_admin", rbac::ADMIN).await;
+    let reader = actor(&f, "copy_reader", rbac::GUEST).await;
+    super::grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, "lines"), rbac::action::READ).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let refresh = review(&f, line, "amount", CopiedFieldAction::Refresh).await;
+    let inspect = CopiedFieldsRequest { selections: vec![], ..refresh.clone() };
+    assert_code(service.preview_copied_fields(authenticated(reader, inspect.clone())).await, Code::PermissionDenied);
+    super::grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, "products"), rbac::action::READ).await;
+    reload_permissions(&f).await;
+    let view = service.preview_copied_fields(authenticated(reader, inspect.clone())).await.unwrap().into_inner();
+    assert!(view.preview_token.is_empty());
+    assert_eq!(view.fields[0].copied, Some(integer(100)));
+    assert_eq!(view.fields[0].latest, Some(integer(150)));
+    let pin = service.get_ledger_position(authenticated(reader, source(&inspect, "amount"))).await.unwrap().into_inner();
+    assert_eq!((pin.row_id, pin.row_version), (product, view.fields[0].source_version));
+    assert_code(service.preview_copied_fields(authenticated(reader, refresh.clone())).await, Code::PermissionDenied);
+    assert_code(service.preview_copied_fields(authenticated(admin, refresh)).await, Code::FailedPrecondition);
+    let illegal = CopiedFieldsRequest { preview_token: "unused".into(), ..inspect.clone() };
+    assert!(service.apply_copied_fields(authenticated(admin, illegal)).await.is_err());
+    assert_eq!(f.revision("lines", line).await, inspect.expected_revision);
+}

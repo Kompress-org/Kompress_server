@@ -484,24 +484,33 @@ pub(crate) async fn run(
     let table = super::ledger_correction::Table::for_review(
         &mut tx, role, &request.profile_name, &request.table_name,
     ).await?;
-    rbac::authorize_catalogue_on(&mut tx, role, table.id, action::UPDATE).await?;
+    // An empty preview only inspects the saved sources. Table::for_review
+    // checks READ here, and each referenced table is authorized below.
+    let inspect = request.selections.is_empty();
+    if inspect && apply { return Err(stale()) }
+    if !inspect {
+        rbac::authorize_catalogue_on(&mut tx, role, table.id, action::UPDATE).await?;
+    }
     let id = request.id;
+    let lock = if inspect { "FOR SHARE" } else { "FOR UPDATE" };
     let (revision, raw): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision, to_jsonb(live) FROM {} live
-         WHERE id = $1 AND NOT deleted AND {} FOR UPDATE",
+         WHERE id = $1 AND NOT deleted AND {} {lock}",
         table.source.physical_relation(), table.source.scope_predicate(),
     ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
     if revision != request.expected_revision { return Err(stale()) }
-    let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut *tx, table.id).await?;
-    crate::tables_data::row_locks::guard_stored_owners(
-        &mut tx, &table.source, table.id, &policy, id,
-    ).await?;
     let names = ColumnNames::from_mappings(&table.columns)?;
     let mut choices = selections(&request, &names)?;
-    crate::tables_data::row_locks::guard_row_mutation(
-        &mut tx, table.source.schema_id, table.id, id,
-        &choices.keys().cloned().collect::<Vec<_>>(), crate::tables_data::row_locks::RowMutationKind::Update,
-    ).await?;
+    if !inspect {
+        let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut *tx, table.id).await?;
+        crate::tables_data::row_locks::guard_stored_owners(
+            &mut tx, &table.source, table.id, &policy, id,
+        ).await?;
+        crate::tables_data::row_locks::guard_row_mutation(
+            &mut tx, table.source.schema_id, table.id, id,
+            &choices.keys().cloned().collect::<Vec<_>>(), crate::tables_data::row_locks::RowMutationKind::Update,
+        ).await?;
+    }
     let fields = terms(&mut tx, table.id).await?;
     let current = link_positions::stored(&mut tx, table.id, id).await?;
     let mut latest = Positions::new();
@@ -618,7 +627,7 @@ pub(crate) async fn run(
         plan.changed.insert(name.clone());
     }
     if !choices.is_empty() { return Err(unsupported()) }
-    if plan.changed.is_empty() {
+    if inspect || plan.changed.is_empty() {
         if apply { return Err(stale()) }
         tx.rollback().await.map_err(internal)?;
         return Ok(result);
