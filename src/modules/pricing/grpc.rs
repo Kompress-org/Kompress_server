@@ -94,6 +94,25 @@ impl Pricing for PricingService {
         Ok(Response::new(result))
     }
 
+    async fn preview_priced_owner_move(
+        &self,
+        request: Request<PutPricedRecordRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::OwnerMovePreview>, Status> {
+        use crate::tables_data::operations::owner_move;
+        let actor = rbac::claims(&request)?.sub;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let input = request.into_inner();
+        let row = input.row.ok_or_else(owner_move::stale)?;
+        let pricing = super::options::SaveOptions::from_proto(input.choices)?;
+        let options = super::record_api::options(&self.db_pool, &row.profile_name, pricing).await?;
+        let (_, preview) = owner_move::run(
+            &self.db_pool, &self.indexer_tx, row, actor, &preferences.timezone,
+            Some(&preferences.phone_country), input.confirmed, &input.expected_affected_profiles,
+            Some(options), input.owner_move.ok_or_else(owner_move::stale)?, false,
+        ).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn put_priced_record(
         &self,
         request: Request<PutPricedRecordRequest>,
@@ -109,6 +128,11 @@ impl Pricing for PricingService {
             action::UPDATE,
         )
         .await?;
+        if request.get_ref().owner_move.is_some() {
+            authorize_table_action(
+                &self.db_pool, &request, &row.profile_name, &row.table_name, action::READ,
+            ).await?;
+        }
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let input = request.into_inner();
         let row = input.row.ok_or_else(|| {
@@ -125,6 +149,7 @@ impl Pricing for PricingService {
             Some(&preferences.phone_country),
             input.confirmed,
             input.expected_affected_profiles,
+            input.owner_move,
         )
         .await?;
         Ok(Response::new(result))

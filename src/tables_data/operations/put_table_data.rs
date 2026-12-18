@@ -7,7 +7,7 @@ use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::catalog::shared::table_source::{TableSource, quote};
 use common::blueprint::ScriptEnforcement;
 use common::proto::kompress::table_definition::ColumnDefinition;
-use common::proto::kompress::tables_data::{PutTableDataRequest, PutTableDataResponse};
+use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction};
 
@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::catalog::shared::cell::{Cell, request_cells};
+use crate::catalog::shared::cell::Cell;
+use super::script_overrides::ScriptWrite;
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -42,6 +43,7 @@ use tracing::error;
 
 use super::cell_binding::{BoundColumn, bind_cell};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
+use super::owner_move::stale as stale_move;
 use super::{computed_value_mismatch_status, row_stale_status};
 
 struct ScriptValidationRecord {
@@ -176,6 +178,7 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
         capability_options,
         selected_by_user_id,
         ComputedValues::Supplied,
+        None,
     )
     .await
 }
@@ -202,6 +205,7 @@ pub(crate) async fn put_table_data_server_computed(
         options,
         Some(actor_id),
         ComputedValues::Server,
+        None,
     )
     .await
 }
@@ -224,14 +228,36 @@ pub(super) async fn update_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        computed, Some(transaction),
+        computed, Some(transaction), UpdatePurpose::Edit, None, None,
     ))
     .await
 }
 
+/// A restore is a validated ordinary update with one extra guarantee. The
+/// current generation is saved in this transaction even if nobody uses it.
+pub(super) async fn restore_row_in_transaction(
+    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
+    request: PutTableDataRequest,
+    actor: Uuid,
+    indexer: &mpsc::Sender<IndexCommand>,
+    phone_country: &str,
+    from_version: i64,
+    already_preserved: bool,
+    manual_modes: &HashMap<String, bool>,
+    copies: &super::copied_fields::Plan,
+    owner_review: Option<OwnerMoveReview>,
+) -> Result<PutTableDataResponse, Status> {
+    Box::pin(put_table_data_attempt_with_transaction(
+        pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
+        Some(actor), ComputedValues::Server, Some(tx),
+        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes, copies }, owner_review, None,
+    )).await
+}
+
 /// Runs once: a conflicting concurrent write fails closed as `Aborted`, and
 /// the caller reloads the row and retries.
-async fn put_table_data_attempt(
+pub(crate) async fn put_table_data_attempt(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -242,11 +268,19 @@ async fn put_table_data_attempt(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
+    review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
+    if let Some(review) = review {
+        return super::owner_move::run(
+            db_pool, indexer_tx, request, selected_by_user_id.ok_or_else(stale_move)?,
+            user_timezone, phone_country, confirmed, expected_affected_profiles,
+            capability_options, review, true,
+        ).await.map(|(response, _)| response);
+    }
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None,
+        selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
     ))
     .await
 }
@@ -302,6 +336,8 @@ struct EditHistory<'a> {
     record_id: i64,
     row_version: i64,
     shared: bool,
+    restore_from: Option<i64>,
+    already_preserved: bool,
     data_since: Option<jiff::Timestamp>,
     actor: Uuid,
     confirmed: bool,
@@ -333,10 +369,12 @@ impl EditHistory<'_> {
 
         let mut revision = None;
         if super::row_versioning::needs_snapshot_before_change(
-            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared, changed,
-        ).await? {
-            let saved = super::row_versioning::save_row_version_in_tx(
-                tx, self.target, self.source, self.record_id, self.actor,
+            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
+        ).await? && !self.already_preserved {
+            // A parent restored in this transaction may already have saved
+            // this child. Keep the edit clock update above in both cases.
+            let saved = super::row_versioning::save_before_edit(
+                tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
             ).await?;
             revision = Some(saved.row_revision);
         }
@@ -411,18 +449,31 @@ pub(super) async fn before_module_restore(
         .await
         .map_err(crate::error::internal)?;
     #[cfg(feature = "custom_eshop")]
-    let shared = crate::modules::eshop::shared_revision(tx, target.table_definition_id, record_id, _revision).await?;
+    let shared = crate::modules::eshop::shared_revision(tx, target.table_definition_id, record_id, _revision, row_version).await?;
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
     EditHistory {
-        owners: None, target, source, record_id, row_version, shared,
+        owners: None, target, source, record_id, row_version, shared, restore_from: None, already_preserved: false,
         data_since: since.map(|value| value.to_jiff()), actor,
         confirmed: false, expected_affected_profiles: &[],
     }.before_write(tx, changed).await?;
     Ok(())
 }
 
-async fn put_table_data_attempt_with_transaction(
+#[derive(Clone, Copy)]
+pub(super) enum UpdatePurpose<'a> {
+    Refresh(&'a super::copied_fields::Plan),
+    Edit,
+    Restore {
+        version: i64,
+        already_preserved: bool,
+        manual_modes: &'a HashMap<String, bool>,
+        copies: &'a super::copied_fields::Plan,
+    },
+    CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
+}
+
+pub(super) async fn put_table_data_attempt_with_transaction(
     db_pool: &PgPool,
     mut request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -434,7 +485,14 @@ async fn put_table_data_attempt_with_transaction(
     selected_by_user_id: Option<Uuid>,
     computed: ComputedValues,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    purpose: UpdatePurpose<'_>,
+    review: Option<OwnerMoveReview>,
+    mut effects_review: Option<&mut super::ledger_review::Effects>,
 ) -> Result<PutTableDataResponse, Status> {
+    let restore_from = match purpose {
+        UpdatePurpose::Restore { version, .. } => Some(version),
+        _ => None,
+    };
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
@@ -512,12 +570,8 @@ async fn put_table_data_attempt_with_transaction(
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
-    let mut data = crate::catalog::shared::row_data::PhysicalRow::from_public(
-        request_cells(std::mem::take(&mut request.data))?,
-        &column_names,
-        // Deletion goes through `delete_table_data`, where every capability
-        // checks it; an update never names `deleted`.
-        &[],
+    let (mut data, script_modes) = super::script_overrides::write_cells(
+        std::mem::take(&mut request.data), &column_names,
     )?;
     validate_user_maintained_system_table_write(
         &table_name,
@@ -651,6 +705,9 @@ async fn put_table_data_attempt_with_transaction(
     })
     .collect::<Result<Vec<_>, Status>>()?;
 
+    super::script_overrides::validate_modes(&script_modes, &column_names, |name| {
+        scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
+    })?;
     let mut required_columns = std::collections::HashSet::new();
 
     required_columns.insert("id".to_string());
@@ -765,7 +822,14 @@ async fn put_table_data_attempt_with_transaction(
         &data, Some(&current_row_data),
     ).await?;
 
-    let link_writes = super::link_projections::resolve_writes_with_versions(
+    // The restore planner has already excluded the fields the user chose
+    // to keep. Replaying the entire snapshot would discard those choices.
+    let terms = match purpose {
+        UpdatePurpose::Refresh(plan) => Some(plan),
+        UpdatePurpose::Restore { copies, .. } if !copies.changed.is_empty() => Some(copies),
+        _ => None,
+    };
+    let mut link_writes = super::link_projections::resolve_writes_with_versions(
         &mut tx,
         table_def.id,
         &data,
@@ -773,14 +837,31 @@ async fn put_table_data_attempt_with_transaction(
         &accepted_link_versions,
     )
     .await?;
+    if let Some(plan) = terms {
+        plan.prepare(&mut link_writes, &data, &current_row_data)?;
+    }
+    // Only the exchange can construct Received. Its binding is verified on
+    // this transaction before commit, including for partial conflict imports.
+    // The owner check below is independent and still applies to every writer.
+    let shop_exchange = cfg!(feature = "custom_eshop") && computed == ComputedValues::Server
+        && capability_values.is_some_and(|options| options.eshop.is_some());
+    if matches!(purpose, UpdatePurpose::Edit) && !shop_exchange && !resolved.is_global && source.storage.is_none() {
+        super::owner_move::guard_replacements(
+            tx, table_def.id, lifecycle.owner_link_column.as_deref(), &current_row_data, &data,
+            &accepted_link_versions, review.as_ref(), effects_review.as_deref_mut(),
+        ).await?;
+    }
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
     let stored_copies =
         super::link_projections::stored_copies(&mut **tx, table_def.id, &overridable, &[record_id]).await?;
-    let copied_values = super::link_projections::settle_overrides(
+    let mut copied_values = super::link_projections::settle_overrides(
         &overridable, &projection_writes, stored_copies.get(&record_id), &mut data, &column_mappings,
     )?;
+    if let Some(plan) = terms {
+        plan.settle(&mut data, stored_copies.get(&record_id), &mut copied_values);
+    }
     let current_revision = match current_row_data.get("row_revision") {
         Some(Cell::Integer(revision)) => *revision,
         _ => return Err(crate::error::internal("Stored row revision is invalid")),
@@ -805,7 +886,10 @@ async fn put_table_data_attempt_with_transaction(
     #[cfg(feature = "custom_eshop")]
     let shared = source.history() == HistoryPolicy::ManagedVersions
         && capability_state.iter().any(|state| matches!(state, crate::capabilities::ModuleWriteState::Eshop(..)))
-        && crate::modules::eshop::shared_revision(&mut tx, table_def.id, record_id, current_revision).await?;
+        && crate::modules::eshop::shared_revision(
+            &mut tx, table_def.id, record_id, current_revision,
+            current_row.try_get("__row_version").map_err(crate::error::internal)?,
+        ).await?;
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
     let saved_conversions =
@@ -868,6 +952,12 @@ async fn put_table_data_attempt_with_transaction(
     // Per overridable column: the override it now holds, or none.
     let mut override_changes = Vec::new();
     let mut changed_columns: HashSet<String> = data.keys().cloned().collect();
+    if let Some(plan) = terms {
+        changed_columns.extend(plan.changed.iter().filter(|name| {
+            final_context_data.get(*name).zip(current_row_data.get(*name))
+                .is_some_and(|(new, old)| !old.same_value(new))
+        }).cloned());
+    }
     // An overridable value changes when what the row reads changes.
     for (output, value) in &copied_values {
         if current_row_data.get(output).is_some_and(|current| current.same_value(value)) {
@@ -950,7 +1040,11 @@ async fn put_table_data_attempt_with_transaction(
         if script_record.enforcement == ScriptEnforcement::Overridable {
             // Leave untouched overridable columns and their historical override
             // records alone when neither the column nor its own-row inputs changed.
-            let touched = data.contains_key(&target_column)
+            let saved_manual = match purpose {
+                UpdatePurpose::Restore { manual_modes, .. } => manual_modes.get(&target_column).copied(),
+                _ => None,
+            };
+            let touched = saved_manual.is_some() || data.contains_key(&target_column)
                 || derived_model
                     .own_row_inputs(&target_column)
                     .iter()
@@ -969,6 +1063,7 @@ async fn put_table_data_attempt_with_transaction(
             // scripts read whichever it keeps. A server writer refreshes a
             // column nobody overrode, as it does for a strict script.
             let kept = match data.get(&target_column) {
+                _ if saved_manual == Some(false) => None,
                 Some(value) => Some((value.clone(), ComparedValueSource::Request)),
                 None => {
                     let current = current_row_data.get(&target_column).cloned().ok_or_else(|| {
@@ -988,9 +1083,23 @@ async fn put_table_data_attempt_with_transaction(
                     (!refresh).then_some((current, ComparedValueSource::StoredRow))
                 }
             };
+            let mode = script_modes.get(&target_column);
+            if mode == Some(&ScriptWrite::Reset)
+                && let Some((value, source)) = &kept
+                && !values_match(value, &script_output, target_mapping, *source)?
+            {
+                return Err(computed_value_mismatch_status("server-detail-03b9bf6b9b80", &[
+                    ("v0", target_label.to_owned()),
+                    ("v1", script_output.to_string()),
+                    ("v2", value.to_string()),
+                ]));
+            }
             let effective = match kept {
                 Some((value, source))
-                    if !values_match(&value, &script_output, target_mapping, source)? =>
+                    if saved_manual == Some(true)
+                        || mode == Some(&ScriptWrite::Manual)
+                        || (mode != Some(&ScriptWrite::Reset) && stored_overrides.contains(&target_column))
+                        || !values_match(&value, &script_output, target_mapping, source)? =>
                 {
                     override_changes.push((
                         target_column.clone(),
@@ -1157,9 +1266,31 @@ async fn put_table_data_attempt_with_transaction(
     )
     .await?;
 
+    let owner_version = super::link_positions::owner_version(
+        tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, Some(&current_row_data),
+    ).await?;
+    // Combined corrections validate their own preview for the entire transaction.
+    let reviewed_owner = review.as_ref().and_then(|approval| approval.owner.as_ref());
+    if owner_version.is_some() && reviewed_owner.is_none() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-move-review-required"));
+    }
+    if let Some(owner_review) = reviewed_owner {
+        let destination = lifecycle.owner_link_column.as_ref()
+            .and_then(|column| data.get(column))
+            .and_then(crate::tables_data::row_locks::linked_row_id);
+        let matches = owners.as_ref().and_then(|owners| owners.levels.first())
+            .is_some_and(|level| level.rows.iter().any(|owner| {
+                owner.id == owner_review.id && owner.revision == owner_review.revision
+            }));
+        if !matches || destination != Some(owner_review.id) || owner_version.is_none() {
+            return Err(stale_move());
+        }
+    }
     let history = EditHistory {
         owners,
         shared,
+        restore_from,
+        already_preserved: matches!(purpose, UpdatePurpose::Restore { already_preserved: true, .. }),
         target: &resolved,
         source: &source,
         record_id,
@@ -1219,11 +1350,15 @@ async fn put_table_data_attempt_with_transaction(
         param_idx += 1;
     }
 
+    let writes_links = !link_version_writes.is_empty();
     for (version_column, version) in link_version_writes {
         params.add(version).map_err(|e| {
             crate::error::internal(format!("Failed to add link version parameter: {}", e))
         })?;
-        assignments.push((version_column, format!("${}", param_idx)));
+        let value = super::link_positions::version_parameter(
+            owner_version.as_ref(), &version_column, version, param_idx,
+        );
+        assignments.push((version_column, value));
         param_idx += 1;
     }
     params
@@ -1254,6 +1389,25 @@ async fn put_table_data_attempt_with_transaction(
             }
         }
     }
+    // Changing how a value is maintained changes its future behaviour
+    // even when a formula happens to return the same amount today.
+    for (column, manual) in &override_changes {
+        if stored_overrides.contains(column) != manual.is_some() && !changed.contains(column) {
+            changed.push(column.clone());
+        }
+    }
+    if review.is_some() && !accepted_link_versions.is_empty() {
+        super::link_positions::include_refreshed_links(
+            tx, table_def.id, record_id, &current_row_data, &data, &accepted_link_versions, &mut changed,
+        ).await?;
+    }
+    if let Some(plan) = terms {
+        // A new pin can have the same displayed price or remain hidden by
+        // a manual override. It still changes the row's historical evidence.
+        changed.extend(plan.changed.iter().cloned());
+        changed.sort();
+        changed.dedup();
+    }
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,
         schema_id,
@@ -1271,7 +1425,7 @@ async fn put_table_data_attempt_with_transaction(
 
     // A rate-only correction must still create a new source-row revision so
     // the replacement posting and its evidence identify a distinct fact.
-    if set_clauses.is_empty() && capability_options.is_some() {
+    if set_clauses.is_empty() && (capability_options.is_some() || terms.is_some()) {
         set_clauses.push("\"row_revision\" = \"row_revision\"".to_string());
     }
 
@@ -1331,9 +1485,7 @@ async fn put_table_data_attempt_with_transaction(
                     })?;
                 }
                 if let TransactionScope::Owned(tx) = transaction {
-                    tx.commit().await.map_err(|error| {
-                        crate::error::internal(format!("Transaction commit failed: {error}"))
-                    })?;
+                    tx.commit().await.map_err(crate::error::database_with("Transaction commit failed"))?;
                     if row_revision != current_revision {
                         notify_indexer(
                             indexer_tx,
@@ -1372,7 +1524,7 @@ async fn put_table_data_attempt_with_transaction(
 
     let wrote_data = !changed.is_empty();
     if wrote_data {
-        let mut affected = changed.into_iter().collect::<BTreeSet<_>>();
+        let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
         affected.extend(accepted_link_versions.keys().cloned());
         affected.extend(
             projection_writes
@@ -1456,8 +1608,18 @@ async fn put_table_data_attempt_with_transaction(
         }
     };
 
+    if writes_links && wrote_data {
+        super::link_positions::after_write(tx, table_def.id, &source, updated_id, Some(&changed)).await?;
+    }
+    if let Some(plan) = terms {
+        plan.save(tx, table_def.id, updated_id).await?;
+    }
+
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut tx, capability_values).await?;
+    if let Some(effects) = effects_review.as_deref_mut() {
+        effects.capture(tx, table_def.id, updated_id, &final_context_data).await?;
+    }
     let mut touched_ledger_targets = std::collections::BTreeSet::new();
     for (script_id, effects) in ledger_effects_by_script {
         let origin = crate::ledgers::ContributionOrigin::Script(script_id);
@@ -1507,6 +1669,20 @@ async fn put_table_data_attempt_with_transaction(
         &mut touched_ledger_targets,
     )
     .await?;
+    // A correction must show every affected ledger. Do not silently include
+    // a third target reached through a script or another posting.
+    if let UpdatePurpose::CorrectLedgers(allowed) = purpose
+        && touched_ledger_targets.iter().any(|target| !allowed.contains(target))
+    {
+        return Err(super::ledger_correction::unsupported());
+    }
+    // A restore must never replay or reverse historical ledger effects,
+    // including contributions produced indirectly by recalculated scripts.
+    if restore_from.is_some() && !touched_ledger_targets.is_empty() {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition, "server-row-restore-ledger",
+        ));
+    }
     for (target_column, entry) in &override_changes {
         match entry {
             Some(entry) => {
@@ -1623,6 +1799,27 @@ async fn put_table_data_attempt_with_transaction(
         selected_by_user_id,
     )
     .await?;
+    if let Some(effects) = effects_review {
+        effects.finish(tx, &touched_ledger_targets).await?;
+    }
+    // A nested LOOKUP or a ledger can change independently of the owner's
+    // revision. Validate the copied results before committing any side effects.
+    if let Some(review) = &review && !review.expected_values.is_empty() {
+        let visibility = crate::capabilities::for_table_on(tx, table_def.id).await?
+            .column_visibility(&table_name, &column_mappings)?;
+        let row = super::row_history::live_fields(
+            tx, &resolved, &source, updated_id, &column_mappings, &visibility,
+        ).await?.ok_or_else(stale_move)?;
+        let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut **tx, table_def.id).await?;
+        for (alias, expected) in &review.expected_values {
+            let physical = column_names.physical(alias)?;
+            let field = row.fields.iter().find(|field| field.physical == physical).ok_or_else(stale_move)?;
+            let actual = field.public_cell(&aliases, &field.name);
+            if actual != Cell::from_request(expected.clone(), alias)? {
+                return Err(stale_move());
+            }
+        }
+    }
     // Posting can set the row's conversion link.
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)
@@ -1644,9 +1841,7 @@ async fn put_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit data transaction: {}", error))
-        })?;
+        tx.commit().await.map_err(crate::error::database_with("Failed to commit data transaction"))?;
     }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

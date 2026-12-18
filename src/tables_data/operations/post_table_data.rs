@@ -16,7 +16,8 @@ use uuid::Uuid;
 use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
-use crate::catalog::shared::cell::{Cell, request_cells};
+use crate::catalog::shared::cell::Cell;
+use super::script_overrides::ScriptWrite;
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -298,6 +299,11 @@ fn post_request_hash(
                     None => hasher.update([0]),
                 }
             }
+            Some(Kind::ManualScript(_) | Kind::ResetScript(_)) => {
+                use prost::Message;
+                hasher.update([9]);
+                hash_bytes(&mut hasher, &value.encode_to_vec());
+            }
         }
     }
 
@@ -313,6 +319,19 @@ pub(crate) enum IncomingRow<'a> {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
+    },
+    /// Editable data and trusted COPIED values read by the duplication planner.
+    Duplicate {
+        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
+        stored_instants: std::collections::HashSet<String>,
+        original: Option<(i64, super::record_duplicate::OriginalTerms)>,
+        review: super::record_duplicate::LedgerReview<'a>,
+    },
+    /// Recreate an explicitly selected missing item. All inputs and copied
+    /// terms are read from the verified historical row by the restore planner.
+    Restore {
+        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
+        terms: &'a super::copied_fields::Plan,
     },
     /// A row a server-side module built, already keyed by physical column.
     Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
@@ -542,6 +561,11 @@ async fn post_table_data_attempt(
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
+    let mut duplicate_terms = None;
+    let mut restore_terms = None;
+    let mut inherited_instants = std::collections::HashSet::new();
+    let mut duplicate_review = None;
+    let mut script_modes = HashMap::new();
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
@@ -554,12 +578,21 @@ async fn post_table_data_attempt(
             import_links = Some(links);
             data
         }
-        IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
-            request_cells(data)?,
-            &column_names,
-            // Rows are created live; deletion goes through `delete_table_data`.
-            &[],
-        )?,
+        IncomingRow::Public(data) => {
+            let (values, modes) = super::script_overrides::write_cells(data, &column_names)?;
+            script_modes = modes;
+            values
+        }
+        IncomingRow::Duplicate { data, original, review, stored_instants } => {
+            inherited_instants = stored_instants;
+            duplicate_terms = original;
+            duplicate_review = Some(review);
+            data
+        }
+        IncomingRow::Restore { data, terms } => {
+            restore_terms = Some(terms);
+            data
+        }
         IncomingRow::Physical(data) => data,
     };
     let import_assertions = if import_links.is_some() {
@@ -743,14 +776,35 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    let link_writes =
+    let mut link_writes =
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
+    if let Some(plan) = restore_terms {
+        plan.prepare(&mut link_writes, &data, &data)?;
+    }
+    // Only server-side planners can supply original terms.
+    // Calculated links must not refresh unrelated pins on a later pass.
+    if let Some((_, terms)) = &duplicate_terms {
+        terms.apply(&data, &mut link_writes);
+    }
+    let duplicate_inputs = duplicate_review.as_ref().map(|_| data.clone());
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
-    let copied_values = super::link_projections::settle_overrides(
+    let mut copied_values = super::link_projections::settle_overrides(
         &overridable, &projection_writes, None, &mut data, &column_mappings,
     )?;
+    if let Some(plan) = restore_terms {
+        plan.settle(&mut data, None, &mut copied_values);
+    }
+    if let Some(inputs) = &duplicate_inputs {
+        // Retained duplicate inputs contain the original stored overrides.
+        // An equal current copy must not erase the user's manual decision.
+        for value in &overridable {
+            if let Some(manual) = inputs.get(&value.output).filter(|cell| !cell.is_empty()) {
+                data.insert(value.output.clone(), manual.clone());
+            }
+        }
+    }
     let copies_overridden = overridable.iter().any(|value| data.contains_key(&value.output));
     let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
     let mut script_data = data.clone();
@@ -849,6 +903,9 @@ async fn post_table_data_attempt(
     })
     .collect::<Result<Vec<_>, Status>>()?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
+    super::script_overrides::validate_modes(&script_modes, &column_names, |name| {
+        scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
+    })?;
 
     let mut linked_inputs = crate::steel::snapshot::LinkedInputs::default();
     derived_model.check_presence(&mut *tx, table_def.id, &validations, &script_data, &mut linked_inputs).await?;
@@ -879,10 +936,14 @@ async fn post_table_data_attempt(
         // Script target columns are required for INSERT, unless the server
         // supplies computed values for this writer.
         let user_value = match script_data.get(&target_column) {
-            // An overridable value left empty is filled like one left out.
+            // A duplicate or restore includes a script target only for a manual override.
+            // An explicit empty cell there is distinct from a request to recalculate.
             Some(value)
                 if value.is_empty()
                     && computed == ComputedValues::Server
+                    && duplicate_review.is_none()
+                    && restore_terms.is_none()
+                    && !script_modes.contains_key(&target_column)
                     && !script_record.enforcement.is_strict() =>
             {
                 None
@@ -955,7 +1016,7 @@ async fn post_table_data_attempt(
             script_data.insert(target_column.clone(), expected_value);
             super::link_projections::refresh_calculated_link(
                 &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-                None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+                duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes,
             ).await?;
             continue;
         };
@@ -965,7 +1026,14 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )?;
-        if !matches && script_record.enforcement == ScriptEnforcement::Overridable {
+        // Duplicated and restored rows only supply manual inputs. A formula
+        // giving the same result today does not make the value automatic.
+        let manual = match script_modes.get(&target_column) {
+            Some(ScriptWrite::Manual) => true,
+            Some(ScriptWrite::Reset) => false,
+            None => !matches || restore_terms.is_some() || duplicate_review.is_some(),
+        };
+        if manual && script_record.enforcement == ScriptEnforcement::Overridable {
             // The row keeps the submitted value, and later scripts read it.
             script_overrides.push(super::script_overrides::ScriptOverride::new(
                 &target_column,
@@ -976,7 +1044,7 @@ async fn post_table_data_attempt(
             data.insert(target_column.clone(), user_value);
             super::link_projections::refresh_calculated_link(
                 &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-                None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+                duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes,
             ).await?;
             continue;
         }
@@ -1007,11 +1075,22 @@ async fn post_table_data_attempt(
         data.insert(target_column.clone(), expected_value);
         super::link_projections::refresh_calculated_link(
             &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-            None, &HashMap::new(), &mut link_version_writes, &mut projection_writes,
+            duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes,
         ).await?;
     }
     if let Some(assertions) = import_assertions {
         super::link_projections::verify_import_assertions(&mut *tx, &projection_writes, assertions).await?;
+    }
+    // Both passes use the calculated row, including script outputs and the
+    // selected COPIED terms. Omitted posting branches stop before insertion.
+    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
+    if let Some(review) = duplicate_review {
+        let declared = crate::ledgers::posting::effects(&script_data, &ledger_postings)?;
+        let effects = ledger_effects_by_script.iter().map(|(_, effects)| effects)
+            .chain(std::iter::once(&declared));
+        if review.inspect(tx, table_def.id, &script_data, effects).await? {
+            return Ok(PostTableDataResponse::default());
+        }
     }
     validate_post_input(&validations, &validation_column_types, &script_data)?;
 
@@ -1055,6 +1134,9 @@ async fn post_table_data_attempt(
     )
     .await?;
 
+    let owner_version = super::link_positions::owner_version(
+        tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, None,
+    ).await?;
     if let Some(owners) = owners {
         super::owned_history::before_change(
             tx, &owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
@@ -1081,8 +1163,9 @@ async fn post_table_data_attempt(
             storage,
             mapping: money_mappings.get(col.as_str()).copied(),
         };
+        let zone = if inherited_instants.contains(&col) { "UTC" } else { user_timezone };
         if let Some((raw_value, source_timezone)) =
-            bind_cell(&mut params, cell, &column, user_timezone)?
+            bind_cell(&mut params, cell, &column, zone)?
         {
             raw_temporal_values.push((sql_column_name.to_string(), raw_value, source_timezone));
         }
@@ -1092,12 +1175,15 @@ async fn post_table_data_attempt(
         param_idx += 1;
     }
 
+    let writes_links = !link_version_writes.is_empty();
     for (version_column, version) in link_version_writes {
         params.add(version).map_err(|e| {
             crate::error::internal(format!("Failed to add link version parameter: {}", e))
         })?;
         columns_list.push(format!("\"{}\"", version_column));
-        placeholders.push(format!("${}", param_idx));
+        placeholders.push(super::link_positions::version_parameter(
+            owner_version.as_ref(), &version_column, version, param_idx,
+        ));
         param_idx += 1;
     }
 
@@ -1181,6 +1267,16 @@ async fn post_table_data_attempt(
         }
     };
 
+    if writes_links {
+        super::link_positions::after_write(tx, table_def.id, &source, inserted_id, None).await?;
+        if let Some((original_id, _)) = duplicate_terms {
+            super::link_positions::copy_unchanged(tx, table_def.id, original_id, 0, inserted_id).await?;
+        }
+    }
+
+    if let Some(plan) = restore_terms {
+        plan.save(tx, table_def.id, inserted_id).await?;
+    }
     for entry in &script_overrides {
         super::script_overrides::upsert(&mut **tx, table_def.id, inserted_id, entry).await?;
     }
@@ -1231,7 +1327,6 @@ async fn post_table_data_attempt(
         )
         .await?;
     }
-    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
     crate::ledgers::posting::reconcile(
         &mut *tx,
         &profile_name,
@@ -1243,6 +1338,9 @@ async fn post_table_data_attempt(
         &mut touched_ledger_targets,
     )
     .await?;
+    if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
+    }
     crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
         .await?;
     #[cfg(feature = "custom_eshop")]
@@ -1354,9 +1452,7 @@ async fn post_table_data_attempt(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit data transaction: {}", error))
-        })?;
+        tx.commit().await.map_err(crate::error::database_with("Failed to commit data transaction"))?;
     }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"

@@ -258,12 +258,8 @@ async fn recompute_table_rows(
                         "Current value for '{target_column}' is missing from ledger target row"
                     ))
                 })?;
-                if values_match(&kept, &computed, target_mapping, ComparedValueSource::StoredRow)? {
-                    script_overrides::delete(&mut **tx, table_id, row_id, target_column).await?;
-                } else {
-                    let entry = script_overrides::ScriptOverride::new(target_column, &computed, &kept);
-                    script_overrides::upsert(&mut **tx, table_id, row_id, &entry).await?;
-                }
+                let entry = script_overrides::ScriptOverride::new(target_column, &computed, &kept);
+                script_overrides::upsert(&mut **tx, table_id, row_id, &entry).await?;
                 continue;
             }
             let unchanged = match row.get(target_column) {
@@ -300,9 +296,7 @@ async fn recompute_table_rows(
         )
         .await?;
 
-        owned_history::before_projection(
-            tx, table_id, row_id, owned_history::Projection::Changed,
-        ).await?;
+        owned_history::guard_projection(tx, table_id, row_id).await?;
         let mut params = PgArguments::default();
         let mut set_clauses = Vec::with_capacity(updates.len());
         for (index, (physical_column, cell)) in updates.into_iter().enumerate() {

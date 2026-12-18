@@ -28,7 +28,7 @@ use crate::tables_data::operations::get_table_data_count::get_table_data_count_w
 use crate::tables_data::operations::{owned_history, row_versioning};
 use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
-    put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
+    put_table_data_for_actor_timezone,
     table_update_impact,
 };
 use crate::tables_data::row_locks::FreezeState;
@@ -46,6 +46,9 @@ use common::proto::kompress::tables_data::{
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
     ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
     LookupRestoreRequest, LookupRestoreResponse,
+    RecordDuplicateRequest, RecordDuplicateResponse,
+    LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
+    CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -134,6 +137,71 @@ fn require_positive_row_id(id: i64) -> Result<(), Status> {
 }
 
 impl TablesDataService {
+    async fn run_copied_fields(
+        &self,
+        request: Request<CopiedFieldsRequest>,
+        apply: bool,
+    ) -> Result<Response<CopiedFieldsResponse>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let result = super::operations::copied_fields::run(
+            &self.db_pool, &self.indexer_tx, &role, actor, &preferences, request.into_inner(), apply,
+        ).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn run_correction(
+        &self,
+        request: Request<LedgerCorrectionRequest>,
+        apply: bool,
+    ) -> Result<Response<LedgerCorrectionResponse>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let response = super::operations::ledger_correction::correct(
+            &self.db_pool, &self.indexer_tx, &role, actor, &preferences, request.into_inner(), apply,
+        ).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn run_duplicate(
+        &self,
+        request: Request<RecordDuplicateRequest>,
+        operation: Option<Uuid>,
+    ) -> Result<Response<RecordDuplicateResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let response = crate::tables_data::operations::record_duplicate::duplicate(
+            &self.db_pool, request.into_inner(), actor, &role, &preferences, &self.indexer_tx, operation,
+        ).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn restore_version(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
+        apply: bool,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
+        let args = request.get_ref();
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &args.profile_name, &args.table_name,
+        ).await?;
+        let actor = authorize_table_action(
+            &self.db_pool, &request, &args.profile_name, &args.table_name, action::UPDATE,
+        ).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let response = crate::tables_data::operations::row_restore::run(
+            &self.db_pool, request.into_inner(), table.table_definition_id, actor, &role,
+            &preferences.phone_country, &self.indexer_tx, apply,
+        ).await?;
+        Ok(Response::new(response))
+    }
+
     async fn authorize_lifecycle_action(
         &self,
         request: &Request<RowLifecycleActionRequest>,
@@ -722,6 +790,23 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn preview_owner_move(
+        &self,
+        request: Request<PutTableDataConfirmedRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let actor = rbac::claims(&request)?.sub;
+        let input = request.into_inner();
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let (_, preview) = super::operations::owner_move::run(
+            &self.db_pool, &self.indexer_tx,
+            input.update.ok_or_else(super::operations::owner_move::stale)?, actor,
+            &preferences.timezone, Some(&preferences.phone_country), true,
+            &input.expected_affected_profiles, None,
+            input.owner_move.ok_or_else(super::operations::owner_move::stale)?, false,
+        ).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn put_table_data_confirmed(
         &self,
         request: Request<PutTableDataConfirmedRequest>,
@@ -737,20 +822,22 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
+        if request.get_ref().owner_move.is_some() {
+            authorize_table_action(
+                &self.db_pool, &request, &update.profile_name, &update.table_name, action::READ,
+            ).await?;
+        }
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let update = request.update.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd")
         })?;
         let written_table = (update.profile_name.clone(), update.table_name.clone());
-        let response = put_table_data_confirmed_for_actor_timezone(
-            &self.db_pool,
-            update,
-            actor_id,
-            &self.indexer_tx,
-            &preferences.timezone,
-            Some(&preferences.phone_country),
-            request.expected_affected_profiles,
+        let response = super::operations::put_table_data::put_table_data_attempt(
+            &self.db_pool, update, &self.indexer_tx, &preferences.timezone,
+            Some(&preferences.phone_country), true, &request.expected_affected_profiles,
+            None, Some(actor_id), super::operations::computed_value::ComputedValues::Supplied,
+            request.owner_move,
         )
         .await?;
         ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;
@@ -796,6 +883,25 @@ impl TablesData for TablesDataService {
             current_version: saved.current_version,
             row_revision: saved.row_revision,
         }))
+    }
+
+    async fn get_record_status(
+        &self,
+        request: Request<common::proto::kompress::tables_data::GetTableDataRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RecordStatus>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        require_positive_row_id(args.id)?;
+        super::record_status::get_record_status(&self.db_pool, &role, args).await.map(Response::new)
+    }
+
+    async fn list_retired_records(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RetiredRecordsRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RetiredRecords>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        super::record_status::list_retired_records(&self.db_pool, &role, args).await.map(Response::new)
     }
 
     async fn freeze_row(
@@ -895,6 +1001,46 @@ impl TablesData for TablesDataService {
         Ok(Response::new(outcome.into()))
     }
 
+    async fn list_ledger_sources(
+        &self,
+        request: Request<LedgerSourcesRequest>,
+    ) -> Result<Response<LedgerSourcesResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let rows = super::operations::ledger_correction::list(
+            &self.db_pool, &role, request.into_inner(),
+        ).await?;
+        Ok(Response::new(rows))
+    }
+
+    async fn preview_ledger_correction(
+        &self,
+        request: Request<LedgerCorrectionRequest>,
+    ) -> Result<Response<LedgerCorrectionResponse>, Status> {
+        self.run_correction(request, false).await
+    }
+
+    async fn apply_ledger_correction(
+        &self,
+        request: Request<LedgerCorrectionRequest>,
+    ) -> Result<Response<LedgerCorrectionResponse>, Status> {
+        self.run_correction(request, true).await
+    }
+
+    async fn preview_record_duplicate(
+        &self,
+        request: Request<RecordDuplicateRequest>,
+    ) -> Result<Response<RecordDuplicateResponse>, Status> {
+        self.run_duplicate(request, None).await
+    }
+
+    async fn duplicate_record(
+        &self,
+        request: Request<RecordDuplicateRequest>,
+    ) -> Result<Response<RecordDuplicateResponse>, Status> {
+        let key = require_post_operation(&request, Timestamp::now())?;
+        self.run_duplicate(request, Some(key)).await
+    }
+
     async fn preview_lookup_restore(
         &self,
         request: Request<LookupRestoreRequest>,
@@ -917,6 +1063,16 @@ impl TablesData for TablesDataService {
             &self.db_pool, request.into_inner(), actor, Some(&role), &self.indexer_tx,
         ).await?;
         Ok(Response::new(response))
+    }
+
+    async fn list_deletion_blockers(
+        &self,
+        request: Request<common::proto::kompress::tables_data::DeletionBlockersRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::DeletionBlockers>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        require_positive_row_id(args.id)?;
+        super::deletion_blockers::list_deletion_blockers(&self.db_pool, &role, args).await.map(Response::new)
     }
 
     async fn list_row_audit_events(
@@ -948,6 +1104,15 @@ impl TablesData for TablesDataService {
         Ok(Response::new(ListAuditEventsResponse {
             events: events.into_iter().map(RowAuditEvent::from).collect(),
         }))
+    }
+
+    async fn get_ledger_position(
+        &self,
+        request: Request<common::proto::kompress::tables_data::LedgerPositionRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::LedgerPosition>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let args = request.into_inner();
+        super::ledger_position::get_ledger_position(&self.db_pool, &role, args).await.map(Response::new)
     }
 
     async fn list_schema_audit_events(
@@ -1021,6 +1186,50 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         read_authorized_table_data(&self.db_pool, request).await
+    }
+
+    async fn get_row_history(
+        &self,
+        request: Request<GetTableDataVersionRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowHistoryResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let table = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
+        ).await?;
+        let readable = readable_link_targets(&self.db_pool, &role, table.table_definition_id).await?;
+        let history = crate::tables_data::operations::row_history::get(
+            &self.db_pool, request.into_inner(), table.table_definition_id, &readable,
+        ).await?;
+        Ok(Response::new(history))
+    }
+
+    async fn preview_copied_fields(
+        &self,
+        request: Request<CopiedFieldsRequest>,
+    ) -> Result<Response<CopiedFieldsResponse>, Status> {
+        self.run_copied_fields(request, false).await
+    }
+
+    async fn apply_copied_fields(
+        &self,
+        request: Request<CopiedFieldsRequest>,
+    ) -> Result<Response<CopiedFieldsResponse>, Status> {
+        self.run_copied_fields(request, true).await
+    }
+
+    async fn preview_row_restore(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
+        self.restore_version(request, false).await
+    }
+
+    async fn restore_row_version(
+        &self,
+        request: Request<common::proto::kompress::tables_data::RowRestoreRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::RowRestoreResponse>, Status> {
+        self.restore_version(request, true).await
     }
 
     async fn get_table_data_version(

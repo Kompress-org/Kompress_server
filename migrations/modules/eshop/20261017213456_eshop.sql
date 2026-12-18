@@ -36,6 +36,20 @@ CREATE TABLE shop_syncs (
     UNIQUE (schema_id, resource, shop_key),
     UNIQUE (schema_id, table_id, row_id)
 );
+-- A stock movement and a product update can describe the same product
+-- version at different ledger positions. Keep the identity of each exchange.
+CREATE TABLE eshop_ledger_positions (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    table_id BIGINT NOT NULL REFERENCES table_definitions(id),
+    row_id BIGINT NOT NULL,
+    resource TEXT NOT NULL,
+    shop_key TEXT NOT NULL,
+    shop_revision BIGINT NOT NULL,
+    record_version BIGINT,
+    ledger_entry_ids JSONB NOT NULL,
+    PRIMARY KEY (schema_id, table_id, row_id, resource, shop_key, shop_revision)
+);
+
 CREATE TABLE eshop_inbox (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
@@ -64,6 +78,8 @@ CREATE TABLE eshop_outbox (
     request_id UUID,
     payload JSONB,
     erp_revision BIGINT,
+    record_version BIGINT,
+    ledger_entry_ids JSONB,
     explanation TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, table_id, row_id)

@@ -24,6 +24,12 @@ pub(crate) fn copied_column(output: &str) -> String {
     format!("{output}:copied")
 }
 
+/// A selective refresh overrides the shared link position for just one
+/// physical output. Alias changes never change the key.
+pub(crate) fn field_position_key(version: &str, output: &str) -> String {
+    format!("$field:{version}:{output}")
+}
+
 impl CompiledSource {
     pub(crate) fn snapshot_sql(&self, snapshot: &str) -> String {
         // Bind the input before entering compiled subqueries so their aliases
@@ -265,6 +271,26 @@ fn compile_table(
         }).unwrap_or_default();
         // A deleted target reads as NULL unless the link pins a saved
         // version, which outlives the live row; this matches link labels.
+        let copied_mode = mode == common::proto::kompress::table_definition::LinkMode::Copied;
+        let position = |frozen: bool| {
+            let key = version.replace('\'', "''");
+            if !copied_mode {
+                return format!("(link_snapshot.value -> '$link_positions' -> '{key}')");
+            }
+            let field = field_position_key(&version, &output).replace('\'', "''");
+            if frozen {
+                return format!(
+                    "COALESCE(link_snapshot.value -> '$copied_positions' -> '{field}', \
+                     link_snapshot.value -> '$copied_positions' -> '{key}', \
+                     link_snapshot.value -> '$link_positions' -> '{key}')"
+                );
+            }
+            format!(
+                "(SELECT COALESCE(pos.positions -> '{field}', pos.positions -> '{key}')
+                  FROM table_row_link_positions pos
+                  WHERE pos.table_definition_id = {table_id} AND pos.row_id = {owner_alias}.id)"
+            )
+        };
         let lookup = |column: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
             if !frozen_link(mode, frozen) {
                 return Ok(format!(
@@ -281,6 +307,12 @@ fn compile_table(
                     link = quote(&link), version = quote(&version),
                 ));
             }
+            let mut selected = format!("{owner_alias}.{}", quote(&version));
+            if copied_mode {
+                // A LOOKUP can carry earlier COPIED terms. Saving the live
+                // link's generation must not move those terms forward.
+                selected = format!("COALESCE(({} ->> 'version')::bigint, {selected})", position(frozen));
+            }
             Ok(format!(
                 "(SELECT {value}::{sql_type} FROM {target} current_row {at_version} \
              WHERE current_row.id = {owner_alias}.{link}{target_scope} \
@@ -288,7 +320,7 @@ fn compile_table(
                 value = value("frozen_row", column, true)?,
                 target = target.physical_relation(),
                 at_version = join_at_version(&target, target_id, "current_row",
-                    &format!("{owner_alias}.{}", quote(&version)), "frozen_row"),
+                    &selected, "frozen_row"),
                 link = quote(&link),
             ))
         };
@@ -303,8 +335,42 @@ fn compile_table(
         // key presence keeps that NULL distinct from a missing capture.
         // Never substitute the live suspension into an older row snapshot.
         let projected = |column: &str, output: &str, sql_type: &str, frozen: bool| -> Result<String, Status> {
-            let resolved = lookup(column, sql_type, frozen)?;
-            if mode != common::proto::kompress::table_definition::LinkMode::Lookup {
+            let mut resolved = lookup(column, sql_type, frozen)?;
+            if copied_mode || frozen {
+                let key = column.replace('\'', "''");
+                let pin = position(frozen);
+                if row.source_version.as_deref() == Some(column) {
+                    resolved = format!(
+                        "COALESCE(({pin} -> 'links' -> '{key}' ->> 'version')::bigint, {resolved})"
+                    );
+                } else {
+                    use crate::column_types::storage::Storage;
+                    let captured = format!("({pin} -> 'cells' -> '{key}')");
+                    let scalar = if field_type == common::field_type::FieldType::Currency
+                        && row_currency.is_row_money() && column == source
+                    {
+                        format!("COALESCE({captured} #>> '{{value,kind,Money,currency}}', {captured} ->> 'empty_currency')")
+                    } else {
+                        // Only the stored variant for this column may supply a value.
+                        let path = match Storage::of(&field_type)
+                            .ok_or_else(|| crate::error::internal("Linked value has no storage"))?
+                        {
+                            Storage::Integer | Storage::BigInt => "Integer",
+                            Storage::Boolean => "Boolean",
+                            Storage::Decimal => "Decimal",
+                            Storage::Money => "Money,amount",
+                            Storage::Text => "Text",
+                            Storage::Temporal(_) => "Temporal",
+                            Storage::Link => "Link,id",
+                        };
+                        format!("{captured} #>> '{{value,kind,{path}}}'")
+                    };
+                    resolved = format!(
+                        "CASE WHEN {captured} IS NOT NULL THEN ({scalar})::{sql_type} ELSE {resolved} END"
+                    );
+                }
+            }
+            if copied_mode {
                 return Ok(resolved);
             }
             let held = if frozen {
@@ -381,9 +447,6 @@ pub(crate) async fn validate_definition(
                 ],
             ));
         }
-        crate::table_definition::operations::link_column_projection::validate_ledger_input(
-            &mut **tx, column.id, false,
-        ).await?;
     }
     load(&mut **tx, table_id, true, None).await?;
     Ok(())
@@ -442,12 +505,20 @@ pub(crate) fn suspension_sql(schema_id: i64, table_id: i64, id: &str) -> String 
     )
 }
 
+pub(crate) fn copied_positions_sql(table_id: i64, id: &str) -> String {
+    format!(
+        "(SELECT pos.positions FROM table_row_link_positions pos
+          WHERE pos.table_definition_id = {table_id} AND pos.row_id = {id})"
+    )
+}
+
 pub(crate) fn current_snapshot(source: &TableSource, table_id: i64, alias: &str) -> String {
     if source.link_paths.is_none() {
         return format!("to_jsonb({alias})");
     }
     let held = suspension_sql(source.schema_id, table_id, &format!("{alias}.id"));
-    format!("to_jsonb({alias}) || jsonb_build_object('$suspended_lookups', {held})")
+    let copied = copied_positions_sql(table_id, &format!("{alias}.id"));
+    format!("to_jsonb({alias}) || jsonb_build_object('$suspended_lookups', {held}, '$copied_positions', {copied})")
 }
 
 /// Prefer the immutable snapshot even while a protected row still uses its

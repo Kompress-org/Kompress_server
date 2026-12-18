@@ -6,18 +6,16 @@ use anyhow::{Result, bail, ensure};
 use common::catalog_storage::HistoryPolicy;
 use common::field_type::FieldType;
 use common::proto::kompress::document_data::{
-    PrepareDocumentRequest, PrepareDocumentResponse, SourceRecord,
+    PrepareDocumentRequest, PrepareDocumentResponse, SourceLink, SourcePath, SourceRecord,
 };
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use tonic::Status;
 
 use crate::capabilities::contracts::RowContext;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
-use crate::column_types::column_text::column_text;
-use crate::column_types::temporal::InstantText;
 use crate::tables_data::row_locks;
 
 use super::{repo, templates};
@@ -189,9 +187,20 @@ fn matches_input(
     sources: &DocumentSources,
 ) -> bool {
     // Issuance adds version numbers to the same records without changing the preview.
-    let identity = |record: &SourceRecord| (record.table_def_id, record.record_id);
     snapshot.template_version_id == template && &snapshot.data == data
-        && snapshot.source_records.iter().map(identity).eq(sources.records.iter().map(identity))
+        && snapshot.source_records.len() == sources.records.len()
+        && snapshot.source_records.iter().zip(&sources.records).all(|(a, b)| {
+            a.table_def_id == b.table_def_id && a.record_id == b.record_id && match (&a.via, &b.via) {
+                (Some(a), Some(b)) => {
+                    // A display alias change alone does not create another draft.
+                    a.origin_index == b.origin_index && a.position_version == b.position_version
+                        && a.movement_digest == b.movement_digest
+                        && a.links.iter().map(|l| l.column_id).eq(b.links.iter().map(|l| l.column_id))
+                }
+                (None, None) => true,
+                _ => false,
+            }
+        })
 }
 
 async fn update_draft(
@@ -256,6 +265,7 @@ pub(super) async fn preserve_reviewed_sources(
 
     let stale = || crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
     let mut tables = BTreeMap::new();
+    let mut locked = HashSet::new();
     for record in &draft.source_records {
         let table = record.table_def_id;
         if !tables.contains_key(&table) {
@@ -266,7 +276,7 @@ pub(super) async fn preserve_reviewed_sources(
             tables.insert(table, (target, load(&mut **tx, table).await?));
         }
         let (_, source) = &tables[&table];
-        if record.row_version.is_some() {
+        if record.row_version.is_some() || !locked.insert((table, record.record_id)) {
             continue;
         }
         let sql = format!("SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE NOWAIT",
@@ -288,12 +298,21 @@ pub(super) async fn preserve_reviewed_sources(
         return Ok(None);
     }
     let mut records = sources.records;
+    let mut preserved = HashMap::new();
     for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
         // COPIED references can already name an earlier immutable version.
         // Current-only module data stays in the document's frozen input.
         if record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
-            record.row_version = Some(preserve_row_in_tx(tx, target, source, record.record_id, actor).await?);
+            let key = (record.table_def_id, record.record_id);
+            record.row_version = Some(match preserved.get(&key) {
+                Some(&version) => version,
+                None => {
+                    let version = preserve_row_in_tx(tx, target, source, record.record_id, actor).await?;
+                    preserved.insert(key, version);
+                    version
+                }
+            });
         }
     }
     Ok(Some(records))
@@ -405,10 +424,20 @@ async fn load_plan(
     Ok(DocumentPlan { money, scopes, links, bindings })
 }
 
+// Two lines can read different movements on the same business version.
+// Several fields on a single line can share the exact same link.
+#[derive(PartialEq, Eq, Hash)]
+struct SourceIdentity {
+    table: i64,
+    record: i64,
+    row_version: Option<i64>,
+    via: Option<(u32, Vec<i64>)>,
+}
+
 #[derive(Default)]
 pub(super) struct DocumentSources {
     pub(super) records: Vec<SourceRecord>,
-    seen: HashSet<(i64, i64, Option<i64>)>,
+    seen: HashMap<SourceIdentity, u32>,
     // A nested column need not be part of a link label or projection. Protect
     // the versions a saved draft actually reads through a COPIED ancestor.
     pub(super) copied: BTreeSet<(i64, i64, i64)>,
@@ -598,26 +627,35 @@ async fn source_record(
     record: i64,
     sources: &mut DocumentSources,
     row_version: Option<i64>,
-) -> Result<()> {
-    if sources.seen.insert((table, record, row_version)) {
-        if sources.records.len() >= repo::MAX_SOURCE_RECORDS {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
-        }
-        let crate::catalog::repo::tables::QualifiedName {
-            schema_name: profile_name,
-            table_name,
-        } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table)
-            .await
-            .and_then(crate::catalog::repo::required)?;
-        sources.records.push(SourceRecord {
-            profile_name,
-            table_name,
-            table_def_id: table,
-            record_id: record,
-            row_version,
-        });
+    via: Option<SourcePath>,
+) -> Result<u32> {
+    let key = SourceIdentity {
+        table, record, row_version,
+        via: via.as_ref().map(|path| (path.origin_index, path.links.iter().map(|link| link.column_id).collect())),
+    };
+    if let Some(&index) = sources.seen.get(&key) {
+        return Ok(index);
     }
-    Ok(())
+    if sources.records.len() >= repo::MAX_SOURCE_RECORDS {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
+    }
+    let crate::catalog::repo::tables::QualifiedName {
+        schema_name: profile_name,
+        table_name,
+    } = crate::catalog::repo::tables::qualified_name_by_id(&mut **tx, table)
+        .await
+        .and_then(crate::catalog::repo::required)?;
+    let index = sources.records.len() as u32;
+    sources.seen.insert(key, index);
+    sources.records.push(SourceRecord {
+        profile_name,
+        table_name,
+        table_def_id: table,
+        record_id: record,
+        row_version,
+        via,
+    });
+    Ok(index)
 }
 
 enum ReadVersion {
@@ -675,31 +713,33 @@ async fn read_row(
     Ok((row, read))
 }
 
-fn cell(row: &PgRow, column: &TableColumnMapping, money: MoneyOutput) -> Result<Value> {
+fn cell(
+    row: &PgRow,
+    column: &TableColumnMapping,
+    money: MoneyOutput,
+    position: Option<&crate::tables_data::operations::link_positions::LinkPosition>,
+) -> Result<Value> {
     let name = column.physical_name.as_str();
-    let raw = row.try_get_raw(name)?;
+    use crate::catalog::shared::cell::Cell;
     let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
-    if raw.is_null() {
-        return Ok(if include_currency { Value::Null } else { Value::String(String::new()) });
+    if let Some(captured) = position.and_then(|p| p.cells.get(name)) {
+        return document_value(captured.read(column)?, include_currency);
     }
-    let currency = crate::column_types::row_currency::currency_on_row(row, &column.field_type, column.currency.as_deref(), &column.row_currency)?;
-    let text = match raw.type_info().name() {
-        "INT8" => row.try_get::<i64, _>(name)?.to_string(),
-        "INT4" => row.try_get::<i32, _>(name)?.to_string(),
-        "BOOL" => row.try_get::<bool, _>(name)?.to_string(),
-        _ => column_text(
-            row,
-            name,
-            &column.display_name,
-            Some(&column.field_type),
-            currency.as_deref(),
-            InstantText::Canonical,
-        )?,
-    };
-    if include_currency {
-        return Ok(json!({ "amount": text, "currency": currency }));
+    let currency = crate::column_types::row_currency::currency_on_row(
+        row, &column.field_type, column.currency.as_deref(), &column.row_currency,
+    )?;
+    document_value(Cell::read(row, name, &column.field_type, currency.as_deref())?, include_currency)
+}
+
+// Convert to the template contract once, after resolving any historical pin.
+fn document_value(value: crate::catalog::shared::cell::Cell, include_currency: bool) -> Result<Value> {
+    use crate::catalog::shared::cell::Cell;
+    match (include_currency, value) {
+        (true, Cell::Empty) => Ok(Value::Null),
+        (true, Cell::Money(amount)) => Ok(common::iso_money::serde::to_value(&amount)),
+        (true, _) => anyhow::bail!("Expected a money cell for the document binding"),
+        (false, value) => Ok(Value::String(value.to_string())),
     }
-    Ok(Value::String(text))
 }
 
 fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {
@@ -726,7 +766,7 @@ fn hydrate<'a>(
         let scope = &scopes[path];
         let columns = load_table_column_mappings(&mut **tx, scope.table, &[]).await?;
         let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
-        source_record(tx, scope.table, record, sources, None).await?;
+        let origin_index = source_record(tx, scope.table, record, sources, None, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
             let mut column = columns.iter().find(|column| column.id == binding.column)
@@ -735,10 +775,33 @@ fn hydrate<'a>(
             let mut current = record;
             let mut linked_row = None;
             let mut parent_frozen = false;
+            let mut route = Vec::new();
+            let mut position: Option<crate::tables_data::operations::link_positions::LinkPosition> = None;
             let mut linked_columns;
             for source in &binding.source {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
-                let linked: Option<i64> = linked_row.as_ref().unwrap_or(&row).try_get(column.physical_name.as_str())?;
+                route.push(SourceLink { column_id: column.id, column_name: column.display_name.clone() });
+                let input = linked_row.as_ref().unwrap_or(&row);
+                let held: Option<Value> = input.try_get("__lookup_versions")?;
+                let key = source.version_column.as_str();
+                let frozen = held.and_then(|values| values[key].as_i64());
+                // The path belongs to the first frozen edge. An intermediate
+                // live row may have moved on, or still store a much older
+                // generation from when its LOOKUP was initially selected.
+                position = if let Some(mut parent) = position {
+                    parent.links.remove(key)
+                } else if !parent_frozen && (source.copied || frozen.is_some()) {
+                    crate::tables_data::operations::link_positions::referenced_position(
+                        tx, table, current, 0, key,
+                    ).await?
+                } else { None };
+                let linked = match &position {
+                    Some(pin) => {
+                        ensure!(pin.table == source.target.table, "Document link target changed");
+                        Some(pin.id)
+                    }
+                    None => input.try_get::<Option<i64>, _>(column.physical_name.as_str())?,
+                };
                 let Some(id) = linked else {
                     if required_columns(tx, table).await?.contains(&column.physical_name) {
                         return Err(crate::i18n::status_args(
@@ -750,9 +813,7 @@ fn hydrate<'a>(
                     set_path(&mut data, &binding.relative, Value::String(String::new()))?;
                     continue 'fields;
                 };
-                let input = linked_row.as_ref().unwrap_or(&row);
-                let held: Option<Value> = input.try_get("__lookup_versions")?;
-                let version = match held.and_then(|values| values[source.version_column.as_str()].as_i64()) {
+                let version = match position.as_ref().map(|pin| pin.version).or(frozen) {
                     Some(version) => Some(version),
                     None if source.copied || parent_frozen => Some(input.try_get::<i64, _>(source.version_column.as_str())?),
                     None => None,
@@ -771,11 +832,26 @@ fn hydrate<'a>(
                     _ => None,
                 };
                 parent_frozen = version.is_some();
-                source_record(tx, table, current, sources, saved).await?;
+                let via = if let Some(pin) = position.as_ref().filter(|pin| has_pinned_values(pin)) {
+                    use sha2::{Digest, Sha256};
+                    // Identical balances may be different movements. Bind the reviewed
+                    // path to those movements without bypassing ledger read permissions.
+                    let movement_digest = if pin.ledger_entry_ids.is_empty() {
+                        Vec::new()
+                    } else {
+                        Sha256::digest(serde_json::to_vec(&pin.ledger_entry_ids)?).to_vec()
+                    };
+                    Some(SourcePath {
+                        origin_index, links: route.clone(), position_version: pin.version, movement_digest,
+                    })
+                } else {
+                    None
+                };
+                source_record(tx, table, current, sources, saved, via).await?;
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
-            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money)?;
+            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?;
             set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
@@ -799,6 +875,11 @@ fn hydrate<'a>(
         }
         Ok(data)
     })
+}
+
+fn has_pinned_values(position: &crate::tables_data::operations::link_positions::LinkPosition) -> bool {
+    !position.ledger_entry_ids.is_empty() || !position.cells.is_empty()
+        || position.links.values().any(has_pinned_values)
 }
 
 #[cfg(test)]

@@ -78,6 +78,7 @@ pub(crate) enum ChildReferenceCreation {
 pub(crate) struct PreparedAddColumns {
     pub(super) recipe_columns: Vec<common::proto::kompress::table_definition::ColumnDefinition>,
     pub(super) child_reference_creation: ChildReferenceCreation,
+    pub(super) nonnegative_ledger_columns: Vec<String>,
     recipe_aliases: Vec<common::proto::kompress::table_definition::GeneratedColumnAlias>,
     profile_name: String,
     table_name: String,
@@ -131,6 +132,7 @@ async fn save_added_columns(
 pub(crate) fn prepare_add_columns(
     request: AddTableColumnsRequest,
 ) -> Result<PreparedAddColumns, Status> {
+    let nonnegative_ledger_columns = request.nonnegative_ledger_columns;
     let request = TableDefinitionRequest {
         columns: request.columns.into_iter().map(ColumnDeclaration::from_request)
             .collect::<Result<_, _>>()?,
@@ -140,7 +142,9 @@ pub(crate) fn prepare_add_columns(
         generated_aliases: request.generated_aliases,
         ..Default::default()
     };
-    prepare_typed_add_columns(request)
+    let mut prepared = prepare_typed_add_columns(request)?;
+    prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
+    Ok(prepared)
 }
 
 /// Names each addition's currency relationship physically. A currency column or
@@ -344,6 +348,7 @@ pub(crate) fn prepare_typed_add_columns(
     Ok(PreparedAddColumns {
         recipe_columns,
         child_reference_creation: ChildReferenceCreation::Immediate,
+        nonnegative_ledger_columns: Vec::new(),
         recipe_aliases,
         profile_name,
         table_name,
@@ -892,6 +897,16 @@ pub(crate) async fn execute_add_columns(
         )
         .await?;
     crate::catalog::shared::link_paths::validate_definition(tx, table_def.id).await?;
+    if !prepared.nonnegative_ledger_columns.is_empty() {
+        let mut physical = std::collections::BTreeSet::new();
+        for alias in &prepared.nonnegative_ledger_columns {
+            let name = additions.iter()
+                .find(|col| col.quantity_ledger && canonical_alias(&col.display_name) == canonical_alias(alias))
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-ledger-numeric-only"))?;
+            physical.insert(name.physical_name.clone());
+        }
+        crate::table_definition::lifecycle_policy::restrict_added_ledgers(tx, table_def.id, physical).await?;
+    }
     if !prepared.recipe_columns.is_empty() {
         crate::table_definition::recipe::record_added(
             tx,
@@ -1020,6 +1035,7 @@ mod tests {
     fn column_names_are_display_aliases_when_adding_columns() {
         let display_name = "Customer Total (€)";
         let prepared = prepare_add_columns(AddTableColumnsRequest {
+            nonnegative_ledger_columns: Vec::new(),
             profile_name: "default".into(),
             table_name: "Invoices-2026".into(),
             columns: vec![ColumnDefinition {

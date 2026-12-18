@@ -128,7 +128,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
 pub(crate) async fn post_table_definition(
     db_pool: &DatabaseContext,
     definition: PostTableDefinitionRequest,
-    owner_link_column: Option<String>,
+    policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
@@ -136,7 +136,7 @@ pub(crate) async fn post_table_definition(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let response = execute_post_table_definition_with_projections(
-        &mut tx, definition, owner_link_column,
+        &mut tx, definition, policy,
     ).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
@@ -148,7 +148,7 @@ pub(crate) async fn post_table_definition(
 pub(crate) async fn execute_post_table_definition_with_projections(
     tx: &mut Transaction<'_, Postgres>,
     mut definition: PostTableDefinitionRequest,
-    owner_link_column: Option<String>,
+    policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
     let recipe_columns = definition.columns.clone();
     let projection_columns = definition
@@ -205,14 +205,11 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     }
     crate::table_definition::recipe::record_reordered(tx, source_table.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source_table.table_definition_id).await?;
-    if let Some(alias) = owner_link_column {
+    if let Some(policy) = policy {
         crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
             tx,
             source_table.table_definition_id,
-            &common::lifecycle_policy::TableLifecyclePolicy {
-                owner_link_column: Some(alias),
-                ..Default::default()
-            },
+            &policy,
         ).await?;
     }
     Ok(response)
@@ -242,6 +239,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     mut request: AddTableColumnsRequest,
     child_reference_creation: ChildReferenceCreation,
 ) -> Result<TableDefinitionResponse, Status> {
+    let nonnegative_ledger_columns = request.nonnegative_ledger_columns;
     let recipe_columns = request.columns.clone();
     let projection_columns = request
         .columns
@@ -288,6 +286,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     let mut prepared = prepare_typed_add_columns(request)?;
     prepared.recipe_columns = recipe_columns;
     prepared.child_reference_creation = child_reference_creation;
+    prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
         register_projection(tx, source.table_definition_id, projection).await?;
@@ -712,57 +711,31 @@ fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
 }
 
-pub(crate) async fn validate_ledger_input(
+pub(crate) async fn reject_direct_ledger_input(
     connection: &mut sqlx::PgConnection,
     column_id: i64,
-    require_stable: bool,
 ) -> Result<(), Status> {
-    let dependencies = sqlx::query!(
-        r#"WITH RECURSIVE dependencies(id) AS (
+    let dependencies: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "WITH RECURSIVE dependencies(id) AS (
              SELECT $1::BIGINT
              UNION
              SELECT dependency.id FROM dependencies parent
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
-         SELECT column_definition.display_name AS "display_name!", owner.columns AS "columns!", link.mode AS "mode?", projection.mode AS "projection_mode?"
-         FROM dependencies
-         JOIN table_definition_columns column_definition ON column_definition.id = dependencies.id
-         JOIN table_definitions owner ON owner.id = column_definition.table_definition_id
-         LEFT JOIN table_definition_links link ON link.column_id = column_definition.id
-         LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = column_definition.id"#,
-        column_id,
-    ).fetch_all(connection).await.map_err(crate::error::internal)?;
-    let mut ledger = None;
-    let mut copied = require_stable;
-    for dependency in dependencies {
-        let display_name = dependency.display_name;
-        let columns = crate::table_script::validation::read_columns(dependency.columns)
-            .map_err(crate::error::internal)?;
-        let column = columns.iter().find(|column| column.name == display_name)
+         SELECT col.display_name, owner.columns FROM dependencies
+         JOIN table_definition_columns col ON col.id = dependencies.id
+         JOIN table_definitions owner ON owner.id = col.table_definition_id",
+    ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    for (name, columns) in dependencies {
+        let declarations = crate::table_script::validation::read_columns(columns)?;
+        let column = declarations.iter().find(|column| column.name == name)
             .ok_or_else(|| crate::error::internal("Missing linked value declaration"))?;
         if crate::table_definition::models::is_ledger_backed(column) {
-            ledger = Some(display_name);
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-copied-ledger-column", &[("v0", name)],
+            ));
         }
-        if let Some(mode) = dependency.mode
-            && crate::table_definition::models::parse_link_mode(mode)?
-                == common::proto::kompress::table_definition::LinkMode::Copied
-        {
-            copied = true;
-        }
-        if let Some(mode) = dependency.projection_mode
-            && crate::table_definition::models::parse_link_mode(mode)?
-                == common::proto::kompress::table_definition::LinkMode::Copied
-        {
-            copied = true;
-        }
-    }
-    if let Some(column) = ledger.filter(|_| copied) {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-copied-ledger-column",
-            &[("v0", column)],
-        ));
     }
     Ok(())
 }

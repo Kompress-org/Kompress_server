@@ -219,6 +219,26 @@ impl Capability for PricingCapability {
     }
 }
 
+/// Only active pricing bindings can make an otherwise ordinary reference
+/// part of the record review. Profiles without pricing do not need its tables.
+pub(crate) async fn review_inputs(
+    connection: &mut PgConnection,
+    table_id: i64,
+) -> Result<Vec<i64>, Status> {
+    if !crate::capabilities::for_table_on(connection, table_id).await?.contains(PricingCapability.id()) {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "SELECT DISTINCT input.id
+         FROM price_links price
+         JOIN table_definitions t ON t.id = price.sale_table_id AND t.schema_id = price.schema_id
+         CROSS JOIN LATERAL unnest(ARRAY[
+             price.item_column_id, price.customer_link_column_id, price.date_link_column_id
+         ]) AS input(id)
+         WHERE t.id = $1 AND NOT t.deleted AND price.enabled AND NOT price.deleted AND input.id IS NOT NULL",
+    ).bind(table_id).fetch_all(connection).await.map_err(crate::error::internal)
+}
+
 async fn referenced_columns(
     connection: &mut PgConnection,
     table_id: i64,

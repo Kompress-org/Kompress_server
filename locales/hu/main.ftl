@@ -1,3 +1,7 @@
+server-ledger-negative-balance = A módosítás negatív egyenleget okozna. A változtatások nem lettek mentve.
+server-ledger-negative-current = A negatív egyenlegek letiltása előtt rendezze a jelenlegi negatív egyenlegeket.
+server-ledger-numeric-only = Válasszon számokat vagy pénzösszegeket tartalmazó főkönyvi oszlopot.
+server-ledger-remove-restriction = Az oszlop eltávolítása előtt engedélyezze a negatív egyenlegeket.
 server-f80387174977 = Az értékesítési terv bizonylat-hozzárendelései hiányosak vagy ismétlődnek
 server-6072ec9ea8d1 = Az értékesítési terv tétel-hozzárendelései hiányosak vagy ismétlődnek
 server-09566761e928 = Az értékesítési hozzárendelések nem hivatkozhatnak globális táblákra
@@ -2608,6 +2612,7 @@ server-cell-invalid-link = Érvénytelen hivatkozás a(z) „{ $v0 }” oszlopho
 server-cell-invalid-money = Érvénytelen pénzérték a(z) „{ $v0 }” oszlophoz: { $v1 }
 server-cell-invalid-text = Érvénytelen bemenet a(z) „{ $v0 }” oszlophoz: { $v1 }
 server-cell-kind-missing = A(z) „{ $v0 }” oszlop értékfajtát vár.
+server-cell-script-mode = A(z) „{ $v0 }” oszlopban csak akkor adható meg vagy törölhető kézi érték, ha a képlet engedélyezi a felülírást.
 server-cell-money-currency = A(z) „{ $v0 }” oszlop pénzértékének pénzneme { $v1 } kell legyen, de { $v2 } érkezett.
 
 server-company-directory-immutable = A nyilvántartási cégek pillanatképei és forrásazonosítói nem szerkeszthetők
@@ -2630,7 +2635,8 @@ server-row-currency-fill = A soronkénti pénznemnél meg kell adni, ki tölti k
 server-row-currency-source = A(z) „{ $v0 }” pénznemforrás nem használható: ennek a táblának egy hivatkozása és a hivatkozott tábla pénznem oszlopa kell legyen.
 server-row-currency-or-fixed = A(z) „{ $v0 }” oszlopnak nem lehet egyszerre rögzített és soronkénti pénzneme.
 server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot használó pénzoszlopoknak egyformán kell kitöltődniük.
-server-copied-ledger-column = A(z) „{ $v0 }” oszlop élő naplóérték, ezért COPIED hivatkozással nem rögzíthető, és szkriptbemenetként vagy dokumentumforrásként sem használható.
+server-copied-ledger-column = A(z) „{ $v0 }” naplóoszlop használatához adjon hozzá egy COPIED kapcsolt értéket, és ezt olvassa be a szkriptben.
+server-link-history-limit = A rekordhoz túl sok más rekord kapcsolódik az előzmények biztonságos mentéséhez.
 
 server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ, ezért szkriptek nem olvashatják.
 
@@ -2792,7 +2798,16 @@ server-lifecycle-policy-review = A tábla rekordbeállításai nem kompatibilise
 server-owner-link = Válasszon közvetlen hivatkozást egy profilon belüli két felhasználói tábla vagy két globális felhasználói tábla között.
 server-owner-cycle = Egy tábla más táblákon keresztül sem lehet saját maga tulajdonosa.
 server-lookup-restore-selection = A LOOKUP értékek visszaállításához válasszon ki legalább 1 és legfeljebb 500 mentett rekordot.
+server-row-restore-stale = A rekord vagy a javasolt módosítások megváltoztak. Ellenőrizze újra a verziót.
+server-row-restore-ledger = A visszaállítás módosítaná a napló mozgásait. Módosítsa külön a forrástranzakciót.
+server-row-restore-module = A rekordok javításához használja az adott modul műveleteit.
 server-lookup-restore-stale = A kijelölés vagy az értékek megváltoztak. Visszaállítás előtt tekintse át újra a LOOKUP értékeket.
+server-duplicate-movements-changed = A másolat az előnézettől eltérő mozgásokat rögzítene. Semmit sem mentettünk. Ellenőrizze a másolatot, vagy hozza létre külön az érintett rekordokat.
+server-duplicate-stale = A forrásrekord vagy egy kapcsolt rekord megváltozott. Ellenőrizze újra a másolatot.
+server-duplicate-unsupported = Csak érvényes tulajdonosi szerkezetű normál rekordok másolhatók.
+server-duplicate-hidden = Nincs jogosultsága a másolat összes mezőjének megtekintéséhez.
+server-duplicate-limit = A másolat több mint { $limit } rekordot tartalmazna. Nem jött létre egyetlen rekord sem.
+server-duplicate-input = A(z) „{ $column }” mező nem szerkeszthető a rekord másolásakor.
 server-lookup-restore-hidden = Nem fér hozzá az összes érintett mezőhöz. A LOOKUP értékek visszaállítása elmaradt.
 server-lookup-retarget = A(z) „{ $column }” hivatkozás módosítása előtt állítsa vissza a LOOKUP értékeket.
 server-owner-required = Minden töröletlen sornak létező tulajdonosra kell hivatkoznia. A tulajdonosi kapcsolat beállítása előtt pótolja a hiányzó hivatkozásokat.
@@ -3405,6 +3420,16 @@ server-template-4c8a03aadf51 = a célja { $v0 } egységben van vezetve; adja meg
 server-template-9439eb2e80e0 = a célja { $v0 } egységben van vezetve; mennyiség nem alkalmazható
 server-template-eb332186ec48 = „{ $v0 }” lekérdezés: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-owner-move-review-required = A tulajdonos módosítása előtt tekintse át és erősítse meg az áthelyezést.
+server-link-review-required = A hivatkozás cseréje előtt ellenőrizze a másolt értékeket és az egyenlegváltozásokat.
+server-owner-move-stale = Egy hivatkozott rekord vagy az értékei megváltoztak. Ellenőrizze újra a változásokat.
+
+server-correction-stale = A kijelölés vagy az egyenlegek megváltoztak. Töltse be újra a rekordokat és ellenőrizze az áthelyezést.
+server-correction-unsupported = Az áthelyezés nem ellenőrizhető biztonságosan. Rekordonként egy hivatkozást válasszon, és csak a két kijelölt célt érintő rekordokat helyezzen át.
+server-copied-fields-stale = A másolt értékek megváltoztak. Ellenőrizze őket újra.
+server-copied-fields-unsupported = Ezek a másolt értékek nem frissíthetők vagy állíthatók vissza biztonságosan. Ellenőrizze a forráshivatkozásokat.
+server-row-restore-incomplete = Rendezze a tételekkel kapcsolatos problémákat, vagy csak ezt a rekordot állítsa vissza.
+server-row-restore-limit = A visszaállítás több mint 1000 tételt érint. Kisebb csoportokat állítson vissza külön.
 
 server-data-menu-invalid = A DataMenu elrendezése érvénytelen.
 server-data-menu-conflict = A DataMenu egy másik eszközön módosult. Mentés előtt töltse be újra.

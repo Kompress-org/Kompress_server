@@ -3389,6 +3389,7 @@ async fn insert_source_row(
         table_def_id,
         record_id: inserted.inserted_id,
         row_version: None,
+        via: None,
     }
 }
 
@@ -3617,6 +3618,112 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     assert_eq!(restored.state, DocumentState::Draft);
     assert_eq!(restored.data["buyer"]["name"], "Fifth");
     assert_eq!(restored.template_version_id, original.id);
+}
+
+#[tokio::test]
+async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
+    use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection, LinkMode};
+    use common::proto::kompress::tables_data::{GetTableDataVersionRequest, LedgerPositionRequest, tables_data_server::TablesData};
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    let column = |name: &str, kind: &str| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), ..Default::default()
+    };
+    let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: name.into(),
+        row_display_columns: vec![columns[0].name.clone()], columns, ..Default::default()
+    };
+    post_table_definition(&db, table("goods", vec![
+        column("name", "text"), ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
+    ])).await.unwrap();
+    post_table_definition(&db, table("moves", vec![
+        column("goods", "link(goods)"),
+        ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "goods".into(), target_column: "stock".into(),
+                date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
+            }],
+            ..column("count", "int")
+        },
+    ])).await.unwrap();
+    let product = insert_source_row(&db, &profile, "goods", &[("name", Kind::Text("Desk".into()))]).await;
+    let template = register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: format!("stock_{}", uuid::Uuid::new_v4().simple()),
+        input_table_name: "invoices".into(), format: DocumentFormat::PlainText,
+        source_code: "{{number}} {{#items}}{{stock}}{{/items}}".into(),
+        renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    let mut stock = regular_binding("items[].stock", "items[]", "product");
+    stock.source_table_name = "goods".into();
+    stock.source_column_name = "stock".into();
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: template.template_name.clone(),
+        template_version_id: template.id,
+        tables: vec![
+            InvoiceTemplateTableDefinition {
+                collection_path: String::new(),
+                definition: Some(table("invoices", vec![column("number", "text")])),
+            },
+            InvoiceTemplateTableDefinition {
+                collection_path: "items[]".into(),
+                definition: Some(table("lines", vec![
+                    ColumnDefinition { required: true, ..column("invoice", "link(invoices)") },
+                    ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("product", "link(goods)") },
+                ])),
+            },
+        ],
+        field_bindings: vec![regular_binding("number", "", "number"), stock],
+    }).await.unwrap();
+    let invoice = insert_source_row(&db, &profile, "invoices", &[("number", Kind::Text("1001".into()))]).await;
+    let link = |id| Kind::Link(LinkValue { id, version: None });
+    let mut lines = Vec::new();
+    for count in [3, 5] {
+        insert_source_row(&db, &profile, "moves", &[("goods", link(product.record_id)), ("count", Kind::Integer(count))]).await;
+        lines.push(insert_source_row(&db, &profile, "lines", &[
+            ("invoice", link(invoice.record_id)), ("product", link(product.record_id)),
+        ]).await);
+    }
+
+    let draft = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
+    finalize_document(&db, FinalizeDocumentInput {
+        profile_name: profile.clone(), document_run_id: draft.document_run_id, expected_version_number: draft.version_number,
+    }).await.unwrap();
+    insert_source_row(&db, &profile, "moves", &[("goods", link(product.record_id)), ("count", Kind::Integer(2))]).await;
+    test_support::set_single_column_alias(&db, test_support::SingleColumnAliasChange {
+        profile_name: profile.clone(), table_name: "lines".into(),
+        old_column_name: "product".into(), new_column_name: "renamed product".into(),
+    }).await.unwrap();
+    let issued = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(issued.data["items"], json!([{"stock": "3"}, {"stock": "8"}]));
+    let products = issued.source_records.iter().filter(|row| row.table_def_id == product.table_def_id).collect::<Vec<_>>();
+    assert_eq!(products.len(), 2);
+    assert_eq!(products[0].row_version, products[1].row_version);
+    assert_ne!(products[0].via.as_ref().unwrap().movement_digest, products[1].via.as_ref().unwrap().movement_digest);
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
+    let service = server::tables_data::grpc::TablesDataService { db_pool: db.clone(), indexer_tx };
+    let mut movements = Vec::new();
+    for (index, row) in products.iter().enumerate() {
+        let via = row.via.as_ref().unwrap();
+        let origin = &issued.source_records[via.origin_index as usize];
+        assert_eq!(origin.record_id, lines[index].record_id);
+        assert_eq!(via.links[0].column_name, "product");
+        let position = service.get_ledger_position(test_support::superadmin_request(LedgerPositionRequest {
+            origin: Some(GetTableDataVersionRequest {
+                profile_name: origin.profile_name.clone(), table_name: origin.table_name.clone(),
+                id: origin.record_id, version: origin.row_version.unwrap(),
+            }),
+            source_path_ids: via.links.iter().map(|link| link.column_id).collect(),
+            ..Default::default()
+        })).await.unwrap().into_inner();
+        assert_eq!(position.row_id, product.record_id);
+        assert_eq!(position.row_version, via.position_version);
+        let movement = &position.movements[0];
+        assert_eq!(movement.balance, Some(test_support::decimal_cell([3, 8][index])));
+        movements.push(movement.entry_id.unwrap());
+    }
+    assert_ne!(movements[0], movements[1]);
 }
 
 #[tokio::test]

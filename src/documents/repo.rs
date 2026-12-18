@@ -879,12 +879,9 @@ pub(crate) async fn store_template_binding(
         ));
     }
     if let (Some(table), Some(column)) = (binding.source_table_id, binding.source_column_id) {
-        let route = linked_path(tx, binding.schema_id, binding.field_path, SourceColumn { table, column }).await?;
-        for source in route {
-            crate::table_definition::operations::link_column_projection::validate_ledger_input(
-                &mut **tx, source.column, true,
-            ).await?;
-        }
+        // Each frozen edge captures its own ledger position. Live edges
+        // are reviewed with the rest of the draft at issuance.
+        linked_path(tx, binding.schema_id, binding.field_path, SourceColumn { table, column }).await?;
     }
     // Explicit source paths participate in preview validation and issuance.
     // A projected scalar has no separate source record and still needs COPIED.

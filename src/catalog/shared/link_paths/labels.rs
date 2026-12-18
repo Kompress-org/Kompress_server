@@ -279,7 +279,8 @@ pub(crate) fn label_rows<'a>(
         }
         let current = source.read_sql();
         let held = super::suspension_sql(source.schema_id, table_id, "candidate.id");
-        let labels = format!("({held} -> '$labels') AS __held_labels");
+        let copied = super::copied_positions_sql(table_id, "candidate.id");
+        let labels = format!("({held} -> '$labels') AS __held_labels, {copied} AS __positions");
         let candidate = format!("SELECT live.* FROM {current} live WHERE live.id = requested.id AND live.deleted = FALSE
                      AND (requested.saved_version = 0 OR requested.saved_version = 1)");
         // Select columns outside the branch: module read sources normalize
@@ -293,7 +294,9 @@ pub(crate) fn label_rows<'a>(
                      WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
                      UNION ALL
                      SELECT {}, CASE WHEN candidate_saved_version.id IS NULL THEN {held} -> '$labels'
-                                     ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END
+                                     ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END,
+                                CASE WHEN candidate_saved_version.id IS NULL THEN {copied}
+                                     ELSE candidate_saved_version.snapshot -> '$link_positions' END
                      FROM requested JOIN {current} current_source ON current_source.id = requested.id
                      {at_version}
                      WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
@@ -314,6 +317,7 @@ pub(crate) fn label_rows<'a>(
             let key = (row.try_get::<i64, _>("__id").map_err(crate::error::internal)?,
                 row.try_get::<i64, _>("__version").map_err(crate::error::internal)?);
             let held: Option<serde_json::Value> = row.try_get("__held_labels").map_err(crate::error::internal)?;
+            let positions: Option<serde_json::Value> = row.try_get("__positions").map_err(crate::error::internal)?;
             let mut parts = Vec::new();
             for (index, column) in columns.iter().enumerate() {
                 let currency = if column.row_currency.currency_key().is_some() {
@@ -324,7 +328,15 @@ pub(crate) fn label_rows<'a>(
                 if let Some(alias) = aliases.get(&column.display_name).and_then(|values| values.get(&part)) { part = alias.clone(); }
                 if depth > 0 {
                     if let Some(link) = links.get(&column.id) {
-                        if let Some(label) = held.as_ref().and_then(|values| values.get(&link.version_column)) {
+                        let fixed_label = held.as_ref().and_then(|values| values.get(&link.version_column))
+                            .or_else(|| {
+                                if super::frozen_link(link.mode, key.1 != 0) {
+                                    positions.as_ref()?.get(&link.version_column)?.get("label")
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some(label) = fixed_label {
                             let label: Vec<String> = serde_json::from_value(label.clone()).map_err(crate::error::internal)?;
                             if label.iter().any(|value| !value.is_empty()) {
                                 part = joined(&label);

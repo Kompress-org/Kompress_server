@@ -3,7 +3,7 @@ use common::proto::kompress::table_definition::{
     TableLifecyclePolicy, TableProfileApprovalPolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
-    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, PostTableDataRequest,
+    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, OwnerDestination, PostTableDataRequest,
     RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest, RowLifecycleActionResponse,
     tables_data_server::TablesData,
 };
@@ -56,9 +56,79 @@ async fn reload_permissions(fixture: &Fixture) {
     rbac::reload(&fixture.pool).await.unwrap();
 }
 
+impl Fixture {
+    pub(super) async fn move_owned(&self, table: &str, id: i64, link: &str, parent: &str, destination: i64) {
+        let owner = OwnerDestination { id: destination, revision: self.revision(parent, destination).await };
+        self.replace_link(table, id, link, destination, Some(owner)).await;
+    }
+
+    pub(super) async fn replace_link(&self, table: &str, id: i64, link: &str, destination: i64, owner: Option<OwnerDestination>) {
+        self.review_link(table, id, link, crate::common::link_cell(destination), owner).await;
+    }
+
+    pub(super) async fn refresh_link(&self, table: &str, id: i64, link: &str, destination: i64, version: i64) {
+        use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
+        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, version: Some(version) })) };
+        self.review_link(table, id, link, selection, None).await;
+    }
+
+    async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellValue, owner: Option<OwnerDestination>) {
+        use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
+
+        let user = actor(self, &format!("move_{}", Uuid::new_v4().simple()), rbac::ADMIN).await;
+        reload_permissions(self).await;
+        let service = TablesDataService { db_pool: self.pool.clone(), indexer_tx: self.indexer.clone() };
+        let mut request = PutTableDataConfirmedRequest {
+            update: Some(PutTableDataRequest {
+                profile_name: self.profile.clone(), table_name: table.into(), id,
+                data: [(link.into(), selection)].into(),
+                expected_revision: self.revision(table, id).await,
+            }),
+            owner_move: Some(OwnerMoveReview {
+                owner,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let preview = service.preview_owner_move(authenticated(user, request.clone())).await.unwrap().into_inner();
+        request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+        service.put_table_data_confirmed(authenticated(user, request)).await.unwrap();
+    }
+}
+
 fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
     let error = result.unwrap_err();
     assert_eq!(error.code(), code, "{error:?}");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn deletion_lists_descendants_first_without_touching_them_or_references() {
+    use common::proto::kompress::tables_data::DeletionBlockersRequest;
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("discounts", vec![column("line", "link(lines)")]).await;
+    f.define("notes", vec![column("order", "link(orders)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    f.post("notes", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", crate::common::link_cell(line))]).await.unwrap();
+    let admin = actor(&f, "delete_review_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = DeletionBlockersRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, ..Default::default()
+    };
+    let result = service.list_deletion_blockers(authenticated(admin, request)).await.unwrap().into_inner();
+    assert_eq!(result.groups.len(), 2);
+    assert_eq!(result.groups[0].table_name, "discounts");
+    assert_eq!(result.groups[0].ids, [discount]);
+    assert_eq!(result.groups[1].ids, [line]);
+    assert!(f.delete("orders", id).await.is_err());
+    assert_eq!(f.read("discounts", discount, "line").await, line.to_string());
 }
 
 #[tokio::test]
@@ -79,6 +149,7 @@ async fn owned_table_creation_rolls_back_invalid_links_and_exposes_one_public_al
             ..Default::default()
         }),
         owner_link_column: alias.into(),
+        nonnegative_ledger_columns: vec![],
     });
     assert_code(service.create_owned_table(create("memo")).await, Code::InvalidArgument);
     service.create_owned_table(create("COL_4242")).await.unwrap();
@@ -131,6 +202,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     let policy = TableLifecyclePolicy {
         owner_link_column: Some("Order link".into()),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
+        nonnegative_ledger_columns: vec![],
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),
@@ -289,6 +361,42 @@ fn assert_transition(
     } else {
         assert!(response.retired_at.is_none());
     }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
+    use common::proto::kompress::tables_data::{GetTableDataRequest, RetiredRecordsRequest};
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let child = f.post("lines", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    let admin = actor(&f, "record_status_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let get = GetTableDataRequest { profile_name: f.profile.clone(), table_name: "lines".into(), id: child };
+    let retired = service.retire_row(authenticated(admin, RowLifecycleActionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        expected_revision: f.revision("orders", id).await, reason: String::new(),
+    })).await.unwrap().into_inner();
+    let info = service.get_record_status(authenticated(admin, get)).await.unwrap().into_inner();
+    assert!(info.inherited && info.owner_retired && !info.manually_locked);
+    assert_eq!(info.owner_id, Some(id));
+    assert_eq!(info.owner_link_column.as_deref(), Some("order"));
+    let mut list = RetiredRecordsRequest { profile_name: f.profile.clone(), table_name: "orders".into(), after_id: 0 };
+    let page = service.list_retired_records(authenticated(admin, list.clone())).await.unwrap().into_inner();
+    assert_eq!(page.rows[0].row_revision, retired.row_revision);
+    assert!(!page.rows[0].owner_retired);
+    let lines = RetiredRecordsRequest { table_name: "lines".into(), ..list.clone() };
+    let inherited = service.list_retired_records(authenticated(admin, lines)).await.unwrap().into_inner();
+    assert_eq!(inherited.rows.len(), 1);
+    assert_eq!(inherited.rows[0].id, child);
+    assert!(inherited.rows[0].owner_retired);
+    assert_eq!(inherited.rows[0].retired_at, page.rows[0].retired_at);
+    list.after_id = id;
+    assert!(service.list_retired_records(authenticated(admin, list)).await.unwrap().into_inner().rows.is_empty());
 }
 
 #[tokio::test]
@@ -747,8 +855,8 @@ async fn lookup_restore_reviews_explicit_rows_and_rejects_stale_or_replayed_prev
     assert_eq!(preview.rows.iter().map(|row| row.id).collect::<Vec<_>>(), ids[..2]);
     for row in &preview.rows {
         let change = row.changes.iter().find(|field| field.column == "Delivery city").unwrap();
-        assert_eq!(change.before.as_deref(), Some("Bratislava"));
-        assert_eq!(change.after.as_deref(), Some("Prague"));
+        assert_eq!(change.before, Some(text("Bratislava")));
+        assert_eq!(change.after, Some(text("Prague")));
     }
     request.preview_token = preview.preview_token;
     assert_code(service.restore_lookups(authenticated(reader, request.clone())).await, Code::PermissionDenied);
@@ -817,3 +925,1450 @@ async fn restoring_an_owner_requires_permission_on_each_affected_table() {
     assert_code(service.restore_lookups(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
     service.restore_lookups(authenticated(admin, confirmed)).await.unwrap();
 }
+
+fn duplicate_confirmation(
+    user: Uuid,
+    args: common::proto::kompress::tables_data::RecordDuplicateRequest,
+    key: Uuid,
+) -> Request<common::proto::kompress::tables_data::RecordDuplicateRequest> {
+    let mut request = authenticated(user, args);
+    request.metadata_mut().insert("idempotency-key", key.to_string().parse().unwrap());
+    request.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
+    request
+}
+
+async fn duplicate_ids(f: &Fixture, table: &str) -> Vec<i64> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE NOT deleted ORDER BY id", f.relation(table),
+    ))).fetch_all(&*f.pool).await.unwrap()
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_checks_resets() {
+    use common::blueprint::ScriptEnforcement;
+    use common::proto::kompress::{table_script::PostTableScriptRequest, tables_data::RecordDuplicateRequest};
+    use server::catalog::shared::table_resolution::resolve_visible_table;
+    use super::lifecycle_policy_test::integer;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("base", "int"), column("discount", "int"), column("total", "int")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("base", "int"), column("discount", "int")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    for (table, target, script, mode) in [
+        ("orders", "discount", r#"(steel_get_column "base")"#, ScriptEnforcement::Overridable),
+        ("lines", "discount", r#"(steel_get_column "base")"#, ScriptEnforcement::Overridable),
+        ("orders", "total", r#"(decimal-mul (steel_get_column "discount") 2)"#, ScriptEnforcement::Strict),
+    ] {
+        let target_table = resolve_visible_table(&*f.pool, &f.profile, table).await.unwrap();
+        server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+            table_definition_id: target_table.table_definition_id,
+            target_column: target.into(), script: script.into(), enforcement: mode.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let order = f.post("orders", vec![
+        ("base", integer(10)), ("discount", integer(15)), ("total", integer(30)),
+    ]).await.unwrap();
+    f.post("lines", vec![
+        ("order", link_cell(order)), ("base", integer(12)), ("discount", integer(9)),
+    ]).await.unwrap();
+    let admin = actor(&f, "duplicate_scripts", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        data: [("base".into(), integer(20))].into(), ..Default::default()
+    };
+    use common::proto::kompress::tables_data::RecordValueMode;
+    for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (Some(20), false, 20), (None, true, 20), (None, true, 15)] {
+        let mut args = request.clone();
+        if let Some(value) = value {
+            args.data.insert("discount".into(), integer(value));
+        }
+        if reset {
+            args.data.insert("base".into(), integer(expected));
+            args.reset_script_columns.push("DISCOUNT".into());
+        }
+        let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+        let discount = preview.rows[0].changes.iter().find(|change| change.column == "discount");
+        assert_eq!(discount.is_some(), reset || expected != 15);
+        if let Some(change) = discount {
+            assert_eq!(change.before, Some(integer(15)));
+            assert_eq!(change.after, Some(integer(expected)));
+            assert_eq!(change.mode_before(), RecordValueMode::Manual);
+            assert_eq!(change.mode_after(), if reset { RecordValueMode::Calculated } else { RecordValueMode::Manual });
+        }
+        let total = preview.rows[0].changes.iter().find(|change| change.column == "total");
+        assert_eq!(total.and_then(|change| change.after.clone()), (expected != 15).then_some(integer(expected * 2)));
+        args.preview_token = preview.preview_token;
+        if reset {
+            let mut changed = args.clone();
+            changed.reset_script_columns.clear();
+            assert_code(service.duplicate_record(duplicate_confirmation(admin, changed, Uuid::new_v4())).await,
+                Code::FailedPrecondition);
+        }
+        let copied = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+        assert_eq!(f.read("orders", copied.new_id, "discount").await, expected.to_string());
+        assert_eq!(f.read("orders", copied.new_id, "total").await, (expected * 2).to_string());
+        let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "orders".into(), id: copied.new_id,
+        }).await.unwrap();
+        assert_eq!(row.script_overrides.iter().any(|entry| entry.column == "discount"), !reset);
+        if reset && expected == 15 {
+            let pin = RecordDuplicateRequest {
+                id: copied.new_id, expected_revision: f.revision("orders", copied.new_id).await,
+                data: [("discount".into(), integer(15))].into(), ..request.clone()
+            };
+            let preview = service.preview_record_duplicate(authenticated(admin, pin)).await.unwrap().into_inner();
+            let change = preview.rows[0].changes.iter().find(|change| change.column == "discount").unwrap();
+            assert_eq!(change.before, change.after);
+            assert_eq!(change.mode_before(), RecordValueMode::Calculated);
+            assert_eq!(change.mode_after(), RecordValueMode::Manual);
+        }
+        let child = *duplicate_ids(&f, "lines").await.last().unwrap();
+        assert_eq!(f.read("lines", child, "order").await, copied.new_id.to_string());
+        assert_eq!(f.read("lines", child, "discount").await, "9");
+    }
+    for (input, resets) in [
+        (Some("total"), vec![]), (Some("discount"), vec!["discount"]), (None, vec!["base"]),
+        (None, vec!["discount", "DISCOUNT"]), (None, vec!["missing"]),
+    ] {
+        let mut invalid = request.clone();
+        if let Some(input) = input {
+            invalid.data.insert(input.into(), integer(88));
+        }
+        invalid.reset_script_columns = resets.into_iter().map(String::from).collect();
+        assert_code(service.preview_record_duplicate(authenticated(admin, invalid)).await, Code::InvalidArgument);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_and_restore_editable_phone_extensions_by_identity() {
+    use common::proto::kompress::tables_data::{RecordDuplicateRequest, RowRestoreRequest};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("offices", vec![column("main", "phone")]).await;
+    f.define("staff", vec![column("office", "link(offices)"), column("work", "phone")]).await;
+    f.set_policy("staff", owned_by("office")).await.unwrap();
+    let office = f.post("offices", vec![
+        ("main", text("+421905123456")), ("main_ext", text("201")),
+    ]).await.unwrap();
+    let person = f.post("staff", vec![
+        ("office", link_cell(office)), ("work", text("+421905123457")), ("work_ext", text("104")),
+    ]).await.unwrap();
+    f.snapshot("staff", person).await.unwrap();
+    set_single_column_alias(&f.pool, SingleColumnAliasChange {
+        profile_name: f.profile.clone(), table_name: "staff".into(),
+        old_column_name: "work_ext".into(), new_column_name: "klapka".into(),
+    }).await.unwrap();
+    let admin = actor(&f, "phone_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "offices".into(),
+        id: office, expected_revision: f.revision("offices", office).await,
+        data: [("main_ext".to_owned(), text("202"))].into(), ..Default::default()
+    };
+    args.preview_token = service.preview_record_duplicate(authenticated(admin, args.clone()))
+        .await.unwrap().into_inner().preview_token;
+    let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4()))
+        .await.unwrap().into_inner();
+    assert_eq!(f.read("offices", copy.new_id, "main_ext").await, "202");
+    let child = duplicate_ids(&f, "staff").await[1];
+    assert_eq!(f.read("staff", child, "klapka").await, "104");
+
+    f.put("staff", person, vec![("klapka", text("205"))]).await.unwrap();
+    let mut restore = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "staff".into(),
+        id: person, version: 1, ..Default::default()
+    };
+    let review = service.preview_row_restore(authenticated(admin, restore.clone()))
+        .await.unwrap().into_inner();
+    assert!(review.changes.iter().any(|change| change.column == "klapka"
+        && change.before == Some(text("205")) && change.after == Some(text("104"))));
+    restore.preview_token = review.preview_token;
+    service.restore_row_version(authenticated(admin, restore)).await.unwrap();
+    assert_eq!(f.read("staff", person, "klapka").await, "104");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_preserves_both_instants_in_a_repeated_bratislava_hour() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::{link_cell, temporal_cell};
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("arrival", "instant"), column("departure", "instant")]).await;
+    f.define("items", vec![column("order", "link(orders)"), column("scanned", "instant")]).await;
+    f.set_policy("items", owned_by("order")).await.unwrap();
+    let order = f.post("orders", vec![("arrival", temporal_cell("2026-10-25T00:30:00"))]).await.unwrap();
+    let item = f.post("items", vec![
+        ("order", link_cell(order)), ("scanned", temporal_cell("2026-10-25T01:30:00")),
+    ]).await.unwrap();
+    let admin = actor(&f, "duplicate_instants", rbac::ADMIN).await;
+    sqlx::query("UPDATE users SET timezone = 'Europe/Bratislava' WHERE id = $1")
+        .bind(admin).execute(&f.pool).await.unwrap();
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        data: [("departure".to_owned(), temporal_cell("2026-10-25T03:30:00"))].into(),
+        ..Default::default()
+    };
+    args.preview_token = service.preview_record_duplicate(authenticated(admin, args.clone()))
+        .await.unwrap().into_inner().preview_token;
+    let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+    let child = duplicate_ids(&f, "items").await[1];
+    assert_eq!(f.read("orders", copy.new_id, "arrival").await, f.read("orders", order, "arrival").await);
+    assert_eq!(f.read("items", child, "scanned").await, f.read("items", item, "scanned").await);
+    let departure = f.read("orders", copy.new_id, "departure").await;
+    assert_eq!(departure.parse::<jiff::Timestamp>().unwrap(), "2026-10-25T02:30:00Z".parse::<jiff::Timestamp>().unwrap());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_previews() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("products", vec![column("name", "text")]).await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![
+        column("order", "link(orders)"),
+        column("product", "link(products)"),
+        projected("name at sale", "product", "name", LinkMode::Copied),
+        projected("current name", "product", "name", LinkMode::Lookup),
+    ]).await;
+    f.define("discounts", vec![column("line", "link(lines)"), column("note", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let product = f.post("products", vec![("name", text("Laptop"))]).await.unwrap();
+    let order = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(order)), ("product", link_cell(product))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", link_cell(line)), ("note", text("First"))]).await.unwrap();
+    f.put("products", product, vec![("name", text("Workstation"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_admin", rbac::ADMIN).await;
+    let limited = actor(&f, "duplicate_limited", "accountant").await;
+    for permission in [rbac::action::READ, rbac::action::INSERT] {
+        grant(&f, "accountant", &rbac::table_object(&f.profile, "orders"), permission).await;
+    }
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        data: [("title".to_owned(), text("Repeat"))].into(),
+        ..Default::default()
+    };
+    assert_code(service.preview_record_duplicate(authenticated(limited, args.clone())).await, Code::PermissionDenied);
+    let review = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert_eq!(review.rows.len(), 3);
+    assert_eq!(review.new_id, 0);
+    assert!(review.can_refresh_copied);
+    assert!(review.rows[1].changes.is_empty());
+    assert_eq!(duplicate_ids(&f, "orders").await, [order]);
+
+    f.put("discounts", discount, vec![("note", text("Changed"))]).await.unwrap();
+    args.preview_token = review.preview_token;
+    assert_code(service.duplicate_record(duplicate_confirmation(admin, args.clone(), Uuid::new_v4())).await,
+        Code::FailedPrecondition);
+    assert_eq!(duplicate_ids(&f, "orders").await, [order]);
+
+    f.freeze("orders", order).await.unwrap();
+    args.expected_revision = f.revision("orders", order).await;
+    args.preview_token.clear();
+    let review = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    args.preview_token = review.preview_token;
+    let key = Uuid::new_v4();
+    let repeated = service.duplicate_record(duplicate_confirmation(admin, args.clone(), key)).await.unwrap().into_inner();
+    let retry = service.duplicate_record(duplicate_confirmation(admin, args.clone(), key)).await.unwrap().into_inner();
+    assert_eq!(repeated.new_id, retry.new_id);
+    assert_eq!(duplicate_ids(&f, "orders").await, [order, repeated.new_id]);
+    assert_eq!(duplicate_ids(&f, "products").await, [product]);
+    let new_line = duplicate_ids(&f, "lines").await[1];
+    let new_discount = duplicate_ids(&f, "discounts").await[1];
+    assert_eq!(f.read("orders", repeated.new_id, "title").await, "Repeat");
+    assert_eq!(f.read("lines", new_line, "order").await, repeated.new_id.to_string());
+    assert_eq!(f.read("lines", new_line, "product").await, product.to_string());
+    assert_eq!(f.read("lines", new_line, "name at sale").await, "Laptop");
+    assert_eq!(f.read("lines", new_line, "current name").await, "Workstation");
+    assert_eq!(f.read("discounts", new_discount, "line").await, new_line.to_string());
+    f.put("discounts", new_discount, vec![("note", text("Independent"))]).await.unwrap();
+    assert_eq!(f.read("discounts", discount, "note").await, "Changed");
+
+    args.refresh_copied = true;
+    args.preview_token.clear();
+    let review = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert_eq!(review.rows[1].changes.len(), 1);
+    let change = &review.rows[1].changes[0];
+    assert_eq!(change.column, "name at sale");
+    assert_eq!(change.before, Some(text("Laptop")));
+    assert_eq!(change.after, Some(text("Workstation")));
+    args.preview_token = review.preview_token;
+    service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap();
+    let refreshed = duplicate_ids(&f, "lines").await[2];
+    assert_eq!(f.read("lines", refreshed, "name at sale").await, "Workstation");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_previews_explicit_batch_replacements_and_resets() {
+    use common::proto::kompress::{table_definition::LinkMode, tables_data::RecordDuplicateRequest};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("cards", vec![column("batch", "text")]).await;
+    let mut batch = projected("Sarza", "Karta", "batch", LinkMode::Copied);
+    batch.linked_value.as_mut().unwrap().overridable = true;
+    f.define("receipts", vec![
+        column("Karta", "link(cards)"), batch, projected("readonly", "Karta", "batch", LinkMode::Lookup),
+    ]).await;
+    f.set_policy("receipts", owned_by("Karta")).await.unwrap();
+    let card = f.post("cards", vec![("batch", text("ABC123"))]).await.unwrap();
+    let id = f.post("receipts", vec![("Karta", link_cell(card)), ("Sarza", text("manual"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_batch", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "receipts".into(),
+        id, expected_revision: f.revision("receipts", id).await, ..Default::default()
+    };
+    for (input, expected) in [("replacement", "replacement"), ("", "ABC123")] {
+        let mut args = request.clone();
+        args.data.insert("Sarza".into(), text(input));
+        let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+        assert!(preview.rows[0].changes.iter().any(|change| change.column == "Sarza"
+            && change.before == Some(text("manual")) && change.after == Some(text(expected))));
+        args.preview_token = preview.preview_token;
+        let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4()))
+            .await.unwrap().into_inner();
+        assert_eq!(f.read("receipts", copy.new_id, "Sarza").await, expected);
+        assert_eq!(f.read("receipts", id, "Sarza").await, "manual");
+    }
+    let mut invalid = request;
+    invalid.data.insert("readonly".into(), text("invalid"));
+    assert_code(service.preview_record_duplicate(authenticated(admin, invalid)).await, Code::InvalidArgument);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_keeps_negotiated_prices_when_remapping_owners_and_refreshing_products() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::{link_cell, money_cell};
+    let f = Fixture::new().await;
+    let mut price = column("price", "money");
+    price.currency = "EUR".into();
+    f.define("orders", vec![price.clone()]).await;
+    f.define("products", vec![price]).await;
+    let terms = |name, link| {
+        let mut field = projected(name, link, "price", LinkMode::Copied);
+        field.linked_value.as_mut().unwrap().overridable = true;
+        field
+    };
+    f.define("lines", vec![
+        column("order", "link(orders)"), column("product", "link(products)"),
+        terms("purchase", "order"), terms("sale", "product"),
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let eur = |amount: &str| money_cell(amount, "EUR");
+    let order = f.post("orders", vec![("price", eur("150"))]).await.unwrap();
+    let product = f.post("products", vec![("price", eur("180"))]).await.unwrap();
+    f.post("lines", vec![("order", link_cell(order)), ("product", link_cell(product)),
+        ("purchase", eur("130")), ("sale", eur("160"))]).await.unwrap();
+    f.put("products", product, vec![("price", eur("220"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_negotiated", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    for refresh_copied in [false, true] {
+        let mut args = RecordDuplicateRequest {
+            profile_name: f.profile.clone(), table_name: "orders".into(),
+            id: order, expected_revision: f.revision("orders", order).await,
+            data: [("price".into(), eur("200"))].into(), refresh_copied, ..Default::default()
+        };
+        let review = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+        let line = &review.rows[1];
+        assert!(line.changes.is_empty());
+        assert_eq!(line.underlying_copies.len(), if refresh_copied { 2 } else { 1 });
+        let purchase = line.underlying_copies.iter().find(|c| c.column == "purchase").unwrap();
+        assert_eq!(purchase.before, Some(eur("150.00")));
+        assert_eq!(purchase.after, Some(eur("200.00")));
+        assert_eq!(purchase.retained_manual, Some(eur("130.00")));
+        args.preview_token = review.preview_token;
+        let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+        let id = *duplicate_ids(&f, "lines").await.last().unwrap();
+        assert_eq!(f.read("lines", id, "order").await, copy.new_id.to_string());
+        assert_eq!(f.read("lines", id, "purchase").await, "130.00");
+        assert_eq!(f.read("lines", id, "sale").await, "160.00");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_reviews_a_strict_money_total_on_the_owned_line() {
+    use common::proto::kompress::{table_definition::LinkMode, table_script::PostTableScriptRequest, tables_data::RecordDuplicateRequest};
+    use super::lifecycle_policy_test::integer;
+    use crate::common::{link_cell, money_cell};
+    let f = Fixture::new().await;
+    let money = |name| common::proto::kompress::table_definition::ColumnDefinition {
+        currency: "EUR".into(), ..column(name, "money")
+    };
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("products", vec![money("price")]).await;
+    f.define("lines", vec![
+        column("order", "link(orders)"), column("product", "link(products)"),
+        projected("JNC", "product", "price", LinkMode::Copied),
+        column("PocetMJ", "int"), money("NC"),
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let lines = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, "lines").await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: lines.table_definition_id, target_column: "NC".into(),
+        script: r#"(money-mul (steel_get_column "JNC") (steel_get_column "PocetMJ"))"#.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Strict.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let order = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let product = f.post("products", vec![("price", money_cell("100", "EUR"))]).await.unwrap();
+    f.post("lines", vec![
+        ("order", link_cell(order)), ("product", link_cell(product)),
+        ("PocetMJ", integer(5)), ("NC", money_cell("500", "EUR")),
+    ]).await.unwrap();
+    f.put("products", product, vec![("price", money_cell("120", "EUR"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_money", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id: order,
+        expected_revision: f.revision("orders", order).await, refresh_copied: true, ..Default::default()
+    };
+    let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    let total = preview.rows[1].changes.iter().find(|change| change.column == "NC").unwrap();
+    assert_eq!(total.before, Some(money_cell("500.00", "EUR")));
+    assert_eq!(total.after, Some(money_cell("600.00", "EUR")));
+    args.preview_token = preview.preview_token;
+    service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap();
+    assert_eq!(f.read("lines", duplicate_ids(&f, "lines").await[1], "NC").await, "600.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_refresh_rechecks_the_movement_when_the_balance_returns_to_the_same_value() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use super::lifecycle_policy_test::{copied, integer, ledger_goods};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    let (goods, moves, card) = ledger_goods(&f).await;
+    let movement = |qty| vec![("goods", link_cell(card)), ("count", integer(qty))];
+    f.post(&moves, movement(10)).await.unwrap();
+    f.define("receipts", vec![copied("product", &goods.table_name)]).await;
+    let receipt = f.post("receipts", vec![("product", link_cell(card))]).await.unwrap();
+    let admin = actor(&f, "duplicate_positions", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt,
+        expected_revision: f.revision("receipts", receipt).await, refresh_copied: true, ..Default::default()
+    };
+    let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert!(preview.can_refresh_copied);
+    args.preview_token = preview.preview_token;
+    f.post(&moves, movement(5)).await.unwrap();
+    f.post(&moves, movement(-5)).await.unwrap();
+    assert_eq!(f.read(&goods.table_name, card, "stock").await, "10");
+    assert_code(service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await,
+        Code::FailedPrecondition);
+    assert_eq!(duplicate_ids(&f, "receipts").await, [receipt]);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_excludes_posting_branches_until_their_signed_movements_are_reviewed() {
+    use common::proto::kompress::common::cell_value::Kind;
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use super::lifecycle_policy_test::{integer, ledger_goods};
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let (goods, moves, card) = ledger_goods(&f).await;
+    f.set_policy(&moves, owned_by("goods")).await.unwrap();
+    f.define("notes", vec![column("receipt", &format!("link({moves})")), column("note", "text")]).await;
+    f.set_policy("notes", owned_by("receipt")).await.unwrap();
+    let receipt = f.post(&moves, vec![
+        ("goods", link_cell(card)), ("count", integer(100)), ("amount", money_cell("-12.50", "EUR")),
+    ]).await.unwrap();
+    let empty = f.post(&moves, vec![("goods", link_cell(card)), ("count", integer(0))]).await.unwrap();
+    let note = f.post("notes", vec![("receipt", link_cell(receipt)), ("note", text("Owned"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_stock_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: goods.table_name.clone(),
+        id: card, expected_revision: f.revision(&goods.table_name, card).await,
+        ..Default::default()
+    };
+    let plain = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert_eq!(plain.rows.len(), 2);
+    assert_eq!(plain.rows[1].id, empty);
+    assert!(plain.rows.iter().all(|row| row.movements.is_empty()));
+    assert_eq!(plain.omitted.len(), 1);
+    assert_eq!(plain.omitted[0].table_name, moves);
+    assert_eq!(plain.omitted[0].count, 1);
+    args.preview_token = plain.preview_token;
+    let mut opted = args.clone();
+    opted.include_posting_children = true;
+    assert_code(service.duplicate_record(duplicate_confirmation(admin, opted.clone(), Uuid::new_v4())).await,
+        Code::FailedPrecondition);
+    assert_eq!(duplicate_ids(&f, &goods.table_name).await, [card]);
+    let plain = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
+    assert_eq!(duplicate_ids(&f, "notes").await, [note]);
+    assert_eq!(duplicate_ids(&f, &moves).await.len(), 3);
+    assert!(matches!(f.read(&goods.table_name, plain.new_id, "stock").await.as_str(), "" | "0"));
+
+    opted.preview_token.clear();
+    let review = service.preview_record_duplicate(authenticated(admin, opted.clone())).await.unwrap().into_inner();
+    assert!(review.omitted.is_empty());
+    assert_eq!(review.rows.len(), 4);
+    let postings = &review.rows.iter().find(|row| row.table_name == moves && row.id == receipt).unwrap().movements;
+    assert_eq!(postings.len(), 2);
+    assert!(postings.iter().all(|entry| entry.target_id.is_none() && entry.table_name == goods.table_name));
+    assert_eq!(postings[0].column, "stock");
+    assert_eq!(postings[0].value.as_ref().unwrap().kind, Some(Kind::Decimal("100".into())));
+    assert_eq!(postings[1].value, Some(money_cell("-12.50", "EUR")));
+    assert_eq!(duplicate_ids(&f, "notes").await, [note]);
+    opted.preview_token = review.preview_token;
+    let key = Uuid::new_v4();
+    let copy = service.duplicate_record(duplicate_confirmation(admin, opted.clone(), key)).await.unwrap().into_inner();
+    let retry = service.duplicate_record(duplicate_confirmation(admin, opted, key)).await.unwrap().into_inner();
+    assert_eq!(copy.new_id, retry.new_id);
+    assert_eq!(f.read(&goods.table_name, copy.new_id, "stock").await, "100");
+    assert_eq!(f.read(&goods.table_name, card, "stock").await, "100");
+    assert_eq!(duplicate_ids(&f, "notes").await.len(), 2);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_rolls_back_the_new_root_when_a_child_needs_a_unique_value() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    let mut code = column("code", "text");
+    code.required = true;
+    code.unique = true;
+    f.define("items", vec![column("order", "link(orders)"), code]).await;
+    f.set_policy("items", owned_by("order")).await.unwrap();
+    let order = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let item = f.post("items", vec![("order", link_cell(order)), ("code", text("X"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(),
+        id: order, expected_revision: f.revision("orders", order).await,
+        ..Default::default()
+    };
+    service.preview_record_duplicate(authenticated(admin, args)).await.unwrap_err();
+    assert_eq!(duplicate_ids(&f, "orders").await, [order]);
+    assert_eq!(duplicate_ids(&f, "items").await, [item]);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_preview_is_revision_bound_and_restoration_preserves_both_generations() {
+    use common::proto::kompress::tables_data::{GetTableDataVersionRequest, RowRestoreRequest};
+
+    let f = Fixture::new().await;
+    let table = "restorable";
+    f.define(table, vec![column("old_name", "text")]).await;
+    let id = f.post(table, vec![("old_name", text("first"))]).await.unwrap();
+    f.snapshot(table, id).await.unwrap();
+    set_single_column_alias(&f.pool, SingleColumnAliasChange {
+        profile_name: f.profile.clone(),
+        table_name: table.into(),
+        old_column_name: "old_name".into(),
+        new_column_name: "name".into(),
+    }).await.unwrap();
+    f.put(table, id, vec![("name", text("second"))]).await.unwrap();
+    let admin = actor(&f, "restore_admin", rbac::ADMIN).await;
+    let reader = actor(&f, "restore_reader", rbac::GUEST).await;
+    grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, table), rbac::action::READ).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let history = |version| authenticated(admin, GetTableDataVersionRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), id, version,
+    });
+    let old = service.get_row_history(history(1)).await.unwrap().into_inner();
+    assert!(old.schema_captured);
+    let name = old.fields.iter().find(|field| field.name == "old_name").unwrap();
+    assert_eq!(name.current_name.as_deref(), Some("name"));
+    let restore = |token| authenticated(admin, RowRestoreRequest {
+        item_decisions: Vec::new(), keep_current: Vec::new(),
+        profile_name: f.profile.clone(), table_name: table.into(), id, version: 1, preview_token: token, include_owned: false,
+    });
+    assert_code(service.preview_row_restore(authenticated(
+        reader, restore(String::new()).into_inner(),
+    )).await, Code::PermissionDenied);
+    let review = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    assert_code(service.restore_row_version(authenticated(
+        reader, restore(review.preview_token.clone()).into_inner(),
+    )).await, Code::PermissionDenied);
+    assert_eq!(review.changes.len(), 1);
+    assert_eq!(review.changes[0].before, Some(text("second")));
+    assert_eq!(review.changes[0].after, Some(text("first")));
+    assert_eq!(f.read(table, id, "name").await, "second");
+
+    f.put(table, id, vec![("name", text("intervening"))]).await.unwrap();
+    assert_code(service.restore_row_version(restore(review.preview_token)).await, Code::FailedPrecondition);
+    let fresh = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    let result = service.restore_row_version(restore(fresh.preview_token.clone())).await.unwrap().into_inner();
+    assert_eq!(result.current_version, 3);
+    assert_eq!(f.read(table, id, "name").await, "first");
+    let previous = service.get_row_history(history(2)).await.unwrap().into_inner();
+    assert_eq!(previous.versions.len(), 2);
+    assert!(previous.fields.iter().any(|field| field.value == Some(text("intervening"))));
+    assert_eq!(old.fields, service.get_row_history(history(1)).await.unwrap().into_inner().fields);
+    assert_code(service.restore_row_version(restore(fresh.preview_token)).await, Code::FailedPrecondition);
+    f.freeze(table, id).await.unwrap();
+    assert_code(service.preview_row_restore(restore(String::new())).await, Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restoring_a_parent_requires_explicit_review_of_a_removed_lookup() {
+    use common::proto::kompress::table_definition::{
+        GetProfileDetailsRequest, LinkMode, PutTableDefinitionRequest,
+    };
+    use common::proto::kompress::tables_data::{RowRestoreConflictKind, RowRestoreRequest};
+    use server::table_definition::{get_profile_details, put_table_definition};
+    use crate::common::{link_cell, superadmin_request};
+
+    let f = Fixture::new().await;
+    f.define("partners", vec![column("city", "text")]).await;
+    f.define("orders", vec![
+        column("title", "text"), column("partner", "link(partners)"),
+        projected("address", "partner", "city", LinkMode::Lookup),
+    ]).await;
+    let partner = f.post("partners", vec![("city", text("Bratislava"))]).await.unwrap();
+    let id = f.post("orders", vec![("partner", link_cell(partner)), ("title", text("June"))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("orders", id, vec![("title", text("July"))]).await.unwrap();
+    let admin = actor(&f, "restore_conflict_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let details = get_profile_details(&f.pool, superadmin_request(GetProfileDetailsRequest {
+        profile_name: f.profile.clone(),
+    })).await.unwrap().into_inner();
+    let table = details.tables.iter().find(|table| table.name == "orders").unwrap();
+    let removed = table.column_behaviors["address"].column_id;
+    put_table_definition(&f.pool, PutTableDefinitionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), new_table_name: "orders".into(),
+        expected_row_version: table.row_version, remove_column_ids: vec![removed], ..Default::default()
+    }).await.unwrap();
+
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let restore = |keep_current, preview_token| authenticated(admin, RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        version: 1, include_owned: false, keep_current, preview_token, item_decisions: Vec::new(),
+    });
+    let blocked = service.preview_row_restore(restore(vec![], String::new())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    assert_eq!(blocked.conflicts.len(), 1);
+    let conflict = &blocked.conflicts[0];
+    assert_eq!(conflict.kind(), RowRestoreConflictKind::Removed);
+    assert_eq!(conflict.saved.as_ref().unwrap().value, Some(text("Bratislava")));
+    assert!(!conflict.resolved);
+    let keep = conflict.keep.unwrap();
+    assert_eq!(keep.column_id, removed);
+    assert_code(service.preview_row_restore(restore(vec![keep, keep], String::new())).await, Code::FailedPrecondition);
+    let review = service.preview_row_restore(restore(vec![keep], String::new())).await.unwrap().into_inner();
+    assert!(review.conflicts[0].resolved);
+    assert_eq!(review.changes[0].column, "title");
+    assert!(!review.preview_token.is_empty());
+    assert_code(service.restore_row_version(restore(vec![], review.preview_token.clone())).await, Code::FailedPrecondition);
+    assert_eq!(f.read("orders", id, "title").await, "July");
+    service.restore_row_version(restore(vec![keep], review.preview_token)).await.unwrap();
+    assert_eq!(f.read("orders", id, "title").await, "June");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream() {
+    use common::proto::kompress::tables_data::{GetTableDataVersionRequest, LedgerPositionRequest};
+    use super::lifecycle_policy_test::{copied, integer, ledger_goods};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    let (goods, moves, id) = ledger_goods(&f).await;
+    f.define("receipts", vec![copied("product", &goods.table_name)]).await;
+    let post = |n| vec![
+        ("goods", link_cell(id)), ("count", integer(n)),
+        ("amount", crate::common::money_cell(&format!("{n}.25"), "EUR")),
+    ];
+    f.post(&moves, post(3)).await.unwrap();
+    let first = f.post("receipts", vec![("product", link_cell(id))]).await.unwrap();
+    f.post(&moves, post(5)).await.unwrap();
+    let second = f.post("receipts", vec![("product", link_cell(id))]).await.unwrap();
+    f.snapshot("receipts", first).await.unwrap();
+    let admin = actor(&f, "ledger_history_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let history = service.get_row_history(authenticated(admin, GetTableDataVersionRequest {
+        profile_name: f.profile.clone(), table_name: goods.table_name.clone(), id, version: 0,
+    })).await.unwrap().into_inner();
+    let stock_key = &history.fields.iter().find(|field| field.name == "stock").unwrap().key;
+    let mut entries = Vec::new();
+    let cost_key = &history.fields.iter().find(|field| field.name == "cost").unwrap().key;
+    for (receipt, version, balance, amount) in [(first, 1, 3, "3.25"), (second, 0, 8, "8.50")] {
+        let request = LedgerPositionRequest {
+            origin: Some(GetTableDataVersionRequest {
+                profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt, version,
+            }),
+            path: vec!["PRODUCT".into()], copied: None, source_path_ids: Vec::new(),
+        };
+        let position = service.get_ledger_position(authenticated(admin, request.clone())).await.unwrap().into_inner();
+        if version > 0 {
+            let source = service.get_row_history(authenticated(admin, request.origin.clone().unwrap()))
+                .await.unwrap().into_inner();
+            let column_id = source.fields.iter().find(|field| field.name == "product").unwrap().key;
+            let mut document = request.clone();
+            document.path.clear();
+            document.source_path_ids = vec![column_id];
+            assert_eq!(service.get_ledger_position(authenticated(admin, document.clone())).await.unwrap().into_inner(), position);
+            document.source_path_ids = vec![i64::MAX];
+            assert_eq!(service.get_ledger_position(authenticated(admin, document)).await.unwrap().into_inner().row_id, 0);
+        }
+        assert_eq!(position.row_id, id);
+        let loaded = service.get_table_data(authenticated(admin, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt,
+        })).await.unwrap().into_inner();
+        let saved = loaded.resolved_links["product"].saved.as_ref().unwrap();
+        assert_eq!(saved.data["stock"], balance.to_string());
+        assert_eq!(saved.data["cost"], amount);
+        assert_eq!(position.pinned_values[stock_key].value, Some(integer(balance)));
+        assert_eq!(position.pinned_values[stock_key].field_type(),
+            common::proto::kompress::tables_data::RecordFieldKind::Integer);
+        let cost = position.movements.iter().find(|m| m.column == "cost").unwrap();
+        assert_eq!(position.pinned_values[cost_key].value, Some(crate::common::money_cell(amount, "EUR")));
+        assert_eq!(cost.balance, Some(crate::common::money_cell(amount, "EUR")));
+        let stock = position.movements.iter().find(|m| m.column == "stock").unwrap();
+        assert_eq!(stock.balance, Some(crate::common::decimal_cell(balance)));
+        entries.push(stock.entry_id.unwrap());
+        assert!(position.movements.iter().any(|m| m.column == "weight" && m.entry_id.is_none()));
+    }
+    assert_ne!(entries[0], entries[1]);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
+    };
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("cards", vec![column("product", "text")]).await;
+    f.define("receipts", vec![
+        column("card", "link(cards)"), projected("item", "card", "product", LinkMode::Copied),
+    ]).await;
+    f.set_policy("receipts", owned_by("card")).await.unwrap();
+    let first = f.post("cards", vec![("product", text("A"))]).await.unwrap();
+    let next = f.post("cards", vec![("product", text("B"))]).await.unwrap();
+    let id = f.post("receipts", vec![("card", link_cell(first))]).await.unwrap();
+    let admin = actor(&f, "owner_move_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let revision = f.revision("receipts", id).await;
+    let request = |destination_revision, product: &str| authenticated(admin, PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "receipts".into(), id,
+            data: [("card".into(), link_cell(next))].into(), expected_revision: revision,
+        }),
+        expected_affected_profiles: Vec::new(),
+        owner_move: Some(OwnerMoveReview {
+            owner: Some(OwnerDestination { id: next, revision: destination_revision }), preview_token: String::new(),
+            expected_values: [("item".into(), text(product))].into(),
+        }),
+    });
+    let old = f.revision("cards", next).await;
+    let mut unreviewed = request(old, "B").into_inner();
+    unreviewed.owner_move = None;
+    let ordinary = unreviewed.update.clone().unwrap();
+    assert_code(service.put_table_data(authenticated(admin, ordinary)).await, Code::FailedPrecondition);
+    assert_code(service.put_table_data_confirmed(authenticated(admin, unreviewed)).await, Code::FailedPrecondition);
+    assert_eq!(f.revision("receipts", id).await, revision);
+    assert_eq!(f.read("receipts", id, "card").await, first.to_string());
+    f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
+    let current = f.revision("cards", next).await;
+    assert_code(service.preview_owner_move(request(old, "B")).await, Code::Aborted);
+    assert_code(service.preview_owner_move(request(current, "B")).await, Code::Aborted);
+    assert_eq!(f.read("receipts", id, "item").await, "A");
+    let preview = service.preview_owner_move(request(current, "C")).await.unwrap().into_inner();
+    assert!(preview.changes.iter().any(|change| change.column == "item"
+        && change.before == Some(text("A")) && change.after == Some(text("C"))));
+    assert_eq!(f.read("receipts", id, "item").await, "A");
+    assert_code(service.put_table_data_confirmed(request(current, "C")).await, Code::Aborted);
+    let mut changed = request(current, "C");
+    let review = changed.get_mut().owner_move.as_mut().unwrap();
+    review.preview_token = preview.preview_token.clone();
+    review.expected_values.clear();
+    assert_code(service.put_table_data_confirmed(changed).await, Code::Aborted);
+    assert_eq!(f.read("receipts", id, "card").await, first.to_string());
+    let mut apply = request(current, "C");
+    apply.get_mut().owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    service.put_table_data_confirmed(apply).await.unwrap();
+    assert_eq!(f.read("receipts", id, "item").await, "C");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn owner_and_reference_moves_review_both_stock_balances_and_bind_the_actual_edit() {
+    review_stock_change(true).await;
+    review_stock_change(false).await;
+}
+
+async fn review_stock_change(owned: bool) {
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
+    };
+    use super::lifecycle_policy_test::{integer, ledger_goods};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    let (goods, receipts, first) = ledger_goods(&f).await;
+    let cards = &goods.table_name;
+    let next = f.post(cards, vec![("name", text("Desk"))]).await.unwrap();
+    if owned {
+        f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    }
+    let id = f.post(&receipts, vec![("goods", link_cell(first)), ("count", integer(100))]).await.unwrap();
+    let admin = actor(&f, "owner_balance_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let expected_revision = f.revision(&receipts, id).await;
+    let destination_revision = f.revision(cards, next).await;
+    let request = |count, token: &str| authenticated(admin, PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: receipts.clone(), id, expected_revision,
+            data: [("goods".into(), link_cell(next)), ("count".into(), integer(count))].into(),
+        }),
+        owner_move: Some(OwnerMoveReview {
+            owner: owned.then_some(OwnerDestination { id: next, revision: destination_revision }),
+            preview_token: token.into(),
+            ..Default::default()
+        }),
+        expected_affected_profiles: Vec::new(),
+    });
+    let mut unreviewed = request(80, "");
+    unreviewed.get_mut().owner_move = None;
+    assert_code(service.put_table_data_confirmed(unreviewed).await, Code::FailedPrecondition);
+    if owned {
+        let mut disguised = request(80, "");
+        disguised.get_mut().owner_move.as_mut().unwrap().owner = None;
+        assert!(service.preview_owner_move(disguised).await.is_err());
+    }
+    let preview = service.preview_owner_move(request(80, "")).await.unwrap().into_inner();
+    assert_eq!(preview.ledgers.len(), 2);
+    for (card, balance) in [(first, 0), (next, 80)] {
+        let target = preview.ledgers.iter().find(|row| row.id == card).unwrap();
+        assert!(target.changes.iter().any(|change| change.column == "stock"
+            && change.after == Some(integer(balance))));
+    }
+    assert_code(service.put_table_data_confirmed(request(81, &preview.preview_token)).await, Code::Aborted);
+    assert_eq!(f.read(cards, first, "stock").await, "100");
+    service.put_table_data_confirmed(request(80, &preview.preview_token)).await.unwrap();
+    assert_eq!(f.read(cards, first, "stock").await, "0");
+    assert_eq!(f.read(cards, next, "stock").await, "80");
+}
+
+#[tokio::test]
+async fn correcting_a_receipt_and_selected_sales_checks_only_the_final_balances() {
+    use common::proto::kompress::table_definition::{
+        ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, LinkMode,
+    };
+    use common::proto::kompress::tables_data::{LedgerCorrectionRequest, LedgerSourcesRequest};
+    use super::lifecycle_policy_test::{copied, integer, ledger_goods};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    let (goods, receipts, first) = ledger_goods(&f).await;
+    let cards = &goods.table_name;
+    let second = f.post(cards, vec![("name", text("Desk"))]).await.unwrap();
+    f.set_policy(cards, server::table_definition::lifecycle_policy::TableLifecyclePolicy {
+        nonnegative_ledger_columns: ["stock".into()].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap();
+    f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    f.define("outgoing", vec![
+        copied("goods", cards),
+        projected("product", "goods", "name", LinkMode::Copied),
+        ColumnDefinition {
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "goods".into(), target_column: "stock".into(),
+                direction: LedgerPostingDirection::Subtract.into(), date_column: String::new(),
+            }],
+            ..column("quantity", "int")
+        },
+    ]).await;
+    let receipt = f.post(&receipts, vec![("goods", link_cell(first)), ("count", integer(100))]).await.unwrap();
+    let sale = f.post("outgoing", vec![("goods", link_cell(first)), ("quantity", integer(30))]).await.unwrap();
+    let admin = actor(&f, "correction_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let sources = service.list_ledger_sources(authenticated(admin, LedgerSourcesRequest {
+        profile_name: f.profile.clone(), table_name: cards.clone(), id: first, offset: 0,
+    })).await.unwrap().into_inner();
+    assert_eq!(sources.rows.len(), 2);
+    let select = |name: &str| sources.rows.iter().filter_map(|row| row.source.clone())
+        .find(|row| row.table_name == name).unwrap();
+    let mut args = LedgerCorrectionRequest {
+        profile_name: f.profile.clone(), table_name: cards.clone(), id: first, destination_id: second,
+        selections: vec![select(&receipts)], preview_token: String::new(),
+    };
+    let blocked = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    assert!(blocked.balances.iter().any(|b| b.id == first && b.column == "stock" && b.blocked));
+    assert_eq!(f.read(cards, first, "stock").await, "70");
+    assert_eq!(f.read(&receipts, receipt, "goods").await, first.to_string());
+    args.selections.push(select("outgoing"));
+    let preview = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    assert!(preview.rows.iter().any(|row| row.table_name == "outgoing" && row.changes.iter()
+        .any(|c| c.column == "product" && c.before == Some(text("Chair")) && c.after == Some(text("Desk")))));
+    args.preview_token = preview.preview_token;
+    let mut tampered = args.clone();
+    tampered.selections.pop();
+    assert_code(service.apply_ledger_correction(authenticated(admin, tampered)).await, Code::FailedPrecondition);
+    f.put(cards, second, vec![("name", text("Table"))]).await.unwrap();
+    assert_code(service.apply_ledger_correction(authenticated(admin, args.clone())).await, Code::FailedPrecondition);
+    assert_eq!(f.read(cards, first, "stock").await, "70");
+    assert_eq!(f.read("outgoing", sale, "product").await, "Chair");
+    args.preview_token.clear();
+    let preview = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    args.preview_token = preview.preview_token;
+    service.apply_ledger_correction(authenticated(admin, args.clone())).await.unwrap();
+    assert_eq!(f.read(cards, first, "stock").await, "0");
+    assert_eq!(f.read(cards, second, "stock").await, "70");
+    assert_eq!(f.read("outgoing", sale, "product").await, "Table");
+    assert_eq!(f.read(&receipts, receipt, "goods").await, second.to_string());
+    assert_code(service.apply_ledger_correction(authenticated(admin, args)).await, Code::FailedPrecondition);
+    assert_eq!(f.read(cards, second, "stock").await, "70");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_manual_script_inputs_and_return_to_the_formula_on_a_later_restore() {
+    use common::blueprint::ScriptEnforcement;
+    use common::proto::kompress::{table_script::PostTableScriptRequest, tables_data::RowRestoreRequest};
+    use server::catalog::shared::table_resolution::resolve_visible_table;
+    use super::lifecycle_policy_test::integer;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("base", "int"), column("discount", "int")]).await;
+    let target = resolve_visible_table(&*f.pool, &f.profile, "orders").await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: target.table_definition_id, target_column: "discount".into(),
+        script: r#"(steel_get_column "base")"#.into(), enforcement: ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let id = f.post("orders", vec![("base", integer(10)), ("discount", integer(15))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("orders", id, vec![("discount", integer(10))]).await.unwrap();
+
+    let admin = actor(&f, "restore_script_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    for (version, manual, value) in [(1, true, 15), (2, false, 10)] {
+        let request = |preview_token| authenticated(admin, RowRestoreRequest {
+            profile_name: f.profile.clone(), table_name: "orders".into(), id, version, preview_token,
+            ..Default::default()
+        });
+        let preview = service.preview_row_restore(request(String::new())).await.unwrap().into_inner();
+        let change = preview.changes.iter().find(|field| field.column == "discount").unwrap();
+        assert_eq!(change.manual_before, Some(!manual));
+        assert_eq!(change.manual_after, Some(manual));
+        assert_eq!(change.after, Some(integer(value)));
+        service.restore_row_version(request(preview.preview_token)).await.unwrap();
+        assert_eq!(f.read("orders", id, "discount").await, value.to_string());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_owned_rows_binds_the_whole_tree_and_supports_an_items_only_change() {
+    use common::proto::kompress::tables_data::RowRestoreRequest;
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("label", "text")]).await;
+    f.define("discounts", vec![column("line", "link(lines)"), column("reason", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("June"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id)), ("label", text("Lamp"))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", link_cell(line)), ("reason", text("Summer"))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("orders", id, vec![("title", text("July"))]).await.unwrap();
+    f.put("lines", line, vec![("label", text("Table"))]).await.unwrap();
+    f.put("discounts", discount, vec![("reason", text("Sale"))]).await.unwrap();
+
+    let admin = actor(&f, "restore_tree_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let restore = |include_owned, preview_token| authenticated(admin, RowRestoreRequest {
+        item_decisions: Vec::new(), keep_current: Vec::new(),
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, version: 1, include_owned, preview_token,
+    });
+    let parent = service.preview_row_restore(restore(false, String::new())).await.unwrap().into_inner();
+    assert!(parent.items.is_empty());
+    assert_code(service.restore_row_version(restore(true, parent.preview_token.clone())).await, Code::FailedPrecondition);
+    service.restore_row_version(restore(false, parent.preview_token)).await.unwrap();
+    assert_eq!(f.read("orders", id, "title").await, "June");
+    assert_eq!(f.read("lines", line, "label").await, "Table");
+
+    let revision = f.revision("orders", id).await;
+    let tree = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
+    assert!(tree.changes.is_empty());
+    assert_eq!(tree.items.len(), 2);
+    assert_eq!(tree.items[0].changes[0].after, Some(text("Lamp")));
+    assert_eq!(tree.items[1].changes[0].after, Some(text("Summer")));
+    assert!(!tree.preview_token.is_empty());
+    assert_eq!(f.revision("orders", id).await, revision);
+    assert_eq!(f.read("discounts", discount, "reason").await, "Sale");
+    f.put("discounts", discount, vec![("reason", text("Revised"))]).await.unwrap();
+    assert_code(service.restore_row_version(restore(true, tree.preview_token)).await, Code::FailedPrecondition);
+    assert_eq!(f.read("lines", line, "label").await, "Table");
+    assert_eq!(f.read("discounts", discount, "reason").await, "Revised");
+
+    let tree = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
+    let restored = service.restore_row_version(restore(true, tree.preview_token)).await.unwrap().into_inner();
+    assert!(restored.row_revision > revision);
+    assert_eq!(f.read("lines", line, "label").await, "Lamp");
+    assert_eq!(f.read("discounts", discount, "reason").await, "Summer");
+    let done = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
+    assert!(done.preview_token.is_empty());
+    assert!(done.items.iter().all(|item| item.changes.is_empty()));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_requires_explicit_review_for_each_membership_difference() {
+    use common::proto::kompress::tables_data::{RowRestoreIssue, RowRestoreRequest};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("label", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let other = f.post("orders", vec![("title", text("Other"))]).await.unwrap();
+    let line = || vec![("order", link_cell(id)), ("label", text("Old"))];
+    let removed = f.post("lines", line()).await.unwrap();
+    let moved = f.post("lines", line()).await.unwrap();
+    let locked = f.post("lines", line()).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("orders", id, vec![("title", text("Current"))]).await.unwrap();
+    f.put("lines", locked, vec![("label", text("Locked"))]).await.unwrap();
+    f.freeze("lines", locked).await.unwrap();
+    f.move_owned("lines", moved, "order", "orders", other).await;
+    f.delete("lines", removed).await.unwrap();
+    let extra = f.post("lines", line()).await.unwrap();
+
+    let admin = actor(&f, "restore_conflicts_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let restore = |include_owned, preview_token| authenticated(admin, RowRestoreRequest {
+        item_decisions: Vec::new(), keep_current: Vec::new(),
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, version: 1, include_owned, preview_token,
+    });
+    let tree = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
+    assert!(tree.preview_token.is_empty());
+    assert_eq!(tree.items.len(), 4);
+    for (row, issue) in [
+        (removed, RowRestoreIssue::Missing), (moved, RowRestoreIssue::Moved),
+        (locked, RowRestoreIssue::Restricted), (extra, RowRestoreIssue::Extra),
+    ] {
+        assert!(tree.items.iter().any(|item| item.id == row && item.issue == issue as i32));
+    }
+    assert_code(service.restore_row_version(restore(true, "forged".into())).await, Code::FailedPrecondition);
+    assert_eq!(f.read("orders", id, "title").await, "Current");
+    let parent = service.preview_row_restore(restore(false, String::new())).await.unwrap().into_inner();
+    service.restore_row_version(restore(false, parent.preview_token)).await.unwrap();
+    assert_eq!(f.read("orders", id, "title").await, "Original");
+    assert_eq!(f.read("lines", moved, "order").await, other.to_string());
+    assert_eq!(f.read("lines", extra, "order").await, id.to_string());
+    assert_eq!(f.read("lines", locked, "label").await, "Locked");
+
+    use common::proto::kompress::tables_data::{RowRestoreAction, RowRestoreDecision};
+    let unresolved = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
+    let mut request = restore(true, String::new()).into_inner();
+    for item in &unresolved.items {
+        let action = match item.issue() {
+            RowRestoreIssue::Missing => RowRestoreAction::Recreate,
+            RowRestoreIssue::Moved => RowRestoreAction::MoveBack,
+            RowRestoreIssue::Extra => RowRestoreAction::DeleteExtra,
+            RowRestoreIssue::Restricted => RowRestoreAction::Keep,
+            _ => panic!("unexpected item issue"),
+        };
+        assert!(item.choices.contains(&(action as i32)));
+        request.item_decisions.push(RowRestoreDecision { key: item.decision_key.clone(), action: action.into() });
+    }
+    let mut invalid = request.clone();
+    invalid.item_decisions.push(invalid.item_decisions[0].clone());
+    assert_code(service.preview_row_restore(authenticated(admin, invalid)).await, Code::FailedPrecondition);
+    let review = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!review.preview_token.is_empty());
+    assert_eq!(f.read("lines", moved, "order").await, other.to_string());
+    assert_eq!(f.read("lines", extra, "order").await, id.to_string());
+    request.preview_token = review.preview_token;
+    let mut changed = request.clone();
+    changed.item_decisions.iter_mut().find(|item| item.action() == RowRestoreAction::DeleteExtra)
+        .unwrap().action = RowRestoreAction::Keep.into();
+    assert_code(service.restore_row_version(authenticated(admin, changed)).await, Code::FailedPrecondition);
+    assert_eq!(f.read("lines", moved, "order").await, other.to_string());
+
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+    let ids = duplicate_ids(&f, "lines").await;
+    assert_eq!(ids.len(), 3);
+    assert!(!ids.contains(&extra) && !ids.contains(&removed));
+    let created = ids.into_iter().find(|&row| row != locked && row != moved).unwrap();
+    assert_eq!(f.read("lines", created, "order").await, id.to_string());
+    assert_eq!(f.read("lines", created, "label").await, "Old");
+    assert_eq!(f.read("lines", moved, "order").await, id.to_string());
+    assert_eq!(f.read("lines", locked, "label").await, "Locked");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_missing_line_rebuilds_its_branch_with_fresh_owners_and_historical_terms() {
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::{RowRestoreAction, RowRestoreDecision, RowRestoreRequest};
+    use super::lifecycle_policy_test::{copied, integer};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("label", "text")]).await;
+    f.define("products", vec![column("price", "int")]).await;
+    let mut price = projected("price", "product", "price", LinkMode::Copied);
+    price.linked_value.as_mut().unwrap().overridable = true;
+    let mut label = projected("label", "line", "label", LinkMode::Copied);
+    label.linked_value.as_mut().unwrap().overridable = true;
+    f.define("discounts", vec![
+        column("line", "link(lines)"), copied("product", "products"), price, label,
+    ]).await;
+    f.define("notes", vec![column("discount", "link(discounts)"), column("reason", "text")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    f.set_policy("notes", owned_by("discount")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
+    let product = f.post("products", vec![("price", integer(150))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id)), ("label", text("Lamp"))]).await.unwrap();
+    let discount = f.post("discounts", vec![
+        ("line", link_cell(line)), ("product", link_cell(product)), ("price", integer(130)),
+        ("label", text("Desk lamp")),
+    ]).await.unwrap();
+    let note = f.post("notes", vec![("discount", link_cell(discount)), ("reason", text("Summer"))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.delete("notes", note).await.unwrap();
+    f.delete("discounts", discount).await.unwrap();
+    f.delete("lines", line).await.unwrap();
+    f.put("products", product, vec![("price", integer(250))]).await.unwrap();
+
+    let admin = actor(&f, "restore_deleted_branch", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        version: 1, include_owned: true, ..Default::default()
+    };
+    let first = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(first.preview_token.is_empty());
+    assert_eq!(first.items.len(), 3);
+    assert_eq!(first.items[0].recreate_parent_index, None);
+    assert_eq!(first.items[1].recreate_parent_index, Some(0));
+    assert_eq!(first.items[2].recreate_parent_index, Some(1));
+    assert!(first.items[1..].iter().all(|item| item.decision_key.is_empty() && item.choices.is_empty()));
+    request.item_decisions.push(RowRestoreDecision {
+        key: first.items[0].decision_key.clone(), action: RowRestoreAction::Keep.into(),
+    });
+    let keep = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(keep.items.iter().all(|item| item.changes.is_empty()));
+    request.item_decisions[0].action = RowRestoreAction::Recreate.into();
+    let preview = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    let price = preview.items[1].changes.iter().find(|change| change.column == "price").unwrap();
+    assert_eq!(price.after, Some(integer(130)));
+    assert_eq!(price.copy_after.as_ref().unwrap().underlying_value, Some(integer(150)));
+    assert!(!price.copy_after.as_ref().unwrap().from_recreated_owner);
+    let label = preview.items[1].changes.iter().find(|change| change.column == "label").unwrap();
+    assert_eq!(label.after, Some(text("Desk lamp")));
+    let copy = label.copy_after.as_ref().unwrap();
+    assert!(copy.from_recreated_owner && copy.overridden);
+    assert_eq!(copy.underlying_value, Some(text("Lamp")));
+    assert!(preview.items[2].changes.iter().any(|change| change.after == Some(text("Summer"))));
+    // Both the preview and a failed confirmation consume real sequences.
+    // The next successful attempt must bind children to that attempt's IDs.
+    request.preview_token = "invalid".into();
+    assert_code(service.restore_row_version(authenticated(admin, request.clone())).await, Code::FailedPrecondition);
+    for table in ["lines", "discounts", "notes"] {
+        assert!(duplicate_ids(&f, table).await.is_empty());
+    }
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+    let new_line = duplicate_ids(&f, "lines").await;
+    let new_discount = duplicate_ids(&f, "discounts").await;
+    let new_note = duplicate_ids(&f, "notes").await;
+    assert_eq!((new_line.len(), new_discount.len(), new_note.len()), (1, 1, 1));
+    assert_ne!(line, new_line[0]);
+    assert_ne!(discount, new_discount[0]);
+    assert_ne!(note, new_note[0]);
+    assert_eq!(f.read("lines", new_line[0], "order").await, id.to_string());
+    assert_eq!(f.read("discounts", new_discount[0], "line").await, new_line[0].to_string());
+    assert_eq!(f.read("discounts", new_discount[0], "label").await, "Desk lamp");
+    assert_eq!(f.read("discounts", new_discount[0], "product").await, product.to_string());
+    assert_eq!(f.read("discounts", new_discount[0], "price").await, "130");
+    assert_eq!(f.read("notes", new_note[0], "discount").await, new_discount[0].to_string());
+    assert_eq!(f.read("notes", new_note[0], "reason").await, "Summer");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_missing_line_never_duplicates_a_discount_moved_elsewhere() {
+    use common::proto::kompress::tables_data::{RowRestoreAction, RowRestoreIssue, RowRestoreRequest};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("discounts", vec![column("line", "link(lines)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    f.set_policy("discounts", owned_by("line")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
+    let other = f.post("orders", vec![("title", text("Another order"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id))]).await.unwrap();
+    let destination = f.post("lines", vec![("order", link_cell(other))]).await.unwrap();
+    let discount = f.post("discounts", vec![("line", link_cell(line))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.move_owned("discounts", discount, "line", "lines", destination).await;
+    f.delete("lines", line).await.unwrap();
+    let admin = actor(&f, "restore_moved_discount", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let preview = service.preview_row_restore(authenticated(admin, RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, version: 1,
+        include_owned: true, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(preview.items[0].issue(), RowRestoreIssue::Unavailable);
+    assert_eq!(preview.items[0].choices, vec![RowRestoreAction::Keep as i32]);
+    assert!(preview.preview_token.is_empty());
+    assert_eq!(duplicate_ids(&f, "discounts").await, [discount]);
+    assert_eq!(f.read("discounts", discount, "line").await, destination.to_string());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restoring_a_stock_card_cannot_replay_its_owned_receipt() {
+    use common::proto::kompress::tables_data::{RowRestoreIssue, RowRestoreRequest};
+    use super::lifecycle_policy_test::{integer, ledger_goods};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    let (goods, receipts, id) = ledger_goods(&f).await;
+    f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    let receipt = f.post(&receipts, vec![("goods", link_cell(id)), ("count", integer(100))]).await.unwrap();
+    f.snapshot(&goods.table_name, id).await.unwrap();
+    f.put(&receipts, receipt, vec![("count", integer(90))]).await.unwrap();
+    let admin = actor(&f, "restore_ledger_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = RowRestoreRequest {
+        item_decisions: Vec::new(), keep_current: Vec::new(),
+        profile_name: f.profile.clone(), table_name: goods.table_name.clone(), id,
+        version: 1, include_owned: true, preview_token: String::new(),
+    };
+    let tree = service.preview_row_restore(authenticated(admin, request)).await.unwrap().into_inner();
+    assert!(tree.preview_token.is_empty());
+    assert_eq!(tree.items.len(), 1);
+    assert_eq!(tree.items[0].issue, RowRestoreIssue::Ledger as i32);
+    let mut receipt_request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: receipts.clone(), id: receipt, version: 1,
+        ..Default::default()
+    };
+    let only_receipt = service.preview_row_restore(authenticated(admin, receipt_request.clone()))
+        .await.unwrap().into_inner();
+    assert!(only_receipt.preview_token.is_empty());
+    let difference = only_receipt.conflicts.iter().find(|field|
+        field.saved.as_ref().is_some_and(|saved| saved.name == "count")
+    ).unwrap();
+    assert_eq!(difference.kind(), common::proto::kompress::tables_data::RowRestoreConflictKind::LedgerInput);
+    assert_eq!(difference.saved.as_ref().unwrap().value, Some(integer(100)));
+    assert_eq!(difference.current.as_ref().unwrap().value, Some(integer(90)));
+    receipt_request.keep_current = only_receipt.conflicts.iter().map(|field| field.keep.unwrap()).collect();
+    let review = service.preview_row_restore(authenticated(admin, receipt_request)).await.unwrap().into_inner();
+    assert!(review.conflicts.iter().all(|field| field.resolved));
+    assert!(review.preview_token.is_empty());
+    assert_eq!(f.read(&goods.table_name, id, "stock").await, "90");
+    assert_eq!(f.read(&receipts, receipt, "count").await, "90");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
+    use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::tables_data::RowRestoreRequest;
+    use super::lifecycle_policy_test::{copied, integer};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("products", vec![column("price", "int")]).await;
+    let mut price = projected("price", "product", "price", LinkMode::Copied);
+    price.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![column("order", "link(orders)"), copied("product", "products"), price]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
+    let product = f.post("products", vec![("price", integer(150))]).await.unwrap();
+    let line = f.post("lines", vec![
+        ("order", link_cell(id)), ("product", link_cell(product)), ("price", integer(130)),
+    ]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("products", product, vec![("price", integer(200))]).await.unwrap();
+    f.refresh_link("lines", line, "product", product, 2).await;
+    assert_eq!(f.read("lines", line, "price").await, "130");
+    let admin = actor(&f, "restore_override_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let restore = |preview_token| authenticated(admin, RowRestoreRequest {
+        item_decisions: Vec::new(), keep_current: Vec::new(),
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        version: 1, include_owned: true, preview_token,
+    });
+    let pins = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    let change = pins.items[0].changes.iter().find(|field| field.column == "price").unwrap();
+    assert!(change.source_changed);
+    assert_eq!(change.before, change.after);
+    assert_eq!(change.after, Some(crate::common::integer_cell(130)));
+    let old = change.copy_before.as_ref().unwrap();
+    let restored = change.copy_after.as_ref().unwrap();
+    assert!(old.overridden && restored.overridden);
+    assert_eq!(old.underlying_value, Some(crate::common::integer_cell(200)));
+    assert_eq!(restored.underlying_value, Some(crate::common::integer_cell(150)));
+    assert_eq!(restored.id, product);
+    assert!(old.version > restored.version);
+    f.put("lines", line, vec![("price", integer(140))]).await.unwrap();
+    assert_code(service.restore_row_version(restore(pins.preview_token)).await, Code::FailedPrecondition);
+    let review = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    assert_eq!(f.read("lines", line, "price").await, "140");
+    service.restore_row_version(restore(review.preview_token)).await.unwrap();
+    assert_eq!(f.read("lines", line, "price").await, "130");
+    assert_eq!(f.read("lines", line, "product").await, product.to_string());
+    f.put("lines", line, vec![("price", CellValue { kind: Some(Kind::Empty(Empty {})) })]).await.unwrap();
+    assert_eq!(f.read("lines", line, "price").await, "150");
+    assert_eq!(f.read("products", product, "price").await, "200");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn keeping_copied_money_keeps_its_position_while_a_sibling_returns_to_history() {
+    use common::proto::kompress::common::CurrencyFill;
+    use common::proto::kompress::table_definition::{LinkMode, RowCurrencyDefinition};
+    use common::proto::kompress::tables_data::{CopiedFieldsRequest, RowRestoreConflictKind, RowRestoreRequest};
+    use super::lifecycle_policy_test::copied;
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let mut price = column("price", "money");
+    price.row_currency = Some(RowCurrencyDefinition {
+        column: "currency".into(), fill: CurrencyFill::Manual.into(), ..Default::default()
+    });
+    f.define("products", vec![price, column("name", "text")]).await;
+    let mut label = projected("label", "product", "name", LinkMode::Copied);
+    label.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![
+        copied("product", "products"),
+        projected("cost", "product", "price", LinkMode::Copied),
+        label, column("note", "text"),
+    ]).await;
+    let product = f.post("products", vec![
+        ("currency", text("EUR")), ("price", money_cell("150.00", "EUR")), ("name", text("Original")),
+    ]).await.unwrap();
+    let line = f.post("lines", vec![("product", link_cell(product)), ("note", text("Saved"))]).await.unwrap();
+    f.snapshot("lines", line).await.unwrap();
+    f.put("products", product, vec![
+        ("currency", text("USD")), ("price", money_cell("200.00", "USD")), ("name", text("New")),
+    ]).await.unwrap();
+    f.refresh_link("lines", line, "product", product, 2).await;
+
+    let admin = actor(&f, "keep_copied_currency", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line, version: 1, ..Default::default()
+    };
+    let blocked = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    assert!(blocked.conflicts.iter().any(|field| field.kind() == RowRestoreConflictKind::CurrencyChanged));
+    request.keep_current = blocked.conflicts.iter().map(|field| field.keep.unwrap()).collect();
+    let preview = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    assert!(preview.conflicts.iter().all(|field| field.resolved));
+    assert!(preview.changes.iter().any(|field| field.column == "label" && field.source_changed));
+    assert!(!preview.changes.iter().any(|field| field.column == "cost" || field.column == "cost_currency"));
+    assert_eq!(f.read("lines", line, "label").await, "New");
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+
+    let result = service.preview_copied_fields(authenticated(admin, CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+        expected_revision: f.revision("lines", line).await, ..Default::default()
+    })).await.unwrap().into_inner();
+    let cost = result.fields.iter().find(|field| field.column == "cost").unwrap();
+    let label = result.fields.iter().find(|field| field.column == "label").unwrap();
+    assert_eq!(cost.source_version, 2);
+    assert_eq!(cost.copied, Some(money_cell("200.00", "USD")));
+    assert_eq!(label.source_version, 1);
+    assert_eq!(label.copied, Some(text("Original")));
+
+    // Keeping a price from a different product must keep that product
+    // and its other terms together. Unrelated inputs still restore.
+    let other = f.post("products", vec![
+        ("currency", text("USD")), ("price", money_cell("250.00", "USD")), ("name", text("Other")),
+    ]).await.unwrap();
+    f.replace_link("lines", line, "product", other, None).await;
+    f.put("lines", line, vec![("label", text("Negotiated")), ("note", text("Later"))]).await.unwrap();
+    let mut request = RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line, version: 1, ..Default::default()
+    };
+    let blocked = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    for column in ["product", "cost", "label"] {
+        assert!(blocked.conflicts.iter().any(|field| field.saved.as_ref().unwrap().name == column));
+    }
+    request.keep_current = blocked.conflicts.iter().map(|field| field.keep.unwrap()).collect();
+    let preview = service.preview_row_restore(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(!preview.preview_token.is_empty());
+    assert_eq!(preview.changes.len(), 1);
+    assert_eq!(preview.changes[0].column, "note");
+    request.preview_token = preview.preview_token;
+    service.restore_row_version(authenticated(admin, request)).await.unwrap();
+    assert_eq!(f.read("lines", line, "note").await, "Saved");
+    let result = service.preview_copied_fields(authenticated(admin, CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+        expected_revision: f.revision("lines", line).await, ..Default::default()
+    })).await.unwrap().into_inner();
+    let label = result.fields.iter().find(|field| field.column == "label").unwrap();
+    assert_eq!(label.source_id, other);
+    assert_eq!(label.copied, Some(text("Other")));
+    assert_eq!(label.manual, Some(text("Negotiated")));
+}
+
+#[path = "copied_fields_grpc.rs"]
+mod copied_fields_grpc;

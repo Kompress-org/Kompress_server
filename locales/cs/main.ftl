@@ -1,3 +1,7 @@
+server-ledger-negative-balance = Tato změna by způsobila záporný zůstatek v evidenci. Změny nebyly uloženy.
+server-ledger-negative-current = Před zakázáním záporných zůstatků vyrovnejte současné záporné zůstatky.
+server-ledger-numeric-only = Vyberte číselný nebo peněžní sloupec evidence.
+server-ledger-remove-restriction = Před odstraněním sloupce evidence povolte záporné zůstatky.
 server-f80387174977 = Plán Prodeje má chybějící nebo duplicitní vazby dokladů
 server-6072ec9ea8d1 = Plán Prodeje má chybějící nebo duplicitní vazby položek
 server-09566761e928 = Vazby Prodeje nemohou odkazovat na globální tabulky
@@ -2608,6 +2612,7 @@ server-cell-invalid-link = Neplatný odkaz pro sloupec „{ $v0 }“: id a verze
 server-cell-invalid-money = Neplatná peněžní hodnota pro sloupec „{ $v0 }“: { $v1 }
 server-cell-invalid-text = Neplatný vstup pro sloupec „{ $v0 }“: { $v1 }
 server-cell-kind-missing = Sloupec „{ $v0 }“ vyžaduje druh hodnoty.
+server-cell-script-mode = Ruční hodnotu ve sloupci „{ $v0 }“ lze nastavit nebo zrušit jen tehdy, když vzorec povoluje přepsání.
 server-cell-money-currency = Peněžní hodnota pro sloupec „{ $v0 }“ musí být v měně { $v1 }, ale má měnu { $v2 }.
 
 server-company-directory-immutable = Snímky registrových firem a identity zdrojů nelze upravovat
@@ -2630,7 +2635,8 @@ server-row-currency-fill = Měna na řádek musí určovat, kdo ji vyplňuje, a 
 server-row-currency-source = Zdroj měny „{ $v0 }“ nelze použít: musí to být odkaz této tabulky a měnový sloupec propojené tabulky.
 server-row-currency-or-fixed = Sloupec „{ $v0 }“ nemůže mít pevnou měnu i měnu na řádek.
 server-row-currency-shared = Peněžní sloupce se společným sloupcem měny „{ $v0 }“ musí mít stejný způsob vyplňování.
-server-copied-ledger-column = Sloupec „{ $v0 }“ je živá hodnota deníku a nelze jej zmrazit přes odkaz COPIED ani použít jako vstup skriptu nebo zdroj dokumentu.
+server-copied-ledger-column = Chcete-li ve skriptu použít sloupec deníku „{ $v0 }“, přidejte propojenou hodnotu COPIED a čtěte ji ve skriptu.
+server-link-history-limit = Záznam má příliš mnoho propojených záznamů pro bezpečné uložení historie.
 
 server-script-row-money = Sloupec '{ $v0 }' používá měnu řádku a skripty jej nemohou číst.
 
@@ -2792,7 +2798,16 @@ server-lifecycle-policy-review = Tato tabulka má nekompatibilní nastavení zá
 server-owner-link = Vyberte přímý odkaz mezi uživatelskými tabulkami ve stejném profilu nebo mezi dvěma globálními uživatelskými tabulkami.
 server-owner-cycle = Tabulka nemůže vlastnit sama sebe ani prostřednictvím jiných tabulek.
 server-lookup-restore-selection = Pro obnovení hodnot LOOKUP vyberte 1 až 500 uložených záznamů.
+server-row-restore-stale = Záznam nebo navrhované změny se změnily. Zkontrolujte verzi znovu.
+server-row-restore-ledger = Obnovení by změnilo pohyby v evidenci. Upravte zdrojovou transakci samostatně.
+server-row-restore-module = K opravě záznamů použijte akce příslušného modulu.
 server-lookup-restore-stale = Výběr nebo hodnoty se změnily. Před obnovením znovu zkontrolujte hodnoty LOOKUP.
+server-duplicate-movements-changed = Duplikát by vytvořil jiné pohyby, než byly zobrazeny. Nic se neuložilo. Zkontrolujte duplikát nebo vytvořte dotčené záznamy samostatně.
+server-duplicate-stale = Zdrojový nebo propojený záznam se změnil. Znovu zkontrolujte kopii.
+server-duplicate-unsupported = Kopírovat lze pouze běžné záznamy s platnou strukturou vlastnictví.
+server-duplicate-hidden = Nemáte oprávnění ke kontrole všech polí této kopie.
+server-duplicate-limit = Kopie by obsahovala více než { $limit } záznamů. Nebyly vytvořeny žádné záznamy.
+server-duplicate-input = Pole „{ $column }“ při kopírování tohoto záznamu nelze upravit.
 server-lookup-restore-hidden = Nemáte přístup ke všem dotčeným polím. Hodnoty LOOKUP se neobnovily.
 server-lookup-retarget = Před změnou odkazu „{ $column }“ obnovte hodnoty LOOKUP.
 server-owner-required = Každý nesmazaný řádek musí odkazovat na existujícího vlastníka. Před zapnutím vlastnictví doplňte chybějící odkazy.
@@ -3405,6 +3420,16 @@ server-template-4c8a03aadf51 = jeho cíl se vede v { $v0 }; zadejte množství
 server-template-9439eb2e80e0 = jeho cíl se vede v { $v0 }; množství se neuplatňuje
 server-template-eb332186ec48 = Dotaz „{ $v0 }“: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-owner-move-review-required = Před změnou vlastníka zkontrolujte náhled přesunu a potvrďte ho.
+server-link-review-required = Před změnou odkazu zkontrolujte zkopírované hodnoty a změny zůstatků.
+server-owner-move-stale = Propojený záznam nebo jeho hodnoty se změnily. Zkontrolujte změny znovu.
+
+server-correction-stale = Výběr nebo zůstatky se změnily. Načtěte záznamy a znovu zkontrolujte přesun.
+server-correction-unsupported = Tento přesun nelze bezpečně zkontrolovat. Vyberte jeden odkaz na záznam a přesouvejte pouze záznamy ovlivňující dva vybrané cíle.
+server-copied-fields-stale = Zkopírované hodnoty se změnily. Zkontrolujte je znovu.
+server-copied-fields-unsupported = Tyto zkopírované hodnoty nelze bezpečně aktualizovat ani obnovit. Zkontrolujte zdrojové odkazy.
+server-row-restore-incomplete = Vyřešte problémy s položkami nebo obnovte pouze tento záznam.
+server-row-restore-limit = Obnovení zahrnuje více než 1 000 položek. Obnovte menší skupiny samostatně.
 
 server-data-menu-invalid = Rozložení DataMenu je neplatné.
 server-data-menu-conflict = DataMenu se změnilo na jiném zařízení. Před uložením ho znovu načtěte.
