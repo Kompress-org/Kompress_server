@@ -458,6 +458,13 @@ async fn plan(
                     stored_instants.insert(name.clone());
                 }
             }
+            // The original override belongs to the row, independently of
+            // any refresh or change of owner. Only an explicit edit replaces it.
+            let previous = stored_copies.get(&id);
+            let mut manual_copies = previous.into_iter().flatten()
+                .filter(|(_, pair)| !pair.stored.is_empty())
+                .map(|(name, pair)| (name.clone(), pair.stored.clone()))
+                .collect::<HashMap<_, _>>();
             if parent.is_none() {
                 let supplied = PhysicalRow::from_public(request_cells(request.data.clone())?, &names, &[])?;
                 for alias in &request.reset_script_columns {
@@ -471,6 +478,10 @@ async fn plan(
                     stored_instants.remove(column);
                 }
                 for (column, value) in supplied.into_inner() {
+                    if copied.contains_key(&column) && overrides.iter().any(|field| field.output == column) {
+                        manual_copies.insert(column, value);
+                        continue;
+                    }
                     if !editable.contains(&column) {
                         return Err(crate::i18n::status_args(Code::InvalidArgument, "server-duplicate-input",
                             &[("column", names.alias(&column)?.to_owned())]));
@@ -480,15 +491,8 @@ async fn plan(
                 }
             }
 
-            // Manual inputs belong to the child, even when its source will
-            // be replaced or its historical copy will be refreshed.
-            let previous = stored_copies.get(&id);
-            if let Some(previous) = previous {
-                for (column, pair) in previous {
-                    if !pair.stored.is_empty() {
-                        data.insert(column.clone(), pair.stored.clone());
-                    }
-                }
+            for (column, value) in &manual_copies {
+                data.insert(column.clone(), value.clone());
             }
             let mut terms = OriginalTerms::default();
             for (name, version_column) in &pin_columns {
@@ -561,8 +565,8 @@ async fn plan(
                 if let Some(previous) = previous {
                     let mut updated = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
                     let updated = updated.remove(&new_id).ok_or_else(stale)?;
-                    for (name, old) in previous {
-                        if !old.stored.is_empty() && updated.get(name).is_none_or(|new| !old.stored.same_value(&new.stored)) {
+                    for (name, expected) in &manual_copies {
+                        if updated.get(name).is_none_or(|new| !expected.same_value(&new.stored)) {
                             return Err(stale());
                         }
                     }

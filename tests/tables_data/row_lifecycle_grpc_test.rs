@@ -1171,6 +1171,45 @@ async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_pre
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn duplicate_previews_explicit_batch_replacements_and_resets() {
+    use common::proto::kompress::{table_definition::LinkMode, tables_data::RecordDuplicateRequest};
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("cards", vec![column("batch", "text")]).await;
+    let mut batch = projected("Sarza", "Karta", "batch", LinkMode::Copied);
+    batch.linked_value.as_mut().unwrap().overridable = true;
+    f.define("receipts", vec![
+        column("Karta", "link(cards)"), batch, projected("readonly", "Karta", "batch", LinkMode::Lookup),
+    ]).await;
+    f.set_policy("receipts", owned_by("Karta")).await.unwrap();
+    let card = f.post("cards", vec![("batch", text("ABC123"))]).await.unwrap();
+    let id = f.post("receipts", vec![("Karta", link_cell(card)), ("Sarza", text("manual"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_batch", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let request = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "receipts".into(),
+        id, expected_revision: f.revision("receipts", id).await, ..Default::default()
+    };
+    for (input, expected) in [("replacement", "replacement"), ("", "ABC123")] {
+        let mut args = request.clone();
+        args.data.insert("Sarza".into(), text(input));
+        let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+        assert!(preview.rows[0].changes.iter().any(|change| change.column == "Sarza"
+            && change.before == Some(text("manual")) && change.after == Some(text(expected))));
+        args.preview_token = preview.preview_token;
+        let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4()))
+            .await.unwrap().into_inner();
+        assert_eq!(f.read("receipts", copy.new_id, "Sarza").await, expected);
+        assert_eq!(f.read("receipts", id, "Sarza").await, "manual");
+    }
+    let mut invalid = request;
+    invalid.data.insert("readonly".into(), text("invalid"));
+    assert_code(service.preview_record_duplicate(authenticated(admin, invalid)).await, Code::InvalidArgument);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn duplicate_keeps_negotiated_prices_when_remapping_owners_and_refreshing_products() {
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::tables_data::RecordDuplicateRequest;
