@@ -763,10 +763,10 @@ async fn post_table_data_attempt(
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
     // Only the server-side duplication planner can supply original terms.
     // Calculated links must not refresh unrelated pins on a later pass.
-    let duplicate_inputs = duplicate_terms.as_ref().map(|(_, terms)| {
+    if let Some((_, terms)) = &duplicate_terms {
         terms.apply(&data, &mut link_writes);
-        data.clone()
-    });
+    }
+    let duplicate_inputs = duplicate_review.as_ref().map(|_| data.clone());
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
@@ -1045,7 +1045,7 @@ async fn post_table_data_attempt(
         super::link_projections::verify_import_assertions(&mut *tx, &projection_writes, assertions).await?;
     }
     // Both passes use the calculated row, including script outputs and the
-    // selected COPIED terms. A preview stops before allocating an id or posting.
+    // selected COPIED terms. Omitted posting branches stop before insertion.
     let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
     if let Some(review) = duplicate_review {
         let declared = crate::ledgers::posting::effects(&script_data, &ledger_postings)?;

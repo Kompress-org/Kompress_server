@@ -1,6 +1,5 @@
-//! Duplicate a record and its owned rows. A preview performs reads only.
-//! Confirmation repeats the plan under the same locks and runs every insert
-//! through the normal write pipeline in a single serializable transaction.
+//! Preview and confirm run the same inserts, including remapped owners, in
+//! a serializable transaction. Only a matching confirmation may commit.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use common::field_type::FieldType;
@@ -81,15 +80,11 @@ impl OriginalTerms {
     }
 }
 
-enum ReviewPhase<'a> {
-    Preview(&'a mut Vec<DuplicateMovement>),
-    Confirm(&'a [DuplicateMovement]),
-}
-
 pub(crate) struct LedgerReview<'a> {
     role: &'a str,
     owner_column: Option<String>,
-    phase: ReviewPhase<'a>,
+    movements: &'a mut Vec<DuplicateMovement>,
+    omit_postings: bool,
 }
 
 impl LedgerReview<'_> {
@@ -150,25 +145,17 @@ impl LedgerReview<'_> {
                 });
             }
         }
-        match self.phase {
-            ReviewPhase::Preview(output) => {
-                *output = movements;
-                Ok(true)
-            }
-            ReviewPhase::Confirm(expected) if movements.as_slice() == expected => Ok(false),
-            ReviewPhase::Confirm(_) => Err(crate::i18n::status(
-                Code::FailedPrecondition, "server-duplicate-movements-changed",
-            )),
-        }
+        let omit = self.omit_postings && !movements.is_empty();
+        *self.movements = movements;
+        Ok(omit)
     }
 }
 
-#[derive(Clone)]
 struct PlannedRow {
     original_id: i64,
     table_name: String,
-    // The parent's index in the insertion order and the physical owner column.
-    owner: Option<(usize, String)>,
+    // The inserted parent's id and the physical owner column.
+    owner: Option<(i64, String)>,
     data: PhysicalRow<Cell>,
     terms: OriginalTerms,
     stored_instants: HashSet<String>,
@@ -188,19 +175,19 @@ impl Writer<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         mut item: PlannedRow,
-        owner_id: i64,
-        phase: ReviewPhase<'_>,
+        movements: &mut Vec<DuplicateMovement>,
         cache: &mut LinkDisplayCache,
     ) -> Result<PostTableDataResponse, Status> {
-        let owner_column = item.owner.map(|(_, column)| column);
-        if let Some(column) = &owner_column {
+        let omit_postings = item.owner.is_some() && !self.request.include_posting_children;
+        let owner_column = item.owner.map(|(owner_id, column)| {
             item.data.insert(column.clone(), Cell::Link { id: owner_id, version: None });
-        }
+            column
+        });
         let row = IncomingRow::Duplicate {
             data: item.data,
             stored_instants: item.stored_instants,
             original: (!self.request.refresh_copied).then_some((item.original_id, item.terms)),
-            review: LedgerReview { role: self.role, owner_column, phase },
+            review: LedgerReview { role: self.role, owner_column, movements, omit_postings },
         };
         insert_row_in_transaction(
             self.db, tx, TransactionalInsert {
@@ -219,12 +206,13 @@ impl Writer<'_> {
 
 struct Selection {
     table_id: i64,
-    // Parent ids mapped to their positions in the insertion order.
-    parent: Option<(String, BTreeMap<i64, usize>)>,
+    // Original parent ids mapped to the new owners in this transaction.
+    parent: Option<(String, BTreeMap<i64, i64>)>,
 }
 
 struct Plan {
-    rows: Vec<PlannedRow>,
+    written: Vec<IndexCommand>,
+    root: PostTableDataResponse,
     preview: RecordDuplicateResponse,
 }
 
@@ -274,7 +262,8 @@ async fn plan(
     let mut examined = 0;
     let mut digest = Sha256::new();
     digest.update(payload);
-    let mut rows = Vec::new();
+    let mut written = Vec::new();
+    let mut root = None;
     let mut preview = RecordDuplicateResponse::default();
     let mut queue = VecDeque::from([Selection { table_id: root_id, parent: None }]);
     let mut visited = HashSet::new();
@@ -465,18 +454,17 @@ async fn plan(
                 }
             }
 
-            // The new parent does not exist until confirmation. Its own
-            // projections are resolved from that insert, never from the
-            // source (which may itself be retired).
-            if let Some((_, column)) = &owner {
-                data.remove(column);
+            // Manual inputs belong to the child, even when its source will
+            // be replaced or its historical copy will be refreshed.
+            let previous = stored_copies.get(&id);
+            if let Some(previous) = previous {
+                for (column, pair) in previous {
+                    if !pair.stored.is_empty() {
+                        data.insert(column.clone(), pair.stored.clone());
+                    }
+                }
             }
-            let latest = link_projections::resolve_writes(tx, table_id, &data, None).await?;
-            let mut live_versions = latest.versions.clone();
-            live_versions.sort();
-            digest.update(serde_json::to_vec(&live_versions).map_err(internal)?);
             let mut terms = OriginalTerms::default();
-            let mut changes = Vec::new();
             for (name, version_column) in &pin_columns {
                 // A remapped parent and an explicitly changed reference both
                 // have to resolve their own terms, never those of the old id.
@@ -491,52 +479,68 @@ async fn plan(
                     terms.versions.insert(version_column.clone(), (name.clone(), old_id, *version));
                 }
             }
-            for projection in &latest.projections {
-                let output = &projection.output_physical_name;
-                let Some(root_link) = copied.get(output) else { continue };
-                let Some(version_column) = pin_columns.get(root_link) else { continue };
-                let Some(old) = original.get(output) else { continue };
-                let value = &projection.cell;
-                digest.update(serde_json::to_vec(&(output, old.to_proto(), value.to_proto())).map_err(internal)?);
-                if !terms.versions.contains_key(version_column) {
-                    continue;
-                }
-                if !old.same_value(value) {
-                    let mapping = columns.iter().find(|c| c.physical_name == *output).ok_or_else(unsupported)?;
-                    changes.push(DuplicateValueChange {
-                        column: mapping.display_name.clone(),
-                        field_type: mapping.field_type.to_string(),
-                        before: (!old.is_empty()).then(|| old.to_string()),
-                        after: (!value.is_empty()).then(|| value.to_string()),
-                    });
-                }
-                let mut copied_value = old;
-                if let Some(override_value) = stored_copies.get(&id).and_then(|values| values.get(output)) {
-                    copied_value = &override_value.copied;
-                    if !request.refresh_copied && !override_value.stored.is_empty() {
-                        data.insert(output.clone(), override_value.stored.clone());
-                    }
-                }
-                terms.values.insert(output.clone(), (version_column.clone(), copied_value.clone()));
+            for (output, link) in &copied {
+                let Some(version) = pin_columns.get(link) else { continue };
+                if !terms.versions.contains_key(version) { continue }
+                let old = previous.and_then(|m| m.get(output)).map(|pair| &pair.copied)
+                    .unwrap_or(&original[output]);
+                terms.values.insert(output.clone(), (version.clone(), old.clone()));
             }
+            let can_refresh = !terms.values.is_empty();
             let item = PlannedRow {
                 original_id: id, table_name: source.relation.clone(), owner, data, terms, stored_instants,
             };
             let mut movements = Vec::new();
-            if can_post {
-                // Use the source owner for linked reads during review. The
-                // real insert checks the effects again against the new owner.
-                writer.apply(tx, item.clone(), parent_id, ReviewPhase::Preview(&mut movements), &mut cache).await?;
-            }
+            let inserted = writer.apply(tx, item, &mut movements, &mut cache).await?;
             if parent.is_some() && !request.include_posting_children && !movements.is_empty() {
                 omitted += 1;
                 continue;
             }
-            indices.insert(id, rows.len());
-            preview.rows.push(DuplicateSourceRow {
-                table_name: source.relation.clone(), id, changes, movements, underlying_copies: Vec::new(),
-            });
-            rows.push(item);
+            let new_id = inserted.inserted_id;
+            if new_id < 1 { return Err(stale()) }
+            if parent.is_none() { root = Some(inserted); }
+            indices.insert(id, new_id);
+            written.push(IndexCommand::AddOrUpdate(IndexCommandData {
+                profile_name: request.profile_name.clone(), table_name: source.relation.clone(), row_id: new_id,
+            }));
+            preview.can_refresh_copied |= can_refresh;
+            let mut reviewed = DuplicateSourceRow {
+                table_name: source.relation.clone(), id, movements, ..Default::default()
+            };
+            if !copied.is_empty() {
+                let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
+                ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
+                let saved = read_stored_row(&row, &required, &types, &columns)?;
+                for version in pin_columns.values() {
+                    digest.update(serde_json::to_vec(&saved[version].to_proto()).map_err(internal)?);
+                }
+                for column in &columns {
+                    let name = &column.physical_name;
+                    if !copied.contains_key(name) { continue }
+                    let (old, new) = (&original[name], &saved[name]);
+                    digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto())).map_err(internal)?);
+                    if old != new {
+                        reviewed.changes.push(DuplicateValueChange {
+                            column: column.display_name.clone(),
+                            field_type: super::row_history::public_type(&column.field_type.to_string()),
+                            before: super::ledger_correction::display(old),
+                            after: super::ledger_correction::display(new),
+                        });
+                    }
+                }
+                if let Some(previous) = previous {
+                    let mut updated = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
+                    let updated = updated.remove(&new_id).ok_or_else(stale)?;
+                    for (name, old) in previous {
+                        if !old.stored.is_empty() && updated.get(name).is_none_or(|new| !old.stored.same_value(&new.stored)) {
+                            return Err(stale());
+                        }
+                    }
+                    reviewed.underlying_copies = super::copied_fields::underlying_changes(&columns, previous, &updated);
+                }
+            }
+            preview.rows.push(reviewed);
         }
         if omitted > 0 {
             preview.omitted.push(DuplicateOmission { table_name: source.relation.clone(), count: omitted });
@@ -548,9 +552,10 @@ async fn plan(
             queue.push_back(Selection { table_id: child, parent: Some((owner, indices.clone())) });
         }
     }
+    crate::ledgers::numeric::require_final_balances(tx).await?;
     digest.update(preview.encode_to_vec());
     preview.preview_token = format!("{:x}", digest.finalize());
-    Ok(Plan { rows, preview })
+    Ok(Plan { written, root: root.ok_or_else(stale)?, preview })
 }
 
 /// A retry must identify the same tree, draft and choice. Use the existing
@@ -613,7 +618,7 @@ pub(crate) async fn duplicate(
         }
     }
     let writer = Writer { db, request: &request, role, actor, preferences, indexer };
-    let Plan { rows, mut preview } = plan(
+    let Plan { written, root, mut preview } = plan(
         &mut tx, &writer, root.table_definition_id, root.schema_id, &payload,
     ).await?;
     let Some(key) = operation else {
@@ -624,32 +629,12 @@ pub(crate) async fn duplicate(
         return Err(stale());
     }
 
-    let mut written = Vec::with_capacity(rows.len());
-    let mut ids = Vec::with_capacity(rows.len());
-    let mut cache = LinkDisplayCache::default();
-    for (item, reviewed) in rows.into_iter().zip(&preview.rows) {
-        let owner_id = match &item.owner {
-            Some((parent, _)) => *ids.get(*parent).ok_or_else(stale)?,
-            None => request.id,
-        };
-        let inserted = writer.apply(
-            &mut tx, item, owner_id, ReviewPhase::Confirm(&reviewed.movements), &mut cache,
-        ).await?;
-        if ids.is_empty() {
-            preview.new_id = inserted.inserted_id;
-            sqlx::query(
-                "UPDATE table_data_post_idempotency SET inserted_id = $3, row_revision = $4
-                 WHERE actor_id = $1 AND idempotency_key = $2",
-            ).bind(actor).bind(key).bind(inserted.inserted_id).bind(inserted.row_revision)
-                .execute(&mut *tx).await.map_err(internal)?;
-        }
-        ids.push(inserted.inserted_id);
-        written.push(IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: request.profile_name.clone(),
-            table_name: reviewed.table_name.clone(),
-            row_id: inserted.inserted_id,
-        }));
-    }
+    preview.new_id = root.inserted_id;
+    sqlx::query(
+        "UPDATE table_data_post_idempotency SET inserted_id = $3, row_revision = $4
+         WHERE actor_id = $1 AND idempotency_key = $2",
+    ).bind(actor).bind(key).bind(root.inserted_id).bind(root.row_revision)
+        .execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     for command in written {
         notify_indexer(indexer, command);
