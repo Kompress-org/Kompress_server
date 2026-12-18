@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
     CopiedField, CopiedFieldAction, CopiedFieldsRequest, CopiedFieldsResponse,
-    DuplicateValueChange, PutTableDataRequest, RestoreCopy,
+    DuplicateValueChange, PutTableDataRequest, RefreshedSource, RestoreCopy,
 };
 use prost::Message;
 use serde_json::Value;
@@ -269,6 +269,42 @@ pub(super) async fn overrides(
     let values = link_projections::overridable_values(conn, table).await?;
     Ok(link_projections::stored_copies(conn, table, &values, &[row]).await?
         .remove(&row).unwrap_or_default())
+}
+
+/// Report the actual positions the writer resolved, including independently
+/// refreshed fields that did not start at the link's original version.
+pub(super) async fn refreshed_sources(
+    conn: &mut PgConnection,
+    table: i64,
+    columns: &[TableColumnMapping],
+    before: &Positions,
+    after: &Positions,
+) -> Result<Vec<RefreshedSource>, Status> {
+    if before == after { return Ok(Vec::new()) }
+    let mut changes = Vec::new();
+    let mut compare = |name: &str, old: &LinkPosition, new: &LinkPosition, source: Option<&String>| {
+        if old.id != new.id || old.table != new.table { return }
+        let Some(column) = columns.iter().find(|c| c.physical_name == name) else { return };
+        let entry = |position: &LinkPosition| source.and_then(|key| position.ledger_entry_ids.get(key).copied().flatten());
+        let (before_entry_id, after_entry_id) = (entry(old), entry(new));
+        if old.version == new.version && before_entry_id == after_entry_id { return }
+        changes.push(RefreshedSource {
+            column: column.display_name.clone(), source_id: new.id,
+            before_version: old.version, after_version: new.version,
+            before_entry_id, after_entry_id,
+        });
+    };
+    for edge in link_positions::edges(conn, table).await? {
+        if let (Some(old), Some(new)) = (before.get(&edge.key), after.get(&edge.key)) {
+            compare(&edge.column, old, new, None);
+        }
+    }
+    for field in terms(conn, table).await? {
+        if let (Some(old), Some(new)) = (field.position(before), field.position(after)) {
+            compare(&field.output, old, new, Some(&field.source_column));
+        }
+    }
+    Ok(changes)
 }
 
 /// Effective-value diffs cannot show a new price hidden by a negotiated

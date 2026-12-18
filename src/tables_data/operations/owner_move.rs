@@ -1,6 +1,6 @@
 //! Run the proposed reference or owner edit through the ordinary writer, including pricing,
 //! projection, script and posting rules, before offering it for confirmation.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
@@ -67,11 +67,18 @@ pub(super) async fn guard_replacements(
     owner: Option<&str>,
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
+    accepted: &HashMap<String, i64>,
     review: Option<&OwnerMoveReview>,
     mut effects: Option<&mut Effects>,
 ) -> Result<(), Status> {
     let changed = |name: &str, value: &Cell| {
-        Some(name) != owner && before.get(name).and_then(Cell::link_id) != value.link_id()
+        if before.get(name).and_then(Cell::link_id) == value.link_id() {
+            // A bare id on a form save leaves existing copies alone. Explicit
+            // acceptance replaces them, even on an unchanged owner link.
+            accepted.contains_key(name)
+        } else {
+            Some(name) != owner
+        }
     };
     let mut found = false;
     if data.iter().any(|(name, value)| changed(name, value)) {
@@ -127,6 +134,7 @@ pub(crate) async fn run(
     let table = Table::for_review(&mut tx, &role, &profile, &request.table_name).await?;
     rbac::authorize_catalogue_on(&mut tx, &role, table.id, action::UPDATE).await?;
     let before = table.read(&mut tx, id).await?;
+    let original_positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let copies = super::copied_fields::overrides(&mut tx, table.id, id).await?;
     let owner = if let Some(destination) = &review.owner {
         let (parent, link) = crate::tables_data::row_locks::owner_link(&mut tx, table.id)
@@ -154,7 +162,11 @@ pub(crate) async fn run(
     }
     let after = table.read(&mut tx, id).await?;
     let updated = super::copied_fields::overrides(&mut tx, table.id, id).await?;
+    let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut preview = OwnerMovePreview {
+        refreshed_sources: super::copied_fields::refreshed_sources(
+            &mut tx, table.id, &table.columns, &original_positions, &positions,
+        ).await?,
         underlying_copies: super::copied_fields::underlying_changes(&table.columns, &copies, &updated),
         changes: table.changes(id, &before, &after, false).changes,
         ledgers: effects.changes,
@@ -165,7 +177,6 @@ pub(crate) async fn run(
         crate::ledgers::numeric::require_final_balances(&mut tx).await?;
         // Equal balances can come from different ledger movements. Bind the
         // actual copied positions even if the visible totals are unchanged.
-        let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
         serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
         preview.encode_length_delimited(&mut proof).map_err(internal)?;
         preview.preview_token = crate::digest::sha256_hex(&proof);

@@ -286,3 +286,59 @@ async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_
     assert!(service.apply_copied_fields(authenticated(admin, illegal)).await.is_err());
     assert_eq!(f.revision("lines", line).await, inspect.expected_revision);
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn accepting_the_same_product_reviews_even_equal_balances_at_different_movements() {
+    use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
+    use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, PutTableDataRequest};
+
+    let f = Fixture::new().await;
+    let (goods, moves, product) = ledger_goods(&f).await;
+    let post = |n| vec![("goods", link_cell(product)), ("count", integer(n))];
+    f.post(&moves, post(100)).await.unwrap();
+    f.define("lines", vec![
+        copied("product", &goods.table_name),
+        projected("quantity", "product", "stock", LinkMode::Copied),
+    ]).await;
+    let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    let admin = actor(&f, "whole_refresh", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let inspect = |revision| CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+        expected_revision: revision, ..Default::default()
+    };
+    let revision = f.revision("lines", line).await;
+    let original = service.preview_copied_fields(authenticated(admin, inspect(revision))).await.unwrap().into_inner();
+    let stock = &original.fields[0];
+    let version = stock.source_version;
+    let selected = CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(version) })) };
+    f.post(&moves, post(-10)).await.unwrap();
+    assert_code(f.put("lines", line, vec![("product", selected.clone())]).await, Code::FailedPrecondition);
+    let mut request = PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
+            data: [("product".into(), selected)].into(), expected_revision: revision,
+        }),
+        owner_move: Some(Default::default()), ..Default::default()
+    };
+    let first = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    assert!(first.changes.iter().any(|change| change.column == "quantity" && change.after == Some(integer(90))));
+    assert_eq!(f.read("lines", line, "quantity").await, "100");
+    f.post(&moves, post(10)).await.unwrap();
+    request.owner_move.as_mut().unwrap().preview_token = first.preview_token;
+    assert_code(service.put_table_data_confirmed(authenticated(admin, request.clone())).await, Code::Aborted);
+    request.owner_move.as_mut().unwrap().preview_token.clear();
+    let fresh = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let source = fresh.refreshed_sources.iter().find(|source| source.column == "quantity").unwrap();
+    assert_eq!((source.before_version, source.after_version), (version, version));
+    assert_eq!(source.before_entry_id, stock.source_entry_id);
+    assert_ne!(source.before_entry_id, source.after_entry_id);
+    request.owner_move.as_mut().unwrap().preview_token = fresh.preview_token;
+    service.put_table_data_confirmed(authenticated(admin, request)).await.unwrap();
+    let saved = service.preview_copied_fields(authenticated(admin, inspect(f.revision("lines", line).await)))
+        .await.unwrap().into_inner();
+    assert_eq!(saved.fields[0].source_entry_id, source.after_entry_id);
+    assert_eq!(saved.fields[0].copied, Some(integer(100)));
+}

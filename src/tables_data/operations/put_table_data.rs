@@ -843,7 +843,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if matches!(purpose, UpdatePurpose::Edit) && !shop_exchange && !resolved.is_global && source.storage.is_none() {
         super::owner_move::guard_replacements(
             tx, table_def.id, lifecycle.owner_link_column.as_deref(), &current_row_data, &data,
-            review.as_ref(), effects_review.as_deref_mut(),
+            &accepted_link_versions, review.as_ref(), effects_review.as_deref_mut(),
         ).await?;
     }
     let mut link_version_writes = link_writes.versions;
@@ -1380,6 +1380,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 changed.push(column.clone());
             }
         }
+    }
+    if review.is_some() && !accepted_link_versions.is_empty() {
+        super::link_positions::include_refreshed_links(
+            tx, table_def.id, record_id, &current_row_data, &data, &accepted_link_versions, &mut changed,
+        ).await?;
     }
     if let Some(plan) = terms {
         // A new pin can have the same displayed price or remain hidden by

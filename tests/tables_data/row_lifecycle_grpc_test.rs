@@ -63,15 +63,25 @@ impl Fixture {
     }
 
     pub(super) async fn replace_link(&self, table: &str, id: i64, link: &str, destination: i64, owner: Option<OwnerDestination>) {
+        self.review_link(table, id, link, crate::common::link_cell(destination), owner).await;
+    }
+
+    pub(super) async fn refresh_link(&self, table: &str, id: i64, link: &str, destination: i64, version: i64) {
+        use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
+        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, version: Some(version) })) };
+        self.review_link(table, id, link, selection, None).await;
+    }
+
+    async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellValue, owner: Option<OwnerDestination>) {
         use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
 
-        let user = actor(self, "move_owner", rbac::ADMIN).await;
+        let user = actor(self, &format!("move_{}", Uuid::new_v4().simple()), rbac::ADMIN).await;
         reload_permissions(self).await;
         let service = TablesDataService { db_pool: self.pool.clone(), indexer_tx: self.indexer.clone() };
         let mut request = PutTableDataConfirmedRequest {
             update: Some(PutTableDataRequest {
                 profile_name: self.profile.clone(), table_name: table.into(), id,
-                data: [(link.into(), crate::common::link_cell(destination))].into(),
+                data: [(link.into(), selection)].into(),
                 expected_revision: self.revision(table, id).await,
             }),
             owner_move: Some(OwnerMoveReview {
@@ -1967,7 +1977,7 @@ async fn restoring_a_stock_card_cannot_replay_its_owned_receipt() {
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
-    use common::proto::kompress::common::{CellValue, Empty, LinkValue, cell_value::Kind};
+    use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::tables_data::RowRestoreRequest;
     use super::lifecycle_policy_test::{copied, integer};
@@ -1987,8 +1997,7 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     ]).await.unwrap();
     f.snapshot("orders", id).await.unwrap();
     f.put("products", product, vec![("price", integer(200))]).await.unwrap();
-    let updated = CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(2) })) };
-    f.put("lines", line, vec![("product", updated)]).await.unwrap();
+    f.refresh_link("lines", line, "product", product, 2).await;
     assert_eq!(f.read("lines", line, "price").await, "130");
     let admin = actor(&f, "restore_override_admin", rbac::ADMIN).await;
     reload_permissions(&f).await;

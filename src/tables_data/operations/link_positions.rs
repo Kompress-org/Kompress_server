@@ -234,6 +234,36 @@ async fn targets(
     ))).collect()
 }
 
+/// An explicit whole-link refresh can advance its ledger or replace a
+/// per-field pin even when neither the target id nor its version changed.
+pub(super) async fn include_refreshed_links(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    before: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
+    data: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
+    accepted: &std::collections::HashMap<String, i64>,
+    changed: &mut Vec<String>,
+) -> Result<(), Status> {
+    let positions = stored(conn, table, row).await?;
+    for edge in edges(conn, table).await? {
+        if !accepted.contains_key(&edge.column) || changed.contains(&edge.column) || changed.contains(&edge.key)
+            || !(edge.mode == LinkMode::Copied || edge.copied_values)
+        {
+            continue;
+        }
+        let Some(id) = data.get(&edge.column).and_then(|cell| cell.link_id()) else { continue };
+        if before.get(&edge.column).and_then(|cell| cell.link_id()) != Some(id) { continue }
+        let prefix = crate::catalog::shared::link_paths::field_position_key(&edge.key, "");
+        if positions.keys().any(|key| key.starts_with(&prefix))
+            || positions.get(&edge.key) != latest(conn, table, row, edge.target, id).await?.as_ref()
+        {
+            changed.push(edge.column);
+        }
+    }
+    Ok(())
+}
+
 /// Run while the new/edited row is locked, before its ledger effects are
 /// posted. A full save of the same link must not silently refresh its price.
 pub(super) async fn after_write(
