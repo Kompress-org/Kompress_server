@@ -154,12 +154,14 @@ struct Edit {
     update: PutTableDataRequest,
     pins: HashSet<String>,
     sources: copied_fields::RestoreSources,
+    manual_before: BTreeMap<String, bool>,
+    manual_modes: HashMap<String, bool>,
     expected: BTreeMap<i64, Cell>,
 }
 
 impl Edit {
     fn writes(&self) -> bool {
-        !self.update.data.is_empty() || !self.pins.is_empty()
+        !self.update.data.is_empty() || !self.pins.is_empty() || !self.manual_modes.is_empty()
     }
 
     /// Show actual effective values, including script outputs and overrides.
@@ -177,6 +179,12 @@ impl Edit {
         ).await?.is_empty() {
             return Err(stale());
         }
+        let modes = super::script_overrides::manual_modes(
+            conn, table.target.table_definition_id, self.member.id,
+        ).await?;
+        if self.manual_modes.iter().any(|(name, manual)| modes.get(name) != Some(manual)) {
+            return Err(stale());
+        }
         let fields = after.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
         let mut changes = Vec::new();
         for before in &self.before.fields {
@@ -190,14 +198,16 @@ impl Edit {
             {
                 return Err(stale());
             }
+            let manual_before = self.manual_before.get(&before.physical).copied();
+            let manual_after = modes.get(&before.physical).copied();
             if common::system_column::is_system_column(&before.physical)
-                || (!source_changed && before.value == now.value && before.currency == now.currency)
+                || (!source_changed && manual_before == manual_after && before.value == now.value && before.currency == now.currency)
             {
                 continue;
             }
             let (copy_before, copy_after) = self.sources.get(&before.physical).cloned().unwrap_or_default();
             changes.push(RowRestoreChange {
-                copy_before, copy_after,
+                copy_before, copy_after, manual_before, manual_after,
                 column: before.name.clone(),
                 before: Some(before.public_cell(&table.aliases, &before.name).to_proto()),
                 after: Some(now.public_cell(&table.aliases, &before.name).to_proto()),
@@ -381,6 +391,8 @@ async fn prepare(
     let pins: HashSet<_> = plan.changed.into_iter().collect();
     let sources = plan.sources;
     copied_fields::authorize_restore(tx, role, table_id, &pins).await?;
+    let manual_before = super::script_overrides::manual_modes(tx, table_id, id).await?;
+    let mut manual_modes = HashMap::new();
     let mut expected = BTreeMap::new();
     let mut data = HashMap::new();
     let mut changes = Vec::new();
@@ -397,8 +409,15 @@ async fn prepare(
             expected.insert(column.id, now.value.clone());
             continue;
         }
-        if !source_changed && old.value == now.value { continue }
-        if table.posting_inputs.contains(name) && old.value != now.value {
+        // A missing marker is not evidence that an old formula was a manual
+        // value. Replay only known manual inputs on still-overridable scripts.
+        let current_mode = manual_before.get(name).copied();
+        let saved_mode = snapshot["$script_manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
+        let mode_change = saved_mode.zip(current_mode).is_some_and(|(saved, current)| saved != current);
+        let script_input = (mode_change || saved_mode == Some(true) && current_mode.is_some())
+            && column.accepts_record_input();
+        if !source_changed && !mode_change && old.value == now.value { continue }
+        if table.posting_inputs.contains(name) && (mode_change || old.value != now.value) {
             // Posting inputs are deliberately excluded in a single-record
             // restore. Never present an unchanged receipt as fully restored.
             if member.slot.is_some() { issue = RowRestoreIssue::Ledger }
@@ -408,9 +427,12 @@ async fn prepare(
             continue;
         }
         let editable = column.accepts_record_input() && !table.ignored.contains(name);
-        if !editable && !source_changed { continue }
+        if !editable && !source_changed && !script_input { continue }
+        if script_input {
+            manual_modes.insert(name.clone(), saved_mode.ok_or_else(incomplete)?);
+        }
         let after = old.public_cell(&table.aliases, &column.display_name);
-        if editable && old.value != now.value {
+        if (editable && old.value != now.value) || (script_input && saved_mode == Some(true)) {
             let cell = restored_value(column, &after)?;
             if let Cell::Link { id, .. } = &cell {
                 let (target, key, revision) = review_link(tx, role, column, *id, snapshot).await?;
@@ -419,10 +441,14 @@ async fn prepare(
             data.insert(column.display_name.clone(), cell.to_proto());
         }
         physical.push(name.clone());
-        expected.insert(column.id, old.value.clone());
+        // Returning to automatic calculation uses the current formula.
+        if !script_input || saved_mode == Some(true) {
+            expected.insert(column.id, old.value.clone());
+        }
         let (copy_before, copy_after) = sources.get(name).cloned().unwrap_or_default();
         changes.push(RowRestoreChange {
-            copy_before, copy_after,
+            copy_before, copy_after, manual_before: current_mode,
+            manual_after: saved_mode.filter(|_| script_input).or(current_mode),
             column: column.display_name.clone(),
             before: Some(now.public_cell(&table.aliases, &column.display_name).to_proto()),
             after: Some(after.to_proto()),
@@ -434,7 +460,7 @@ async fn prepare(
     if issue == RowRestoreIssue::Unspecified && !pins.iter().all(|key| physical.contains(key)) {
         return Err(incomplete());
     }
-    if member.slot.is_none() || !data.is_empty() || !pins.is_empty() {
+    if member.slot.is_none() || !data.is_empty() || !pins.is_empty() || !manual_modes.is_empty() {
         let allowed = async {
             rbac::authorize_catalogue_on(tx, role, table_id, action::UPDATE).await?;
             row_locks::guard_stored_owners(tx, &table.source, table_id, &table.policy, id).await?;
@@ -463,7 +489,7 @@ async fn prepare(
         table_name: target.table_name.clone(),
         id, expected_revision: before.revision, data,
     };
-    Ok(Some(Edit { member, before, update, pins, sources, expected }))
+    Ok(Some(Edit { member, before, update, pins, sources, expected, manual_before, manual_modes }))
 }
 
 pub(crate) async fn run(
@@ -557,7 +583,7 @@ pub(crate) async fn run(
         edit.update.expected_revision = current.revision;
         let update = std::mem::take(&mut edit.update);
         put_table_data::restore_row_in_transaction(
-            pool, &mut tx, update, actor, indexer, phone_country, edit.member.version, already_preserved,
+            pool, &mut tx, update, actor, indexer, phone_country, edit.member.version, already_preserved, &edit.manual_modes,
         ).await?;
     }
 

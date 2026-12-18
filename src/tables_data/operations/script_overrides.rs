@@ -99,6 +99,22 @@ pub(crate) async fn delete_row(
     Ok(())
 }
 
+/// Capture the enforcement state separately from the typed value in the
+/// snapshot. A calculated zero and an explicitly entered zero are distinct.
+pub(super) async fn manual_modes(
+    conn: &mut sqlx::PgConnection, table_id: i64, row_id: i64,
+) -> Result<std::collections::BTreeMap<String, bool>, Status> {
+    let rows = sqlx::query_as::<_, (String, bool)>(
+        "SELECT script.target_column, entry.row_id IS NOT NULL
+         FROM table_scripts script LEFT JOIN table_row_script_overrides entry
+           ON entry.table_definition_id = script.table_definitions_id
+          AND entry.target_column = script.target_column AND entry.row_id = $2
+         WHERE script.table_definitions_id = $1 AND script.enforcement = $3",
+    ).bind(table_id).bind(row_id).bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
+        .fetch_all(conn).await.map_err(crate::error::internal)?;
+    Ok(rows.into_iter().collect())
+}
+
 /// The physical columns of a row that hold an override.
 pub(crate) async fn overridden_columns(
     executor: impl PgExecutor<'_>,

@@ -243,11 +243,12 @@ pub(super) async fn restore_row_in_transaction(
     phone_country: &str,
     from_version: i64,
     already_preserved: bool,
+    manual_modes: &HashMap<String, bool>,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), ComputedValues::Server, Some(tx),
-        UpdatePurpose::Restore { version: from_version, already_preserved }, None, None,
+        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes }, None, None,
     )).await
 }
 
@@ -460,7 +461,7 @@ pub(super) async fn before_module_restore(
 pub(super) enum UpdatePurpose<'a> {
     Refresh(&'a super::copied_fields::Plan),
     Edit,
-    Restore { version: i64, already_preserved: bool },
+    Restore { version: i64, already_preserved: bool, manual_modes: &'a HashMap<String, bool> },
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
 
@@ -1019,7 +1020,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         if script_record.enforcement == ScriptEnforcement::Overridable {
             // Leave untouched overridable columns and their historical override
             // records alone when neither the column nor its own-row inputs changed.
-            let touched = data.contains_key(&target_column)
+            let saved_manual = match purpose {
+                UpdatePurpose::Restore { manual_modes, .. } => manual_modes.get(&target_column).copied(),
+                _ => None,
+            };
+            let touched = saved_manual.is_some() || data.contains_key(&target_column)
                 || derived_model
                     .own_row_inputs(&target_column)
                     .iter()
@@ -1038,6 +1043,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             // scripts read whichever it keeps. A server writer refreshes a
             // column nobody overrode, as it does for a strict script.
             let kept = match data.get(&target_column) {
+                _ if saved_manual == Some(false) => None,
                 Some(value) => Some((value.clone(), ComparedValueSource::Request)),
                 None => {
                     let current = current_row_data.get(&target_column).cloned().ok_or_else(|| {
@@ -1059,7 +1065,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             };
             let effective = match kept {
                 Some((value, source))
-                    if !values_match(&value, &script_output, target_mapping, source)? =>
+                    if saved_manual == Some(true)
+                        || !values_match(&value, &script_output, target_mapping, source)? =>
                 {
                     override_changes.push((
                         target_column.clone(),
@@ -1344,6 +1351,15 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 .map_err(crate::error::internal)?;
         for ((column, _), differs) in assignments.iter().zip(differences) {
             if differs {
+                changed.push(column.clone());
+            }
+        }
+    }
+    if let UpdatePurpose::Restore { manual_modes, .. } = purpose {
+        // Changing how a value is maintained changes its future behaviour
+        // even when a formula happens to return the same amount today.
+        for (column, manual) in manual_modes {
+            if stored_overrides.contains(column) != *manual && !changed.contains(column) {
                 changed.push(column.clone());
             }
         }

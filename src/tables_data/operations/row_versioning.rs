@@ -386,6 +386,10 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    let modes = super::script_overrides::manual_modes(tx, target.table_definition_id, row_id).await?;
+    if !modes.is_empty() {
+        snapshot["$script_manual"] = serde_json::to_value(modes).map_err(crate::error::internal)?;
+    }
     super::link_positions::snapshot(tx, target.table_definition_id, source, row_id, &mut snapshot).await?;
     super::row_history::capture_fields(
         tx, target, source, row_id, &columns, projected.as_deref(), &row, &typed, &mut snapshot,

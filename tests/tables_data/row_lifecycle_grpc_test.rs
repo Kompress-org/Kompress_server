@@ -1708,6 +1708,44 @@ async fn correcting_a_receipt_and_selected_sales_checks_only_the_final_balances(
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn restore_manual_script_inputs_and_return_to_the_formula_on_a_later_restore() {
+    use common::blueprint::ScriptEnforcement;
+    use common::proto::kompress::{table_script::PostTableScriptRequest, tables_data::RowRestoreRequest};
+    use server::catalog::shared::table_resolution::resolve_visible_table;
+    use super::lifecycle_policy_test::integer;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("base", "int"), column("discount", "int")]).await;
+    let target = resolve_visible_table(&*f.pool, &f.profile, "orders").await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: target.table_definition_id, target_column: "discount".into(),
+        script: r#"(steel_get_column "base")"#.into(), enforcement: ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let id = f.post("orders", vec![("base", integer(10)), ("discount", integer(15))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("orders", id, vec![("discount", integer(10))]).await.unwrap();
+
+    let admin = actor(&f, "restore_script_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    for (version, manual, value) in [(1, true, 15), (2, false, 10)] {
+        let request = |preview_token| authenticated(admin, RowRestoreRequest {
+            profile_name: f.profile.clone(), table_name: "orders".into(), id, version, preview_token,
+            ..Default::default()
+        });
+        let preview = service.preview_row_restore(request(String::new())).await.unwrap().into_inner();
+        let change = preview.changes.iter().find(|field| field.column == "discount").unwrap();
+        assert_eq!(change.manual_before, Some(!manual));
+        assert_eq!(change.manual_after, Some(manual));
+        assert_eq!(change.after, Some(integer(value)));
+        service.restore_row_version(request(preview.preview_token)).await.unwrap();
+        assert_eq!(f.read("orders", id, "discount").await, value.to_string());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn restore_owned_rows_binds_the_whole_tree_and_supports_an_items_only_change() {
     use common::proto::kompress::tables_data::RowRestoreRequest;
     use crate::common::link_cell;
