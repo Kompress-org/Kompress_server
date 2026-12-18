@@ -448,7 +448,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     )
     .await
     .unwrap();
-    let clear_required = put_table_data(
+    let clear_required = reviewed_link_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -541,7 +541,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         "Newest address"
     );
 
-    let accepted = put_table_data(
+    let accepted = reviewed_link_update(
         &pool,
         PutTableDataRequest {
             data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 3))]),
@@ -585,7 +585,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .await
     .unwrap_err();
     assert_eq!(spoofed.code(), tonic::Code::InvalidArgument);
-    put_table_data(
+    reviewed_link_update(
         &pool,
         PutTableDataRequest {
             expected_revision: accepted.row_revision,
@@ -621,7 +621,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     )
     .await
     .unwrap();
-    put_table_data(
+    reviewed_link_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -1232,7 +1232,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             .version,
         1
     );
-    let cleared = put_table_data(
+    let cleared = reviewed_link_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -1274,6 +1274,33 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     ] {
         assert_eq!(cleared.data[name], "");
     }
+}
+
+async fn reviewed_link_update(
+    pool: &DatabaseContext,
+    update: PutTableDataRequest,
+    indexer: &mpsc::Sender<IndexCommand>,
+) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, tonic::Status> {
+    use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, tables_data_server::TablesData};
+    use server::auth::jwt::Claims;
+    use server::tables_data::grpc::TablesDataService;
+
+    let sub = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&**pool).await.unwrap();
+    let service = TablesDataService { db_pool: pool.clone(), indexer_tx: indexer.clone() };
+    let request = |preview_token: String| {
+        let mut req = tonic::Request::new(PutTableDataConfirmedRequest {
+            update: Some(update.clone()),
+            owner_move: Some(common::proto::kompress::tables_data::OwnerMoveReview {
+                preview_token, ..Default::default()
+            }),
+            ..Default::default()
+        });
+        req.extensions_mut().insert(Claims { sub, exp: i64::MAX, iat: 0, epoch: 0 });
+        req
+    };
+    let preview = service.preview_owner_move(request(String::new())).await?.into_inner();
+    Ok(service.put_table_data_confirmed(request(preview.preview_token)).await?.into_inner())
 }
 
 fn selection(id: i64, version: i64) -> Value {
@@ -1423,7 +1450,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: adresar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
+    reviewed_link_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: archived.row_revision,
         data: HashMap::from([("firma".into(), selection(directory.inserted_id, 2))]),
@@ -1437,7 +1464,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: tovar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
+    reviewed_link_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: archived.row_revision,
         data: HashMap::from([("odberatel".into(), selection(adresar.inserted_id, 2))]),
@@ -2017,7 +2044,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
 
 #[rstest]
 #[tokio::test]
-async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] pool: DatabaseContext) {
+async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_movements(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let mut stock = column("stock", "numeric");
@@ -2032,14 +2059,11 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         ..Default::default()
     }).await.unwrap();
     for (name, target, source) in [("direct_copy", "products", "stock"), ("nested_copy", "balances", "balance")] {
-        let error = post_table_definition(&pool, PostTableDefinitionRequest {
+        post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: name.into(),
             columns: vec![copied_link("target", &format!("link({target})")), linked_value_as("value", "target", source, LinkMode::Copied)],
             ..Default::default()
-        }).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
-        assert!(error.message().contains("stock"));
+        }).await.unwrap();
     }
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "delivery".into(),
@@ -2065,6 +2089,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         profile_name: profile.clone(), table_name: "balances".into(),
         data: HashMap::from([("product".into(), row_id(product.inserted_id))]),
     }, &indexer).await.unwrap();
+    let mut copies = Vec::new();
     for amount in ["3", "7"] {
         post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "delivery".into(),
@@ -2083,7 +2108,35 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
         assert_eq!(linked.data["balance"], target.data["stock"]);
         assert_eq!(target.row_version, 1);
         assert_eq!(linked.data["balance"].parse::<f64>().unwrap(), if amount == "3" { 3.0 } else { 10.0 });
+        for (table, id, field) in [
+            ("direct_copy", product.inserted_id, "stock"),
+            ("nested_copy", balance.inserted_id, "balance"),
+        ] {
+            let copy = post_table_data(&pool, PostTableDataRequest {
+                profile_name: profile.clone(), table_name: table.into(),
+                data: HashMap::from([("target".into(), row_id(id))]),
+            }, &indexer).await.unwrap();
+            copies.push((table, copy.inserted_id, field, target.data["stock"].clone()));
+        }
     }
+    for (table, id, field, amount) in copies {
+        let copy = get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(), table_name: table.into(), id,
+        }).await.unwrap();
+        assert_eq!(copy.data["value"], amount);
+        let saved = copy.resolved_links["target"].saved.as_ref().unwrap();
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.data[field], amount);
+    }
+    let table = details.tables.iter().find(|table| table.name == "direct_copy").unwrap();
+    let pointers: Vec<i64> = sqlx::query_scalar(
+        "SELECT (movement.value #>> '{}')::bigint FROM table_row_link_positions p
+         CROSS JOIN LATERAL jsonb_each(p.positions) link
+         CROSS JOIN LATERAL jsonb_each(link.value -> 'ledger_entry_ids') movement
+         WHERE p.table_definition_id = $1 ORDER BY p.row_id",
+    ).bind(table.id).fetch_all(&*pool).await.unwrap();
+    assert_eq!(pointers.len(), 2);
+    assert!(pointers[1] > pointers[0]);
 }
 
 #[rstest]
@@ -2092,7 +2145,7 @@ async fn lookup_ledger_follows_postings_and_copied_paths_are_refused(#[future] p
 #[case("boolean", false, 1)]
 #[case("enum_ledger(expected, received)", false, 0)]
 #[tokio::test]
-async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
+async fn ledger_kinds_allow_both_link_modes_and_refuse_unpinned_script_inputs(
     #[future] pool: DatabaseContext,
     #[case] field_type: &str,
     #[case] quantity_ledger: bool,
@@ -2126,27 +2179,34 @@ async fn ledger_kinds_allow_lookup_and_refuse_copied_values_and_script_inputs(
         target.link_mode = mode as i32;
         let definition = post_table_definition(&pool, PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: if mode == LinkMode::Lookup { "lookup_owners" } else { "copied_owners" }.into(),
-            columns: vec![target, linked_value_as("value", "target", "ledger_value", mode), column("result", "text")],
+            columns: vec![target, linked_value_as("value", "target", "ledger_value", mode),
+                if field_type == "money" {
+                    ColumnDefinition { currency: "USD".into(), ..column("result", "money") }
+                } else {
+                    column("result", "text")
+                }],
             ..Default::default()
         }).await;
-        if mode == LinkMode::Copied {
-            let error = definition.unwrap_err();
-            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
-            continue;
-        }
         definition.unwrap();
         let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
             profile_name: profile.clone(),
         })).await.unwrap().into_inner();
-        let owner = details.tables.iter().find(|table| table.name == "lookup_owners").unwrap();
-        for script in [r#"(steel_get_column "value")"#, r#"(steel_get_column "target" "ledger_value")"#] {
-            let error = server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        let name = if mode == LinkMode::Lookup { "lookup_owners" } else { "copied_owners" };
+        let owner = details.tables.iter().find(|table| table.name == name).unwrap();
+        for (direct, script) in [(true, r#"(steel_get_column "target" "ledger_value")"#), (false, r#"(steel_get_column "value")"#)] {
+            let result = server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
                 table_definition_id: owner.id, target_column: "result".into(), script: script.into(),
                 description: String::new(),
                 enforcement: Default::default(),
                 display_equation: String::new(),
-            }).await.unwrap_err();
-            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
+            }).await;
+            if direct {
+                assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
+            } else if mode == LinkMode::Lookup {
+                assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-input-requires-copied");
+            } else {
+                result.unwrap();
+            }
         }
     }
 }
@@ -2185,22 +2245,37 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     let address = post_table_data(&pool, insert("addresses", HashMap::from([
         ("country".into(), row_id(country.inserted_id)), ("street".into(), text("Main")),
     ])), &indexer).await.unwrap();
-    let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
+    // Advance the country while the address still carries version 1 in
+    // its physical link. The invoice must capture the live version 2.
+    let saved_country = save_row_version(&pool, SaveRowVersionRequest {
+        profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id,
+        expected_revision: country.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
     let put = |name: &str, id: i64, revision: i64, column: &str, value: &str| PutTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), id, expected_revision: revision,
         data: HashMap::from([(column.into(), text(value))]),
     };
 
+    let updated = put_table_data(&pool, put("countries", country.inserted_id, saved_country.row_revision, "name", "Midland"), &indexer)
+        .await.unwrap();
+    let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
     put_table_data(&pool, put("addresses", address.inserted_id, address.row_revision, "note", "Back door"), &indexer)
         .await.unwrap();
-    put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Newland"), &indexer)
+    put_table_data(&pool, put("countries", country.inserted_id, updated.row_revision, "name", "Newland"), &indexer)
         .await.unwrap();
     let saved = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
     }).await.unwrap();
-    assert_eq!(saved.row_display_values, ["Oldland"]);
+    assert_eq!(saved.row_display_values, ["Midland"]);
+    assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().data["country_name"], "Midland");
+    let historical_country = server::tables_data::get_table_data_version_for_timezone(
+        &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
+            profile_name: profile.clone(), table_name: "countries".into(), id: country.inserted_id, version: 2,
+        }, "UTC",
+    ).await.unwrap();
+    assert_eq!(historical_country.data["name"], "Midland");
     if invoice_value == "country_name" {
-        assert_eq!(saved.data["shown_value"], "Oldland");
+        assert_eq!(saved.data["shown_value"], "Midland");
     }
 }
 
@@ -2233,7 +2308,7 @@ async fn a_historical_order_keeps_its_price_after_the_live_order_switches_produc
         profile_name: profile.clone(), table_name: "orders".into(),
         id: order.inserted_id, expected_revision: order.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
+    reviewed_link_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         id: order.inserted_id, expected_revision: saved.row_revision,
         data: HashMap::from([("product".into(), row_id(desk.inserted_id))]),
@@ -2366,7 +2441,7 @@ async fn only_a_copied_linked_value_can_be_overridable(#[future] pool: DatabaseC
 
 #[rstest]
 #[tokio::test]
-async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
+async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -2476,7 +2551,7 @@ async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
 
     // Accepting a newer version of the same row keeps the override and
     // updates what it departs from; an unoverridden value takes the new copy.
-    let accepted = put_table_data(&pool, PutTableDataRequest {
+    let accepted = reviewed_link_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden.row_revision,
         data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
@@ -2485,7 +2560,7 @@ async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "23");
     assert_eq!(loaded.data["total"], "46");
-    put_table_data(&pool, PutTableDataRequest {
+    reviewed_link_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
         expected_revision: copied.row_revision,
         data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
@@ -2548,23 +2623,24 @@ async fn an_overridable_copied_value_keeps_its_override_until_its_link_moves(
     assert_eq!(loaded.data["price"], "12");
     assert_eq!(loaded.data["total"], "24");
 
-    // Linking another row drops an override the write leaves out.
+    // A change of linked row refreshes the underlying copy and keeps the negotiated price.
     let overridden_again = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: reset.row_revision,
         data: HashMap::from([("price".into(), crate::common::decimal_cell("30"))]),
     }, &indexer).await.unwrap();
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
-    let moved = put_table_data(&pool, PutTableDataRequest {
+    let moved = reviewed_link_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden_again.row_revision,
         data: HashMap::from([("card".into(), row_id(other_card.inserted_id))]),
     }, &indexer).await.unwrap();
-    assert!(moved.script_overrides.is_empty());
-    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await, None);
+    assert_eq!(moved.script_overrides.len(), 1);
+    assert_eq!(moved.script_overrides[0].expected_value, "7");
+    assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
-    assert_eq!(loaded.data["price"], "7");
-    assert_eq!(loaded.data["total"], "14");
+    assert_eq!(loaded.data["price"], "30");
+    assert_eq!(loaded.data["total"], "60");
 }
 
 #[rstest]

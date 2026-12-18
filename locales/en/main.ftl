@@ -1,3 +1,7 @@
+server-ledger-negative-balance = This change would make a ledger balance negative. No changes were saved.
+server-ledger-negative-current = Resolve the current negative balances before disabling negative balances.
+server-ledger-numeric-only = Choose a numeric or money ledger column.
+server-ledger-remove-restriction = Allow negative balances before removing this ledger column.
 server-f80387174977 = Sales blueprint has missing or duplicate document bindings
 server-6072ec9ea8d1 = Sales blueprint has missing or duplicate line bindings
 server-09566761e928 = Sales bindings cannot refer to global tables
@@ -2608,6 +2612,7 @@ server-cell-invalid-link = Invalid link for column '{ $v0 }': id and version mus
 server-cell-invalid-money = Invalid money for column '{ $v0 }': { $v1 }
 server-cell-invalid-text = Invalid input for column '{ $v0 }': { $v1 }
 server-cell-kind-missing = Column '{ $v0 }' requires a value kind.
+server-cell-script-mode = Column '{ $v0 }' only accepts a manual value or a reset when its formula allows overrides.
 server-cell-money-currency = Money for column '{ $v0 }' must be in { $v1 }, but received { $v2 }.
 
 server-company-directory-immutable = Registry company snapshots and source identities cannot be edited
@@ -2630,7 +2635,8 @@ server-row-currency-fill = The per-row currency must say who fills it, and a fil
 server-row-currency-source = The currency source '{ $v0 }' cannot be used: it must be a link of this table and a currency column of the linked table.
 server-row-currency-or-fixed = Column '{ $v0 }' cannot have both a fixed currency and a currency per row.
 server-row-currency-shared = Money columns sharing the currency column '{ $v0 }' must agree on who fills it.
-server-copied-ledger-column = Column '{ $v0 }' is a live ledger value and cannot be frozen through a COPIED link or used as a script input or document source.
+server-copied-ledger-column = To use ledger column '{ $v0 }' in a script, add a COPIED linked value and read that value in the script.
+server-link-history-limit = The record has too many linked records to preserve safely.
 
 server-script-row-money = Column '{ $v0 }' uses per-row currency and cannot be read by scripts.
 
@@ -2792,7 +2798,16 @@ server-lifecycle-policy-review = This table has incompatible record settings. As
 server-owner-link = Choose a direct link between user tables in the same profile or between two global user tables.
 server-owner-cycle = A table cannot own itself, even through other tables.
 server-lookup-restore-selection = Select between 1 and 500 saved records to restore LOOKUPs.
+server-row-restore-stale = This record or the proposed changes have changed. Review the version again.
+server-row-restore-ledger = Restoring would change ledger movements. Edit the source transaction separately.
+server-row-restore-module = Use the actions of this module to correct its records.
 server-lookup-restore-stale = The selection or its values changed. Review the LOOKUPs again before restoring them.
+server-duplicate-movements-changed = The duplicate would post different movements than shown. Nothing was saved. Review the duplicate or create the affected records separately.
+server-duplicate-stale = The source or one of its linked records changed. Review the duplicate again.
+server-duplicate-unsupported = Only ordinary records with a valid ownership tree can be duplicated.
+server-duplicate-hidden = You do not have permission to review all the fields in this duplicate.
+server-duplicate-limit = The duplicate would contain more than { $limit } records. No records were created.
+server-duplicate-input = The field “{ $column }” cannot be edited when duplicating this record.
 server-lookup-restore-hidden = You cannot review every affected field. No LOOKUPs were restored.
 server-lookup-retarget = Restore LOOKUPs before changing the link “{ $column }”.
 server-owner-required = Each live row must link to an existing owner. Fill in missing links before enabling ownership.
@@ -3405,3 +3420,13 @@ server-template-4c8a03aadf51 = its target is kept in { $v0 }; enter the quantity
 server-template-9439eb2e80e0 = its target is kept in { $v0 }; a quantity does not apply
 server-template-eb332186ec48 = Query '{ $v0 }': { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
+server-owner-move-review-required = Preview and confirm the move before changing the owner.
+server-link-review-required = Review the copied values and balance changes before replacing this reference.
+server-owner-move-stale = A linked record or its values changed. Review the changes again.
+
+server-correction-stale = The selection or balances changed. Reload the records and review the move again.
+server-correction-unsupported = This move cannot be reviewed safely. Select one link per record and move records that affect only the two selected targets.
+server-copied-fields-stale = The copied values changed. Review them again.
+server-copied-fields-unsupported = These copied values cannot be refreshed or restored safely. Check the source links.
+server-row-restore-incomplete = Resolve the issues with these items or restore this record only.
+server-row-restore-limit = This restore includes more than 1,000 items. Restore smaller groups separately.

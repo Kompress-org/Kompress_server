@@ -23,6 +23,41 @@ CREATE INDEX quantity_ledger_source ON quantity_ledger (schema_id, source_table_
 ALTER TABLE quantity_ledger_contributions
 ADD COLUMN entry_id BIGINT REFERENCES quantity_ledger(id) ON DELETE RESTRICT;
 
+-- Check the stream head once at the transaction boundary. A reversal may
+-- temporarily overdraw a column before the replacement is posted.
+CREATE FUNCTION check_quantity_ledger_balance()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    policy JSONB;
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM quantity_ledger
+        WHERE schema_id = NEW.schema_id AND name = NEW.name AND id > NEW.id
+    ) THEN
+        RETURN NULL;
+    END IF;
+
+    -- Serialize with the definition editor's FOR UPDATE and negative balance scan.
+    SELECT lifecycle_policy INTO policy
+    FROM table_definitions
+    WHERE schema_id = NEW.schema_id AND id = split_part(NEW.name, ':', 2)::bigint
+    FOR SHARE;
+
+    IF (policy->'nonnegative_ledger_columns') ? split_part(NEW.name, ':', 4) THEN
+        RAISE EXCEPTION 'kompress_negative_column_balance'
+            USING ERRCODE = '23514', CONSTRAINT = 'quantity_ledger_nonnegative';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER quantity_ledger_nonnegative
+AFTER INSERT ON quantity_ledger DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW WHEN (NEW.balance < 0 AND NEW.name ~ '^column:[0-9]+:[0-9]+:[^:]+$')
+EXECUTE FUNCTION check_quantity_ledger_balance();
+
 CREATE FUNCTION prevent_quantity_ledger_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql

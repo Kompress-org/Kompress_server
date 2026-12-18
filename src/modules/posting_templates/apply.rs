@@ -203,7 +203,7 @@ async fn apply_attempt(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    tx.commit().await.map_err(crate::error::database)?;
     if !response.inserted_ids.is_empty() {
         notify_indexer(
             indexer_tx,

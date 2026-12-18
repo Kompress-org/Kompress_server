@@ -26,6 +26,46 @@ async fn ensure_rbac(pool: &DatabaseContext) {
 
 #[tokio::test]
 #[parallel(db)]
+async fn prod9_import_keeps_the_receipt_owner_live_and_the_batch_overridable() {
+    use common::proto::kompress::table_definition::LinkMode;
+
+    let blueprint_json = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../profile_export1/rok_2017_prod/rok_2017_prod9.kompress-profile.json"),
+    ).expect("the production blueprint in the matching Kompress workspace");
+    let pool = setup_isolated_db().await;
+    ensure_rbac(&pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
+    let target = unique_profile_name();
+    let plan = plan_profile_blueprint_import(&pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target.clone(),
+        blueprint_json: blueprint_json.clone(),
+        keep_existing_tables: Vec::new(),
+    }).await.expect("prod9 preflight");
+    assert!(plan.can_import, "prod9 conflicts: {:?}", plan.actions);
+    import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
+        target_profile_name: target.clone(),
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+        keep_existing_tables: Vec::new(),
+    }, actor).await.expect("import prod9 including script validation");
+    let tables = get_profile_details(
+        &pool, superadmin_request(GetProfileDetailsRequest { profile_name: target }),
+    ).await.unwrap().into_inner().tables;
+    let receipt = tables.iter().find(|table| table.name == "Prijem").unwrap();
+    let owner = receipt.columns.iter().find(|column| column.name == "Karta").unwrap();
+    assert_eq!(owner.link_mode, LinkMode::Lookup as i32);
+    let batch = receipt.columns.iter().find(|column| column.name == "Sarza").unwrap()
+        .linked_value.as_ref().unwrap();
+    assert_eq!(batch.link_column, "Karta");
+    assert_eq!(batch.source_column, "Sarza");
+    assert_eq!(batch.mode, LinkMode::Copied as i32);
+    assert!(batch.overridable);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn portable_import_preserves_lookup_name_when_child_reference_has_same_name() {
     let pool = setup_isolated_db().await;
     ensure_rbac(&pool).await;

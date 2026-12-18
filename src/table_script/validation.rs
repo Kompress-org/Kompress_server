@@ -574,20 +574,15 @@ pub(crate) async fn validate_script_column_references(
             resolved.link.as_ref().map(|link| link.display_name.as_str()).unwrap_or(&resolved.target_table),
             referenced_column.as_ref().map(|row| row.display_name.as_str()).unwrap_or(column),
         );
-        // A ledger read through a link changes without the saved version; the
-        // script's own table reads its own ledgers live, as before.
-        if let Some(column) = &referenced_column {
-            let linked_value = sqlx::query_scalar!(
-                r#"SELECT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1) AS "exists!""#,
-                column.id,
-            ).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-            if resolved.link.is_some() || linked_value {
-                crate::table_definition::operations::link_column_projection::validate_ledger_input(
-                    connection, column.id, true,
+        // A named COPIED projection reads its captured movement like any
+        // other row value. A direct cross-table script read has no such
+        // projection and must not silently substitute the latest balance.
+        if let Some(link) = resolved.link {
+            if let Some(column) = &referenced_column {
+                crate::table_definition::operations::link_column_projection::reject_direct_ledger_input(
+                    connection, column.id,
                 ).await?;
             }
-        }
-        if let Some(link) = resolved.link {
             crate::table_definition::operations::link_column_projection::require_copied_input(
                 connection, link.column_id, true, &input,
             ).await?;

@@ -288,6 +288,7 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
     add_table_columns(
         &pool,
         AddTableColumnsRequest {
+            nonnegative_ledger_columns: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             columns: vec![ColumnDefinition {
@@ -541,6 +542,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     add_table_columns(
         &pool,
         AddTableColumnsRequest {
+            nonnegative_ledger_columns: Vec::new(),
             generated_aliases: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
@@ -1036,6 +1038,7 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
     add_table_columns(
         &pool,
         AddTableColumnsRequest {
+            nonnegative_ledger_columns: Vec::new(),
             generated_aliases: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
@@ -1337,6 +1340,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
     create_table(&pool, &profile_name, "faktura").await;
 
     let add = |name: &str, field_type: &str| AddTableColumnsRequest {
+        nonnegative_ledger_columns: Vec::new(),
         generated_aliases: Vec::new(),
         profile_name: profile_name.clone(),
         table_name: "faktura".into(),

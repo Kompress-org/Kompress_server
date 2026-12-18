@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use common::proto::kompress::tables_data::{OwnedChildGroup, OwnedChildVersion, OwnedChildren};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -16,15 +16,15 @@ use crate::tables_data::row_locks::{self, OwnerChain, owned_child_links};
 
 pub(super) const CHILDREN: &str = "$owned_children";
 
-#[derive(Serialize)]
-struct SavedGroup {
-    table_id: i64,
-    column_id: i64,
-    rows: Vec<OwnedChildVersion>,
+#[derive(Deserialize, Serialize)]
+pub(super) struct SavedGroup {
+    pub(super) table_id: i64,
+    pub(super) column_id: i64,
+    pub(super) rows: Vec<OwnedChildVersion>,
 }
 
 // Owners and children use profile-local tables, including generated document collections.
-fn dynamic_table(source: &TableSource, id: i64) -> Result<ResolvedTable, Status> {
+pub(super) fn dynamic_table(source: &TableSource, id: i64) -> Result<ResolvedTable, Status> {
     if source.storage.is_some() {
         return Err(crate::error::data_loss("Invalid storage for an ownership link"));
     }
@@ -149,7 +149,7 @@ pub(super) async fn before_changes(
         let target = dynamic_table(&level.source, table_id)?;
         for row in &level.rows {
             #[cfg(feature = "custom_eshop")]
-            let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision).await?;
+            let shared = crate::modules::eshop::shared_revision(tx, table_id, row.id, row.revision, row.version).await?;
             #[cfg(not(feature = "custom_eshop"))]
             let shared = false;
             let mut changed = columns.get(&(table_id, row.id)).cloned().unwrap_or_default();
@@ -168,47 +168,25 @@ pub(super) async fn before_changes(
     Ok(saved)
 }
 
-/// A ledger writes directly to a locked row. A nonzero movement and a
-/// changed derived value are known changes. A Boolean or enum contribution
-/// may leave the projected value untouched.
-pub(crate) enum Projection<'a> {
-    Changed,
-    Boolean(&'a str, bool),
-    Enumeration(&'a str, &'a str),
-}
-
-pub(crate) async fn before_projection(
+/// A posting still needs every owner's permission, but ledger-only changes
+/// have their own history and must not advance or reset the business clock.
+pub(crate) async fn guard_projection(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     row_id: i64,
-    projection: Projection<'_>,
 ) -> Result<(), Status> {
     let Some((parent, column)) = row_locks::owner_link(tx, table_id).await? else {
         return Ok(());
     };
     let source = table_source::load(&mut **tx, table_id).await?;
-    let changed = match projection {
-        Projection::Changed => "TRUE".to_owned(),
-        Projection::Boolean(name, _) | Projection::Enumeration(name, _) => {
-            format!("{} IS DISTINCT FROM $2", quote(name))
-        }
-    };
-    let sql = format!(
-        "SELECT {}, {changed} FROM {} WHERE id = $1 AND {} AND NOT deleted",
+    let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM {} WHERE id = $1 AND {} AND NOT deleted",
         quote(&column), source.physical_relation(), source.scope_predicate(),
-    );
-    let query = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(sql)).bind(row_id);
-    let query = match projection {
-        Projection::Changed => query,
-        Projection::Boolean(_, value) => query.bind(value),
-        Projection::Enumeration(_, value) => query.bind(value),
-    };
-    let (id, changed) = query.fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    // An additional contribution can leave a Boolean or enum aggregate
-    // unchanged. It still needs permission, but creates no history.
-    let owners = row_locks::guard_owner_chain(tx, parent, BTreeSet::from([id])).await?;
-    if changed {
-        before_change(tx, &owners, Uuid::nil()).await?;
-    }
+    )))
+    .bind(row_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    row_locks::guard_owner_chain(tx, parent, BTreeSet::from([id])).await?;
     Ok(())
 }

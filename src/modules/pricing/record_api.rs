@@ -11,7 +11,7 @@ use crate::search::IndexCommand;
 
 use super::options::SaveOptions;
 
-async fn options(
+pub(super) async fn options(
     pool: &PgPool,
     profile: &str,
     pricing: SaveOptions,
@@ -49,6 +49,7 @@ pub(super) async fn put(
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
+    review: Option<common::proto::kompress::tables_data::OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     if request.data.is_empty() {
         return Err(crate::i18n::status(
@@ -57,16 +58,18 @@ pub(super) async fn put(
         ));
     }
     let options = options(pool, &request.profile_name, pricing).await?;
-    crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
+    crate::tables_data::operations::put_table_data::put_table_data_attempt(
         pool,
         request,
         indexer,
         timezone,
         phone_country,
         confirmed,
-        expected_affected_profiles,
+        &expected_affected_profiles,
         Some(options),
         Some(actor),
+        crate::tables_data::operations::computed_value::ComputedValues::Supplied,
+        review,
     )
     .await
 }

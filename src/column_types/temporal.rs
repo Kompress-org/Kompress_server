@@ -275,6 +275,12 @@ fn parse_period(value: &str) -> Result<PgInterval, Status> {
     })
 }
 
+/// Stored instants can be ambiguous in the user's zone. Replay them in UTC.
+pub(crate) fn stored_instant_input(value: &str) -> Result<String, Status> {
+    let instant: Timestamp = value.parse().map_err(crate::error::data_loss)?;
+    Ok(instant.to_zoned(TimeZone::UTC).datetime().to_string())
+}
+
 pub fn parse_for_sqlx(
     value: &str,
     temporal_type: TemporalType,

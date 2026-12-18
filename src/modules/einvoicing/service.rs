@@ -678,7 +678,7 @@ impl Inbox<'_> {
         let (document, _) = storage::received_with_xml(&mut tx, channel, id)
             .await?
             .ok_or_else(|| crate::error::internal("the received document is missing"))?;
-        tx.commit().await.map_err(crate::error::internal)?;
+        tx.commit().await.map_err(crate::error::database)?;
         if let Some(pending) = pending {
             pending.notify(self.indexer, self.profile);
         }

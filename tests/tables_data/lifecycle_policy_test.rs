@@ -53,7 +53,7 @@ pub(super) fn text(value: &str) -> Value {
     }
 }
 
-fn integer(value: i64) -> Value {
+pub(super) fn integer(value: i64) -> Value {
     Value {
         kind: Some(Kind::Integer(value)),
     }
@@ -61,6 +61,41 @@ fn integer(value: i64) -> Value {
 
 pub(super) fn suffixed(name: &str) -> String {
     format!("{name}_{}", &Uuid::new_v4().simple().to_string()[..8])
+}
+
+#[tokio::test]
+async fn script_mode_survives_equal_values_until_an_explicit_reset() {
+    let f = Fixture::new().await;
+    let table = suffixed("quotes");
+    f.define(&table, vec![column("base", "int"), column("discount", "int")]).await;
+    server::table_script::post_table_script(&f.pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: f.table_id(&f.profile, &table).await,
+        target_column: "discount".into(), script: r#"(steel_get_column "base")"#.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let manual = |cell| Value { kind: Some(Kind::ManualScript(Box::new(cell))) };
+    let reset = |cell| Value { kind: Some(Kind::ResetScript(Box::new(cell))) };
+    let id = f.post(&table, vec![("base", integer(15)), ("DISCOUNT", manual(integer(15)))]).await.unwrap();
+    let read = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: table.clone(), id,
+    });
+    assert_eq!(read().await.unwrap().script_overrides.len(), 1);
+    for base in [20, 15, 25, 15] {
+        f.put(&table, id, vec![("base", integer(base))]).await.unwrap();
+        let row = read().await.unwrap();
+        assert_eq!(row.data["discount"], "15");
+        assert_eq!(row.script_overrides[0].expected_value, base.to_string());
+    }
+    assert_refused(f.put(&table, id, vec![("discount", reset(integer(14)))]).await);
+    assert_code(f.put(&table, id, vec![("base", manual(integer(15)))]).await, Code::InvalidArgument);
+    assert_code(f.put(&table, id, vec![("discount", manual(reset(integer(15))))]).await, Code::InvalidArgument);
+    let revision = f.revision(&table, id).await;
+    f.put(&table, id, vec![("discount", reset(integer(15)))]).await.unwrap();
+    assert!(read().await.unwrap().script_overrides.is_empty());
+    assert!(f.revision(&table, id).await > revision);
+    f.put(&table, id, vec![("discount", manual(integer(15)))]).await.unwrap();
+    assert_eq!(read().await.unwrap().script_overrides.len(), 1);
 }
 
 fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
@@ -411,7 +446,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(f.read("orders", order, "address").await, "Brno");
     assert_eq!(f.read("orders", order, "area").await, "Centre");
     assert_eq!(f.read("orders", order, "original").await, "Bratislava");
-    f.put("orders", order, vec![("customer", link_cell(other))]).await.unwrap();
+    f.replace_link("orders", order, "customer", other, None).await;
     assert_eq!(f.read("orders", order, "address").await, "Vienna");
     let old = f.saved_row("orders", order, held_version).await;
     assert!(!old.lookups_suspended);
@@ -473,6 +508,10 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     assert!(f.policy(&f.profile, &lines).await.is_default());
 
     f.put(&lines, line, vec![("invoice", link_cell(first))]).await.unwrap();
+    f.freeze(&orders, first).await.unwrap();
+    assert_refused(f.set_policy(&lines, owned_by("invoice")).await);
+    assert!(f.policy(&f.profile, &lines).await.is_default());
+    f.unfreeze(&orders, first, "allow adopting lines").await.unwrap();
     f.set_policy(&lines, owned_by("INVOICE")).await.unwrap();
     assert_refused(f.set_policy(&lines, TableLifecyclePolicy::default()).await);
     assert_refused(f.post(&lines, vec![("memo", text("missing"))]).await);
@@ -493,7 +532,7 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
     f.unfreeze(&lines, line, "reopen").await.unwrap();
     reconnect(&f, &lines, line).await;
-    f.put(&lines, line, vec![("invoice", link_cell(second))]).await.unwrap();
+    f.move_owned(&lines, line, "invoice", &orders, second).await;
     assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
     f.delete(&orders, first).await.unwrap();
     assert!(f.post(&lines, vec![("invoice", link_cell(first))]).await.is_err());
@@ -773,7 +812,7 @@ async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_re
     f.put(&lines, a, vec![("memo", text("Laptop 3"))]).await.unwrap();
     let c = f.post(&lines, line("Keyboard 1")).await.unwrap();
     f.snapshot(&invoices, invoice).await.unwrap();
-    f.put(&lines, a, vec![("invoice", link_cell(other))]).await.unwrap();
+    f.move_owned(&lines, a, "invoice", &invoices, other).await;
     f.delete(&lines, b).await.unwrap();
     set_single_column_alias(
         &f.pool,
@@ -838,6 +877,38 @@ async fn owned_history_preserves_copied_and_stable_ancestors_but_skips_no_ops() 
 }
 
 #[tokio::test]
+async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
+    let f = Fixture::new().await;
+    f.define("cards", vec![column("name", "text")]).await;
+    f.define("receipts", vec![copied("card", "cards"), column("note", "text")]).await;
+    f.set_policy("receipts", owned_by("card")).await.unwrap();
+    let card = f.post("cards", vec![("name", text("A"))]).await.unwrap();
+    let first = f.post("receipts", vec![("card", link_cell(card)), ("note", text("one"))]).await.unwrap();
+    f.put("receipts", first, vec![("note", text("updated"))]).await.unwrap();
+    assert!(f.saved_versions("cards", card).await.is_empty());
+
+    // Adding the second receipt ages out the first membership. The new
+    // receipt must point at the generation that actually contains it.
+    f.age_tree("cards", card).await;
+    let second = f.post("receipts", vec![("card", link_cell(card)), ("note", text("two"))]).await.unwrap();
+    assert_eq!(f.members("cards", card, 1, "receipts").await, [(first, 1)]);
+    assert_eq!(f.version("cards", card).await, 2);
+    let load = |id| GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "receipts".into(), id,
+    };
+    let receipt = get_table_data(&f.pool, load(second)).await.unwrap();
+    assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().version, 2);
+
+    // An actual change to a COPIED owner is still protected.
+    f.put("cards", card, vec![("name", text("B"))]).await.unwrap();
+    assert_eq!(f.saved_versions("cards", card).await, [1, 2]);
+    for id in [first, second] {
+        let receipt = get_table_data(&f.pool, load(id)).await.unwrap();
+        assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().data["name"], "A");
+    }
+}
+
+#[tokio::test]
 async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     let f = Fixture::new().await;
     f.define("orders", vec![column("title", "text")]).await;
@@ -853,7 +924,7 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     f.age_tree("boxes", a).await;
     f.age_tree("boxes", b).await;
     f.age_tree("orders", order).await;
-    f.put("items", first, vec![("box", link_cell(b))]).await.unwrap();
+    f.move_owned("items", first, "box", "boxes", b).await;
     assert_eq!(f.saved_versions("orders", order).await, [1]);
     assert_eq!(f.members("orders", order, 1, "boxes").await, [(a, 1), (b, 1)]);
     assert_eq!(f.members("boxes", a, 1, "items").await, [(first, 1)]);
@@ -865,7 +936,7 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
 }
 
 #[tokio::test]
-async fn owned_history_ledger_changes_preserve_the_balance_before_the_movement() {
+async fn ledger_movements_keep_the_owners_business_clock_and_history_unchanged() {
     let f = Fixture::new().await;
     f.define("warehouses", vec![column("name", "text")]).await;
     f.define("bins", vec![
@@ -891,9 +962,14 @@ async fn owned_history_ledger_changes_preserve_the_balance_before_the_movement()
     f.post("moves", movement(5)).await.unwrap();
     f.age_tree("warehouses", warehouse).await;
     f.post("moves", movement(2)).await.unwrap();
-    assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
-    assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "5");
+    assert!(f.saved_versions("warehouses", warehouse).await.is_empty());
+    assert!(f.saved_versions("bins", bin).await.is_empty());
     assert_eq!(f.read("bins", bin, "stock").await, "7");
+
+    // The later ordinary edit is still eligible for the 24-hour snapshot.
+    f.put("warehouses", warehouse, vec![("name", text("B"))]).await.unwrap();
+    assert_eq!(f.members("warehouses", warehouse, 1, "bins").await, [(bin, 1)]);
+    assert_eq!(f.saved_row("bins", bin, 1).await.data["stock"], "7");
 }
 
 #[tokio::test]
@@ -1002,7 +1078,7 @@ async fn unlock_and_restore_advance_a_protected_pin_once() {
 }
 
 #[tokio::test]
-async fn owned_history_failed_child_snapshot_rolls_back_the_whole_tree() {
+async fn protected_children_can_be_captured_without_mutation_and_reused_after_schema_changes() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
     f.set_policy(&lines, owned_by("invoice")).await.unwrap();
@@ -1010,10 +1086,24 @@ async fn owned_history_failed_child_snapshot_rolls_back_the_whole_tree() {
     let a = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     let b = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     f.freeze(&lines, b).await.unwrap();
-    assert_refused(f.snapshot(&invoices, invoice).await);
-    assert!(f.saved_versions(&invoices, invoice).await.is_empty());
-    assert!(f.saved_versions(&lines, a).await.is_empty());
-    assert_eq!(f.version(&lines, a).await, 1);
+    let revision = f.revision(&lines, b).await;
+    f.age_tree(&invoices, invoice).await;
+    f.put(&lines, a, vec![("memo", text("edited sibling"))]).await.unwrap();
+    assert_eq!(f.members(&invoices, invoice, 1, &lines).await, [(a, 1), (b, 1)]);
+    assert_eq!(f.version(&lines, b).await, 1);
+    assert_eq!(f.revision(&lines, b).await, revision);
+
+    let extras = suffixed("extras");
+    f.define(&extras, vec![column("line", &format!("link({lines})"))]).await;
+    f.set_policy(&extras, owned_by("line")).await.unwrap();
+    f.snapshot(&invoices, invoice).await.unwrap();
+    assert_eq!(f.members(&invoices, invoice, 2, &lines).await, [(a, 2), (b, 1)]);
+    assert!(f.saved_row(&lines, b, 1).await.owned_children.is_none());
+    assert_eq!(f.saved_versions(&lines, b).await, [1]);
+    assert_eq!(f.revision(&lines, b).await, revision);
+    assert_refused(f.put(&lines, b, vec![("memo", text("still locked"))]).await);
+    f.unfreeze(&lines, b, "").await.unwrap();
+    assert_eq!(f.version(&lines, b).await, 2);
 }
 
 #[tokio::test]
@@ -1249,7 +1339,7 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
     assert_eq!(saved, ["Original", "Third"]);
 }
 
-async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
+pub(super) async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
     use common::proto::kompress::table_definition::BooleanLedgerOperator;
 
     let goods = suffixed("goods");
@@ -1286,6 +1376,134 @@ async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i64) {
     let id = fixture.post(&goods, vec![("name", text("Chair"))]).await.unwrap();
     let target = resolve_visible_table(&*fixture.pool, &fixture.profile, &goods).await.unwrap();
     (target, moves, id)
+}
+
+#[tokio::test]
+async fn only_current_negative_balances_block_enabling_a_column_restriction() {
+    let f = Fixture::new().await;
+    let (target, moves, first) = ledger_goods(&f).await;
+    let goods = &target.table_name;
+    let second = f.post(goods, vec![("name", text("Desk"))]).await.unwrap();
+    let policy = |name: &str| TableLifecyclePolicy {
+        nonnegative_ledger_columns: [name.to_owned()].into_iter().collect(),
+        ..Default::default()
+    };
+    for name in ["ordinary", "ready", "state"] {
+        assert_code(f.set_policy(goods, policy(name)).await, Code::InvalidArgument);
+    }
+    let post = |row, count| vec![("goods", link_cell(row)), ("count", integer(count))];
+    for id in [first, second] {
+        f.post(&moves, post(id, -3)).await.unwrap();
+    }
+    let blocked = f.set_policy(goods, policy("Stock")).await.unwrap_err();
+    assert_eq!(blocked.code(), Code::FailedPrecondition);
+    let blockers = common::grpc_error::negative_balance_blockers(&blocked).unwrap();
+    assert_eq!(blockers.row_ids, [first, second]);
+    assert!(!blockers.more);
+    assert!(f.policy(&f.profile, goods).await.nonnegative_ledger_columns.is_empty());
+    let receipt = f.post(&moves, post(first, 4)).await.unwrap();
+    f.post(&moves, post(second, 3)).await.unwrap();
+    let saved = f.set_policy(goods, policy("Stock")).await.unwrap();
+    assert!(saved.nonnegative_ledger_columns.contains(&f.physical(goods, "stock").await));
+    // Reversing the original receipt would be negative in isolation.
+    f.put(&moves, receipt, vec![("count", integer(3))]).await.unwrap();
+    assert_eq!(f.read(goods, first, "stock").await, "0");
+    assert_refused(f.delete(&moves, receipt).await);
+    assert_refused(f.put(&moves, receipt, vec![("count", integer(2))]).await);
+    assert_eq!(f.read(&moves, receipt, "count").await, "3");
+    assert_eq!(f.read(goods, first, "stock").await, "0");
+    f.set_policy(goods, TableLifecyclePolicy::default()).await.unwrap();
+    f.delete(&moves, receipt).await.unwrap();
+    assert_eq!(f.read(goods, first, "stock").await, "-3");
+}
+
+#[tokio::test]
+async fn ledger_failures_use_the_postgres_condition_and_constraint_even_when_wrapped() {
+    let pool = setup_isolated_db().await;
+    for (sql, expected) in [
+        ("DO $$ BEGIN RAISE EXCEPTION 'changed diagnostic' USING ERRCODE = '23514',
+            CONSTRAINT = 'quantity_ledger_nonnegative'; END; $$", Code::FailedPrecondition),
+        ("DO $$ BEGIN RAISE EXCEPTION 'kompress_negative_column_balance' USING ERRCODE = '23514',
+            CONSTRAINT = 'unrelated_check'; END; $$", Code::Internal),
+        ("DO $$ BEGIN RAISE EXCEPTION 'kompress_negative_column_balance' USING ERRCODE = '23505',
+            CONSTRAINT = 'quantity_ledger_nonnegative'; END; $$", Code::Internal),
+    ] {
+        let failure = sqlx::query(sql).execute(&pool).await.unwrap_err();
+        let wrapped = anyhow::Error::new(failure).context("Import failed");
+        let status = server::error::from_error(wrapped.as_ref());
+        assert_eq!(status.code(), expected, "{status:?}");
+    }
+    let text = server::error::internal("error returned from database: kompress_negative_column_balance");
+    assert_eq!(text.code(), Code::Internal);
+}
+
+#[tokio::test]
+async fn restricted_money_decimals_and_direct_ledger_entries_cannot_overdraw() {
+    use server::ledgers::numeric::{QuantityChange, QuantityEntry, QuantityKind, post_quantity_entry};
+    let f = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&f).await;
+    let goods = &target.table_name;
+    f.set_policy(goods, TableLifecyclePolicy {
+        nonnegative_ledger_columns: ["weight".into(), "cost".into()].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap();
+    let movement = |mass, amount| vec![
+        ("goods", link_cell(id)),
+        ("count", integer(-1)),
+        ("mass", crate::common::decimal_cell(mass)),
+        ("amount", crate::common::money_cell(amount, "EUR")),
+    ];
+    f.post(&moves, movement("0.001", "0.01")).await.unwrap();
+    assert_refused(f.post(&moves, movement("-0.002", "1.00")).await);
+    assert_refused(f.post(&moves, movement("1", "-0.02")).await);
+    assert_eq!(f.read(goods, id, "stock").await, "-1");
+    f.post(&moves, movement("-0.001", "-0.01")).await.unwrap();
+    let stock = f.physical(goods, "stock").await;
+    f.post(&moves, vec![("goods", link_cell(id)), ("count", integer(2))]).await.unwrap();
+    f.set_policy(goods, TableLifecyclePolicy {
+        nonnegative_ledger_columns: ["stock".into()].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap();
+    let error = post_quantity_entry(&f.pool, QuantityEntry {
+        source: None, corrects_entry_id: None, profile_name: f.profile.clone(),
+        name: format!("column:{}:{id}:{stock}", target.table_definition_id),
+        kind: QuantityKind::Integer, unit: "unit".into(),
+        change: QuantityChange::Subtract(rust_decimal::Decimal::ONE),
+    }).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-negative-balance");
+}
+
+#[tokio::test]
+async fn two_links_to_one_generation_keep_separate_movements_after_unlock_and_snapshot() {
+    let fixture = Fixture::new().await;
+    let (target, moves, id) = ledger_goods(&fixture).await;
+    let goods = &target.table_name;
+    let observations = suffixed("observations");
+    fixture.define(&observations, vec![
+        copied("picked", goods),
+        column("reviewed", &format!("link({goods})")),
+    ]).await;
+    let movement = |quantity| vec![("goods", link_cell(id)), ("count", integer(quantity))];
+    fixture.post(&moves, movement(3)).await.unwrap();
+    let observation = fixture.post(&observations, vec![
+        ("picked", link_cell(id)), ("reviewed", link_cell(id)),
+    ]).await.unwrap();
+    fixture.post(&moves, movement(5)).await.unwrap();
+    fixture.freeze(&observations, observation).await.unwrap();
+    fixture.unfreeze(&observations, observation, "reviewed").await.unwrap();
+    fixture.post(&moves, movement(9)).await.unwrap();
+    fixture.snapshot(&observations, observation).await.unwrap();
+    assert_eq!(fixture.read(goods, id, "stock").await, "17");
+    assert!(fixture.saved_versions(goods, id).await.is_empty());
+    let live = get_table_data(&fixture.pool, GetTableDataRequest {
+        profile_name: fixture.profile.clone(), table_name: observations.clone(), id: observation,
+    }).await.unwrap();
+    let saved = fixture.saved_row(&observations, observation, 1).await;
+    for row in [live, saved] {
+        assert_eq!(row.resolved_links["picked"].saved.as_ref().unwrap().data["stock"], "3");
+        assert_eq!(row.resolved_links["reviewed"].saved.as_ref().unwrap().data["stock"], "8");
+    }
 }
 
 #[tokio::test]
@@ -1778,10 +1996,7 @@ async fn a_locked_owner_protects_its_lines() {
         .await
         .unwrap();
     fixture.snapshot(&lines, line).await.unwrap();
-    fixture
-        .put(&lines, draft_line, vec![("invoice", link_cell(issued))])
-        .await
-        .unwrap();
+    fixture.move_owned(&lines, draft_line, "invoice", &invoices, issued).await;
     fixture.delete(&lines, line).await.unwrap();
 }
 

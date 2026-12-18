@@ -27,7 +27,7 @@ use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_
 use crate::catalog::shared::table_source::TableSource;
 use crate::steel::builtins::functions::{
     BooleanLedgerEffect, EnumLedgerEffect, QuantityLedgerEffect, QuantityLedgerOperation,
-    ScriptLedgerAmount,
+    ScriptLedgerAmount, ScriptLedgerEffects,
 };
 use crate::table_definition::models::{ColumnDeclaration, has_boolean_ledger, is_ledger_backed};
 
@@ -508,6 +508,38 @@ pub(crate) async fn reconcile(
     Ok(())
 }
 
+/// The same effects drive both the duplicate review and actual reconciliation.
+pub(crate) fn effects(row: &PhysicalRow<Cell>, postings: &[LedgerPosting]) -> Result<ScriptLedgerEffects, Status> {
+    let mut effects = ScriptLedgerEffects::default();
+    for posting in postings {
+        if row.get(&posting.link).is_none_or(Cell::is_empty) {
+            continue;
+        }
+        let Some(cell) = row.get(&posting.source) else { continue };
+        let value = cell.script_value(Some(&posting.source_type))?;
+        match (posting.kind, value) {
+            (PostingKind::Quantity, value) => effects.quantity.extend(quantity_effect(posting, value)),
+            (PostingKind::Boolean, ScriptValue::Boolean(value)) => {
+                effects.boolean.push(BooleanLedgerEffect {
+                    target_table: posting.link.clone(),
+                    target_column: posting.target.clone(),
+                    value,
+                });
+            }
+            (PostingKind::Enum, ScriptValue::Text(option)) if !option.is_empty() => {
+                effects.enumeration.push(EnumLedgerEffect {
+                    target_table: posting.link.clone(),
+                    target_column: posting.target.clone(),
+                    date: push_date(posting, row)?,
+                    option,
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(effects)
+}
+
 async fn reconcile_column(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -520,21 +552,9 @@ async fn reconcile_column(
     postings: &[LedgerPosting],
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let mut values = Vec::with_capacity(postings.len());
-    for posting in postings {
-        let linked = row.get(&posting.link).is_some_and(|link| !link.is_empty());
-        let value = match row.get(&posting.source) {
-            Some(cell) if linked => cell.script_value(Some(&posting.source_type))?,
-            _ => ScriptValue::Empty,
-        };
-        values.push((posting, value));
-    }
+    let effects = effects(row, postings)?;
     match kind {
         PostingKind::Quantity => {
-            let effects = values
-                .into_iter()
-                .filter_map(|(posting, value)| quantity_effect(posting, value))
-                .collect::<Vec<_>>();
             super::numeric::reconcile_effects(
                 tx,
                 profile_name,
@@ -543,23 +563,12 @@ async fn reconcile_column(
                 row_revision,
                 origin,
                 row,
-                &effects,
+                &effects.quantity,
                 touched,
             )
             .await?;
         }
         PostingKind::Boolean => {
-            let effects = values
-                .into_iter()
-                .filter_map(|(posting, value)| match value {
-                    ScriptValue::Boolean(value) => Some(BooleanLedgerEffect {
-                        target_table: posting.link.clone(),
-                        target_column: posting.target.clone(),
-                        value,
-                    }),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
             super::boolean::reconcile_effects(
                 tx,
                 profile_name,
@@ -567,25 +576,12 @@ async fn reconcile_column(
                 row_id,
                 origin,
                 row,
-                &effects,
+                &effects.boolean,
                 touched,
             )
             .await?;
         }
         PostingKind::Enum => {
-            let mut effects = Vec::new();
-            for (posting, value) in values {
-                if let ScriptValue::Text(option) = value
-                    && !option.is_empty()
-                {
-                    effects.push(EnumLedgerEffect {
-                        target_table: posting.link.clone(),
-                        target_column: posting.target.clone(),
-                        date: push_date(posting, row)?,
-                        option,
-                    });
-                }
-            }
             super::enumeration::reconcile_effects(
                 tx,
                 profile_name,
@@ -593,7 +589,7 @@ async fn reconcile_column(
                 row_id,
                 origin,
                 row,
-                &effects,
+                &effects.enumeration,
                 touched,
             )
             .await?;

@@ -122,7 +122,7 @@ pub async fn set_column_ledger_postings(
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    schema_change.commit(tx).await.map_err(crate::error::internal)?;
+    schema_change.commit(tx).await.map_err(crate::error::database)?;
 
     Ok(SetColumnLedgerPostingsResponse {
         row_version,

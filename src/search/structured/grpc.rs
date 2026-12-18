@@ -190,10 +190,12 @@ async fn build_search_query(
         .await
         .map_err(|error| error.message().to_string())?;
     if source.has_retirement_columns() {
+        let mut conn = db_pool.acquire().await.map_err(|error| error.to_string())?;
+        let view = crate::tables_data::RetirementView::load(&mut conn, table_definition_id, &source)
+            .await.map_err(|error| error.message().to_string())?;
         conditions.push(format!(
-            "NOT EXISTS (SELECT 1 FROM (SELECT id FROM {} WHERE {} AND retired_at IS NOT NULL) __retired WHERE __retired.id = t.id)",
-            source.physical_relation(),
-            source.scope_predicate(),
+            "NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = t.id AND retired.retired_at IS NOT NULL)",
+            view.relation,
         ));
     }
     let mut bind_values = Vec::new();

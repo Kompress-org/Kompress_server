@@ -29,21 +29,18 @@ impl NavigationSource {
             link_paths: None,
         };
         let physical_relation = source.physical_relation();
-        let (read_sql, visibility) = if source.has_retirement_columns() {
-            let read_sql = match &source.storage {
-                Some(_) => format!(
-                    "(SELECT id, deleted, retired_at FROM {physical_relation} WHERE {})",
-                    source.scope_predicate(),
-                ),
-                None => physical_relation.clone(),
-            };
-            (read_sql, "deleted = FALSE AND retired_at IS NULL")
+        let (read_sql, visibility, owned) = if source.has_retirement_columns() {
+            let mut conn = pool.acquire().await.map_err(crate::error::internal)?;
+            let view = super::RetirementView::load(&mut conn, id, &source).await?;
+            (view.relation, "deleted = FALSE AND retired_at IS NULL", view.owned)
         } else {
-            (source.read_sql(), "deleted = FALSE")
+            (source.read_sql(), "deleted = FALSE", false)
         };
         Ok(Self {
             table_definition_id: id,
-            direct: source.navigation()
+            // Block totals only count local flags. An ancestor can change
+            // visibility without any write to this table.
+            direct: owned || source.navigation()
                 == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct,
             read_sql,
             visibility,

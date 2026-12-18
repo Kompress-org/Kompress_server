@@ -1,4 +1,4 @@
-//! Row values that differ from what their overridable script computes.
+//! Manual row values, even when today's calculation gives the same result.
 //!
 //! An overridable script lets a row keep a value other than the computed one.
 //! Each such column is recorded in `table_row_script_overrides`, with both
@@ -12,6 +12,54 @@ use sqlx::PgExecutor;
 use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScriptWrite {
+    Manual,
+    Reset,
+}
+
+/// Separate intent from value before ordinary typed validation. Resolving
+/// the whole row once also catches aliases repeated with different modes.
+pub(super) fn write_cells(
+    input: HashMap<String, common::proto::kompress::common::CellValue>,
+    names: &ColumnNames,
+) -> Result<(PhysicalRow<Cell>, HashMap<String, ScriptWrite>), Status> {
+    use common::proto::kompress::common::cell_value::Kind;
+    let mut modes = HashMap::new();
+    let mut values = HashMap::with_capacity(input.len());
+    for (column, value) in PhysicalRow::from_public(input, names, &[])?.into_inner() {
+        let value = match value.kind {
+            Some(Kind::ManualScript(value)) => {
+                modes.insert(column.clone(), ScriptWrite::Manual);
+                *value
+            }
+            Some(Kind::ResetScript(value)) => {
+                modes.insert(column.clone(), ScriptWrite::Reset);
+                *value
+            }
+            _ => value,
+        };
+        let cell = Cell::from_request(value, names.alias(&column)?)?;
+        values.insert(column, cell);
+    }
+    Ok((PhysicalRow::from_storage(values), modes))
+}
+
+pub(super) fn validate_modes(
+    modes: &HashMap<String, ScriptWrite>,
+    names: &ColumnNames,
+    overridable: impl Fn(&str) -> bool,
+) -> Result<(), Status> {
+    for name in modes.keys() {
+        if !overridable(name) {
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-cell-script-mode",
+                &[("v0", names.alias(name)?.to_owned())]));
+        }
+    }
+    Ok(())
+}
 
 /// One overridden column of a row, by its physical name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +111,7 @@ pub(crate) async fn upsert(
     Ok(())
 }
 
-/// Forgets the override of one column, once the row holds the computed value.
+/// Forgets a manual value after a reset.
 pub(crate) async fn delete(
     executor: impl PgExecutor<'_>,
     table_definition_id: i64,
@@ -97,6 +145,22 @@ pub(crate) async fn delete_row(
     .await
     .map_err(crate::error::internal)?;
     Ok(())
+}
+
+/// Capture the enforcement state separately from the typed value in the
+/// snapshot. A calculated zero and an explicitly entered zero are distinct.
+pub(super) async fn manual_modes(
+    conn: &mut sqlx::PgConnection, table_id: i64, row_id: i64,
+) -> Result<std::collections::BTreeMap<String, bool>, Status> {
+    let rows = sqlx::query_as::<_, (String, bool)>(
+        "SELECT script.target_column, entry.row_id IS NOT NULL
+         FROM table_scripts script LEFT JOIN table_row_script_overrides entry
+           ON entry.table_definition_id = script.table_definitions_id
+          AND entry.target_column = script.target_column AND entry.row_id = $2
+         WHERE script.table_definitions_id = $1 AND script.enforcement = $3",
+    ).bind(table_id).bind(row_id).bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
+        .fetch_all(conn).await.map_err(crate::error::internal)?;
+    Ok(rows.into_iter().collect())
 }
 
 /// The physical columns of a row that hold an override.
@@ -198,4 +262,30 @@ pub(crate) async fn warnings_for_rows(
         by_row.entry(row_id).or_default().extend(warnings);
     }
     Ok(by_row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::proto::kompress::common::{CellValue, cell_value::Kind};
+
+    #[test]
+    fn script_modes_use_current_public_aliases_and_reject_duplicates() {
+        let mut names = ColumnNames::default();
+        names.insert("Renamed", "col_42").unwrap();
+        names.insert("col_42", "col_99").unwrap();
+        let manual = CellValue { kind: Some(Kind::ManualScript(Box::new(CellValue {
+            kind: Some(Kind::Integer(15)),
+        }))) };
+        let (values, modes) = write_cells(HashMap::from([("RENAMED".into(), manual.clone())]), &names).unwrap();
+        assert_eq!(values["col_42"], Cell::Integer(15));
+        assert!(modes.get("col_42") == Some(&ScriptWrite::Manual));
+        assert!(write_cells(HashMap::from([
+            ("Renamed".into(), manual.clone()), ("renamed".into(), manual.clone()),
+        ]), &names).is_err());
+        assert!(write_cells(HashMap::from([("old".into(), manual.clone())]), &names).is_err());
+        let (_, modes) = write_cells(HashMap::from([("col_42".into(), manual)]), &names).unwrap();
+        assert!(modes.contains_key("col_99"));
+        assert!(validate_modes(&modes, &names, |name| name == "col_42").is_err());
+    }
 }

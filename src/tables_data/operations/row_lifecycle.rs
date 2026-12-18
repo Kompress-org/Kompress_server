@@ -231,6 +231,35 @@ async fn finish_retirement(
     finish(tx, row, row_id, event, Some(indexer_tx)).await
 }
 
+/// A parent's retirement changes indexed visibility even for children
+/// with independent locks. Refresh those rows without changing their state.
+async fn reindex_owned_rows(
+    tx: &mut Transaction<'_, Postgres>, root: &ResolvedTable, row_id: i64,
+) -> Result<(), Status> {
+    let mut pending = row_locks::lock_owned_children(
+        tx, root.schema_id, root.table_definition_id, &[row_id],
+    ).await?;
+    if pending.is_empty() { return Ok(()) }
+    let profiles = if root.is_global {
+        crate::catalog::repo::profiles::data_profile_names(&mut **tx).await.map_err(crate::error::internal)?
+    } else {
+        vec![root.schema_name.clone()]
+    };
+    let mut seen = std::collections::BTreeSet::from([root.table_definition_id]);
+    while let Some((table, rows)) = pending.pop() {
+        if !seen.insert(table) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let child = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+        for profile in &profiles {
+            crate::search::enqueue_search_index_rows_for_profile(tx, profile, &child.relation, &rows)
+                .await.map_err(crate::error::internal)?;
+        }
+        pending.extend(row_locks::lock_owned_children(tx, root.schema_id, table, &rows).await?);
+    }
+    Ok(())
+}
+
 /// Starts a serializable transaction holding the live row at the revision
 /// the caller loaded.
 async fn open_row(
@@ -334,6 +363,7 @@ async fn finish(
     record_row_audit_event(&mut tx, event).await?;
     // Retirement changes which rows are visible in search.
     if reindex.is_some() && row.source.storage.is_none() {
+        reindex_owned_rows(&mut tx, &row.target, row_id).await?;
         enqueue_search_index_job(
             &mut tx,
             &row.target.schema_name,

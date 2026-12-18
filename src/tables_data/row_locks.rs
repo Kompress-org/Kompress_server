@@ -1075,7 +1075,6 @@ pub(crate) struct OwnerLevel {
 pub(crate) struct OwnerRow {
     pub id: i64,
     pub version: i64,
-    #[cfg(feature = "custom_eshop")]
     pub revision: i64,
     pub since: jiff::Timestamp,
 }
@@ -1195,7 +1194,6 @@ async fn lock_owners(
                 members.push(OwnerRow {
                     id,
                     version: row.try_get("version").map_err(crate::error::internal)?,
-                    #[cfg(feature = "custom_eshop")]
                     revision: row.try_get("row_revision").map_err(crate::error::internal)?,
                     since: row.try_get::<jiff_sqlx::Timestamp, _>("data_since")
                         .map_err(crate::error::internal)?.to_jiff(),

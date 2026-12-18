@@ -44,6 +44,7 @@ impl Cell {
         };
         Ok(match value.kind {
             None => return Err(error("server-cell-kind-missing", None)),
+            Some(Kind::ManualScript(_) | Kind::ResetScript(_)) => return Err(error("server-cell-script-mode", None)),
             Some(Kind::Empty(_)) => Self::Empty,
             Some(Kind::Text(text)) => Self::Text(text),
             Some(Kind::Boolean(value)) => Self::Boolean(value),
@@ -89,6 +90,81 @@ impl Cell {
             ),
             column,
         )
+    }
+
+    /// A captured value must agree with the schema saved alongside it.
+    /// No implicit conversions between text, numbers and links are allowed.
+    pub(crate) fn from_stored(
+        cell: CellValue, field_type: &FieldType, currency: Option<&str>, column: &str,
+    ) -> Result<Self, Status> {
+        let invalid = || crate::error::data_loss(format!("Invalid captured value for '{column}'"));
+        let storage = Storage::of(field_type).ok_or_else(invalid)?;
+        match (storage, cell.kind.as_ref().ok_or_else(invalid)?) {
+            (_, Kind::Empty(_)) => Ok(Self::Empty),
+            (Storage::Money, Kind::Money(amount)) => {
+                let money = common::iso_money::money_from_proto_in(amount, currency.ok_or_else(invalid)?)
+                    .map_err(crate::error::data_loss)?;
+                Ok(Self::Money(money))
+            }
+            (Storage::Temporal(temporal), Kind::Temporal(text)) => Self::stored_temporal(text, temporal),
+            (Storage::Integer, Kind::Integer(value)) if i32::try_from(*value).is_err() => Err(invalid()),
+            (Storage::Text, Kind::Text(_)) | (Storage::Boolean, Kind::Boolean(_))
+            | (Storage::BigInt | Storage::Integer, Kind::Integer(_))
+            | (Storage::Decimal, Kind::Decimal(_)) | (Storage::Link, Kind::Link(_)) => {
+                Self::from_request(cell, column).map_err(|_| invalid())
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Decode the SQL snapshot at the storage boundary. A string that happens
+    /// to look like an id is not a link, and empty text is distinct from NULL.
+    pub(crate) fn from_snapshot(
+        value: &serde_json::Value, field_type: &FieldType, currency: Option<&str>, column: &str,
+    ) -> Result<Self, Status> {
+        use serde_json::Value;
+        let invalid = || crate::error::data_loss(format!("Invalid snapshot field '{column}'"));
+        match (Storage::of(field_type), value) {
+            (Some(_), Value::Null) => Ok(Self::Empty),
+            (Some(Storage::Text), Value::String(text)) => Ok(Self::Text(text.clone())),
+            (Some(Storage::Boolean), Value::Bool(value)) => Ok(Self::Boolean(*value)),
+            (Some(storage @ (Storage::Integer | Storage::BigInt)), Value::Number(number)) => {
+                let value = number.as_i64().ok_or_else(invalid)?;
+                if storage == Storage::Integer && i32::try_from(value).is_err() {
+                    return Err(invalid());
+                }
+                Ok(Self::Integer(value))
+            }
+            (Some(Storage::Link), Value::Number(number)) => Ok(Self::Link {
+                id: number.as_i64().filter(|id| *id > 0).ok_or_else(invalid)?, version: None,
+            }),
+            (Some(Storage::Temporal(temporal)), Value::String(text)) => {
+                Self::stored_temporal(text, temporal)
+            }
+            (Some(Storage::Money), Value::String(amount)) => {
+                common::iso_money::money_from_strings(currency.ok_or_else(invalid)?, amount)
+                    .map(Self::Money).map_err(crate::error::data_loss)
+            }
+            (Some(Storage::Decimal), Value::String(amount)) => {
+                common::decimal::parse_decimal_exact(amount).map(Self::Decimal).map_err(crate::error::data_loss)
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    fn stored_temporal(
+        text: &str, temporal: crate::column_types::temporal::TemporalType,
+    ) -> Result<Self, Status> {
+        use crate::column_types::temporal::{TemporalKind, parse_for_sqlx, stored_instant_input};
+        let utc;
+        let input = if temporal.kind() == TemporalKind::Instant {
+            utc = stored_instant_input(text)?;
+            &utc
+        } else {
+            text
+        };
+        parse_for_sqlx(input, temporal, "UTC").map_err(crate::error::data_loss)?;
+        Ok(Self::Temporal(text.to_owned()))
     }
 
     /// Reads a value of an imported file for its column. The text of a
@@ -299,6 +375,23 @@ mod tests {
 
     fn request(kind: Kind) -> Result<Cell, Status> {
         Cell::from_request(CellValue { kind: Some(kind) }, "amount")
+    }
+
+    #[test]
+    fn captured_values_validate_the_saved_type_and_currency() {
+        let saved = |cell: Cell, ty: &FieldType, currency| Cell::from_stored(cell.to_proto(), ty, currency, "field");
+        let text = Cell::Text("42".into());
+        let int = FieldType::parse("int").unwrap();
+        assert!(saved(text, &int, None).is_err());
+        assert!(saved(Cell::Integer(i64::MAX), &int, None).is_err());
+        assert!(saved(Cell::Integer(42), &FieldType::Link("items".into()), None).is_err());
+        let amount = Cell::Money(common::iso_money::money_from_strings("EUR", "150.00").unwrap());
+        assert!(saved(amount.clone(), &FieldType::Money, Some("USD")).is_err());
+        assert_eq!(saved(amount.clone(), &FieldType::Money, Some("EUR")).unwrap(), amount);
+        let instant = FieldType::parse("instant(3)").unwrap();
+        assert!(saved(Cell::Temporal("2026-10-25T02:30:00".into()), &instant, None).is_err());
+        let utc = Cell::Temporal("2026-10-25T01:30:00Z".into());
+        assert_eq!(saved(utc.clone(), &instant, None).unwrap(), utc);
     }
 
     #[test]

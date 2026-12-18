@@ -368,6 +368,9 @@ impl Received {
         revision: i64,
         shared_revision: Option<i64>,
     ) -> Result<(), Status> {
+        if shared_revision == Some(revision) {
+            self.remember_position(tx, self.table, row, true).await?;
+        }
         if self.state == Reception::PartialConflict {
             // Some shop fields were applied. Keep the existing baseline and
             // the unresolved inbox item until the remaining fields are chosen.
@@ -765,7 +768,13 @@ pub(super) async fn store_record(
         "WITH sent AS (
              UPDATE eshop_outbox SET request_id = NULL, payload = NULL
              WHERE schema_id = $1 AND resource = $2 AND table_id = $4 AND row_id = $5 AND request_id = $8
-             RETURNING erp_revision
+             RETURNING erp_revision, record_version, ledger_entry_ids
+         ), positions AS (
+             INSERT INTO eshop_ledger_positions
+                 (schema_id, table_id, row_id, resource, shop_key, shop_revision, record_version, ledger_entry_ids)
+             SELECT $1, $4, $5, $2, $3, $6, record_version, ledger_entry_ids FROM sent
+             WHERE ledger_entry_ids IS NOT NULL
+             ON CONFLICT DO NOTHING
          ), confirmed AS (
              INSERT INTO shop_syncs
                  (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision, shared_revision)
@@ -1039,13 +1048,21 @@ pub(super) async fn prepare(
         };
         tx
     };
+    let position = if deleted {
+        None
+    } else {
+        super::LedgerPosition::capture(&mut tx, connection.schema, map.binding.table_id, row_id).await?
+    };
     sqlx::query(
-        "UPDATE eshop_outbox SET request_id = $2, payload = $3, erp_revision = $4 WHERE id = $1",
+        "UPDATE eshop_outbox SET request_id = $2, payload = $3, erp_revision = $4,
+                record_version = $5, ledger_entry_ids = $6 WHERE id = $1",
     )
     .bind(id)
     .bind(key)
     .bind(&body)
     .bind(revision)
+    .bind(position.as_ref().map(|pos| pos.version))
+    .bind(position.map(|pos| pos.ids))
     .execute(&mut *tx)
     .await
     .map_err(crate::error::internal)?;

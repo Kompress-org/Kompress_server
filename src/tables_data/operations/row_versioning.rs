@@ -1,7 +1,7 @@
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
-use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+use crate::catalog::shared::row_data::ColumnNames;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -153,6 +153,36 @@ pub(super) async fn preserve(
     actor_id: Uuid,
     purpose: SnapshotPurpose,
 ) -> Result<i64, Status> {
+    let protected = if purpose == SnapshotPurpose::BeforeChange {
+        false
+    } else if source.storage.is_none() {
+        !row_locks::owners_editable(tx, target.table_definition_id, row_id).await?
+    } else {
+        row_locks::list_row_locks(tx, target.schema_id, target.table_definition_id, row_id)
+            .await?.iter().any(|lock| lock.lock_level != RowLockLevel::Columns)
+    };
+    // A pin of a protected generation is immutable until the final lock
+    // release advances the live version. Reuse it even if the table gained
+    // a column or an empty owned collection since the original capture.
+    if protected {
+        let pinned = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT live.version FROM {} live WHERE live.id = $1 AND NOT live.deleted AND {}
+               AND EXISTS (SELECT 1 FROM table_row_versions saved
+                           WHERE saved.table_definition_id = $2 AND saved.source_row_id = live.id
+                             AND saved.version_number = live.version)
+             FOR UPDATE",
+            source.physical_relation(), source.scope_predicate(),
+        )))
+        .bind(row_id)
+        .bind(target.table_definition_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(row_error)?;
+        if let Some(version) = pinned {
+            verify_row_version_digest(tx, target.table_definition_id, row_id, version).await?;
+            return Ok(version);
+        }
+    }
     let child_purpose = match purpose {
         SnapshotPurpose::Consumer => SnapshotPurpose::Consumer,
         _ => SnapshotPurpose::OwnedChild,
@@ -171,15 +201,12 @@ pub(super) async fn preserve(
         if let Some(version) = previous {
             return Ok(version);
         }
+        if super::link_positions::unchanged_owned_child(
+            tx, target.table_definition_id, row_id, loaded.version, &loaded.snapshot,
+        ).await? {
+            return Ok(loaded.version - 1);
+        }
     }
-    let protected = if purpose != SnapshotPurpose::Consumer {
-        false
-    } else if source.storage.is_none() {
-        !row_locks::owners_editable(tx, target.table_definition_id, row_id).await?
-    } else {
-        row_locks::list_row_locks(tx, target.schema_id, target.table_definition_id, row_id)
-            .await?.iter().any(|lock| lock.lock_level != RowLockLevel::Columns)
-    };
     let version = loaded.version;
     if protected {
         append_row_snapshot(tx, target, row_id, &loaded, actor_id).await?;
@@ -210,6 +237,7 @@ pub struct SavedRowVersion {
 /// The live row's exposed values, as a version snapshot stores them.
 struct RowSnapshot {
     snapshot: Value,
+    restore_from: Option<i64>,
     revision: i64,
     version: i64,
     columns: Vec<TableColumnMapping>,
@@ -230,7 +258,19 @@ pub(crate) async fn save_row_version_in_tx(
     row_id: i64,
     actor_id: Uuid,
 ) -> Result<SavedRowVersion, Status> {
-    let loaded = load_row_snapshot(tx, target, source, row_id, actor_id, None, SnapshotPurpose::OwnedChild).await?;
+    save_before_edit(tx, target, source, row_id, actor_id, None).await
+}
+
+pub(super) async fn save_before_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    source: &crate::catalog::shared::table_source::TableSource,
+    row_id: i64,
+    actor_id: Uuid,
+    restore_from: Option<i64>,
+) -> Result<SavedRowVersion, Status> {
+    let mut loaded = load_row_snapshot(tx, target, source, row_id, actor_id, None, SnapshotPurpose::OwnedChild).await?;
+    loaded.restore_from = restore_from;
     store_row_snapshot(tx, target, source, row_id, loaded, actor_id).await
 }
 
@@ -255,10 +295,13 @@ async fn load_row_snapshot(
     let mut extra =
         crate::tables_data::source_extra_columns(&mut **tx, target.table_definition_id).await?;
     let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, target.table_definition_id).await?;
+    // A table with only overridable projections still has virtual effective
+    // values. Retain the raw override and the displayed copy separately.
+    let projected = source.link_paths.is_some().then(|| columns.clone());
     columns.retain(|column| !virtual_columns.contains(&column.physical_name));
     extra.retain(|column| !virtual_columns.contains(column));
-    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, target.table_definition_id, &columns).await?;
-    let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?;
+    let selection = super::row_history::HistoryColumns::new(&columns);
+    let typed_fields = selection.select(tx, target.table_definition_id, &columns, &extra, "current_row.").await?;
     let mut json_fields = vec![
         "('id', to_jsonb(current_row.id))".to_owned(),
         "('deleted', to_jsonb(current_row.deleted))".to_owned(),
@@ -267,16 +310,14 @@ async fn load_row_snapshot(
     ];
     for column in &columns {
         if common::system_column::is_internal_column(&column.physical_name)
-            || column.field_type.is_temporal()
+            || column.field_type.is_temporal() || column.field_type.is_decimal()
         {
             continue;
         }
-        let numeric = column.field_type.is_decimal();
         json_fields.push(format!(
-            "('{}', to_jsonb(current_row.{}{}))",
+            "('{}', to_jsonb(current_row.{}))",
             column.physical_name.replace("'", "''"),
             quote(&column.physical_name),
-            if numeric { "::TEXT" } else { "" }
         ));
     }
     for name in &extra {
@@ -297,11 +338,7 @@ async fn load_row_snapshot(
         .await
         .map_err(internal("load row for version saving"))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
-    let revision = row
-        .try_get::<String, _>("row_revision")
-        .map_err(row_error)?
-        .parse::<i64>()
-        .map_err(crate::error::internal)?;
+    let revision: i64 = row.try_get("row_revision").map_err(row_error)?;
     if let Some(expected) = expected_revision
         && revision != expected
     {
@@ -314,37 +351,23 @@ async fn load_row_snapshot(
             ],
         ));
     }
-    let version = row
-        .try_get::<String, _>("version")
-        .map_err(row_error)?
-        .parse::<i64>()
-        .map_err(crate::error::internal)?;
+    let version: i64 = row.try_get("version").map_err(row_error)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
-    let typed = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
-    let values = snapshot
-        .as_object_mut()
+    let mut typed = selection.read(&row, &columns)?;
+    let values = snapshot.as_object_mut()
         .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
-    for column in &columns {
-        if column.field_type.is_temporal()
-            || column.field_type.is_decimal()
-        {
-            let text = typed
-                .get(&column.physical_name)
-                .ok_or_else(|| crate::error::internal("Missing saved version typed column"))?;
-            values.insert(
-                column.physical_name.clone(),
-                if text.is_empty() {
-                    Value::Null
-                } else {
-                    Value::String(text.clone())
-                },
-            );
+    // SQL rehydration uses canonical scalars. The history descriptor keeps
+    // the complete typed cell, including the amount's original currency.
+    for (name, cell) in typed.iter() {
+        if matches!(cell, Cell::Temporal(_) | Cell::Money(_) | Cell::Decimal(_) | Cell::Empty) {
+            values.insert(name.clone(), match cell {
+                Cell::Empty => Value::Null,
+                _ => Value::String(cell.to_string()),
+            });
         }
     }
-    values.insert(
-        "created_at".into(),
-        Value::String(typed.get("created_at").cloned().unwrap_or_default()),
-    );
+    let created_at: Option<jiff_sqlx::Timestamp> = row.try_get("created_at").map_err(row_error)?;
+    values.insert("created_at".into(), created_at.map_or(Value::Null, |v| Value::String(v.to_jiff().to_string())));
     if let Some(storage) = &source.storage {
         let values = snapshot
             .as_object_mut()
@@ -363,6 +386,14 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    let modes = super::script_overrides::manual_modes(tx, target.table_definition_id, row_id).await?;
+    if !modes.is_empty() {
+        snapshot["$script_manual"] = serde_json::to_value(modes).map_err(crate::error::internal)?;
+    }
+    super::link_positions::snapshot(tx, target.table_definition_id, source, row_id, &mut snapshot).await?;
+    super::row_history::capture_fields(
+        tx, target, source, row_id, &columns, projected.as_deref(), &row, &typed, &mut snapshot,
+    ).await?;
     if let Some(held) = sqlx::query_scalar::<_, Value>(
         "SELECT lookup_values FROM table_row_lookup_suspensions
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
@@ -375,7 +406,9 @@ async fn load_row_snapshot(
     .map_err(row_error)? {
         snapshot["$suspended_lookups"] = held;
     }
-    let balances = ledger_balances(tx, target.table_definition_id, &columns, &row).await?;
+    let ledger_columns = ledger_column_names(tx, target.table_definition_id, &columns).await?;
+    typed.retain(|name, _| ledger_columns.contains(name));
+    let balances = typed;
     if !balances.is_empty() {
         let ids = crate::ledgers::numeric::ledger::column_entry_ids(
             tx, target.schema_id, target.table_definition_id, row_id, &balances,
@@ -388,21 +421,20 @@ async fn load_row_snapshot(
     }
     Ok(RowSnapshot {
         snapshot,
+        restore_from: None,
         revision,
         version,
         columns,
     })
 }
 
-async fn ledger_balances(
+pub(crate) async fn ledger_column_names(
     conn: &mut sqlx::PgConnection,
     table_id: i64,
     columns: &[TableColumnMapping],
-    row: &sqlx::postgres::PgRow,
-) -> Result<PhysicalRow<Cell>, Status> {
-    let mut balances = PhysicalRow::from_storage(std::collections::HashMap::new());
+) -> Result<BTreeSet<String>, Status> {
     if !columns.iter().any(|column| column.field_type.is_numeric()) {
-        return Ok(balances);
+        return Ok(BTreeSet::new());
     }
     let stored = crate::catalog::repo::tables::columns_by_id(conn, table_id)
         .await
@@ -411,32 +443,14 @@ async fn ledger_balances(
     let declarations: Vec<ColumnDefinition> =
         serde_json::from_value(stored).map_err(crate::error::internal)?;
     if !declarations.iter().any(|column| column.quantity_ledger) {
-        return Ok(balances);
+        return Ok(BTreeSet::new());
     }
     let names = ColumnNames::from_mappings(columns)?;
-    let physical = declarations
+    declarations
         .iter()
         .filter(|column| column.quantity_ledger)
-        .map(|column| names.physical(&column.name))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    for column in columns {
-        let name = column.physical_name.as_str();
-        if !physical.contains(name) {
-            continue;
-        }
-        // source_string_select reads integers as text and decimals natively.
-        let value = if column.field_type.is_integer() {
-            let text: &str = row.try_get(name).map_err(row_error)?;
-            Cell::Integer(text.parse().map_err(crate::error::data_loss)?)
-        } else {
-            let currency = crate::column_types::row_currency::currency_on_row(
-                row, &column.field_type, column.currency.as_deref(), &column.row_currency,
-            )?;
-            Cell::read(row, name, &column.field_type, currency.as_deref())?
-        };
-        balances.insert(name.to_owned(), value);
-    }
-    Ok(balances)
+        .map(|column| names.physical(&column.name).map(str::to_owned))
+        .collect()
 }
 
 /// Movement IDs by stable physical column. A present key with `None` means
@@ -485,7 +499,18 @@ pub async fn verify_row_version_digest(
     source_row_id: i64,
     version_number: i64,
 ) -> Result<String, Status> {
-    let (snapshot, stored): (serde_json::Value, String) = sqlx::query_as(
+    verified_snapshot(conn, table_definition_id, source_row_id, version_number).await?
+        .map(|(_, digest)| digest)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-004fac34ae2c"))
+}
+
+pub(super) async fn verified_snapshot(
+    conn: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    source_row_id: i64,
+    version_number: i64,
+) -> Result<Option<(Value, String)>, Status> {
+    let saved: Option<(Value, String)> = sqlx::query_as(
         "SELECT snapshot, snapshot_sha256 FROM table_row_versions
          WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
     )
@@ -494,13 +519,13 @@ pub async fn verify_row_version_digest(
     .bind(version_number)
     .fetch_optional(conn)
     .await
-    .map_err(internal("load row version digest"))?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-004fac34ae2c"))?;
+    .map_err(internal("load row version digest"))?;
+    let Some((snapshot, stored)) = saved else { return Ok(None) };
     let computed = canonical_json_sha256(&snapshot);
     if !stored.is_empty() && stored != computed {
         return Err(crate::i18n::status(tonic::Code::DataLoss, "server-d6bfe6f3b660"));
     }
-    Ok(computed)
+    Ok(Some((snapshot, computed)))
 }
 
 async fn append_row_snapshot(
@@ -532,6 +557,9 @@ async fn append_row_snapshot(
                AND saved.snapshot ->> link.version_column_name IS NOT NULL
              UNION ALL
              SELECT (pin ->> 'table')::bigint, (pin ->> 'id')::bigint, (pin ->> 'version')::bigint
+             FROM saved CROSS JOIN LATERAL jsonb_array_elements(saved.snapshot -> '$link_pins') pin
+             UNION ALL
+             SELECT (pin ->> 'table')::bigint, (pin ->> 'id')::bigint, (pin ->> 'version')::bigint
              FROM saved CROSS JOIN LATERAL jsonb_array_elements(saved.snapshot -> '$suspended_lookups' -> '$pins') pin
              ON CONFLICT DO NOTHING
          )
@@ -559,7 +587,10 @@ async fn append_row_snapshot(
             row_revision: Some(loaded.revision),
             version_number: Some(loaded.version),
             reason: String::new(),
-            details: serde_json::json!({}),
+            details: match loaded.restore_from {
+                Some(version) => serde_json::json!({ "restored_from": version }),
+                None => serde_json::json!({}),
+            },
         },
     )
     .await?;
@@ -741,6 +772,12 @@ async fn saved_rows_reference(
              WHERE saved.target_table_id = $1
          ) OR ($4 AND EXISTS (
              SELECT 1 FROM UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
+             JOIN table_row_link_positions copied
+               ON copied.nested_pins @> jsonb_build_array(
+                  jsonb_build_object('table', $1::bigint, 'id', target.id, 'version', target.version)
+               )
+         )) OR ($4 AND EXISTS (
+             SELECT 1 FROM UNNEST($2::BIGINT[], $3::BIGINT[]) target(id, version)
              JOIN table_row_lookup_suspensions held
                ON (held.lookup_values -> '$pins') @> jsonb_build_array(
                   jsonb_build_object('table', $1::bigint, 'id', target.id, 'version', target.version)
@@ -900,17 +937,26 @@ fn walk_impact<'a, 'c: 'a>(
         }
         for link in load_incoming_links(tx, table_definition_id).await? {
             let copied = link.mode == common::proto::kompress::table_definition::LinkMode::Copied;
+            // The child's owner link cannot pin its own membership. Ordinary
+            // COPIED consumers of the parent still pin the entire generation.
+            if !affects_lookup && copied
+                && row_locks::owner_link(tx, link.source_table_id).await?
+                    .is_some_and(|(_, name)| name == link.link_column)
+            {
+                continue;
+            }
+            // A live LOOKUP follows the id through later generations. Its
+            // stored generation matters only for individual COPIED outputs.
+            let matches_version = format!("referencing_rows.{} = target.version", quote(&link.version_column));
             let references = format!(
                 "FROM {} referencing_rows JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) target(id, version)
-                   ON referencing_rows.{} = target.id AND referencing_rows.{} = target.version
+                   ON referencing_rows.{} = target.id
                  WHERE NOT referencing_rows.deleted",
-                link.read_source,
-                quote(&link.link_column),
-                quote(&link.version_column),
+                link.read_source, quote(&link.link_column),
             );
             if direct && copied && report.is_none() {
                 let pinned = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-                    "SELECT EXISTS (SELECT 1 {references})"
+                    "SELECT EXISTS (SELECT 1 {references} AND {matches_version})"
                 )))
                 .bind(&ids)
                 .bind(&versions)
@@ -920,7 +966,7 @@ fn walk_impact<'a, 'c: 'a>(
                 if pinned {
                     return Ok(true);
                 }
-                continue;
+                // A field may have been refreshed beyond its link's version.
             }
             let reads = crate::catalog::shared::link_reads::load(&mut **tx, link.column_id)
                 .await
@@ -931,18 +977,40 @@ fn walk_impact<'a, 'c: 'a>(
             if values.is_empty() && !label {
                 continue;
             }
-            let referencing = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
-                "SELECT DISTINCT referencing_rows.id, referencing_rows.version {references}"
+            let keys: Vec<String> = copied_values.iter().map(|output| {
+                crate::catalog::shared::link_paths::field_position_key(&link.version_column, output)
+            }).collect();
+            // The link's generation remains the default for untouched terms.
+            // A selectively refreshed output protects its own generation only.
+            let positions = crate::catalog::shared::link_paths::copied_positions_sql(
+                link.source_table_id, "referencing_rows.id",
+            );
+            let pinned = format!(
+                "EXISTS (SELECT 1 FROM unnest($3::text[]) AS fields(key)
+                   WHERE COALESCE(({positions} -> fields.key ->> 'version')::bigint,
+                       referencing_rows.{}) = target.version)",
+                quote(&link.version_column),
+            );
+            let version_filter = if copied {
+                format!(" AND ({matches_version} OR {pinned})")
+            } else {
+                String::new()
+            };
+            let referencing = sqlx::query_as::<_, (i64, i64, bool)>(sqlx::AssertSqlSafe(format!(
+                "SELECT DISTINCT referencing_rows.id, referencing_rows.version,
+                        {pinned} {references}{version_filter}"
             )))
             .bind(&ids)
             .bind(&versions)
+            .bind(&keys)
             .fetch_all(&mut **tx)
             .await
             .map_err(internal("load rows showing the row"))?;
             if referencing.is_empty() {
                 continue;
             }
-            if copied || !copied_values.is_empty() {
+            let pinned_outputs = !copied_values.is_empty() && referencing.iter().any(|r| r.2);
+            if copied || pinned_outputs {
                 let Some(impact) = report.as_deref_mut() else {
                     return Ok(true);
                 };
@@ -957,12 +1025,16 @@ fn walk_impact<'a, 'c: 'a>(
                 }
                 // The preview still names the profile; the put refuses. A COPIED
                 // link carries only COPIED values, so these are all the pinned ones.
-                if !copied_values.is_empty() {
+                if pinned_outputs {
                     impact.refused = true;
                     return Ok(true);
                 }
             }
+            let referencing = referencing.into_iter().map(|(id, version, _)| (id, version)).collect();
             let mut next = values;
+            if !copied {
+                next.retain(|name| !copied_values.contains(name));
+            }
             if label {
                 next.insert(link.link_column.clone());
             }
@@ -1038,7 +1110,21 @@ async fn profiles_using_incoming_links(
         let version_condition = match link.mode {
             common::proto::kompress::table_definition::LinkMode::Lookup => String::new(),
             common::proto::kompress::table_definition::LinkMode::Copied => {
-                format!(" AND {} = $2", quote(&link.version_column))
+                let prefix = crate::catalog::shared::link_paths::field_position_key(&link.version_column, "");
+                params.add(prefix).map_err(crate::error::internal)?;
+                let position_key = next_parameter;
+                next_parameter += 1;
+                format!(
+                    " AND ({} = $2 OR EXISTS (
+                        SELECT 1 FROM table_row_link_positions pos
+                        CROSS JOIN LATERAL jsonb_each(pos.positions) term
+                        WHERE pos.table_definition_id = {} AND pos.row_id = referencing_rows.id
+                          AND starts_with(term.key, ${position_key}::text)
+                          AND (term.value ->> 'id')::bigint = $1
+                          AND (term.value ->> 'version')::bigint = $2
+                    ))",
+                    quote(&link.version_column), link.source_table_id,
+                )
             }
         };
         let reference_exists = format!(

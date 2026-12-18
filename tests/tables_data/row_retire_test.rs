@@ -93,7 +93,13 @@ async fn retirement_restricts_descendants_and_new_references_until_restored() {
     let separate = f.post("parts", vec![("line", link_cell(line))]).await.unwrap();
     let delivery = f.post("deliveries", vec![("part", link_cell(part))]).await.unwrap();
     retire(&f, "parts", separate).await.unwrap();
+    assert_eq!(count(&f, "parts").await, 1);
+    let revision = f.revision("parts", part).await;
     retire(&f, "orders", order).await.unwrap();
+    assert_eq!(count(&f, "parts").await, 0);
+    assert_eq!(count(&f, "lines").await, 0);
+    assert_eq!(count(&f, "deliveries").await, 1);
+    assert_eq!(f.revision("parts", part).await, revision);
     assert_refused(f.put("parts", part, vec![("name", text("edit"))]).await);
     assert_refused(f.post("deliveries", vec![("part", link_cell(part))]).await);
     assert_refused(restore(&f, "parts", separate).await);
@@ -101,6 +107,9 @@ async fn retirement_restricts_descendants_and_new_references_until_restored() {
     assert_eq!(f.read("deliveries", delivery, "part").await, part.to_string());
 
     restore(&f, "orders", order).await.unwrap();
+    assert_eq!(count(&f, "lines").await, 1);
+    assert_eq!(count(&f, "parts").await, 1);
+    assert_eq!(at_position(&f, "parts", 1).await, part.to_string());
     f.put("parts", part, vec![("name", text("active"))]).await.unwrap();
     f.post("deliveries", vec![("part", link_cell(part))]).await.unwrap();
     assert_refused(f.post("deliveries", vec![("part", link_cell(separate))]).await);

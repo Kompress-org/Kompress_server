@@ -135,7 +135,7 @@ struct LedgerRow<A> {
     subtract: Option<A>,
     add: Option<A>,
     balance: A,
-    created_at: String,
+    created_at: jiff::Timestamp,
 }
 
 impl TryFrom<LedgerRow<Decimal>> for QuantityLedgerEntry {
@@ -248,9 +248,7 @@ async fn post<A: LedgerValue>(
         crate::error::internal(format!("Failed to start quantity transaction: {error}"))
     })?;
     let posted = post_in_transaction(&mut tx, entry).await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit quantity entry: {error}"))
-    })?;
+    tx.commit().await.map_err(crate::error::database_with("Failed to commit quantity entry"))?;
     Ok(posted)
 }
 
@@ -349,7 +347,7 @@ async fn post_in_transaction<A: LedgerValue>(
     .bind(entry.source.as_ref().and_then(|source| source.effect_index))
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to post quantity entry: {error}")))?;
+    .map_err(crate::error::database_with("Failed to post quantity entry"))?;
     entry_from_row::<A>(relation.profile_name(), &row)
 }
 
@@ -634,8 +632,7 @@ fn entry_from_row<A: LedgerValue>(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to read quantity creation time: {error}"))
             })?
-            .to_jiff()
-            .to_string(),
+            .to_jiff(),
     };
     Ok(entry)
 }
