@@ -834,6 +834,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if let Some(plan) = terms {
         plan.prepare(&mut link_writes, &data, &current_row_data)?;
     }
+    if matches!(purpose, UpdatePurpose::Edit) && !resolved.is_global && source.storage.is_none() {
+        super::owner_move::guard_replacements(
+            tx, table_def.id, lifecycle.owner_link_column.as_deref(), &current_row_data, &data,
+            review.as_ref(), effects_review.as_deref_mut(),
+        ).await?;
+    }
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
@@ -1240,18 +1246,19 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, Some(&current_row_data),
     ).await?;
     // Combined corrections validate their own preview for the entire transaction.
-    if owner_version.is_some() && review.is_none() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
+    let reviewed_owner = review.as_ref().and_then(|approval| approval.owner.as_ref());
+    if owner_version.is_some() && reviewed_owner.is_none() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-move-review-required"));
     }
-    if let Some(review) = &review {
+    if let Some(owner_review) = reviewed_owner {
         let destination = lifecycle.owner_link_column.as_ref()
             .and_then(|column| data.get(column))
             .and_then(crate::tables_data::row_locks::linked_row_id);
         let matches = owners.as_ref().and_then(|owners| owners.levels.first())
             .is_some_and(|level| level.rows.iter().any(|owner| {
-                owner.id == review.destination_id && owner.revision == review.destination_revision
+                owner.id == owner_review.id && owner.revision == owner_review.revision
             }));
-        if !matches || destination != Some(review.destination_id) || owner_version.is_none() {
+        if !matches || destination != Some(owner_review.id) || owner_version.is_none() {
             return Err(stale_move());
         }
     }

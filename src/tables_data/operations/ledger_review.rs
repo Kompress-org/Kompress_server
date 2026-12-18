@@ -16,7 +16,9 @@ use crate::tables_data::row_locks::linked_row_id;
 use super::ledger_correction::{Snapshot, Table, negative, unsupported};
 
 pub(super) struct Effects {
-    role: String,
+    pub(super) role: String,
+    // Source revisions are captured before any posting changes them.
+    pub(super) references: Vec<(i64, i64, i64)>,
     profile: String,
     tables: BTreeMap<i64, Table>,
     before: BTreeMap<TouchedTarget, Snapshot>,
@@ -26,7 +28,7 @@ pub(super) struct Effects {
 impl Effects {
     pub(super) fn new(role: &str, profile: &str) -> Self {
         Self {
-            role: role.to_owned(), profile: profile.to_owned(),
+            role: role.to_owned(), profile: profile.to_owned(), references: Vec::new(),
             tables: BTreeMap::new(), before: BTreeMap::new(), changes: Vec::new(),
         }
     }

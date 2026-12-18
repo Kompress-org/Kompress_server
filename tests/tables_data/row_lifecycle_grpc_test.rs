@@ -3,7 +3,7 @@ use common::proto::kompress::table_definition::{
     TableLifecyclePolicy, TableProfileApprovalPolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
-    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, PostTableDataRequest,
+    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, OwnerDestination, PostTableDataRequest,
     RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest, RowLifecycleActionResponse,
     tables_data_server::TablesData,
 };
@@ -58,6 +58,11 @@ async fn reload_permissions(fixture: &Fixture) {
 
 impl Fixture {
     pub(super) async fn move_owned(&self, table: &str, id: i64, link: &str, parent: &str, destination: i64) {
+        let owner = OwnerDestination { id: destination, revision: self.revision(parent, destination).await };
+        self.replace_link(table, id, link, destination, Some(owner)).await;
+    }
+
+    pub(super) async fn replace_link(&self, table: &str, id: i64, link: &str, destination: i64, owner: Option<OwnerDestination>) {
         use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
 
         let user = actor(self, "move_owner", rbac::ADMIN).await;
@@ -70,8 +75,7 @@ impl Fixture {
                 expected_revision: self.revision(table, id).await,
             }),
             owner_move: Some(OwnerMoveReview {
-                destination_id: destination,
-                destination_revision: self.revision(parent, destination).await,
+                owner,
                 ..Default::default()
             }),
             ..Default::default()
@@ -1555,7 +1559,7 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
         }),
         expected_affected_profiles: Vec::new(),
         owner_move: Some(OwnerMoveReview {
-            destination_id: next, destination_revision, preview_token: String::new(),
+            owner: Some(OwnerDestination { id: next, revision: destination_revision }), preview_token: String::new(),
             expected_values: [("item".into(), text(product))].into(),
         }),
     });
@@ -1590,7 +1594,13 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
 }
 
 #[tokio::test]
-async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_edit() {
+#[serial_test::serial(db)]
+async fn owner_and_reference_moves_review_both_stock_balances_and_bind_the_actual_edit() {
+    review_stock_change(true).await;
+    review_stock_change(false).await;
+}
+
+async fn review_stock_change(owned: bool) {
     use common::proto::kompress::tables_data::{
         OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
     };
@@ -1600,7 +1610,9 @@ async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_ed
     let (goods, receipts, first) = ledger_goods(&f).await;
     let cards = &goods.table_name;
     let next = f.post(cards, vec![("name", text("Desk"))]).await.unwrap();
-    f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    if owned {
+        f.set_policy(&receipts, owned_by("goods")).await.unwrap();
+    }
     let id = f.post(&receipts, vec![("goods", link_cell(first)), ("count", integer(100))]).await.unwrap();
     let admin = actor(&f, "owner_balance_admin", rbac::ADMIN).await;
     reload_permissions(&f).await;
@@ -1613,11 +1625,20 @@ async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_ed
             data: [("goods".into(), link_cell(next)), ("count".into(), integer(count))].into(),
         }),
         owner_move: Some(OwnerMoveReview {
-            destination_id: next, destination_revision, preview_token: token.into(),
+            owner: owned.then_some(OwnerDestination { id: next, revision: destination_revision }),
+            preview_token: token.into(),
             ..Default::default()
         }),
         expected_affected_profiles: Vec::new(),
     });
+    let mut unreviewed = request(80, "");
+    unreviewed.get_mut().owner_move = None;
+    assert_code(service.put_table_data_confirmed(unreviewed).await, Code::FailedPrecondition);
+    if owned {
+        let mut disguised = request(80, "");
+        disguised.get_mut().owner_move.as_mut().unwrap().owner = None;
+        assert!(service.preview_owner_move(disguised).await.is_err());
+    }
     let preview = service.preview_owner_move(request(80, "")).await.unwrap().into_inner();
     assert_eq!(preview.ledgers.len(), 2);
     for (card, balance) in [(first, 0), (next, 80)] {

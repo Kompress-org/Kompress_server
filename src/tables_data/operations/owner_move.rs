@@ -1,12 +1,13 @@
-//! Run the proposed owner edit through the ordinary writer, including pricing,
+//! Run the proposed reference or owner edit through the ordinary writer, including pricing,
 //! projection, script and posting rules, before offering it for confirmation.
 use std::collections::BTreeMap;
 
+use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
     OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, PutTableDataResponse,
 };
 use prost::Message;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
@@ -18,12 +19,90 @@ use super::put_table_data::{UpdatePurpose, put_table_data_attempt_with_transacti
 use crate::auth::rbac::{self, action};
 use crate::capabilities::RowOptions;
 use crate::tables_data::row_locks::linked_row_id;
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_resolution::require_data_scope;
+use crate::catalog::shared::table_source;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 
 pub(crate) fn stale() -> Status {
     crate::i18n::status(Code::Aborted, "server-owner-move-stale")
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ReviewLink {
+    physical_name: String,
+    pub(crate) display_name: String,
+    linked_table_id: i64,
+}
+
+/// Both the editor and the writer use this list. Plain links with no dependent
+/// values need no extra confirmation. New rows use the ordinary insert path.
+pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
+    sqlx::query_as(
+        "SELECT c.physical_name, c.display_name, l.linked_table_id
+         FROM table_definition_links l
+         JOIN table_definition_columns c ON c.id = l.column_id
+         JOIN table_definitions t ON t.id = l.source_table_id AND NOT t.deleted
+         WHERE t.id = $1 AND t.table_kind = 'dynamic'
+           AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = c.id)
+           AND (
+               l.mode = $2
+               OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)
+               OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
+               OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
+               OR EXISTS (
+                   SELECT 1 FROM price_links price
+                   WHERE price.schema_id = t.schema_id AND price.sale_table_id = t.id
+                     AND price.enabled AND NOT price.deleted
+                     AND c.id IN (price.item_column_id, price.customer_link_column_id, price.date_link_column_id)
+               )
+           )
+         ORDER BY c.id",
+    ).bind(table).bind(LinkMode::Copied as i16).fetch_all(conn).await.map_err(internal)
+}
+
+/// Use resolved physical input, excluding links that were only recalculated.
+/// An explicit removal or selection must receive the same review as a swap.
+pub(super) async fn guard_replacements(
+    conn: &mut PgConnection,
+    table: i64,
+    owner: Option<&str>,
+    before: &PhysicalRow<Cell>,
+    data: &PhysicalRow<Cell>,
+    review: Option<&OwnerMoveReview>,
+    mut effects: Option<&mut Effects>,
+) -> Result<(), Status> {
+    let changed = |name: &str, value: &Cell| {
+        Some(name) != owner && before.get(name).and_then(Cell::link_id) != value.link_id()
+    };
+    let mut found = false;
+    if data.iter().any(|(name, value)| changed(name, value)) {
+        for link in review_links(conn, table).await? {
+            let Some(value) = data.get(&link.physical_name) else { continue };
+            if !changed(&link.physical_name, value) { continue }
+            let (Some(_), Some(effects)) = (review, effects.as_deref_mut()) else {
+                return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
+            };
+            found = true;
+            let target = link.linked_table_id;
+            rbac::authorize_catalogue_on(conn, &effects.role, target, action::READ).await?;
+            let Some(id) = value.link_id() else { continue };
+            let source = table_source::load(&mut *conn, target).await?;
+            // A live target can change in place without advancing its business
+            // version. Bind the exact destination revision before posting.
+            let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT row_revision FROM {} linked WHERE linked.id = $1 AND NOT linked.deleted",
+                source.read_sql(),
+            ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
+            effects.references.push((target, id, revision));
+        }
+    }
+    if !found && review.is_some_and(|approval| approval.owner.is_none()) {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 pub(crate) async fn run(
@@ -40,7 +119,7 @@ pub(crate) async fn run(
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
     let confirmation = std::mem::take(&mut review.preview_token);
-    if apply == confirmation.is_empty() || review.destination_id < 1 { return Err(stale()) }
+    if apply == confirmation.is_empty() { return Err(stale()) }
     let mut tx = pool.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx).await.map_err(internal)?;
@@ -51,16 +130,19 @@ pub(crate) async fn run(
     require_data_scope(&mut *tx, &profile).await?;
     let table = Table::for_review(&mut tx, &role, &profile, &request.table_name).await?;
     rbac::authorize_catalogue_on(&mut tx, &role, table.id, action::UPDATE).await?;
-    let (parent, link) = crate::tables_data::row_locks::owner_link(&mut tx, table.id)
-        .await?.ok_or_else(stale)?;
-    rbac::authorize_catalogue_on(&mut tx, &role, parent, action::READ).await?;
     let before = table.read(&mut tx, id).await?;
     let copies = super::copied_fields::overrides(&mut tx, table.id, id).await?;
-    let old = before.values.get(&link).and_then(linked_row_id).ok_or_else(stale)?;
-    if old == review.destination_id { return Err(stale()) }
+    let owner = if let Some(destination) = &review.owner {
+        let (parent, link) = crate::tables_data::row_locks::owner_link(&mut tx, table.id)
+            .await?.ok_or_else(stale)?;
+        rbac::authorize_catalogue_on(&mut tx, &role, parent, action::READ).await?;
+        let old = before.values.get(&link).and_then(linked_row_id).ok_or_else(stale)?;
+        if old == destination.id || destination.id < 1 || destination.revision < 1 { return Err(stale()) }
+        Some((parent, old, destination.id, destination.revision))
+    } else { None };
     let mut proof = serde_json::to_vec(&(
         "move", actor, &profile, table.id, table.revision, id, request.expected_revision,
-        parent, old, review.destination_id, review.destination_revision,
+        owner,
         request.data.iter().collect::<BTreeMap<_, _>>(),
         review.expected_values.iter().collect::<BTreeMap<_, _>>(),
         options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
@@ -88,7 +170,7 @@ pub(crate) async fn run(
         // Equal balances can come from different ledger movements. Bind the
         // actual copied positions even if the visible totals are unchanged.
         let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
-        serde_json::to_writer(&mut proof, &positions).map_err(internal)?;
+        serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
         preview.encode_length_delimited(&mut proof).map_err(internal)?;
         preview.preview_token = crate::digest::sha256_hex(&proof);
     }

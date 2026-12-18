@@ -411,7 +411,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(f.read("orders", order, "address").await, "Brno");
     assert_eq!(f.read("orders", order, "area").await, "Centre");
     assert_eq!(f.read("orders", order, "original").await, "Bratislava");
-    f.put("orders", order, vec![("customer", link_cell(other))]).await.unwrap();
+    f.replace_link("orders", order, "customer", other, None).await;
     assert_eq!(f.read("orders", order, "address").await, "Vienna");
     let old = f.saved_row("orders", order, held_version).await;
     assert!(!old.lookups_suspended);

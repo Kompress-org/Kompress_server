@@ -48,17 +48,44 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     let negotiated = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
     let automatic = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
 
-    f.put("lines", negotiated, vec![
-        ("product", link_cell(second)), ("purchase", money_cell("100.00", "EUR")),
-    ]).await.unwrap();
-    f.put("lines", automatic, vec![("product", link_cell(second))]).await.unwrap();
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataConfirmedRequest, PutTableDataRequest};
+    let admin = actor(&f, "negotiated_price", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let status = service.get_record_status(authenticated(admin, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: negotiated,
+    })).await.unwrap().into_inner();
+    assert_eq!(status.review_link_columns, ["product"]);
+    assert!(status.owner_link_column.is_none());
+    for id in [negotiated, automatic] {
+        let mut data = std::collections::HashMap::from([("PRODUCT".to_owned(), link_cell(second))]);
+        if id == negotiated { data.insert("purchase".into(), money_cell("100.00", "EUR")); }
+        let update = PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "lines".into(), id, data,
+            expected_revision: f.revision("lines", id).await,
+        };
+        assert_code(service.put_table_data(authenticated(admin, update.clone())).await, Code::FailedPrecondition);
+        let mut request = PutTableDataConfirmedRequest {
+            update: Some(update), owner_move: Some(Default::default()), ..Default::default()
+        };
+        let preview = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+        assert_eq!(f.read("lines", id, "product").await, first.to_string());
+        assert_eq!(f.read("lines", id, "purchase").await, "100.00");
+        if id == negotiated {
+            let copy = preview.underlying_copies.iter().find(|field| field.column == "purchase").unwrap();
+            assert_eq!(copy.after, Some(money_cell("150.00", "EUR")));
+            assert_eq!(copy.retained_manual, Some(money_cell("100.00", "EUR")));
+        } else {
+            assert!(preview.changes.iter().any(|change| change.column == "purchase"
+                && change.after == Some(money_cell("150.00", "EUR"))));
+        }
+        request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+        service.put_table_data_confirmed(authenticated(admin, request)).await.unwrap();
+    }
     assert_eq!(f.read("lines", negotiated, "purchase").await, "100.00");
     assert_eq!(f.read("lines", automatic, "purchase").await, "150.00");
 
     // Resetting the manual price must reveal the second product's copy.
-    let admin = actor(&f, "negotiated_price", rbac::ADMIN).await;
-    reload_permissions(&f).await;
-    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let mut reset = review(&f, negotiated, "purchase", CopiedFieldAction::ResetOverride).await;
     let preview = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
     let field = preview.fields.iter().find(|field| field.column == "purchase").unwrap();
@@ -68,6 +95,35 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     reset.preview_token = preview.preview_token;
     service.apply_copied_fields(authenticated(admin, reset)).await.unwrap();
     assert_eq!(f.read("lines", negotiated, "purchase").await, "150.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_stays_the_same() {
+    use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, PutTableDataRequest};
+    let f = Fixture::new().await;
+    f.define("products", vec![column("price", "int"), column("name", "text")]).await;
+    f.define("lines", vec![
+        column("product", "link(products)"), projected("amount", "product", "price", LinkMode::Copied),
+    ]).await;
+    let first = f.post("products", vec![("price", integer(100))]).await.unwrap();
+    let second = f.post("products", vec![("price", integer(150))]).await.unwrap();
+    let id = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
+    let admin = actor(&f, "product_review", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "lines".into(), id,
+            data: [("product".into(), link_cell(second))].into(), expected_revision: f.revision("lines", id).await,
+        }),
+        owner_move: Some(Default::default()), ..Default::default()
+    };
+    let preview = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    f.put("products", second, vec![("name", text("Renamed"))]).await.unwrap();
+    request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    assert_code(service.put_table_data_confirmed(authenticated(admin, request)).await, Code::Aborted);
+    assert_eq!(f.read("lines", id, "amount").await, "100");
 }
 
 #[tokio::test]

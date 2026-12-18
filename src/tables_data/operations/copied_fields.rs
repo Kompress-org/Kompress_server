@@ -289,8 +289,9 @@ pub(super) fn underlying_changes(
             field_type: row_history::public_type(&column.field_type).into(),
             before: Some(old.copied.to_proto()),
             after: Some(new.copied.to_proto()),
-            retained_manual: (!new.stored.is_empty() && old.stored.same_value(&new.stored))
-                .then(|| new.stored.to_proto()),
+            // An explicitly re-entered old copy can become a new manual price
+            // while the effective value stays identical.
+            retained_manual: (!new.stored.is_empty()).then(|| new.stored.to_proto()),
         })
     }).collect()
 }

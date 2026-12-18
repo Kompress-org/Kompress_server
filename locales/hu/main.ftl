@@ -3420,7 +3420,8 @@ server-template-9439eb2e80e0 = a célja { $v0 } egységben van vezetve; mennyis�
 server-template-eb332186ec48 = „{ $v0 }” lekérdezés: { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
 server-owner-move-review-required = A tulajdonos módosítása előtt tekintse át és erősítse meg az áthelyezést.
-server-owner-move-stale = A tulajdonos vagy a másolt értékek megváltoztak. Ellenőrizze újra az áthelyezést.
+server-link-review-required = A hivatkozás cseréje előtt ellenőrizze a másolt értékeket és az egyenlegváltozásokat.
+server-owner-move-stale = Egy hivatkozott rekord vagy az értékei megváltoztak. Ellenőrizze újra a változásokat.
 
 server-correction-stale = A kijelölés vagy az egyenlegek megváltoztak. Töltse be újra a rekordokat és ellenőrizze az áthelyezést.
 server-correction-unsupported = Az áthelyezés nem ellenőrizhető biztonságosan. Rekordonként egy hivatkozást válasszon, és csak a két kijelölt célt érintő rekordokat helyezzen át.
