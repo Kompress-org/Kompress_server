@@ -1,74 +1,164 @@
 //! Preserve the field identities and display schema alongside the business
 //! values. A saved row must remain readable after renaming or dropping a
 //! column, without interpreting a newly added column as a historical null.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use common::field_type::FieldType;
+use common::proto::kompress::common::CellValue;
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
-    GetTableDataVersionRequest, RowHistoryField, RowHistoryLink, RowHistoryResponse, RowHistoryVersion,
+    GetTableDataVersionRequest, RecordFieldKind, RowHistoryField, RowHistoryLink, RowHistoryResponse, RowHistoryVersion,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool, Row, ValueRef, postgres::PgRow};
+use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
 use tonic::{Code, Status};
 
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::option_aliases::{self, OutputAliases};
-use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, TableSource};
-use crate::column_types::row_currency::{CurrencySources, currency_on_row};
+use crate::column_types::row_currency::currency_on_row;
+use crate::column_types::storage::Storage;
+use crate::column_types::temporal::TemporalKind;
 use crate::error::internal;
-use crate::tables_data::{source_extra_columns, source_row_strings, source_string_select};
+use crate::tables_data::source_extra_columns;
 
 const FIELDS: &str = "$history_fields";
 
+// Storage descriptors are decoded once. Business decisions compare FieldType,
+// typed values and validated currencies, including the currency of a NULL amount.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Field {
+pub(super) struct StoredField {
     pub id: i64,
     pub physical: String,
-    pub name: String,
-    pub field_type: String,
+    name: String,
+    pub field_type: FieldType,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub currency: Option<String>,
-    // Store rendered canonical data only for projections and values whose
-    // stored representation differs. Large plain text remains in one place.
+    currency: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
+    value: Option<CellValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     display_alias: Option<String>,
 }
 
+pub(super) struct Field {
+    pub id: i64,
+    pub physical: String,
+    pub name: String,
+    pub field_type: FieldType,
+    pub currency: Option<&'static rusty_money::iso::Currency>,
+    pub value: Cell,
+    display_alias: Option<String>,
+}
+
+fn currency(code: Option<&str>) -> Result<Option<&'static rusty_money::iso::Currency>, Status> {
+    code.map(common::iso_money::require_iso_currency_code).transpose().map_err(crate::error::data_loss)
+}
+
 impl Field {
-    pub(super) fn cell(&self, value: Option<&str>) -> Result<crate::catalog::shared::cell::Cell, Status> {
-        let kind = crate::table_definition::models::decode_field_type(&self.field_type, &self.name).map_err(internal)?;
-        crate::catalog::shared::cell::Cell::from_snapshot(value, &kind, self.currency.as_deref(), &self.name)
+    pub(super) fn public_cell(&self, aliases: &OutputAliases, current_name: &str) -> Cell {
+        if let Cell::Text(value) = &self.value
+            && let Some(alias) = aliases.get(current_name).and_then(|options| options.get(value))
+        {
+            return Cell::Text(alias.clone());
+        }
+        self.value.clone()
     }
 
-    pub(super) fn public_cell(
-        &self, aliases: &OutputAliases, current_name: &str,
-    ) -> Result<crate::catalog::shared::cell::Cell, Status> {
-        self.cell(self.public_value(aliases, current_name).as_deref())
-    }
-
-    pub(super) fn public_value(&self, aliases: &OutputAliases, current_name: &str) -> Option<String> {
-        let value = self.value.as_ref()?;
-        Some(aliases.get(current_name).and_then(|options| options.get(value)).unwrap_or(value).clone())
+    fn stored(self, snapshot: &Value, aliases: &OutputAliases) -> StoredField {
+        let display_alias = match &self.value {
+            Cell::Text(value) => aliases.get(&self.name).and_then(|options| options.get(value)).cloned(),
+            _ => None,
+        };
+        // Reuse ordinary text in the physical snapshot. Projections and a
+        // captured NULL need an explicit variant, even with a raw override.
+        let value = match &self.value {
+            Cell::Text(text) if snapshot.get(&self.physical).and_then(Value::as_str) == Some(text.as_str()) => None,
+            cell => Some(cell.to_proto()),
+        };
+        StoredField {
+            id: self.id, physical: self.physical, name: self.name, field_type: self.field_type,
+            currency: self.currency.map(|code| code.iso_alpha_code.to_owned()), value, display_alias,
+        }
     }
 }
 
-// Column type arguments include link targets and internal option values.
-// The public formatter needs just the type name. Restoration still compares
-// the complete, private type declarations.
-pub(super) fn public_type(declaration: &str) -> String {
-    declaration.split('(').next().unwrap_or(declaration).to_owned()
+impl StoredField {
+    fn decode(self, snapshot: &Value) -> Result<Field, Status> {
+        let currency = currency(self.currency.as_deref())?;
+        let invalid = || crate::error::data_loss("History value does not match its saved column");
+        let value = match self.value {
+            Some(cell) => Cell::from_stored(cell, &self.field_type, self.currency.as_deref(), &self.name)?,
+            None => {
+                let raw = snapshot.get(&self.physical).ok_or_else(invalid)?;
+                Cell::from_snapshot(raw, &self.field_type, self.currency.as_deref(), &self.name)?
+            }
+        };
+        if self.display_alias.is_some() && !matches!(&value, Cell::Text(_)) { return Err(invalid()) }
+        Ok(Field {
+            id: self.id, physical: self.physical, name: self.name, field_type: self.field_type,
+            currency, value, display_alias: self.display_alias,
+        })
+    }
 }
 
-fn scalar(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(value) => Some(value.clone()),
-        other => Some(other.to_string()),
+/// Keep module names, option sets and link targets out of the public formatter.
+pub(crate) fn public_type(field_type: &FieldType) -> RecordFieldKind {
+    use RecordFieldKind as Kind;
+    match field_type {
+        FieldType::Currency => Kind::Currency,
+        FieldType::EnumLedger(_) => Kind::EnumLedger,
+        _ => match Storage::of(field_type) {
+            Some(Storage::Text) => Kind::Text,
+            Some(Storage::Boolean) => Kind::Boolean,
+            Some(Storage::Integer) => Kind::Integer,
+            Some(Storage::BigInt) => Kind::BigInteger,
+            Some(Storage::Decimal) => Kind::Decimal,
+            Some(Storage::Money) => Kind::Money,
+            Some(Storage::Link) => Kind::Link,
+            Some(Storage::Temporal(temporal)) => match temporal.kind() {
+                TemporalKind::Date => Kind::Date,
+                TemporalKind::Time => Kind::Time,
+                TemporalKind::Instant => Kind::Instant,
+                TemporalKind::RawDateTime => Kind::RawDatetime,
+                TemporalKind::Duration => Kind::Duration,
+                TemporalKind::Period => Kind::Period,
+            },
+            None => Kind::Unspecified,
+        },
+    }
+}
+
+pub(super) struct HistoryColumns {
+    types: HashMap<String, FieldType>,
+    required: HashSet<String>,
+}
+
+impl HistoryColumns {
+    pub(super) fn new(columns: &[TableColumnMapping]) -> Self {
+        let types = columns.iter().filter(|c| !common::system_column::is_internal_column(&c.physical_name))
+            .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+            .collect::<HashMap<_, _>>();
+        let required = types.keys().cloned().collect();
+        Self { types, required }
+    }
+
+    pub(super) async fn select(
+        &self, conn: &mut PgConnection, table: i64, columns: &[TableColumnMapping],
+        versions: &[String], qualifier: &str,
+    ) -> Result<String, Status> {
+        let mut selected = self.required.clone();
+        selected.extend(versions.iter().cloned());
+        selected.extend(["version", "row_revision", "created_at"].map(str::to_owned));
+        let (sql, _) = stored_row_select(conn, table, &selected, &self.types, columns, qualifier).await?;
+        Ok(sql)
+    }
+
+    pub(super) fn read(&self, row: &PgRow, columns: &[TableColumnMapping]) -> Result<PhysicalRow<Cell>, Status> {
+        read_stored_row(row, &self.required, &self.types, columns)
     }
 }
 
@@ -76,7 +166,7 @@ fn describe(
     columns: &[TableColumnMapping],
     visibility: &crate::capabilities::ColumnVisibility,
     row: &PgRow,
-    typed: &PhysicalRow<String>,
+    typed: &PhysicalRow<Cell>,
 ) -> Result<Vec<Field>, Status> {
     let mut fields = Vec::new();
     for column in columns {
@@ -86,21 +176,18 @@ fn describe(
         {
             continue;
         }
-        let currency = currency_on_row(
-            row, &column.field_type, column.currency.as_deref(), &column.row_currency,
-        )?;
-        let value = if row.try_get_raw(physical.as_str()).map_err(internal)?.is_null() {
-            None
+        let code = if column.field_type.is_money() {
+            currency_on_row(row, &column.field_type, column.currency.as_deref(), &column.row_currency)?
         } else {
-            Some(typed.get(physical).cloned().ok_or_else(|| internal("Missing typed history field"))?)
+            None
         };
         fields.push(Field {
             id: column.id,
             physical: physical.clone(),
             name: column.display_name.clone(),
-            field_type: column.field_type.to_string(),
-            currency,
-            value,
+            field_type: column.field_type.clone(),
+            currency: currency(code.as_deref())?,
+            value: typed.get(physical).cloned().ok_or_else(|| internal("Missing typed history field"))?,
             display_alias: None,
         });
     }
@@ -111,7 +198,7 @@ pub(super) struct Live {
     pub version: i64,
     pub revision: i64,
     pub fields: Vec<Field>,
-    versions: PhysicalRow<String>,
+    versions: HashMap<String, i64>,
     suspended: Option<Value>,
 }
 
@@ -124,8 +211,8 @@ pub(super) async fn live_fields(
     visibility: &crate::capabilities::ColumnVisibility,
 ) -> Result<Option<Live>, Status> {
     let extra = source_extra_columns(conn, table.table_definition_id).await?;
-    let currency = CurrencySources::load(conn, table.table_definition_id, columns).await?;
-    let select = source_string_select(columns, &extra, "live", &currency)?;
+    let selection = HistoryColumns::new(columns);
+    let select = selection.select(conn, table.table_definition_id, columns, &extra, "live.").await?;
     let held = crate::catalog::shared::link_paths::suspension_sql(
         table.schema_id, table.table_definition_id, "live.id",
     );
@@ -138,13 +225,19 @@ pub(super) async fn live_fields(
     .await
     .map_err(internal)?;
     let Some(row) = row else { return Ok(None) };
-    let typed = source_row_strings(&row, columns, &extra)?;
+    let typed = selection.read(&row, columns)?;
+    let mut versions = HashMap::new();
+    for key in extra {
+        if let Some(version) = row.try_get::<Option<i64>, _>(key.as_str()).map_err(internal)? {
+            versions.insert(key, version);
+        }
+    }
     let fields = describe(columns, visibility, &row, &typed)?;
     Ok(Some(Live {
-        version: typed["version"].parse().map_err(internal)?,
-        revision: typed["row_revision"].parse().map_err(internal)?,
+        version: row.try_get("version").map_err(internal)?,
+        revision: row.try_get("row_revision").map_err(internal)?,
         fields,
-        versions: typed,
+        versions,
         suspended: row.try_get("__held").map_err(internal)?,
     }))
 }
@@ -157,7 +250,7 @@ pub(super) async fn capture_fields(
     stored: &[TableColumnMapping],
     projected: Option<&[TableColumnMapping]>,
     row: &PgRow,
-    typed: &PhysicalRow<String>,
+    typed: &PhysicalRow<Cell>,
     snapshot: &mut Value,
 ) -> Result<(), Status> {
     let visibility = crate::capabilities::for_table_on(conn, table.table_definition_id).await?
@@ -177,13 +270,7 @@ pub(super) async fn capture_fields(
     let bound = bindings.import_bindings();
     fields.retain(|field| !bound.iter().any(|binding| binding.physical_name == field.physical));
     let aliases = option_aliases::load_output_aliases(&mut *conn, table.table_definition_id).await?;
-    for field in &mut fields {
-        field.display_alias = aliases.get(&field.name)
-            .and_then(|options| options.get(field.value.as_ref()?)).cloned();
-        if snapshot.get(&field.physical).and_then(scalar) == field.value {
-            field.value = None;
-        }
-    }
+    let fields = fields.into_iter().map(|field| field.stored(snapshot, &aliases)).collect::<Vec<_>>();
     snapshot[FIELDS] = serde_json::to_value(fields).map_err(internal)?;
     Ok(())
 }
@@ -209,18 +296,18 @@ pub(super) fn saved_fields(
     columns: &[TableColumnMapping],
     visibility: &crate::capabilities::ColumnVisibility,
 ) -> Result<Vec<Field>, Status> {
-    let mut fields: Vec<Field> = match snapshot.get(FIELDS) {
+    let mut fields: Vec<StoredField> = match snapshot.get(FIELDS) {
         Some(schema) => serde_json::from_value(schema.clone()).map_err(crate::error::data_loss)?,
         None => columns.iter().filter(|c| {
             !common::system_column::is_internal_column(&c.physical_name)
                 // Without a descriptor we cannot prove the original currency.
                 && !c.field_type.is_money()
                 && snapshot.get(&c.physical_name).is_some()
-        }).map(|column| Field {
+        }).map(|column| StoredField {
             id: column.id,
             physical: column.physical_name.clone(),
             name: column.display_name.clone(),
-            field_type: column.field_type.to_string(),
+            field_type: column.field_type.clone(),
             currency: column.currency.clone(),
             value: None,
             display_alias: None,
@@ -231,12 +318,7 @@ pub(super) fn saved_fields(
         current.get(&field.id).is_none_or(|column| visibility.is_visible(&column.display_name))
             && !common::system_column::is_internal_column(&field.physical)
     });
-    for field in &mut fields {
-        if field.value.is_none() {
-            field.value = snapshot.get(&field.physical).and_then(scalar);
-        }
-    }
-    Ok(fields)
+    fields.into_iter().map(|field| field.decode(snapshot)).collect()
 }
 
 fn present(
@@ -250,21 +332,21 @@ fn present(
     }).map(|column| (column.id, column)).collect();
     let mut out = Vec::with_capacity(fields.len());
     for field in fields {
-        let cell = field.cell(field.display_alias.as_deref().or(field.value.as_deref()))?;
+        let cell = field.display_alias.map(Cell::Text).unwrap_or(field.value);
         out.push(RowHistoryField {
-            key: field.id.to_string(),
+            key: field.id,
             name: field.name,
-            field_type: public_type(&field.field_type),
+            field_type: public_type(&field.field_type).into(),
             value: Some(cell.to_proto()),
             unavailable: false,
             current_name: current.remove(&field.id).map(|column| column.display_name.clone()),
         });
     }
     out.extend(current.values().map(|column| RowHistoryField {
-        key: column.id.to_string(),
+        key: column.id,
         name: column.display_name.clone(),
         current_name: Some(column.display_name.clone()),
-        field_type: column.field_type.name().to_owned(),
+        field_type: public_type(&column.field_type).into(),
         value: None,
         unavailable: true,
     }));
@@ -293,7 +375,7 @@ async fn links(
     for (column_id, target, table_name, version_column, mode) in definitions {
         if !readable.contains(&target) { continue }
         let Some(field) = fields.get(&column_id) else { continue };
-        let Some(id) = field.value.as_deref().and_then(|id| id.parse::<i64>().ok()) else { continue };
+        let Some(id) = field.value.link_id() else { continue };
         let version = if let Some(snapshot) = saved {
             // Follow only the same target. Reusing an alias or changing a
             // column's target cannot make an old id belong to a different table.
@@ -316,7 +398,7 @@ async fn links(
         } else if let Some(current) = live {
             let mode = crate::table_definition::models::parse_link_mode(mode)?;
             if mode == LinkMode::Copied {
-                current.versions.get(&version_column).and_then(|version| version.parse().ok())
+                current.versions.get(&version_column).copied()
             } else {
                 Some(current.suspended.as_ref()
                     .and_then(|held| held["$links"].get(&version_column))
@@ -389,16 +471,21 @@ pub(crate) async fn get(
             // Module output resolution takes a pool connection. Release the
             // read transaction first, including on single-connection pools.
             tx.commit().await.map_err(internal)?;
-            let mut values = fields.iter().filter_map(|field| {
-                Some((field.name.clone(), field.value.clone()?))
-            }).collect::<std::collections::HashMap<_, _>>();
+            // The module display API resolves only its bound identifiers.
+            // Never route unrelated prices or timestamps through that text map.
+            let bound_field = |field: &Field| bound.iter().any(|b| b.physical_name == field.physical);
+            let mut values = fields.iter().filter(|field| bound_field(field))
+                .filter(|field| !matches!(field.value, Cell::Empty))
+                .map(|field| (field.name.clone(), field.value.to_string()))
+                .collect::<HashMap<_, _>>();
             bindings.expose_output(pool, &request.profile_name, request.id, &mut values).await?;
-            for field in &mut fields {
-                field.value = values.remove(bindings.expose_name(&field.name));
+            for field in fields.iter_mut().filter(|field| bound_field(field)) {
+                field.value = values.remove(bindings.expose_name(&field.name)).map_or(Cell::Empty, Cell::Text);
+                field.field_type = FieldType::Text;
             }
         }
         for field in &mut fields {
-            field.value = field.public_value(&aliases, &field.name);
+            field.value = field.public_cell(&aliases, &field.name);
         }
     }
     Ok(RowHistoryResponse {
@@ -406,7 +493,7 @@ pub(crate) async fn get(
         schema_captured,
         fields: present(fields, &columns, &visibility)?,
         versions: versions.into_iter().map(|(version, saved_at)| RowHistoryVersion {
-            version, saved_at: saved_at.to_jiff().to_string(),
+            version, saved_at: Some(common::proto::kompress::tables_data::record_timestamp(saved_at.to_jiff())),
         }).collect(),
         links,
     })
@@ -447,10 +534,10 @@ mod tests {
         let aliases = OutputAliases::from([("Stage".into(), std::collections::HashMap::from([
             ("internal".into(), "Prepared".into()),
         ]))]);
-        assert_eq!(fields[0].public_value(&aliases, "Stage").as_deref(), Some("Prepared"));
+        assert_eq!(fields[0].public_cell(&aliases, "Stage"), Cell::Text("Prepared".into()));
         assert_eq!(present(fields, &columns, &visibility).unwrap()[0].value, Some(Cell::Text("Ready".into()).to_proto()));
-        assert_eq!(public_type("instant(3)"), "instant");
-        assert_eq!(public_type("link(hidden)"), "link");
+        assert_eq!(public_type(&FieldType::parse("instant(3)").unwrap()), RecordFieldKind::Instant);
+        assert_eq!(public_type(&FieldType::Link("hidden".into())), RecordFieldKind::Link);
     }
 
     #[test]
@@ -490,7 +577,7 @@ mod tests {
                 {"id": 1, "name": "Old", "physical": "col_1", "field_type": "text"},
                 {"id": 2, "name": "Reused", "physical": "col_2", "field_type": "text"},
                 {"id": 3, "name": "Nullable", "physical": "col_3", "field_type": "text"},
-                {"id": 5, "name": "Hidden", "physical": "col_5", "field_type": "text", "value": "omit"}
+                {"id": 5, "name": "Hidden", "physical": "col_5", "field_type": "text", "value": Cell::Text("omit".into()).to_proto()}
             ],
         });
         let columns = [column(1, "New"), column(3, "Nullable"), column(4, "Reused"), column(5, "Hidden")];

@@ -67,11 +67,7 @@ impl Term {
         let mut own = position.clone();
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
-        if let Some(fields) = own.values.as_object_mut() {
-            fields.retain(|key, _| key == name);
-        }
         own.cells.retain(|key, _| key == name);
-        own.currencies.retain(|key, _| key == name);
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
         own
@@ -253,7 +249,7 @@ pub(super) fn underlying_changes(
         }
         Some(DuplicateValueChange {
             column: column.display_name.clone(),
-            field_type: row_history::public_type(&column.field_type.to_string()),
+            field_type: row_history::public_type(&column.field_type).into(),
             before: Some(old.copied.to_proto()),
             after: Some(new.copied.to_proto()),
             retained_manual: (!new.stored.is_empty() && old.stored.same_value(&new.stored))
@@ -321,7 +317,7 @@ pub(super) async fn restore(
     let fields = terms(conn, table).await?;
     let source = table_source::load(&mut *conn, table).await?;
     let columns = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
-    let saved_schema: Vec<row_history::Field> = serde_json::from_value(
+    let saved_schema: Vec<row_history::StoredField> = serde_json::from_value(
         snapshot.get("$history_fields").cloned().ok_or_else(unsupported)?,
     ).map_err(crate::error::data_loss)?;
     let required = fields.iter().map(|field| field.output.clone()).collect::<HashSet<_>>();
@@ -367,7 +363,7 @@ pub(super) async fn restore(
                 continue;
             };
             let column = columns.iter().find(|c| c.id == term.output_id).ok_or_else(unsupported)?;
-            if descriptor.field_type != column.field_type.to_string()
+            if descriptor.field_type != column.field_type
                 || descriptor.physical != term.output
                 || term.position(&saved).is_some_and(|p| Some(p.id) != target || p.table != term.target)
             {
@@ -548,7 +544,7 @@ pub(crate) async fn run(
         if !companions.contains(name) {
             result.fields.push(CopiedField {
                 column: column.display_name.clone(),
-                field_type: row_history::public_type(&column.field_type.to_string()),
+                field_type: row_history::public_type(&column.field_type).into(),
                 source_table: field.target_name.clone(),
                 source_id: position.id,
                 source_version: position.version,
@@ -686,12 +682,15 @@ mod tests {
         let cost = term("purchase", "price");
         let root = json!({
             "table": 2, "id": 3, "version": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
-            "values": {"stock": "115", "price": "150"}, "cells": {}, "links": {}
+            "cells": {
+                "stock": {"id": 4, "field_type": "int", "value": Cell::Integer(115).to_proto()},
+                "price": {"id": 5, "field_type": "int", "value": Cell::Integer(150).to_proto()}
+            }, "links": {}
         });
         let mut latest: LinkPosition = serde_json::from_value(root.clone()).unwrap();
         latest.version = 2;
         latest.ledger_entry_ids.insert("stock".into(), Some(56));
-        latest.values["stock"] = json!("70");
+        latest.cells.get_mut("stock").unwrap().value = Cell::Integer(70).to_proto();
         let field = quantity.own_position(&latest);
         let mut saved = json!({"$link_positions": {"product_version": root}});
         saved["$copied_positions"][quantity.pin()] = json!(field);
@@ -700,7 +699,8 @@ mod tests {
         assert_eq!(moved.version, 2);
         assert_eq!(moved.ledger_entry_ids["stock"], Some(56));
         assert!(moved.ledger_entry_ids.get("price").is_none());
-        assert_eq!(moved.values, json!({"stock": "70"}));
+        assert_eq!(moved.cells.len(), 1);
+        assert_eq!(moved.cells["stock"].value, Cell::Integer(70).to_proto());
         assert_eq!(cost.position(&positions).unwrap().version, 1);
     }
 }

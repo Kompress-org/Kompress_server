@@ -9,16 +9,16 @@ use crate::column_types::temporal::InstantText;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RowFreezeState,
+    GetTableDataRequest, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RowFreezeState, record_timestamp,
 };
 use std::collections::BTreeSet;
 use tonic::{Code, Status};
 
-fn state_code(state: FreezeState) -> i32 {
+fn state_code(state: FreezeState) -> RowFreezeState {
     match state {
-        FreezeState::Open => RowFreezeState::Open.into(),
-        FreezeState::Frozen => RowFreezeState::Frozen.into(),
-        FreezeState::Sealed => RowFreezeState::Sealed.into(),
+        FreezeState::Open => RowFreezeState::Open,
+        FreezeState::Frozen => RowFreezeState::Frozen,
+        FreezeState::Sealed => RowFreezeState::Sealed,
     }
 }
 
@@ -62,8 +62,8 @@ pub(super) async fn get_record_status(
                 "SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1"
             ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
             result.row_revision = row.0;
-            result.freeze_state = state_code(state);
-            result.retired_at = row.2.map(|ts| ts.to_jiff().to_string());
+            result.freeze_state = state_code(state).into();
+            result.retired_at = row.2.map(|ts| record_timestamp(ts.to_jiff()));
             if let Some((_, column)) = &parent {
                 result.owner_link_column = sqlx::query_scalar(
                     "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1
@@ -128,7 +128,7 @@ pub(super) async fn list_retired_records(
     tx.commit().await.map_err(internal)?;
     let rows = rows.into_iter().map(|(id, row_revision, at, state)| {
         Ok(RetiredRecord {
-            id, row_revision, retired_at: at.to_jiff().to_string(),
+            id, row_revision, retired_at: Some(record_timestamp(at.to_jiff())),
             label: labels.remove(&(id, 0)).unwrap_or_default(),
             sealed: FreezeState::parse(&state)? == FreezeState::Sealed,
         })

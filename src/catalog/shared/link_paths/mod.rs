@@ -339,19 +339,34 @@ fn compile_table(
             if copied_mode || frozen {
                 let key = column.replace('\'', "''");
                 let pin = position(frozen);
-                if field_type == common::field_type::FieldType::Currency && row_currency.is_row_money() && column == source {
-                    // A companion currency projects from the amount column
-                    // too. Do not interpret that amount as a currency code.
-                    resolved = format!(
-                        "COALESCE(({pin} -> 'currencies' ->> '{key}')::{sql_type}, {resolved})"
-                    );
-                } else if row.source_version.as_deref() == Some(column) {
+                if row.source_version.as_deref() == Some(column) {
                     resolved = format!(
                         "COALESCE(({pin} -> 'links' -> '{key}' ->> 'version')::bigint, {resolved})"
                     );
                 } else {
+                    use crate::column_types::storage::Storage;
+                    let captured = format!("({pin} -> 'cells' -> '{key}')");
+                    let scalar = if field_type == common::field_type::FieldType::Currency
+                        && row_currency.is_row_money() && column == source
+                    {
+                        format!("COALESCE({captured} #>> '{{value,kind,Money,currency}}', {captured} ->> 'empty_currency')")
+                    } else {
+                        // Only the stored variant for this column may supply a value.
+                        let path = match Storage::of(&field_type)
+                            .ok_or_else(|| crate::error::internal("Linked value has no storage"))?
+                        {
+                            Storage::Integer | Storage::BigInt => "Integer",
+                            Storage::Boolean => "Boolean",
+                            Storage::Decimal => "Decimal",
+                            Storage::Money => "Money,amount",
+                            Storage::Text => "Text",
+                            Storage::Temporal(_) => "Temporal",
+                            Storage::Link => "Link,id",
+                        };
+                        format!("{captured} #>> '{{value,kind,{path}}}'")
+                    };
                     resolved = format!(
-                        "CASE WHEN ({pin} -> 'values') ? '{key}' THEN ({pin} -> 'values' ->> '{key}')::{sql_type} ELSE {resolved} END"
+                        "CASE WHEN {captured} IS NOT NULL THEN ({scalar})::{sql_type} ELSE {resolved} END"
                     );
                 }
             }

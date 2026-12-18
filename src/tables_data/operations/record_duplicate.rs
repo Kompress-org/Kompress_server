@@ -111,7 +111,7 @@ impl LedgerReview<'_> {
                 pending.push((&effect.target_table, &effect.target_column, Cell::Boolean(effect.value), None));
             }
             for effect in &set.enumeration {
-                pending.push((&effect.target_table, &effect.target_column, Cell::Text(effect.option.clone()), Some(effect.date.to_string())));
+                pending.push((&effect.target_table, &effect.target_column, Cell::Text(effect.option.clone()), Some(effect.date.into())));
             }
         }
         let mut movements = Vec::with_capacity(pending.len());
@@ -523,7 +523,7 @@ async fn plan(
                     if old != new {
                         reviewed.changes.push(DuplicateValueChange {
                             column: column.display_name.clone(),
-                            field_type: super::row_history::public_type(&column.field_type.to_string()),
+                            field_type: super::row_history::public_type(&column.field_type).into(),
                             before: Some(old.to_proto()),
                             after: Some(new.to_proto()),
                             retained_manual: None,

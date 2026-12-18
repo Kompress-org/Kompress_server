@@ -149,7 +149,7 @@ pub struct QuantityLedgerEntry {
     pub subtract: Option<Decimal>,
     pub add: Option<Decimal>,
     pub balance: Decimal,
-    pub created_at: String,
+    pub created_at: jiff::Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +162,7 @@ pub struct MoneyLedgerEntry {
     pub subtract: Option<IsoMoney>,
     pub add: Option<IsoMoney>,
     pub balance: IsoMoney,
-    pub created_at: String,
+    pub created_at: jiff::Timestamp,
 }
 
 pub(super) fn validate_names(profile_name: &str, name: &str, unit: &str) -> Result<(), Status> {

@@ -9,15 +9,13 @@ use common::proto::kompress::document_data::{
     PrepareDocumentRequest, PrepareDocumentResponse, SourceRecord,
 };
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction, TypeInfo, ValueRef, postgres::PgRow};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use tonic::Status;
 
 use crate::capabilities::contracts::RowContext;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
-use crate::column_types::column_text::column_text;
-use crate::column_types::temporal::InstantText;
 use crate::tables_data::row_locks;
 
 use super::{repo, templates};
@@ -682,36 +680,26 @@ fn cell(
     position: Option<&crate::tables_data::operations::link_positions::LinkPosition>,
 ) -> Result<Value> {
     let name = column.physical_name.as_str();
-    let raw = row.try_get_raw(name)?;
+    use crate::catalog::shared::cell::Cell;
     let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
-    let held = position.and_then(|p| p.values.get(name));
-    if held.map_or_else(|| raw.is_null(), Value::is_null) {
-        return Ok(if include_currency { Value::Null } else { Value::String(String::new()) });
+    if let Some(captured) = position.and_then(|p| p.cells.get(name)) {
+        return document_value(captured.read(column)?, include_currency);
     }
-    let currency = match position.and_then(|pin| pin.currencies.get(name)) {
-        Some(currency) => Some(currency.clone()),
-        None => crate::column_types::row_currency::currency_on_row(
-            row, &column.field_type, column.currency.as_deref(), &column.row_currency,
-        )?,
-    };
-    let text = match (held.and_then(Value::as_str), raw.type_info().name()) {
-        (Some(captured), _) => captured.to_owned(),
-        (_, "INT8") => row.try_get::<i64, _>(name)?.to_string(),
-        (_, "INT4") => row.try_get::<i32, _>(name)?.to_string(),
-        (_, "BOOL") => row.try_get::<bool, _>(name)?.to_string(),
-        _ => column_text(
-            row,
-            name,
-            &column.display_name,
-            Some(&column.field_type),
-            currency.as_deref(),
-            InstantText::Canonical,
-        )?,
-    };
-    if include_currency {
-        return Ok(json!({ "amount": text, "currency": currency }));
+    let currency = crate::column_types::row_currency::currency_on_row(
+        row, &column.field_type, column.currency.as_deref(), &column.row_currency,
+    )?;
+    document_value(Cell::read(row, name, &column.field_type, currency.as_deref())?, include_currency)
+}
+
+// Convert to the template contract once, after resolving any historical pin.
+fn document_value(value: crate::catalog::shared::cell::Cell, include_currency: bool) -> Result<Value> {
+    use crate::catalog::shared::cell::Cell;
+    match (include_currency, value) {
+        (true, Cell::Empty) => Ok(Value::Null),
+        (true, Cell::Money(amount)) => Ok(common::iso_money::serde::to_value(&amount)),
+        (true, _) => anyhow::bail!("Expected a money cell for the document binding"),
+        (false, value) => Ok(Value::String(value.to_string())),
     }
-    Ok(Value::String(text))
 }
 
 fn set_path(target: &mut Value, path: &str, value: Value) -> Result<()> {

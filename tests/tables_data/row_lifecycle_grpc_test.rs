@@ -1284,9 +1284,17 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
         };
         let position = service.get_ledger_position(authenticated(admin, request)).await.unwrap().into_inner();
         assert_eq!(position.row_id, id);
-        assert_eq!(position.pinned_values[stock_key], integer(balance));
+        let loaded = service.get_table_data(authenticated(admin, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt,
+        })).await.unwrap().into_inner();
+        let saved = loaded.resolved_links["product"].saved.as_ref().unwrap();
+        assert_eq!(saved.data["stock"], balance.to_string());
+        assert_eq!(saved.data["cost"], amount);
+        assert_eq!(position.pinned_values[stock_key].value, Some(integer(balance)));
+        assert_eq!(position.pinned_values[stock_key].field_type(),
+            common::proto::kompress::tables_data::RecordFieldKind::Integer);
         let cost = position.movements.iter().find(|m| m.column == "cost").unwrap();
-        assert_eq!(position.pinned_values[cost_key], crate::common::money_cell(amount, "EUR"));
+        assert_eq!(position.pinned_values[cost_key].value, Some(crate::common::money_cell(amount, "EUR")));
         assert_eq!(cost.balance, Some(crate::common::money_cell(amount, "EUR")));
         let stock = position.movements.iter().find(|m| m.column == "stock").unwrap();
         assert_eq!(stock.balance, Some(crate::common::decimal_cell(balance)));

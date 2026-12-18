@@ -1,7 +1,7 @@
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
-use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+use crate::catalog::shared::row_data::ColumnNames;
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -300,8 +300,8 @@ async fn load_row_snapshot(
     let projected = source.link_paths.is_some().then(|| columns.clone());
     columns.retain(|column| !virtual_columns.contains(&column.physical_name));
     extra.retain(|column| !virtual_columns.contains(column));
-    let sources = crate::column_types::row_currency::CurrencySources::load(&mut **tx, target.table_definition_id, &columns).await?;
-    let typed_fields = crate::tables_data::source_string_select(&columns, &extra, "current_row", &sources)?;
+    let selection = super::row_history::HistoryColumns::new(&columns);
+    let typed_fields = selection.select(tx, target.table_definition_id, &columns, &extra, "current_row.").await?;
     let mut json_fields = vec![
         "('id', to_jsonb(current_row.id))".to_owned(),
         "('deleted', to_jsonb(current_row.deleted))".to_owned(),
@@ -310,16 +310,14 @@ async fn load_row_snapshot(
     ];
     for column in &columns {
         if common::system_column::is_internal_column(&column.physical_name)
-            || column.field_type.is_temporal()
+            || column.field_type.is_temporal() || column.field_type.is_decimal()
         {
             continue;
         }
-        let numeric = column.field_type.is_decimal();
         json_fields.push(format!(
-            "('{}', to_jsonb(current_row.{}{}))",
+            "('{}', to_jsonb(current_row.{}))",
             column.physical_name.replace("'", "''"),
             quote(&column.physical_name),
-            if numeric { "::TEXT" } else { "" }
         ));
     }
     for name in &extra {
@@ -340,11 +338,7 @@ async fn load_row_snapshot(
         .await
         .map_err(internal("load row for version saving"))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
-    let revision = row
-        .try_get::<String, _>("row_revision")
-        .map_err(row_error)?
-        .parse::<i64>()
-        .map_err(crate::error::internal)?;
+    let revision: i64 = row.try_get("row_revision").map_err(row_error)?;
     if let Some(expected) = expected_revision
         && revision != expected
     {
@@ -357,37 +351,23 @@ async fn load_row_snapshot(
             ],
         ));
     }
-    let version = row
-        .try_get::<String, _>("version")
-        .map_err(row_error)?
-        .parse::<i64>()
-        .map_err(crate::error::internal)?;
+    let version: i64 = row.try_get("version").map_err(row_error)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
-    let typed = crate::tables_data::source_row_strings(&row, &columns, &extra)?;
-    let values = snapshot
-        .as_object_mut()
+    let mut typed = selection.read(&row, &columns)?;
+    let values = snapshot.as_object_mut()
         .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
-    for column in &columns {
-        if column.field_type.is_temporal()
-            || column.field_type.is_decimal()
-        {
-            let text = typed
-                .get(&column.physical_name)
-                .ok_or_else(|| crate::error::internal("Missing saved version typed column"))?;
-            values.insert(
-                column.physical_name.clone(),
-                if text.is_empty() {
-                    Value::Null
-                } else {
-                    Value::String(text.clone())
-                },
-            );
+    // SQL rehydration uses canonical scalars. The history descriptor keeps
+    // the complete typed cell, including the amount's original currency.
+    for (name, cell) in typed.iter() {
+        if matches!(cell, Cell::Temporal(_) | Cell::Money(_) | Cell::Decimal(_) | Cell::Empty) {
+            values.insert(name.clone(), match cell {
+                Cell::Empty => Value::Null,
+                _ => Value::String(cell.to_string()),
+            });
         }
     }
-    values.insert(
-        "created_at".into(),
-        Value::String(typed.get("created_at").cloned().unwrap_or_default()),
-    );
+    let created_at: Option<jiff_sqlx::Timestamp> = row.try_get("created_at").map_err(row_error)?;
+    values.insert("created_at".into(), created_at.map_or(Value::Null, |v| Value::String(v.to_jiff().to_string())));
     if let Some(storage) = &source.storage {
         let values = snapshot
             .as_object_mut()
@@ -422,7 +402,9 @@ async fn load_row_snapshot(
     .map_err(row_error)? {
         snapshot["$suspended_lookups"] = held;
     }
-    let balances = ledger_balances(tx, target.table_definition_id, &columns, &row).await?;
+    let ledger_columns = ledger_column_names(tx, target.table_definition_id, &columns).await?;
+    typed.retain(|name, _| ledger_columns.contains(name));
+    let balances = typed;
     if !balances.is_empty() {
         let ids = crate::ledgers::numeric::ledger::column_entry_ids(
             tx, target.schema_id, target.table_definition_id, row_id, &balances,
@@ -465,34 +447,6 @@ pub(super) async fn ledger_column_names(
         .filter(|column| column.quantity_ledger)
         .map(|column| names.physical(&column.name).map(str::to_owned))
         .collect()
-}
-
-pub(super) async fn ledger_balances(
-    conn: &mut sqlx::PgConnection,
-    table_id: i64,
-    columns: &[TableColumnMapping],
-    row: &sqlx::postgres::PgRow,
-) -> Result<PhysicalRow<Cell>, Status> {
-    let mut balances = PhysicalRow::from_storage(std::collections::HashMap::new());
-    let physical = ledger_column_names(conn, table_id, columns).await?;
-    for column in columns {
-        let name = column.physical_name.as_str();
-        if !physical.contains(name) {
-            continue;
-        }
-        // source_string_select reads integers as text and decimals natively.
-        let value = if column.field_type.is_integer() {
-            let text: &str = row.try_get(name).map_err(row_error)?;
-            Cell::Integer(text.parse().map_err(crate::error::data_loss)?)
-        } else {
-            let currency = crate::column_types::row_currency::currency_on_row(
-                row, &column.field_type, column.currency.as_deref(), &column.row_currency,
-            )?;
-            Cell::read(row, name, &column.field_type, currency.as_deref())?
-        };
-        balances.insert(name.to_owned(), value);
-    }
-    Ok(balances)
 }
 
 /// Movement IDs by stable physical column. A present key with `None` means

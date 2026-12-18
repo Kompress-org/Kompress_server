@@ -311,7 +311,7 @@ impl Batch {
                 if before != after {
                     changes.push(LookupRestoreChange {
                         column: col.display_name.clone(),
-                        field_type: col.field_type.to_string(),
+                        field_type: super::row_history::public_type(&col.field_type).into(),
                         before: before.and_then(|v| v.cell.clone()),
                         after: after.and_then(|v| v.cell.clone()),
                         before_label: before.and_then(|v| v.label.clone()),

@@ -11,7 +11,7 @@ use crate::db::DatabaseContext;
 use crate::error::internal;
 use crate::ledgers::numeric::{ColumnLedgerEntry, get_column_ledger_entry};
 use crate::catalog::shared::cell::Cell;
-use common::proto::kompress::tables_data::{LedgerMovement, LedgerPosition, LedgerPositionRequest};
+use common::proto::kompress::tables_data::{LedgerMovement, LedgerPosition, LedgerPositionRequest, PinnedField, record_timestamp};
 use tonic::{Code, Status};
 
 fn invalid() -> Status {
@@ -21,13 +21,13 @@ fn invalid() -> Status {
 fn movement(column: String, entry: ColumnLedgerEntry) -> LedgerMovement {
     match entry {
         ColumnLedgerEntry::Quantity(e) => LedgerMovement {
-            column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: e.created_at,
+            column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: Some(record_timestamp(e.created_at)),
             balance: Some(Cell::Decimal(e.balance).to_proto()), unit: e.unit,
             added: e.add.map(|v| Cell::Decimal(v).to_proto()),
             subtracted: e.subtract.map(|v| Cell::Decimal(v).to_proto()),
         },
         ColumnLedgerEntry::Money(e) => LedgerMovement {
-            column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: e.created_at,
+            column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: Some(record_timestamp(e.created_at)),
             balance: Some(Cell::Money(e.balance).to_proto()), unit: String::new(),
             added: e.add.map(|v| Cell::Money(v).to_proto()),
             subtracted: e.subtract.map(|v| Cell::Money(v).to_proto()),
@@ -117,7 +117,11 @@ pub(super) async fn get_ledger_position(
             continue;
         }
         if let Some(value) = values.remove(physical) {
-            result.pinned_values.insert(column.id.to_string(), value);
+            if value.id != column.id { return Err(invalid()) }
+            result.pinned_values.insert(value.id, PinnedField {
+                field_type: super::operations::row_history::public_type(&value.field_type).into(),
+                value: Some(value.value),
+            });
         }
         let Some(pointer) = pointers.remove(physical) else { continue };
         result.movements.push(if let Some(entry_id) = pointer {

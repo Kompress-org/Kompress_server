@@ -215,20 +215,21 @@ pub(crate) async fn load_table_data_version_with_resolved(
             // this edge only, since another edge can use the same generation
             // at a different movement. Never reintroduce a filtered field.
             let mut resolved = saved.saved.clone();
-            if let Some(fields) = &link.read.display {
-                for column in &target_plan.column_mappings {
-                    if let Some(value) = fields.get(&column.physical_name)
-                        && let Some(output) = resolved.data.get_mut(&column.display_name)
-                    {
-                        *output = target_plan.option_aliases.get(&column.display_name)
-                            .and_then(|aliases| aliases.get(value)).unwrap_or(value).clone();
-                        if let Some(currency) = link.read.currencies.as_ref().and_then(|values| values.get(&column.physical_name))
-                            && let Some(field) = column.row_currency.source_currency_field()
-                            && let Some(output) = resolved.data.get_mut(field)
-                        {
-                            *output = currency.clone();
-                        }
-                    }
+            for column in &target_plan.column_mappings {
+                let Some(captured) = link.read.cells.get(&column.physical_name) else { continue };
+                let Some(output) = resolved.data.get_mut(&column.display_name) else { continue };
+                let cell = captured.read(column)?;
+                // GetTableData exposes formatted columns. Resolve aliases for
+                // actual text only, and use the currency from the same pin.
+                *output = match cell {
+                    crate::catalog::shared::cell::Cell::Text(text) => target_plan.option_aliases
+                        .get(&column.display_name).and_then(|aliases| aliases.get(&text)).cloned().unwrap_or(text),
+                    other => other.to_string(),
+                };
+                if let Some(field) = column.row_currency.source_currency_field()
+                    && let Some(output) = resolved.data.get_mut(field)
+                {
+                    *output = captured.currency().unwrap_or_default().to_owned();
                 }
             }
             let display_values = link.read.label.as_ref().unwrap_or(&resolved.row_display_values);
@@ -298,8 +299,7 @@ struct StoredLink {
 pub(crate) struct LinkRead {
     pub(crate) version: i64,
     pub(crate) label: Option<Vec<String>>,
-    display: Option<std::collections::BTreeMap<String, String>>,
-    currencies: Option<std::collections::BTreeMap<String, String>>,
+    cells: std::collections::BTreeMap<String, super::link_positions::CapturedCell>,
 }
 
 #[derive(Clone)]
@@ -756,11 +756,10 @@ fn read_link_versions(
             let label = held.as_ref().and_then(|values| values["$labels"].get(key))
                 .or_else(|| position.and_then(|value| value.get("label")))
                 .map(|parts| serde_json::from_value(parts.clone())).transpose().map_err(crate::error::internal)?;
-            let display = position.and_then(|value| value.get("display"))
-                .map(|fields| serde_json::from_value(fields.clone())).transpose().map_err(crate::error::internal)?;
-            let currencies = position.and_then(|value| value.get("currencies"))
-                .map(|fields| serde_json::from_value(fields.clone())).transpose().map_err(crate::error::internal)?;
-            versions.insert(link.display_name.clone(), LinkRead { version, label, display, currencies });
+            let cells = position.and_then(|value| value.get("cells"))
+                .map(|fields| serde_json::from_value(fields.clone())).transpose()
+                .map_err(crate::error::data_loss)?.unwrap_or_default();
+            versions.insert(link.display_name.clone(), LinkRead { version, label, cells });
         }
     }
     Ok(versions)

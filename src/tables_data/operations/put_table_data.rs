@@ -1763,7 +1763,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         for (alias, expected) in &review.expected_values {
             let physical = column_names.physical(alias)?;
             let field = row.fields.iter().find(|field| field.physical == physical).ok_or_else(stale_move)?;
-            let actual = field.public_cell(&aliases, &field.name)?;
+            let actual = field.public_cell(&aliases, &field.name);
             if actual != Cell::from_request(expected.clone(), alias)? {
                 return Err(stale_move());
             }

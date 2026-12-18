@@ -42,18 +42,49 @@ impl Traversal {
     }
 }
 
+// A single saved value supplies SQL projections, linked records, document
+// bindings and history. Only a NULL amount needs separate currency metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CapturedCell {
+    pub id: i64,
+    pub field_type: common::field_type::FieldType,
+    pub value: common::proto::kompress::common::CellValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty_currency: Option<String>,
+}
+
+impl CapturedCell {
+    pub(crate) fn read(
+        &self, column: &crate::catalog::shared::column_mapping::TableColumnMapping,
+    ) -> Result<crate::catalog::shared::cell::Cell, Status> {
+        if column.id != self.id || super::row_history::public_type(&column.field_type)
+            != super::row_history::public_type(&self.field_type)
+        {
+            return Err(crate::error::data_loss("Captured field identity or kind has changed"));
+        }
+        crate::catalog::shared::cell::Cell::from_stored(
+            self.value.clone(), &self.field_type, column.currency.as_deref().or_else(|| self.currency()),
+            &column.display_name,
+        )
+    }
+
+    pub(crate) fn currency(&self) -> Option<&str> {
+        use common::proto::kompress::common::cell_value::Kind;
+        match self.value.kind.as_ref()? {
+            Kind::Money(amount) => Some(&amount.currency),
+            Kind::Empty(_) => self.empty_currency.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LinkPosition {
     pub table: i64,
     pub id: i64,
     pub version: i64,
     pub ledger_entry_ids: BTreeMap<String, Option<i64>>,
-    // The SQL projection reads physical values. The client receives the
-    // corresponding captured cells, including their original currency.
-    pub values: Value,
-    pub cells: BTreeMap<String, common::proto::kompress::common::CellValue>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub currencies: BTreeMap<String, String>,
+    pub cells: BTreeMap<String, CapturedCell>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<Vec<String>>,
     pub links: Positions,
@@ -335,13 +366,13 @@ async fn capture(
             .map(serde_json::from_value).transpose().map_err(internal)?.unwrap_or_default();
         return Ok(Some(LinkPosition {
             table, id, version: requested, ledger_entry_ids, links, label: None,
-            values: json!({}), currencies: BTreeMap::new(), cells: BTreeMap::new(),
+            cells: BTreeMap::new(),
         }));
     }
     let Some(version) = version else { return Ok(None) };
     let mut position = LinkPosition {
         table, id, version, ledger_entry_ids: BTreeMap::new(), label: None,
-        values: json!({}), currencies: BTreeMap::new(), cells: BTreeMap::new(), links: BTreeMap::new(),
+        cells: BTreeMap::new(), links: BTreeMap::new(),
     };
     if !path.ancestors.insert((table, id)) {
         return Ok(Some(position));
@@ -374,20 +405,16 @@ async fn capture(
         for column in &mappings {
             let name = &column.physical_name;
             let Some(cell) = balances.get(name) else { continue };
-            // Both the SQL projection and the historical API come from the same
-            // typed read. Only the SQL projection needs a scalar JSON value.
-            position.values[name.as_str()] = match cell {
-                Cell::Empty => Value::Null,
-                _ => Value::String(cell.to_string()),
-            };
-            position.cells.insert(name.clone(), cell.to_proto());
-            if column.field_type.is_money() && column.row_currency.is_row_money()
-                && let Some(currency) = crate::column_types::row_currency::currency_on_row(
+            let empty_currency = if matches!(cell, Cell::Empty) && column.row_currency.is_row_money() {
+                crate::column_types::row_currency::currency_on_row(
                     &row, &column.field_type, column.currency.as_deref(), &column.row_currency,
                 )?
-            {
-                position.currencies.insert(name.clone(), currency);
-            }
+            } else {
+                None
+            };
+            position.cells.insert(name.clone(), CapturedCell {
+                id: column.id, field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
+            });
         }
         let ledger_columns = super::row_versioning::ledger_column_names(conn, table, &mappings).await?;
         balances.retain(|name, _| ledger_columns.contains(name));

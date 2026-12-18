@@ -23,7 +23,6 @@ use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_colu
 use crate::catalog::shared::option_aliases::{OutputAliases, load_output_aliases};
 use crate::catalog::shared::table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
-use crate::column_types::storage::Storage;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::{
@@ -58,19 +57,13 @@ async fn excluded(conn: &mut PgConnection, table_id: i64) -> Result<HashSet<Stri
     Ok(excluded)
 }
 
-fn restored_value(
-    column: &TableColumnMapping, field: &row_history::Field, input: Option<&str>,
-) -> Result<Cell, Status> {
-    let Some(value) = input else { return Ok(Cell::Empty) };
-    // Saved instants are UTC timestamps. The normal row writer binds civil
-    // input in the provided zone, so feed it UTC civil values consistently.
-    if matches!(column.field_type, FieldType::Instant(_)) {
+fn restored_value(column: &TableColumnMapping, input: &Cell) -> Result<Cell, Status> {
+    // The writer binds civil input in UTC for a restore. All other values
+    // retain the variant and currency read from their original snapshot.
+    if let (FieldType::Instant(_), Cell::Temporal(value)) = (&column.field_type, input) {
         return Ok(Cell::Temporal(crate::column_types::temporal::stored_instant_input(value)?));
     }
-    if Storage::of(&column.field_type) == Some(Storage::Text) {
-        return Ok(Cell::Text(value.to_owned()));
-    }
-    Cell::parse(value, &column.field_type, field.currency.as_deref(), &column.display_name)
+    Ok(input.clone())
 }
 
 /// Bind referenced identities and revisions to the preview. COPIED terms
@@ -161,7 +154,7 @@ struct Edit {
     update: PutTableDataRequest,
     pins: HashSet<String>,
     sources: copied_fields::RestoreSources,
-    expected: BTreeMap<i64, Option<String>>,
+    expected: BTreeMap<i64, Cell>,
 }
 
 impl Edit {
@@ -206,9 +199,9 @@ impl Edit {
             changes.push(RowRestoreChange {
                 copy_before, copy_after,
                 column: before.name.clone(),
-                before: Some(before.public_cell(&table.aliases, &before.name)?.to_proto()),
-                after: Some(now.public_cell(&table.aliases, &before.name)?.to_proto()),
-                field_type: row_history::public_type(&before.field_type),
+                before: Some(before.public_cell(&table.aliases, &before.name).to_proto()),
+                after: Some(now.public_cell(&table.aliases, &before.name).to_proto()),
+                field_type: row_history::public_type(&before.field_type).into(),
                 source_changed,
             });
         }
@@ -230,7 +223,7 @@ fn add_item(
     let slot = response.items.len();
     if slot >= MAX_ITEMS { return Err(limit()) }
     response.items.push(RowRestoreItem {
-        table_name: table.to_owned(), id, version, issue: issue as i32, ..Default::default()
+        table_name: table.to_owned(), id, version, issue: issue.into(), ..Default::default()
     });
     Ok(slot)
 }
@@ -369,9 +362,9 @@ async fn prepare(
         let editable = column.generated_from_physical_column.is_none()
             && column.generated_role.is_none() && !table.ignored.contains(name);
         if !editable && !source_changed { continue }
-        let after = old.public_value(&table.aliases, &column.display_name);
+        let after = old.public_cell(&table.aliases, &column.display_name);
         if editable && old.value != now.value {
-            let cell = restored_value(column, old, after.as_deref())?;
+            let cell = restored_value(column, &after)?;
             if let Cell::Link { id, .. } = &cell {
                 let (target, key, revision) = review_link(tx, role, column, *id, snapshot).await?;
                 for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
@@ -384,9 +377,9 @@ async fn prepare(
         changes.push(RowRestoreChange {
             copy_before, copy_after,
             column: column.display_name.clone(),
-            before: Some(now.public_cell(&table.aliases, &column.display_name)?.to_proto()),
-            after: Some(old.cell(after.as_deref())?.to_proto()),
-            field_type: column.field_type.name().to_owned(), source_changed,
+            before: Some(now.public_cell(&table.aliases, &column.display_name).to_proto()),
+            after: Some(after.to_proto()),
+            field_type: row_history::public_type(&column.field_type).into(), source_changed,
         });
     }
     // Reject a change to an invisible or incompatible copied field. Otherwise
@@ -413,7 +406,7 @@ async fn prepare(
     }
     match member.slot {
         Some(slot) => {
-            response.items[slot].issue = issue as i32;
+            response.items[slot].issue = issue.into();
             response.items[slot].changes = changes;
         }
         None => response.changes = changes,
@@ -469,7 +462,7 @@ pub(crate) async fn run(
         let snapshot = row_history::snapshot(&mut tx, table_id, member.id, member.version).await?;
         let Some(snapshot) = snapshot else {
             if let Some(slot) = member.slot {
-                response.items[slot].issue = RowRestoreIssue::Unavailable as i32;
+                response.items[slot].issue = RowRestoreIssue::Unavailable.into();
                 continue;
             }
             return Err(row_history::missing());
@@ -481,7 +474,7 @@ pub(crate) async fn run(
             &mut tx, role, &request.profile_name, member, &snapshot, &mut proof, &mut response,
         ).await?);
     }
-    let blocked = response.items.iter().any(|item| item.issue != RowRestoreIssue::Unspecified as i32);
+    let blocked = response.items.iter().any(|item| !matches!(RowRestoreIssue::try_from(item.issue), Ok(RowRestoreIssue::Unspecified)));
     if blocked || !edits.iter().any(Edit::writes) {
         if apply { return Err(stale()) }
         tx.rollback().await.map_err(internal)?;

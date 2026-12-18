@@ -135,7 +135,7 @@ struct LedgerRow<A> {
     subtract: Option<A>,
     add: Option<A>,
     balance: A,
-    created_at: String,
+    created_at: jiff::Timestamp,
 }
 
 impl TryFrom<LedgerRow<Decimal>> for QuantityLedgerEntry {
@@ -634,8 +634,7 @@ fn entry_from_row<A: LedgerValue>(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to read quantity creation time: {error}"))
             })?
-            .to_jiff()
-            .to_string(),
+            .to_jiff(),
     };
     Ok(entry)
 }

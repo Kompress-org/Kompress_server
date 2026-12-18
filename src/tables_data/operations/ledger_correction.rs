@@ -132,7 +132,7 @@ impl Table {
             }
             row.changes.push(DuplicateValueChange {
                 column: column.display_name.clone(),
-                field_type: row_history::public_type(&column.field_type.to_string()),
+                field_type: row_history::public_type(&column.field_type).into(),
                 before: Some(old.to_proto()),
                 after: Some(new.to_proto()),
                 retained_manual: None,
