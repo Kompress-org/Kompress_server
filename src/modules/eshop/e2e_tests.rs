@@ -1317,6 +1317,37 @@ async fn history_follows_incoming_balances_and_the_actual_movement_target(pool: 
 }
 
 #[sqlx::test(migrations = false)]
+async fn only_a_received_shop_update_can_reassign_a_posting_without_a_reference_dialog(pool: sqlx::PgPool) {
+    let shop = Box::pin(Exchange::new(&pool)).await;
+    let variants = "product_variants";
+    for key in ["10", "11"] {
+        assert!(shop.incoming(variants, key, 1, json!({"label": key, "stock": "0"})).await);
+    }
+    let from = row_of(&shop.db, variants, "10").await;
+    let to = row_of(&shop.db, variants, "11").await;
+    let movement = |key| json!({"variant_id": key, "delta": "4"});
+    assert!(shop.incoming("stock_movements", "1", 1, movement("10")).await);
+    let id = row_of(&shop.db, "stock_movements", "1").await;
+    let table = "shop_stock_movements";
+    let (_, expected_revision) = erp_row(&shop.db, table, id).await;
+    let request = PutTableDataRequest {
+        profile_name: PROFILE.into(), table_name: table.into(), id, expected_revision,
+        data: HashMap::from([("shop_variant_id".into(), Value {
+            kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: to, version: None })),
+        })]),
+    };
+    // Running server calculations alone is not evidence of an inbound message.
+    let refused = super::mapping::put_confirming(
+        &shop.db, request, Uuid::nil(), &shop.indexer, None,
+    ).await.unwrap_err();
+    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-link-review-required");
+    assert_eq!(erp_row(&shop.db, "shop_product_variants", from).await.0["stock"], "4");
+    assert!(shop.incoming("stock_movements", "1", 2, movement("11")).await);
+    assert_eq!(erp_row(&shop.db, "shop_product_variants", from).await.0["stock"], "0");
+    assert_eq!(erp_row(&shop.db, "shop_product_variants", to).await.0["stock"], "4");
+}
+
+#[sqlx::test(migrations = false)]
 async fn delayed_variant_reply_keeps_the_sent_ledger_position(pool: sqlx::PgPool) {
     let shop = Box::pin(Exchange::new(&pool)).await;
     let resource = "product_variants";

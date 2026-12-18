@@ -835,7 +835,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if let Some(plan) = terms {
         plan.prepare(&mut link_writes, &data, &current_row_data)?;
     }
-    if matches!(purpose, UpdatePurpose::Edit) && !resolved.is_global && source.storage.is_none() {
+    // Only the exchange can construct Received. Its binding is verified on
+    // this transaction before commit, including for partial conflict imports.
+    // The owner check below is independent and still applies to every writer.
+    let shop_exchange = cfg!(feature = "custom_eshop") && computed == ComputedValues::Server
+        && capability_values.is_some_and(|options| options.eshop.is_some());
+    if matches!(purpose, UpdatePurpose::Edit) && !shop_exchange && !resolved.is_global && source.storage.is_none() {
         super::owner_move::guard_replacements(
             tx, table_def.id, lifecycle.owner_link_column.as_deref(), &current_row_data, &data,
             review.as_ref(), effects_review.as_deref_mut(),
