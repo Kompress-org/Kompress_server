@@ -35,7 +35,7 @@ pub(super) async fn delete_row_in_transaction(
     options: crate::capabilities::RowOptions,
 ) -> Result<DeleteTableDataResponse, Status> {
     Box::pin(delete_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options),
+        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options), DeletePurpose::Ordinary,
     ))
     .await
 }
@@ -47,9 +47,29 @@ async fn delete_table_data_attempt(
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
     Box::pin(delete_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, actor_id, None, None,
+        db_pool, request, indexer_tx, actor_id, None, None, DeletePurpose::Ordinary,
     ))
     .await
+}
+
+enum DeletePurpose {
+    Ordinary,
+    Restore,
+}
+
+/// An individually approved extra item still goes through every ordinary
+/// delete guard, including the refusal to cascade to owned descendants.
+pub(super) async fn remove_extra(
+    pool: &PgPool, tx: &mut Transaction<'_, Postgres>, request: DeleteTableDataRequest,
+    indexer: &mpsc::Sender<IndexCommand>, actor: uuid::Uuid,
+) -> Result<(), Status> {
+    let result = Box::pin(delete_table_data_attempt_with_transaction(
+        pool, request, indexer, Some(actor), Some(tx), None, DeletePurpose::Restore,
+    )).await?;
+    if !result.success {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-stale"));
+    }
+    Ok(())
 }
 
 async fn delete_table_data_attempt_with_transaction(
@@ -59,6 +79,7 @@ async fn delete_table_data_attempt_with_transaction(
     actor_id: Option<uuid::Uuid>,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
     capability_options: Option<crate::capabilities::RowOptions>,
+    purpose: DeletePurpose,
 ) -> Result<DeleteTableDataResponse, Status> {
     if request.record_id <= 0 {
         return Err(crate::i18n::status(
@@ -377,6 +398,9 @@ async fn delete_table_data_attempt_with_transaction(
             &mut touched_ledger_targets,
         )
         .await?;
+        if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
+        }
         crate::ledgers::refresh::recompute_targets(
             &mut tx,
             &request.profile_name,

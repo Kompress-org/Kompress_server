@@ -310,18 +310,7 @@ async fn plan(
         }
         digest.update(serde_json::to_vec(&membership).map_err(internal)?);
 
-        let can_post = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (
-                 SELECT 1 FROM table_definition_ledger_postings posting
-                 JOIN table_definition_columns source ON source.id = posting.source_column_id
-                 WHERE source.table_definition_id = $1
-             ) OR EXISTS (
-                 SELECT 1 FROM table_scripts script
-                 JOIN script_dependencies dependency ON dependency.script_id = script.id
-                 WHERE script.table_definitions_id = $1 AND dependency.dependency_type = $2
-             )",
-        ).bind(table_id).bind(crate::table_script::dependencies::DependencyKind::LedgerEffect.as_str())
-            .fetch_one(&mut **tx).await.map_err(internal)?;
+        let can_post = super::ledger_review::can_post(tx, table_id).await?;
         // Skip active contributions before preparing any copied inputs. An
         // omitted receipt may reference retired data or require permissions
         // that are irrelevant when creating just the card.

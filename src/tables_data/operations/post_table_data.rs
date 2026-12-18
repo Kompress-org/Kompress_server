@@ -321,6 +321,12 @@ pub(crate) enum IncomingRow<'a> {
         original: Option<(i64, super::record_duplicate::OriginalTerms)>,
         review: super::record_duplicate::LedgerReview<'a>,
     },
+    /// Recreate an explicitly selected missing item. All inputs and copied
+    /// terms are read from the verified historical row by the restore planner.
+    Restore {
+        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
+        terms: &'a super::copied_fields::Plan,
+    },
     /// A row a server-side module built, already keyed by physical column.
     Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
 }
@@ -550,6 +556,7 @@ async fn post_table_data_attempt(
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut duplicate_terms = None;
+    let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
@@ -574,6 +581,10 @@ async fn post_table_data_attempt(
             inherited_instants = stored_instants;
             duplicate_terms = original;
             duplicate_review = Some(review);
+            data
+        }
+        IncomingRow::Restore { data, terms } => {
+            restore_terms = Some(terms);
             data
         }
         IncomingRow::Physical(data) => data,
@@ -761,7 +772,10 @@ async fn post_table_data_attempt(
         .await?;
     let mut link_writes =
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
-    // Only the server-side duplication planner can supply original terms.
+    if let Some(plan) = restore_terms {
+        plan.prepare(&mut link_writes, &data, &data)?;
+    }
+    // Only server-side planners can supply original terms.
     // Calculated links must not refresh unrelated pins on a later pass.
     if let Some((_, terms)) = &duplicate_terms {
         terms.apply(&data, &mut link_writes);
@@ -770,9 +784,12 @@ async fn post_table_data_attempt(
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
-    let copied_values = super::link_projections::settle_overrides(
+    let mut copied_values = super::link_projections::settle_overrides(
         &overridable, &projection_writes, None, &mut data, &column_mappings,
     )?;
+    if let Some(plan) = restore_terms {
+        plan.settle(&mut data, None, &mut copied_values);
+    }
     if let Some(inputs) = &duplicate_inputs {
         // Retained duplicate inputs contain the original stored overrides.
         // An equal current copy must not erase the user's manual decision.
@@ -1239,6 +1256,9 @@ async fn post_table_data_attempt(
         }
     }
 
+    if let Some(plan) = restore_terms {
+        plan.save(tx, table_def.id, inserted_id).await?;
+    }
     for entry in &script_overrides {
         super::script_overrides::upsert(&mut **tx, table_def.id, inserted_id, entry).await?;
     }
@@ -1300,6 +1320,9 @@ async fn post_table_data_attempt(
         &mut touched_ledger_targets,
     )
     .await?;
+    if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
+    }
     crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
         .await?;
     #[cfg(feature = "custom_eshop")]

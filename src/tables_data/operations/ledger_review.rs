@@ -15,6 +15,23 @@ use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::tables_data::row_locks::linked_row_id;
 use super::ledger_correction::{Snapshot, Table, negative, unsupported};
 
+pub(super) async fn can_post(
+    tx: &mut Transaction<'_, Postgres>, table_id: i64,
+) -> Result<bool, Status> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM table_definition_ledger_postings posting
+             JOIN table_definition_columns source ON source.id = posting.source_column_id
+             WHERE source.table_definition_id = $1
+         ) OR EXISTS (
+             SELECT 1 FROM table_scripts script
+             JOIN script_dependencies dependency ON dependency.script_id = script.id
+             WHERE script.table_definitions_id = $1 AND dependency.dependency_type = $2
+         )",
+    ).bind(table_id).bind(crate::table_script::dependencies::DependencyKind::LedgerEffect.as_str())
+        .fetch_one(&mut **tx).await.map_err(internal)
+}
+
 pub(super) struct Effects {
     pub(super) role: String,
     // Source revisions are captured before any posting changes them.

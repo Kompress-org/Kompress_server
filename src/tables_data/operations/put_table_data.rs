@@ -244,11 +244,12 @@ pub(super) async fn restore_row_in_transaction(
     from_version: i64,
     already_preserved: bool,
     manual_modes: &HashMap<String, bool>,
+    owner_review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), ComputedValues::Server, Some(tx),
-        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes }, None, None,
+        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes }, owner_review, None,
     )).await
 }
 
