@@ -10,7 +10,7 @@ use crate::catalog::shared::{
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use crate::ledgers::numeric::{ColumnLedgerEntry, get_column_ledger_entry};
-use common::iso_money::money_text;
+use crate::catalog::shared::cell::Cell;
 use common::proto::kompress::tables_data::{LedgerMovement, LedgerPosition, LedgerPositionRequest};
 use tonic::{Code, Status};
 
@@ -22,15 +22,15 @@ fn movement(column: String, entry: ColumnLedgerEntry) -> LedgerMovement {
     match entry {
         ColumnLedgerEntry::Quantity(e) => LedgerMovement {
             column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: e.created_at,
-            balance: e.balance.to_string(), unit: e.unit,
-            added: e.add.map(|v| v.to_string()).unwrap_or_default(),
-            subtracted: e.subtract.map(|v| v.to_string()).unwrap_or_default(),
+            balance: Some(Cell::Decimal(e.balance).to_proto()), unit: e.unit,
+            added: e.add.map(|v| Cell::Decimal(v).to_proto()),
+            subtracted: e.subtract.map(|v| Cell::Decimal(v).to_proto()),
         },
         ColumnLedgerEntry::Money(e) => LedgerMovement {
             column, entry_id: Some(e.id), corrects: e.corrects_entry_id, created_at: e.created_at,
-            balance: money_text(&e.balance), unit: e.balance.currency().iso_alpha_code.to_string(),
-            added: e.add.as_ref().map(money_text).unwrap_or_default(),
-            subtracted: e.subtract.as_ref().map(money_text).unwrap_or_default(),
+            balance: Some(Cell::Money(e.balance).to_proto()), unit: String::new(),
+            added: e.add.map(|v| Cell::Money(v).to_proto()),
+            subtracted: e.subtract.map(|v| Cell::Money(v).to_proto()),
         },
     }
 }
@@ -92,7 +92,7 @@ pub(super) async fn get_ledger_position(
         position = Some(saved);
     }
     let (id, version, mut pointers, mut values) = match position {
-        Some(saved) => (saved.id, saved.version, saved.ledger_entry_ids, saved.display),
+        Some(saved) => (saved.id, saved.version, saved.ledger_entry_ids, saved.cells),
         None if origin.version == 0 => return Ok(LedgerPosition::default()),
         None => {
             let ids = match super::row_version_ledger_entry_ids(
@@ -117,7 +117,7 @@ pub(super) async fn get_ledger_position(
             continue;
         }
         if let Some(value) = values.remove(physical) {
-            result.pinned_values.insert(column.display_name.clone(), value);
+            result.pinned_values.insert(column.id.to_string(), value);
         }
         let Some(pointer) = pointers.remove(physical) else { continue };
         result.movements.push(if let Some(entry_id) = pointer {

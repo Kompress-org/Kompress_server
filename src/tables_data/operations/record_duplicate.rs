@@ -524,8 +524,9 @@ async fn plan(
                         reviewed.changes.push(DuplicateValueChange {
                             column: column.display_name.clone(),
                             field_type: super::row_history::public_type(&column.field_type.to_string()),
-                            before: super::ledger_correction::display(old),
-                            after: super::ledger_correction::display(new),
+                            before: Some(old.to_proto()),
+                            after: Some(new.to_proto()),
+                            retained_manual: None,
                         });
                     }
                 }

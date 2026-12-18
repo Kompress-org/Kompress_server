@@ -4,11 +4,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use common::proto::kompress::common::CellValue;
 use common::proto::kompress::tables_data::{
     LookupRestoreChange, LookupRestoreRequest, LookupRestoreResponse, LookupRestoreRow,
 };
 use sha2::{Digest, Sha256};
-use sqlx::{Acquire, Postgres, Row, Transaction, ValueRef};
+use sqlx::{Acquire, Postgres, Row, Transaction};
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
@@ -18,9 +19,8 @@ use crate::auth::rbac::{self, action};
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
-use crate::column_types::column_text::{column_text, reads_natively};
+use crate::catalog::shared::cell::{Cell, read_cast};
 use crate::column_types::row_currency::{CurrencySources, currency_on_row, currency_select_items};
-use crate::column_types::temporal::InstantText;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer};
@@ -28,7 +28,13 @@ use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, rec
 use crate::tables_data::row_locks::{self, FreezeState, OwnerChain, RowMutationKind};
 
 const MAX_ROOTS: usize = 500;
-type Values = BTreeMap<i64, BTreeMap<String, Option<String>>>;
+#[derive(Default, PartialEq, serde::Serialize)]
+struct ProjectedValue {
+    cell: Option<CellValue>,
+    label: Option<String>,
+}
+
+type Values = BTreeMap<i64, BTreeMap<String, ProjectedValue>>;
 
 struct Batch {
     table_id: i64,
@@ -230,7 +236,7 @@ impl Batch {
         let mut select = vec!["live.id".to_owned()];
         for col in outputs.clone() {
             let name = quote(&col.physical_name);
-            let cast = if reads_natively(&col.field_type) { "" } else { "::TEXT" };
+            let cast = read_cast(&col.field_type);
             select.push(format!("live.{name}{cast} AS {name}"));
         }
         select.extend(currency_select_items(outputs.clone(), "live.", &currencies)?);
@@ -245,29 +251,15 @@ impl Batch {
             let mut fields = BTreeMap::new();
             for col in outputs.clone() {
                 let name = &col.physical_name;
-                let value = if row.try_get_raw(name.as_str()).map_err(internal)?.is_null() {
-                    None
-                } else {
-                    let currency = currency_on_row(
-                        &row, &col.field_type, col.currency.as_deref(), &col.row_currency,
-                    )?;
-                    Some(column_text(
-                        &row, name, &col.display_name, Some(&col.field_type),
-                        currency.as_deref(), InstantText::Canonical,
-                    )?)
-                };
-                fields.insert(name.clone(), value);
+                let currency = currency_on_row(
+                    &row, &col.field_type, col.currency.as_deref(), &col.row_currency,
+                )?;
+                let cell = Cell::read(&row, name, &col.field_type, currency.as_deref())?;
+                fields.insert(name.clone(), ProjectedValue { cell: Some(cell.to_proto()), label: None });
             }
             if let Some(links) = labels.get(&id) {
                 for (column, parts) in links {
-                    let label = parts.join(" · ");
-                    // A projected link can change identity even when both
-                    // linked rows have the same display text.
-                    let value = match fields.get(column) {
-                        Some(Some(key)) => format!("{label} (#{key})"),
-                        _ => label,
-                    };
-                    fields.insert(column.clone(), Some(value));
+                    fields.entry(column.clone()).or_default().label = Some(parts.join(" · "));
                 }
             }
             values.insert(id, fields);
@@ -314,14 +306,16 @@ impl Batch {
             let live = after.get(&id).ok_or_else(stale)?;
             let mut changes = Vec::new();
             for col in &self.columns {
-                let before = held.get(&col.physical_name).cloned().flatten();
-                let after = live.get(&col.physical_name).cloned().flatten();
+                let before = held.get(&col.physical_name);
+                let after = live.get(&col.physical_name);
                 if before != after {
                     changes.push(LookupRestoreChange {
                         column: col.display_name.clone(),
                         field_type: col.field_type.to_string(),
-                        before,
-                        after,
+                        before: before.and_then(|v| v.cell.clone()),
+                        after: after.and_then(|v| v.cell.clone()),
+                        before_label: before.and_then(|v| v.label.clone()),
+                        after_label: after.and_then(|v| v.label.clone()),
                     });
                 }
             }

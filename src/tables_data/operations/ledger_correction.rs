@@ -133,19 +133,12 @@ impl Table {
             row.changes.push(DuplicateValueChange {
                 column: column.display_name.clone(),
                 field_type: row_history::public_type(&column.field_type.to_string()),
-                before: display(old),
-                after: display(new),
+                before: Some(old.to_proto()),
+                after: Some(new.to_proto()),
+                retained_manual: None,
             });
         }
         row
-    }
-}
-
-pub(super) fn display(value: &Cell) -> Option<String> {
-    match value {
-        Cell::Empty => None,
-        Cell::Money(money) => Some(format!("{value} {}", money.currency().iso_alpha_code)),
-        _ => Some(value.to_string()),
     }
 }
 

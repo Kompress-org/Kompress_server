@@ -91,6 +91,19 @@ impl Cell {
         )
     }
 
+    /// Decode canonical snapshot storage using the schema captured with the value.
+    /// Empty text is distinct from SQL NULL. Stored instants already have an offset.
+    pub(crate) fn from_snapshot(
+        value: Option<&str>, field_type: &FieldType, currency: Option<&str>, column: &str,
+    ) -> Result<Self, Status> {
+        let Some(value) = value else { return Ok(Self::Empty) };
+        match Storage::of(field_type) {
+            Some(Storage::Text) => Ok(Self::Text(value.to_owned())),
+            Some(Storage::Temporal(_)) => Ok(Self::Temporal(value.to_owned())),
+            _ => Self::parse(value, field_type, currency, column),
+        }
+    }
+
     /// Reads a value of an imported file for its column. The text of a
     /// module reference, a column a module binding reads as `text_input`,
     /// and of a link label is kept for the resolvers of the write: see

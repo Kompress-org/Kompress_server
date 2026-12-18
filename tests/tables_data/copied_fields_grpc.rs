@@ -51,9 +51,9 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     let mut reset = review(&f, negotiated, "purchase", CopiedFieldAction::ResetOverride).await;
     let preview = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
     let field = preview.fields.iter().find(|field| field.column == "purchase").unwrap();
-    assert_eq!(field.manual.as_deref(), Some("100.00 EUR"));
-    assert_eq!(field.copied.as_deref(), Some("150.00 EUR"));
-    assert_eq!(field.after.as_deref(), Some("150.00 EUR"));
+    assert_eq!(field.manual, Some(money_cell("100.00", "EUR")));
+    assert_eq!(field.copied, Some(money_cell("150.00", "EUR")));
+    assert_eq!(field.after, Some(money_cell("150.00", "EUR")));
     reset.preview_token = preview.preview_token;
     service.apply_copied_fields(authenticated(admin, reset)).await.unwrap();
     assert_eq!(f.read("lines", negotiated, "purchase").await, "150.00");
@@ -81,10 +81,10 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     let first = service.preview_copied_fields(authenticated(admin, request.clone())).await.unwrap().into_inner();
     let term = first.fields.iter().find(|field| field.column == "purchase").unwrap();
     assert_eq!((term.source_version, term.latest_version), (1, 2));
-    assert_eq!(term.copied.as_deref(), Some("150"));
-    assert_eq!(term.latest.as_deref(), Some("200"));
-    assert_eq!(term.manual.as_deref(), Some("130"));
-    assert_eq!(term.after.as_deref(), Some("130"));
+    assert_eq!(term.copied, Some(integer(150)));
+    assert_eq!(term.latest, Some(integer(200)));
+    assert_eq!(term.manual, Some(integer(130)));
+    assert_eq!(term.after, Some(integer(130)));
     assert_eq!(f.revision("lines", line).await, request.expected_revision);
     assert!(!first.preview_token.is_empty());
     // Changing the source without editing the line invalidates the preview.
@@ -106,7 +106,7 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     let result = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
     let term = result.fields.iter().find(|field| field.column == "purchase").unwrap();
     assert_eq!((term.source_version, term.latest_version), (2, 3));
-    assert_eq!(term.after.as_deref(), Some("250"));
+    assert_eq!(term.after, Some(integer(250)));
     assert_eq!(result.fields.iter().find(|field| field.column == "sale").unwrap().source_version, 1);
     reset.preview_token = result.preview_token;
     service.apply_copied_fields(authenticated(admin, reset)).await.unwrap();
@@ -149,8 +149,8 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     let stock = result.fields.iter().find(|field| field.column == "quantity").unwrap();
     assert_eq!(stock.source_version, stock.latest_version);
     assert_ne!(stock.source_entry_id, stock.latest_entry_id);
-    assert_eq!(stock.copied.as_deref(), Some("100"));
-    assert_eq!(stock.after.as_deref(), Some("90"));
+    assert_eq!(stock.copied, Some(integer(100)));
+    assert_eq!(stock.after, Some(integer(90)));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     request.preview_token = result.preview_token;
     service.apply_copied_fields(authenticated(admin, request)).await.unwrap();
@@ -161,5 +161,5 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     let new = next.fields.iter().find(|field| field.column == "quantity").unwrap();
     assert_eq!(new.source_entry_id, stock.latest_entry_id);
     assert_ne!(new.latest_entry_id, new.source_entry_id);
-    assert_eq!(new.after.as_deref(), Some("85"));
+    assert_eq!(new.after, Some(integer(85)));
 }

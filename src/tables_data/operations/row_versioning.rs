@@ -442,15 +442,13 @@ async fn load_row_snapshot(
     })
 }
 
-pub(super) async fn ledger_balances(
+pub(super) async fn ledger_column_names(
     conn: &mut sqlx::PgConnection,
     table_id: i64,
     columns: &[TableColumnMapping],
-    row: &sqlx::postgres::PgRow,
-) -> Result<PhysicalRow<Cell>, Status> {
-    let mut balances = PhysicalRow::from_storage(std::collections::HashMap::new());
+) -> Result<BTreeSet<String>, Status> {
     if !columns.iter().any(|column| column.field_type.is_numeric()) {
-        return Ok(balances);
+        return Ok(BTreeSet::new());
     }
     let stored = crate::catalog::repo::tables::columns_by_id(conn, table_id)
         .await
@@ -459,14 +457,24 @@ pub(super) async fn ledger_balances(
     let declarations: Vec<ColumnDefinition> =
         serde_json::from_value(stored).map_err(crate::error::internal)?;
     if !declarations.iter().any(|column| column.quantity_ledger) {
-        return Ok(balances);
+        return Ok(BTreeSet::new());
     }
     let names = ColumnNames::from_mappings(columns)?;
-    let physical = declarations
+    declarations
         .iter()
         .filter(|column| column.quantity_ledger)
-        .map(|column| names.physical(&column.name))
-        .collect::<Result<BTreeSet<_>, _>>()?;
+        .map(|column| names.physical(&column.name).map(str::to_owned))
+        .collect()
+}
+
+pub(super) async fn ledger_balances(
+    conn: &mut sqlx::PgConnection,
+    table_id: i64,
+    columns: &[TableColumnMapping],
+    row: &sqlx::postgres::PgRow,
+) -> Result<PhysicalRow<Cell>, Status> {
+    let mut balances = PhysicalRow::from_storage(std::collections::HashMap::new());
+    let physical = ledger_column_names(conn, table_id, columns).await?;
     for column in columns {
         let name = column.physical_name.as_str();
         if !physical.contains(name) {

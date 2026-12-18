@@ -48,10 +48,10 @@ pub(crate) struct LinkPosition {
     pub id: i64,
     pub version: i64,
     pub ledger_entry_ids: BTreeMap<String, Option<i64>>,
-    // Physical values retain SQL nulls and exact numeric precision. Display
-    // strings use the server's canonical money and temporal representations.
+    // The SQL projection reads physical values. The client receives the
+    // corresponding captured cells, including their original currency.
     pub values: Value,
-    pub display: BTreeMap<String, String>,
+    pub cells: BTreeMap<String, common::proto::kompress::common::CellValue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub currencies: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -335,13 +335,13 @@ async fn capture(
             .map(serde_json::from_value).transpose().map_err(internal)?.unwrap_or_default();
         return Ok(Some(LinkPosition {
             table, id, version: requested, ledger_entry_ids, links, label: None,
-            values: json!({}), currencies: BTreeMap::new(), display: BTreeMap::new(),
+            values: json!({}), currencies: BTreeMap::new(), cells: BTreeMap::new(),
         }));
     }
     let Some(version) = version else { return Ok(None) };
     let mut position = LinkPosition {
         table, id, version, ledger_entry_ids: BTreeMap::new(), label: None,
-        values: json!({}), currencies: BTreeMap::new(), display: BTreeMap::new(), links: BTreeMap::new(),
+        values: json!({}), currencies: BTreeMap::new(), cells: BTreeMap::new(), links: BTreeMap::new(),
     };
     if !path.ancestors.insert((table, id)) {
         return Ok(Some(position));
@@ -358,26 +358,29 @@ async fn capture(
     fields.extend(projections);
     if !fields.is_empty() {
         let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
-        let currencies = crate::column_types::row_currency::CurrencySources::load(
-            &mut *conn, table, &mappings,
-        ).await?;
-        let columns = mappings.into_iter().filter(|c| fields.contains(&c.physical_name)).collect::<Vec<_>>();
-        let selection = crate::tables_data::source_string_select(&columns, &[], "src", &currencies)?;
+        use crate::catalog::shared::{
+            cell::Cell, row_data::{read_stored_row, stored_row_select},
+        };
+        let types = mappings.iter().filter(|column| fields.contains(&column.physical_name))
+            .map(|column| (column.physical_name.clone(), column.field_type.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
+        let required = types.keys().cloned().collect();
+        let (selection, _) = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {selection} FROM {} src WHERE src.id = $1", source.read_sql(),
         )))
         .bind(id).fetch_one(&mut *conn).await.map_err(internal)?;
-        let values = crate::tables_data::source_row_strings(&row, &columns, &[])?;
-        for column in &columns {
-            use sqlx::ValueRef;
+        let mut balances = read_stored_row(&row, &required, &types, &mappings)?;
+        for column in &mappings {
             let name = &column.physical_name;
-            let Some(text) = values.get(name) else { continue };
-            position.values[name.as_str()] = if row.try_get_raw(name.as_str()).map_err(internal)?.is_null() {
-                Value::Null
-            } else {
-                Value::String(text.clone())
+            let Some(cell) = balances.get(name) else { continue };
+            // Both the SQL projection and the historical API come from the same
+            // typed read. Only the SQL projection needs a scalar JSON value.
+            position.values[name.as_str()] = match cell {
+                Cell::Empty => Value::Null,
+                _ => Value::String(cell.to_string()),
             };
-            position.display.insert(name.clone(), text.clone());
+            position.cells.insert(name.clone(), cell.to_proto());
             if column.field_type.is_money() && column.row_currency.is_row_money()
                 && let Some(currency) = crate::column_types::row_currency::currency_on_row(
                     &row, &column.field_type, column.currency.as_deref(), &column.row_currency,
@@ -386,7 +389,8 @@ async fn capture(
                 position.currencies.insert(name.clone(), currency);
             }
         }
-        let balances = super::row_versioning::ledger_balances(conn, table, &columns, &row).await?;
+        let ledger_columns = super::row_versioning::ledger_column_names(conn, table, &mappings).await?;
+        balances.retain(|name, _| ledger_columns.contains(name));
         if !balances.is_empty() {
             position.ledger_entry_ids = crate::ledgers::numeric::ledger::column_entry_ids(
                 conn, source.schema_id, table, id, &balances,
@@ -394,7 +398,7 @@ async fn capture(
         }
     }
     position.links = Box::pin(capture_links(conn, table, &source, id, path)).await?;
-    if !position.links.is_empty() || !position.display.is_empty() {
+    if !position.links.is_empty() || !position.cells.is_empty() {
         use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
         position.label = label_rows(
             conn, table, &[(id, 0)], None, MAX_DEPTH - 1, crate::column_types::temporal::InstantText::Canonical,

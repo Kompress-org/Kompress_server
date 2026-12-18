@@ -40,6 +40,17 @@ pub(super) struct Field {
 }
 
 impl Field {
+    pub(super) fn cell(&self, value: Option<&str>) -> Result<crate::catalog::shared::cell::Cell, Status> {
+        let kind = crate::table_definition::models::decode_field_type(&self.field_type, &self.name).map_err(internal)?;
+        crate::catalog::shared::cell::Cell::from_snapshot(value, &kind, self.currency.as_deref(), &self.name)
+    }
+
+    pub(super) fn public_cell(
+        &self, aliases: &OutputAliases, current_name: &str,
+    ) -> Result<crate::catalog::shared::cell::Cell, Status> {
+        self.cell(self.public_value(aliases, current_name).as_deref())
+    }
+
     pub(super) fn public_value(&self, aliases: &OutputAliases, current_name: &str) -> Option<String> {
         let value = self.value.as_ref()?;
         Some(aliases.get(current_name).and_then(|options| options.get(value)).unwrap_or(value).clone())
@@ -202,6 +213,8 @@ pub(super) fn saved_fields(
         Some(schema) => serde_json::from_value(schema.clone()).map_err(crate::error::data_loss)?,
         None => columns.iter().filter(|c| {
             !common::system_column::is_internal_column(&c.physical_name)
+                // Without a descriptor we cannot prove the original currency.
+                && !c.field_type.is_money()
                 && snapshot.get(&c.physical_name).is_some()
         }).map(|column| Field {
             id: column.id,
@@ -230,20 +243,23 @@ fn present(
     fields: Vec<Field>,
     columns: &[TableColumnMapping],
     visibility: &crate::capabilities::ColumnVisibility,
-) -> Vec<RowHistoryField> {
+) -> Result<Vec<RowHistoryField>, Status> {
     let mut current: BTreeMap<_, _> = columns.iter().filter(|column| {
         !common::system_column::is_internal_column(&column.physical_name)
             && visibility.is_visible(&column.display_name)
     }).map(|column| (column.id, column)).collect();
-    let mut out: Vec<_> = fields.into_iter().map(|field| RowHistoryField {
-        key: field.id.to_string(),
-        name: field.name,
-        field_type: public_type(&field.field_type),
-        value: field.display_alias.or(field.value),
-        unavailable: false,
-        current_name: current.remove(&field.id).map(|column| column.display_name.clone()),
-        currency: field.currency,
-    }).collect();
+    let mut out = Vec::with_capacity(fields.len());
+    for field in fields {
+        let cell = field.cell(field.display_alias.as_deref().or(field.value.as_deref()))?;
+        out.push(RowHistoryField {
+            key: field.id.to_string(),
+            name: field.name,
+            field_type: public_type(&field.field_type),
+            value: Some(cell.to_proto()),
+            unavailable: false,
+            current_name: current.remove(&field.id).map(|column| column.display_name.clone()),
+        });
+    }
     out.extend(current.values().map(|column| RowHistoryField {
         key: column.id.to_string(),
         name: column.display_name.clone(),
@@ -251,9 +267,8 @@ fn present(
         field_type: column.field_type.name().to_owned(),
         value: None,
         unavailable: true,
-        currency: column.currency.clone(),
     }));
-    out
+    Ok(out)
 }
 
 async fn links(
@@ -389,7 +404,7 @@ pub(crate) async fn get(
     Ok(RowHistoryResponse {
         current_version,
         schema_captured,
-        fields: present(fields, &columns, &visibility),
+        fields: present(fields, &columns, &visibility)?,
         versions: versions.into_iter().map(|(version, saved_at)| RowHistoryVersion {
             version, saved_at: saved_at.to_jiff().to_string(),
         }).collect(),
@@ -419,6 +434,7 @@ mod tests {
 
     #[test]
     fn history_keeps_saved_option_labels_and_restore_uses_current_public_input() {
+        use crate::catalog::shared::cell::Cell;
         let saved = json!({
             "col_1": "internal",
             "$history_fields": [
@@ -432,9 +448,38 @@ mod tests {
             ("internal".into(), "Prepared".into()),
         ]))]);
         assert_eq!(fields[0].public_value(&aliases, "Stage").as_deref(), Some("Prepared"));
-        assert_eq!(present(fields, &columns, &visibility)[0].value.as_deref(), Some("Ready"));
+        assert_eq!(present(fields, &columns, &visibility).unwrap()[0].value, Some(Cell::Text("Ready".into()).to_proto()));
         assert_eq!(public_type("instant(3)"), "instant");
         assert_eq!(public_type("link(hidden)"), "link");
+    }
+
+    #[test]
+    fn history_uses_the_captured_currency_and_distinguishes_empty_text_from_null() {
+        use common::proto::kompress::common::cell_value::Kind;
+        let saved = json!({
+            "price": "150.00", "note": "", "quantity": null,
+            "$history_fields": [
+                {"id": 1, "name": "Price", "physical": "price", "field_type": "money", "currency": "EUR"},
+                {"id": 2, "name": "Note", "physical": "note", "field_type": "text"},
+                {"id": 3, "name": "Count", "physical": "quantity", "field_type": "int"}
+            ]
+        });
+        let mut current = column(1, "Price");
+        current.field_type = common::field_type::FieldType::Money;
+        current.currency = Some("USD".into());
+        let columns = [current];
+        let visibility = crate::capabilities::ColumnVisibility::default();
+        let fields = present(saved_fields(&saved, &columns, &visibility).unwrap(), &columns, &visibility).unwrap();
+        let kind = |index: usize| fields[index].value.as_ref().unwrap().kind.clone().unwrap();
+        assert!(matches!(kind(0), Kind::Money(m) if m.amount == "150.00" && m.currency == "EUR"));
+        assert_eq!(kind(1), Kind::Text(String::new()));
+        assert!(matches!(kind(2), Kind::Empty(_)));
+
+        let missing_currency = json!({ "col_1": "150.00" });
+        let unknown = saved_fields(&missing_currency, &columns, &visibility).unwrap();
+        let unavailable = present(unknown, &columns, &visibility).unwrap();
+        assert!(unavailable[0].unavailable);
+        assert!(unavailable[0].value.is_none());
     }
 
     #[test]
@@ -451,14 +496,16 @@ mod tests {
         let columns = [column(1, "New"), column(3, "Nullable"), column(4, "Reused"), column(5, "Hidden")];
         let mut visibility = crate::capabilities::ColumnVisibility::default();
         visibility.hide("Hidden");
-        let fields = present(saved_fields(&saved, &columns, &visibility).unwrap(), &columns, &visibility);
+        use crate::catalog::shared::cell::Cell;
+        let fields = present(saved_fields(&saved, &columns, &visibility).unwrap(), &columns, &visibility).unwrap();
         assert_eq!(fields.len(), 4);
         assert_eq!(fields[0].name, "Old");
         assert_eq!(fields[0].current_name.as_deref(), Some("New"));
-        assert_eq!(fields[1].value.as_deref(), Some("removed"));
+        assert_eq!(fields[1].value, Some(Cell::Text("removed".into()).to_proto()));
         assert_eq!(fields[1].current_name, None);
         assert!(!fields[2].unavailable);
-        assert_eq!(fields[2].value, None);
+        assert_eq!(fields[2].value, Some(Cell::Empty.to_proto()));
+        assert_eq!(fields[3].value, None);
         assert!(fields[3].unavailable);
         assert_ne!(fields[1].key, fields[3].key);
     }

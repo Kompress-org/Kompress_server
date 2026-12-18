@@ -206,8 +206,8 @@ impl Edit {
             changes.push(RowRestoreChange {
                 copy_before, copy_after,
                 column: before.name.clone(),
-                before: before.public_value(&table.aliases, &before.name),
-                after: now.public_value(&table.aliases, &before.name),
+                before: Some(before.public_cell(&table.aliases, &before.name)?.to_proto()),
+                after: Some(now.public_cell(&table.aliases, &before.name)?.to_proto()),
                 field_type: row_history::public_type(&before.field_type),
                 source_changed,
             });
@@ -384,8 +384,9 @@ async fn prepare(
         changes.push(RowRestoreChange {
             copy_before, copy_after,
             column: column.display_name.clone(),
-            before: now.public_value(&table.aliases, &column.display_name),
-            after, field_type: column.field_type.name().to_owned(), source_changed,
+            before: Some(now.public_cell(&table.aliases, &column.display_name)?.to_proto()),
+            after: Some(old.cell(after.as_deref())?.to_proto()),
+            field_type: column.field_type.name().to_owned(), source_changed,
         });
     }
     // Reject a change to an invisible or incompatible copied field. Otherwise

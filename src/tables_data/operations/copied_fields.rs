@@ -17,7 +17,6 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::computed_value::ComputedValues;
-use super::ledger_correction::display;
 use super::link_positions::{self, LinkPosition, Positions};
 use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
 use super::{ledger_review, put_table_data, row_history};
@@ -71,7 +70,7 @@ impl Term {
         if let Some(fields) = own.values.as_object_mut() {
             fields.retain(|key, _| key == name);
         }
-        own.display.retain(|key, _| key == name);
+        own.cells.retain(|key, _| key == name);
         own.currencies.retain(|key, _| key == name);
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
@@ -118,7 +117,7 @@ fn source_details(
         version: position.version,
         entry_id: position.ledger_entry_ids.get(column).copied().flatten(),
         overridden,
-        underlying_value: if overridden { copied.and_then(display) } else { None },
+        underlying_value: if overridden { copied.map(Cell::to_proto) } else { None },
     }
 }
 
@@ -255,8 +254,10 @@ pub(super) fn underlying_changes(
         Some(DuplicateValueChange {
             column: column.display_name.clone(),
             field_type: row_history::public_type(&column.field_type.to_string()),
-            before: display(&old.copied),
-            after: display(&new.copied),
+            before: Some(old.copied.to_proto()),
+            after: Some(new.copied.to_proto()),
+            retained_manual: (!new.stored.is_empty() && old.stored.same_value(&new.stored))
+                .then(|| new.stored.to_proto()),
         })
     }).collect()
 }
@@ -552,10 +553,10 @@ pub(crate) async fn run(
                 source_id: position.id,
                 source_version: position.version,
                 latest_version: new.version,
-                copied: display(copied),
-                manual: display(manual),
-                latest: display(latest_value),
-                after: display(after),
+                copied: Some(copied.to_proto()),
+                manual: (!manual.is_empty()).then(|| manual.to_proto()),
+                latest: Some(latest_value.to_proto()),
+                after: Some(after.to_proto()),
                 source_entry_id: position.ledger_entry_ids.get(&field.source_column).copied().flatten(),
                 latest_entry_id: new.ledger_entry_ids.get(&field.source_column).copied().flatten(),
             });
@@ -602,7 +603,7 @@ pub(crate) async fn run(
     let after = table.read(&mut tx, id).await?;
     for field in &result.fields {
         let name = names.physical(&field.column)?;
-        if display(&after.values[name]) != field.after { return Err(unsupported()) }
+        if Some(after.values[name].to_proto()) != field.after { return Err(unsupported()) }
     }
     result.changes = table.changes(id, &before, &after, false).changes;
     result.ledgers = effects.changes;
@@ -685,7 +686,7 @@ mod tests {
         let cost = term("purchase", "price");
         let root = json!({
             "table": 2, "id": 3, "version": 1, "ledger_entry_ids": {"stock": 54, "price": 41},
-            "values": {"stock": "115", "price": "150"}, "display": {}, "links": {}
+            "values": {"stock": "115", "price": "150"}, "cells": {}, "links": {}
         });
         let mut latest: LinkPosition = serde_json::from_value(root.clone()).unwrap();
         latest.version = 2;

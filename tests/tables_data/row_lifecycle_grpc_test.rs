@@ -834,8 +834,8 @@ async fn lookup_restore_reviews_explicit_rows_and_rejects_stale_or_replayed_prev
     assert_eq!(preview.rows.iter().map(|row| row.id).collect::<Vec<_>>(), ids[..2]);
     for row in &preview.rows {
         let change = row.changes.iter().find(|field| field.column == "Delivery city").unwrap();
-        assert_eq!(change.before.as_deref(), Some("Bratislava"));
-        assert_eq!(change.after.as_deref(), Some("Prague"));
+        assert_eq!(change.before, Some(text("Bratislava")));
+        assert_eq!(change.after, Some(text("Prague")));
     }
     request.preview_token = preview.preview_token;
     assert_code(service.restore_lookups(authenticated(reader, request.clone())).await, Code::PermissionDenied);
@@ -1035,8 +1035,8 @@ async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_pre
     assert_eq!(review.rows[1].changes.len(), 1);
     let change = &review.rows[1].changes[0];
     assert_eq!(change.column, "name at sale");
-    assert_eq!(change.before.as_deref(), Some("Laptop"));
-    assert_eq!(change.after.as_deref(), Some("Workstation"));
+    assert_eq!(change.before, Some(text("Laptop")));
+    assert_eq!(change.after, Some(text("Workstation")));
     args.preview_token = review.preview_token;
     service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap();
     let refreshed = duplicate_ids(&f, "lines").await[2];
@@ -1084,8 +1084,9 @@ async fn duplicate_keeps_negotiated_prices_when_remapping_owners_and_refreshing_
         assert!(line.changes.is_empty());
         assert_eq!(line.underlying_copies.len(), if refresh_copied { 2 } else { 1 });
         let purchase = line.underlying_copies.iter().find(|c| c.column == "purchase").unwrap();
-        assert_eq!(purchase.before.as_deref(), Some("150.00 EUR"));
-        assert_eq!(purchase.after.as_deref(), Some("200.00 EUR"));
+        assert_eq!(purchase.before, Some(eur("150.00")));
+        assert_eq!(purchase.after, Some(eur("200.00")));
+        assert_eq!(purchase.retained_manual, Some(eur("130.00")));
         args.preview_token = review.preview_token;
         let copy = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
         let id = *duplicate_ids(&f, "lines").await.last().unwrap();
@@ -1228,8 +1229,8 @@ async fn restore_preview_is_revision_bound_and_restoration_preserves_both_genera
         reader, restore(review.preview_token.clone()).into_inner(),
     )).await, Code::PermissionDenied);
     assert_eq!(review.changes.len(), 1);
-    assert_eq!(review.changes[0].before.as_deref(), Some("second"));
-    assert_eq!(review.changes[0].after.as_deref(), Some("first"));
+    assert_eq!(review.changes[0].before, Some(text("second")));
+    assert_eq!(review.changes[0].after, Some(text("first")));
     assert_eq!(f.read(table, id, "name").await, "second");
 
     f.put(table, id, vec![("name", text("intervening"))]).await.unwrap();
@@ -1240,7 +1241,7 @@ async fn restore_preview_is_revision_bound_and_restoration_preserves_both_genera
     assert_eq!(f.read(table, id, "name").await, "first");
     let previous = service.get_row_history(history(2)).await.unwrap().into_inner();
     assert_eq!(previous.versions.len(), 2);
-    assert!(previous.fields.iter().any(|field| field.value.as_deref() == Some("intervening")));
+    assert!(previous.fields.iter().any(|field| field.value == Some(text("intervening"))));
     assert_eq!(old.fields, service.get_row_history(history(1)).await.unwrap().into_inner().fields);
     assert_code(service.restore_row_version(restore(fresh.preview_token)).await, Code::FailedPrecondition);
     f.freeze(table, id).await.unwrap();
@@ -1256,7 +1257,10 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
     let f = Fixture::new().await;
     let (goods, moves, id) = ledger_goods(&f).await;
     f.define("receipts", vec![copied("product", &goods.table_name)]).await;
-    let post = |n| vec![("goods", link_cell(id)), ("count", integer(n))];
+    let post = |n| vec![
+        ("goods", link_cell(id)), ("count", integer(n)),
+        ("amount", crate::common::money_cell(&format!("{n}.25"), "EUR")),
+    ];
     f.post(&moves, post(3)).await.unwrap();
     let first = f.post("receipts", vec![("product", link_cell(id))]).await.unwrap();
     f.post(&moves, post(5)).await.unwrap();
@@ -1265,8 +1269,13 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
     let admin = actor(&f, "ledger_history_admin", rbac::ADMIN).await;
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let history = service.get_row_history(authenticated(admin, GetTableDataVersionRequest {
+        profile_name: f.profile.clone(), table_name: goods.table_name.clone(), id, version: 0,
+    })).await.unwrap().into_inner();
+    let stock_key = &history.fields.iter().find(|field| field.name == "stock").unwrap().key;
     let mut entries = Vec::new();
-    for (receipt, version, balance) in [(first, 1, "3"), (second, 0, "8")] {
+    let cost_key = &history.fields.iter().find(|field| field.name == "cost").unwrap().key;
+    for (receipt, version, balance, amount) in [(first, 1, 3, "3.25"), (second, 0, 8, "8.50")] {
         let request = LedgerPositionRequest {
             origin: Some(GetTableDataVersionRequest {
                 profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt, version,
@@ -1275,9 +1284,12 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
         };
         let position = service.get_ledger_position(authenticated(admin, request)).await.unwrap().into_inner();
         assert_eq!(position.row_id, id);
-        assert_eq!(position.pinned_values["stock"], balance);
+        assert_eq!(position.pinned_values[stock_key], integer(balance));
+        let cost = position.movements.iter().find(|m| m.column == "cost").unwrap();
+        assert_eq!(position.pinned_values[cost_key], crate::common::money_cell(amount, "EUR"));
+        assert_eq!(cost.balance, Some(crate::common::money_cell(amount, "EUR")));
         let stock = position.movements.iter().find(|m| m.column == "stock").unwrap();
-        assert_eq!(stock.balance, balance);
+        assert_eq!(stock.balance, Some(crate::common::decimal_cell(balance)));
         entries.push(stock.entry_id.unwrap());
         assert!(position.movements.iter().any(|m| m.column == "weight" && m.entry_id.is_none()));
     }
@@ -1313,7 +1325,7 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
         expected_affected_profiles: Vec::new(),
         owner_move: Some(OwnerMoveReview {
             destination_id: next, destination_revision, preview_token: String::new(),
-            expected_values: [("item".into(), product.into())].into(),
+            expected_values: [("item".into(), text(product))].into(),
         }),
     });
     let old = f.revision("cards", next).await;
@@ -1331,9 +1343,15 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
     assert_eq!(f.read("receipts", id, "item").await, "A");
     let preview = service.preview_owner_move(request(current, "C")).await.unwrap().into_inner();
     assert!(preview.changes.iter().any(|change| change.column == "item"
-        && change.before.as_deref() == Some("A") && change.after.as_deref() == Some("C")));
+        && change.before == Some(text("A")) && change.after == Some(text("C"))));
     assert_eq!(f.read("receipts", id, "item").await, "A");
     assert_code(service.put_table_data_confirmed(request(current, "C")).await, Code::Aborted);
+    let mut changed = request(current, "C");
+    let review = changed.get_mut().owner_move.as_mut().unwrap();
+    review.preview_token = preview.preview_token.clone();
+    review.expected_values.clear();
+    assert_code(service.put_table_data_confirmed(changed).await, Code::Aborted);
+    assert_eq!(f.read("receipts", id, "card").await, first.to_string());
     let mut apply = request(current, "C");
     apply.get_mut().owner_move.as_mut().unwrap().preview_token = preview.preview_token;
     service.put_table_data_confirmed(apply).await.unwrap();
@@ -1346,12 +1364,6 @@ async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_ed
         OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
     };
     use super::lifecycle_policy_test::{integer, ledger_goods};
-    let mut changed = request(current, "C");
-    let review = changed.get_mut().owner_move.as_mut().unwrap();
-    review.preview_token = preview.preview_token.clone();
-    review.expected_values.clear();
-    assert_code(service.put_table_data_confirmed(changed).await, Code::Aborted);
-    assert_eq!(f.read("receipts", id, "card").await, first.to_string());
     use crate::common::link_cell;
     let f = Fixture::new().await;
     let (goods, receipts, first) = ledger_goods(&f).await;
@@ -1377,10 +1389,10 @@ async fn ordinary_owner_move_reviews_both_stock_balances_and_binds_the_actual_ed
     });
     let preview = service.preview_owner_move(request(80, "")).await.unwrap().into_inner();
     assert_eq!(preview.ledgers.len(), 2);
-    for (card, balance) in [(first, "0"), (next, "80")] {
+    for (card, balance) in [(first, 0), (next, 80)] {
         let target = preview.ledgers.iter().find(|row| row.id == card).unwrap();
         assert!(target.changes.iter().any(|change| change.column == "stock"
-            && change.after.as_deref() == Some(balance)));
+            && change.after == Some(integer(balance))));
     }
     assert_code(service.put_table_data_confirmed(request(81, &preview.preview_token)).await, Code::Aborted);
     assert_eq!(f.read(cards, first, "stock").await, "100");
@@ -1442,7 +1454,7 @@ async fn correcting_a_receipt_and_selected_sales_checks_only_the_final_balances(
     let preview = service.preview_ledger_correction(authenticated(admin, args.clone())).await.unwrap().into_inner();
     assert!(!preview.preview_token.is_empty());
     assert!(preview.rows.iter().any(|row| row.table_name == "outgoing" && row.changes.iter()
-        .any(|c| c.column == "product" && c.before.as_deref() == Some("Chair") && c.after.as_deref() == Some("Desk"))));
+        .any(|c| c.column == "product" && c.before == Some(text("Chair")) && c.after == Some(text("Desk")))));
     args.preview_token = preview.preview_token;
     let mut tampered = args.clone();
     tampered.selections.pop();
@@ -1500,8 +1512,8 @@ async fn restore_owned_rows_binds_the_whole_tree_and_supports_an_items_only_chan
     let tree = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
     assert!(tree.changes.is_empty());
     assert_eq!(tree.items.len(), 2);
-    assert_eq!(tree.items[0].changes[0].after.as_deref(), Some("Lamp"));
-    assert_eq!(tree.items[1].changes[0].after.as_deref(), Some("Summer"));
+    assert_eq!(tree.items[0].changes[0].after, Some(text("Lamp")));
+    assert_eq!(tree.items[1].changes[0].after, Some(text("Summer")));
     assert!(!tree.preview_token.is_empty());
     assert_eq!(f.revision("orders", id).await, revision);
     assert_eq!(f.read("discounts", discount, "reason").await, "Sale");
@@ -1634,12 +1646,12 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     let change = pins.items[0].changes.iter().find(|field| field.column == "price").unwrap();
     assert!(change.source_changed);
     assert_eq!(change.before, change.after);
-    assert_eq!(change.after.as_deref(), Some("130"));
+    assert_eq!(change.after, Some(crate::common::integer_cell(130)));
     let old = change.copy_before.as_ref().unwrap();
     let restored = change.copy_after.as_ref().unwrap();
     assert!(old.overridden && restored.overridden);
-    assert_eq!(old.underlying_value.as_deref(), Some("200"));
-    assert_eq!(restored.underlying_value.as_deref(), Some("150"));
+    assert_eq!(old.underlying_value, Some(crate::common::integer_cell(200)));
+    assert_eq!(restored.underlying_value, Some(crate::common::integer_cell(150)));
     assert_eq!(restored.id, product);
     assert!(old.version > restored.version);
     f.put("lines", line, vec![("price", integer(140))]).await.unwrap();
