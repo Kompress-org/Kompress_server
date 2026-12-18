@@ -59,6 +59,11 @@ fn currency(code: Option<&str>) -> Result<Option<&'static rusty_money::iso::Curr
 }
 
 impl Field {
+    pub(super) fn can_restore_into(&self, current: &Self) -> bool {
+        self.id == current.id && self.physical == current.physical
+            && self.field_type == current.field_type && self.currency == current.currency
+    }
+
     pub(super) fn public_cell(&self, aliases: &OutputAliases, current_name: &str) -> Cell {
         if let Cell::Text(value) = &self.value
             && let Some(alias) = aliases.get(current_name).and_then(|options| options.get(value))

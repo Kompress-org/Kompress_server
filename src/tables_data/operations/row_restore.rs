@@ -307,6 +307,14 @@ async fn children(
     Ok(())
 }
 
+fn incompatible_columns(
+    historic: &BTreeMap<i64, row_history::Field>, live: &BTreeMap<i64, &row_history::Field>,
+) -> Vec<String> {
+    historic.values().filter(|old| !common::system_column::is_system_column(&old.physical))
+        .filter(|old| !live.get(&old.id).is_some_and(|now| old.can_restore_into(now)))
+        .map(|old| old.name.clone()).collect()
+}
+
 async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
@@ -315,7 +323,7 @@ async fn prepare(
     snapshot: &serde_json::Value,
     proof: &mut Vec<u8>,
     response: &mut RowRestoreResponse,
-) -> Result<Edit, Status> {
+) -> Result<Option<Edit>, Status> {
     let table = &member.table;
     let target = &table.target;
     let id = member.id;
@@ -331,6 +339,16 @@ async fn prepare(
     let historic = row_history::saved_fields(snapshot, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
+    // A selected child must be restorable in full. Only inspect columns
+    // present in the saved item, leaving later additions alone.
+    if let Some(slot) = member.slot {
+        let incompatible = incompatible_columns(&historic, &live);
+        if !incompatible.is_empty() {
+            response.items[slot].issue = RowRestoreIssue::Incompatible.into();
+            response.items[slot].incompatible_columns = incompatible;
+            return Ok(None);
+        }
+    }
     let plan = copied_fields::restore(tx, table_id, id, member.version).await?;
     let pins: HashSet<_> = plan.changed.into_iter().collect();
     let sources = plan.sources;
@@ -345,7 +363,7 @@ async fn prepare(
         let name = &column.physical_name;
         let source_changed = pins.contains(name);
         if common::system_column::is_system_column(name)
-            || old.physical != *name || old.field_type != now.field_type || old.currency != now.currency
+            || !old.can_restore_into(now)
             || (!source_changed && old.value == now.value)
         {
             continue;
@@ -416,7 +434,7 @@ async fn prepare(
         table_name: target.table_name.clone(),
         id, expected_revision: before.revision, data,
     };
-    Ok(Edit { member, before, update, pins, sources, expected })
+    Ok(Some(Edit { member, before, update, pins, sources, expected }))
 }
 
 pub(crate) async fn run(
@@ -470,9 +488,11 @@ pub(crate) async fn run(
         if request.include_owned {
             children(&mut tx, role, &member, &snapshot, &mut response, &mut pending, &mut tables).await?;
         }
-        edits.push(prepare(
+        if let Some(edit) = prepare(
             &mut tx, role, &request.profile_name, member, &snapshot, &mut proof, &mut response,
-        ).await?);
+        ).await? {
+            edits.push(edit);
+        }
     }
     let blocked = response.items.iter().any(|item| !matches!(RowRestoreIssue::try_from(item.issue), Ok(RowRestoreIssue::Unspecified)));
     if blocked || !edits.iter().any(Edit::writes) {
@@ -536,4 +556,33 @@ pub(crate) async fn run(
         }));
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn owned_items_require_all_saved_fields_even_when_other_fields_still_match() {
+        let fields = |schema: serde_json::Value| {
+            row_history::saved_fields(&json!({
+                "$history_fields": schema, "a": "original", "b": null, "c": null, "d": null, "e": null,
+            }), &[], &crate::capabilities::ColumnVisibility::default()).unwrap()
+        };
+        let saved = fields(json!([
+            {"id":1, "name":"Name", "physical":"a", "field_type":"text"},
+            {"id":2, "name":"Price", "physical":"b", "field_type":"money", "currency":"EUR"},
+            {"id":3, "name":"Count", "physical":"c", "field_type":"int"},
+            {"id":4, "name":"Removed", "physical":"d", "field_type":"text"}
+        ])).into_iter().map(|field| (field.id, field)).collect();
+        let current = fields(json!([
+            {"id":1, "name":"Renamed", "physical":"a", "field_type":"text"},
+            {"id":2, "name":"Price", "physical":"b", "field_type":"money", "currency":"USD"},
+            {"id":3, "name":"Count", "physical":"c", "field_type":"text"},
+            {"id":5, "name":"Removed", "physical":"e", "field_type":"text"}
+        ]));
+        let live = current.iter().map(|field| (field.id, field)).collect();
+        assert_eq!(incompatible_columns(&saved, &live), ["Price", "Count", "Removed"]);
+    }
 }
