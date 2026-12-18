@@ -992,6 +992,8 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         }
         let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
         assert_eq!(preview.rows[0].changes.iter().any(|change| change.column == "discount"), expected != 15);
+        let total = preview.rows[0].changes.iter().find(|change| change.column == "total");
+        assert_eq!(total.and_then(|change| change.after.clone()), (expected != 15).then_some(integer(expected * 2)));
         args.preview_token = preview.preview_token;
         if reset {
             let mut changed = args.clone();
@@ -1284,6 +1286,85 @@ async fn duplicate_keeps_negotiated_prices_when_remapping_owners_and_refreshing_
         assert_eq!(f.read("lines", id, "purchase").await, "130.00");
         assert_eq!(f.read("lines", id, "sale").await, "160.00");
     }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_reviews_a_strict_money_total_on_the_owned_line() {
+    use common::proto::kompress::{table_definition::LinkMode, table_script::PostTableScriptRequest, tables_data::RecordDuplicateRequest};
+    use super::lifecycle_policy_test::integer;
+    use crate::common::{link_cell, money_cell};
+    let f = Fixture::new().await;
+    let money = |name| common::proto::kompress::table_definition::ColumnDefinition {
+        currency: "EUR".into(), ..column(name, "money")
+    };
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("products", vec![money("price")]).await;
+    f.define("lines", vec![
+        column("order", "link(orders)"), column("product", "link(products)"),
+        projected("JNC", "product", "price", LinkMode::Copied),
+        column("PocetMJ", "int"), money("NC"),
+    ]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let lines = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, "lines").await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: lines.table_definition_id, target_column: "NC".into(),
+        script: r#"(money-mul (steel_get_column "JNC") (steel_get_column "PocetMJ"))"#.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Strict.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let order = f.post("orders", vec![("title", text("Original"))]).await.unwrap();
+    let product = f.post("products", vec![("price", money_cell("100", "EUR"))]).await.unwrap();
+    f.post("lines", vec![
+        ("order", link_cell(order)), ("product", link_cell(product)),
+        ("PocetMJ", integer(5)), ("NC", money_cell("500", "EUR")),
+    ]).await.unwrap();
+    f.put("products", product, vec![("price", money_cell("120", "EUR"))]).await.unwrap();
+    let admin = actor(&f, "duplicate_money", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id: order,
+        expected_revision: f.revision("orders", order).await, refresh_copied: true, ..Default::default()
+    };
+    let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    let total = preview.rows[1].changes.iter().find(|change| change.column == "NC").unwrap();
+    assert_eq!(total.before, Some(money_cell("500.00", "EUR")));
+    assert_eq!(total.after, Some(money_cell("600.00", "EUR")));
+    args.preview_token = preview.preview_token;
+    service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap();
+    assert_eq!(f.read("lines", duplicate_ids(&f, "lines").await[1], "NC").await, "600.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_refresh_rechecks_the_movement_when_the_balance_returns_to_the_same_value() {
+    use common::proto::kompress::tables_data::RecordDuplicateRequest;
+    use super::lifecycle_policy_test::{copied, integer, ledger_goods};
+    use crate::common::link_cell;
+
+    let f = Fixture::new().await;
+    let (goods, moves, card) = ledger_goods(&f).await;
+    let movement = |qty| vec![("goods", link_cell(card)), ("count", integer(qty))];
+    f.post(&moves, movement(10)).await.unwrap();
+    f.define("receipts", vec![copied("product", &goods.table_name)]).await;
+    let receipt = f.post("receipts", vec![("product", link_cell(card))]).await.unwrap();
+    let admin = actor(&f, "duplicate_positions", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut args = RecordDuplicateRequest {
+        profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt,
+        expected_revision: f.revision("receipts", receipt).await, refresh_copied: true, ..Default::default()
+    };
+    let preview = service.preview_record_duplicate(authenticated(admin, args.clone())).await.unwrap().into_inner();
+    assert!(preview.can_refresh_copied);
+    args.preview_token = preview.preview_token;
+    f.post(&moves, movement(5)).await.unwrap();
+    f.post(&moves, movement(-5)).await.unwrap();
+    assert_eq!(f.read(&goods.table_name, card, "stock").await, "10");
+    assert_code(service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await,
+        Code::FailedPrecondition);
+    assert_eq!(duplicate_ids(&f, "receipts").await, [receipt]);
 }
 
 #[tokio::test]

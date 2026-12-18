@@ -217,6 +217,33 @@ struct Plan {
     preview: RecordDuplicateResponse,
 }
 
+/// Sequence values consumed by a rolled-back preview cannot repeat on apply.
+/// Use negative local IDs for the rows and movements the plan itself creates,
+/// leaving every existing source ID, including nested field pins, exact.
+#[derive(Default)]
+struct GeneratedIds {
+    rows: HashMap<(i64, i64), i64>,
+    movements: HashMap<i64, i64>,
+}
+
+impl GeneratedIds {
+    fn normalize(&self, positions: &mut super::link_positions::Positions) {
+        for position in positions.values_mut() {
+            if let Some(local) = self.rows.get(&(position.table, position.id)) {
+                position.id = *local;
+                // Generated labels may include the newly allocated ID.
+                position.label = None;
+            }
+            for entry in position.ledger_entry_ids.values_mut().flatten() {
+                if let Some(local) = self.movements.get(entry) {
+                    *entry = *local;
+                }
+            }
+            self.normalize(&mut position.links);
+        }
+    }
+}
+
 /// For a chain of projected links, the physical pin is on the first stored
 /// link. Traverse columns only, so a table referencing itself is harmless.
 fn copied_roots(
@@ -265,6 +292,7 @@ async fn plan(
     let mut digest = Sha256::new();
     digest.update(payload);
     let mut written = Vec::new();
+    let mut generated = GeneratedIds::default();
     let mut root = None;
     let mut preview = RecordDuplicateResponse::default();
     let mut queue = VecDeque::from([Selection { table_id: root_id, parent: None }]);
@@ -396,6 +424,11 @@ async fn plan(
         let mut pin_columns = BTreeMap::new();
         for mapping in &columns {
             let name = &mapping.physical_name;
+            // Strict outputs are read for the before/after comparison only.
+            // They never enter the editable inputs supplied to the writer.
+            if scripts.contains_key(name) {
+                types.insert(name.clone(), mapping.field_type.clone());
+            }
             if copied.contains_key(name) {
                 if !visible.is_visible(&mapping.display_name) {
                     return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
@@ -505,7 +538,7 @@ async fn plan(
                     .unwrap_or(&original[output]);
                 terms.values.insert(output.clone(), (version.clone(), old.clone()));
             }
-            let can_refresh = !terms.values.is_empty();
+            let can_refresh = !terms.versions.is_empty();
             let item = PlannedRow {
                 original_id: id, table_name: source.relation.clone(), owner, data, terms, stored_instants,
             };
@@ -526,7 +559,24 @@ async fn plan(
             let mut reviewed = DuplicateSourceRow {
                 table_name: source.relation.clone(), id, movements, ..Default::default()
             };
-            if !copied.is_empty() || scripts.keys().any(|name| editable.contains(name)) {
+            generated.rows.insert((table_id, new_id), -id);
+            if !reviewed.movements.is_empty() {
+                let entries = sqlx::query_scalar::<_, i64>(
+                    "SELECT id FROM quantity_ledger WHERE schema_id = $1
+                     AND source_table_definition_id = $2 AND source_row_id = $3 ORDER BY id",
+                ).bind(schema_id).bind(table_id).bind(new_id)
+                    .fetch_all(&mut **tx).await.map_err(internal)?;
+                for entry in entries {
+                    let local = -(generated.movements.len() as i64) - 1;
+                    generated.movements.insert(entry, local);
+                }
+            }
+            if !links.is_empty() {
+                let mut positions = super::link_positions::stored(tx, table_id, new_id).await?;
+                generated.normalize(&mut positions);
+                digest.update(serde_json::to_vec(&positions).map_err(internal)?);
+            }
+            if !copied.is_empty() || !scripts.is_empty() || !pin_columns.is_empty() {
                 let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
                 ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
@@ -536,12 +586,15 @@ async fn plan(
                 }
                 for column in &columns {
                     let name = &column.physical_name;
-                    if !(copied.contains_key(name) || editable.contains(name) && scripts.contains_key(name)) {
+                    if !copied.contains_key(name) && !scripts.contains_key(name) {
                         continue;
                     }
                     let (old, new) = (&original[name], &saved[name]);
                     digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto())).map_err(internal)?);
                     if old != new {
+                        if !visible.is_visible(&column.display_name) {
+                            return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
+                        }
                         reviewed.changes.push(DuplicateValueChange {
                             column: column.display_name.clone(),
                             field_type: super::row_history::public_type(&column.field_type).into(),
