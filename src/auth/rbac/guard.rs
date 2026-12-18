@@ -215,6 +215,26 @@ pub async fn visible_table_definitions(
     role: &str,
     table_definition_ids: &[i64],
 ) -> Result<HashSet<i64>, Status> {
+    permitted_definitions(pool, table_definition_ids, |object| may_see_object(role, object)).await
+}
+
+/// A stream, like a row read, requires read permission on the family root.
+/// A table visible only for import or export must not receive events.
+pub(crate) async fn readable_table_definitions(
+    pool: &PgPool,
+    role: &str,
+    table_definition_ids: &[i64],
+) -> Result<HashSet<i64>, Status> {
+    permitted_definitions(pool, table_definition_ids, |object| {
+        enforce(role, object, action::READ).map_err(|error| crate::error::internal(error.to_string()))
+    }).await
+}
+
+async fn permitted_definitions(
+    pool: &PgPool,
+    table_definition_ids: &[i64],
+    permitted: impl Fn(&str) -> Result<bool, Status>,
+) -> Result<HashSet<i64>, Status> {
     let resolved = sqlx::query!(
         r#"
         SELECT definition.id, schema.name AS profile, COALESCE(root.table_name, definition.table_name) AS "root!"
@@ -237,7 +257,7 @@ pub async fn visible_table_definitions(
 
     let mut visible = HashSet::with_capacity(resolved.len());
     for (table_definition_id, profile, root) in resolved {
-        if may_see_object(role, &table_object(&profile, &root))? {
+        if permitted(&table_object(&profile, &root))? {
             visible.insert(table_definition_id);
         }
     }

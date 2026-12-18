@@ -1,11 +1,12 @@
 //! One PostgreSQL listener per database. Only committed identifiers reach the
 //! listener. Each stream filters them by active profile, actor and read grant.
+use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
     RecordChange, RecordChangeKind, WatchRecordChangesRequest,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgListener, PgPoolOptions};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -24,17 +25,23 @@ const CAPACITY: usize = 512;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Notice {
     Resync,
-    Row { table: i64, row: i64 },
+    Records { table: i64, scope: ChangeScope },
     Menu { actor: Uuid, profile: i64, table: i64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangeScope {
+    Row(i64),
+    Table,
 }
 
 fn parse(channel: &str, payload: &str) -> Option<Notice> {
     let (first, rest) = payload.split_once(':')?;
     let positive = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
     match channel {
-        CHANNEL => Some(Notice::Row {
+        CHANNEL => Some(Notice::Records {
             table: positive(first)?,
-            row: rest.parse::<i64>().ok().filter(|row| *row >= 0)?,
+            scope: if rest == "0" { ChangeScope::Table } else { ChangeScope::Row(positive(rest)?) },
         }),
         data_menu::CHANNEL => {
             let (profile, table) = rest.split_once(':')?;
@@ -98,17 +105,17 @@ impl RecordChanges {
 
 #[derive(Default)]
 struct Pending {
-    row: Option<i64>,
+    records: Option<ChangeScope>,
     menu: bool,
 }
 
 impl Pending {
     // Repeated writes to one row stay targeted. A burst across several rows
     // needs just one table invalidation.
-    fn add_row(&mut self, row: i64) {
-        self.row = Some(match self.row {
-            Some(previous) if previous != row => 0,
-            _ => row,
+    fn add(&mut self, change: ChangeScope) {
+        self.records = Some(match self.records {
+            Some(previous) if previous != change => ChangeScope::Table,
+            _ => change,
         });
     }
 }
@@ -132,7 +139,7 @@ fn collect(
     for notice in notices.take(CAPACITY) {
         match notice {
             Notice::Resync => return None,
-            Notice::Row { table, row } => pending.entry(table).or_default().add_row(row),
+            Notice::Records { table, scope } => pending.entry(table).or_default().add(scope),
             Notice::Menu { actor: user, profile: selected, table } => {
                 if actor == user && selected == profile {
                     pending.entry(table).or_default().menu = true;
@@ -141,6 +148,41 @@ fn collect(
         }
     }
     Some(pending)
+}
+
+// A row can change what another record displays or whether it is editable
+// without writing that record. Only follow readable edges, once per table.
+// A child count is a display dependency, not a change to the parent's values.
+fn expand(
+    pending: &mut BTreeMap<i64, Pending>,
+    readable: &HashSet<i64>,
+    links: &[(i64, i64, bool)],
+) {
+    pending.retain(|id, _| readable.contains(id));
+    let mut queue = pending.iter().filter_map(|(&id, p)| p.records.map(|_| id)).collect::<VecDeque<_>>();
+    if queue.is_empty() { return }
+    let mut outgoing = BTreeMap::<i64, Vec<i64>>::new();
+    let mut counts = Vec::new();
+    for &(source, target, follows) in links {
+        if !readable.contains(&source) || !readable.contains(&target) { continue }
+        if follows {
+            outgoing.entry(source).or_default().push(target);
+        } else if pending.get(&source).is_some_and(|p| p.records.is_some()) {
+            counts.push(target);
+        }
+    }
+    while let Some(source) = queue.pop_front() {
+        for target in outgoing.remove(&source).unwrap_or_default() {
+            let change = pending.entry(target).or_default();
+            if change.records.is_none() {
+                queue.push_back(target);
+            }
+            change.add(ChangeScope::Table);
+        }
+    }
+    for target in counts {
+        pending.entry(target).or_default().add(ChangeScope::Table);
+    }
 }
 
 async fn batch(
@@ -152,7 +194,7 @@ async fn batch(
 ) -> Result<Vec<RecordChange>, Status> {
     let actor = rbac::claims(request)?.sub;
     tokio::time::sleep(Duration::from_millis(40)).await;
-    let Some(pending) = collect(actor, profile, changes, first) else {
+    let Some(mut pending) = collect(actor, profile, changes, first) else {
         *changes = changes.resubscribe();
         middleware::authenticate(pool, request).await?;
         return Ok(vec![resync()]);
@@ -162,12 +204,44 @@ async fn batch(
     }
 
     let ids = pending.keys().copied().collect::<Vec<_>>();
-    let tables: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, table_name FROM active_table_definitions
-         WHERE id = ANY($1) AND (schema_id = $2 OR is_global)",
+    let changed = pending.iter().filter_map(|(&id, p)| p.records.map(|_| id)).collect::<Vec<_>>();
+    // Keep the walk in the active profile. Ownership affects restrictions even
+    // when an owner link is COPIED. An ordinary COPIED link ends the walk.
+    // UNION deduplicates edges in cyclic LOOKUP graphs.
+    let tables: Vec<(i64, String, Option<i64>, bool)> = sqlx::query_as(
+        "WITH RECURSIVE direct AS (
+             SELECT id FROM active_table_definitions
+             WHERE id = ANY($1) AND (schema_id = $2 OR is_global)
+         ), affected(id, via) AS (
+             SELECT id, NULL::bigint FROM direct WHERE id = ANY($3)
+             UNION
+             SELECT child.id, parent.id
+             FROM affected parent
+             JOIN table_definition_links link ON link.linked_table_id = parent.id
+             JOIN active_table_definitions child ON child.id = link.source_table_id
+             JOIN table_definition_columns col ON col.id = link.column_id
+             WHERE (child.schema_id = $2 OR child.is_global)
+               AND (link.mode = $4 OR col.physical_name = child.lifecycle_policy->>'owner_link_column')
+         ), events(id, via, follows) AS (
+             SELECT id, NULL::bigint, FALSE FROM direct
+             UNION ALL
+             SELECT id, via, TRUE FROM affected WHERE via IS NOT NULL
+             UNION ALL
+             SELECT DISTINCT count_col.table_definition_id, child.id, FALSE
+             FROM direct child
+             JOIN table_definition_links link ON link.source_table_id = child.id
+             JOIN table_definition_columns count_col ON count_col.child_link_column_id = link.column_id
+             WHERE child.id = ANY($3)
+               AND (count_col.scope_schema_id IS NULL OR count_col.scope_schema_id = $2)
+         )
+         SELECT t.id, t.table_name, e.via, e.follows
+         FROM events e JOIN active_table_definitions t ON t.id = e.id
+         WHERE t.schema_id = $2 OR t.is_global",
     )
     .bind(ids)
     .bind(profile)
+    .bind(changed)
+    .bind(LinkMode::Lookup as i16)
     .fetch_all(pool)
     .await
     .map_err(internal)?;
@@ -176,15 +250,25 @@ async fn batch(
     }
     middleware::authenticate(pool, request).await?;
     let role = rbac::role_of(pool, request).await?;
+    let mut names = BTreeMap::new();
+    let mut links = Vec::new();
+    for (id, name, via, follows) in tables {
+        names.insert(id, name);
+        if let Some(source) = via { links.push((source, id, follows)); }
+    }
+    let ids = names.keys().copied().collect::<Vec<_>>();
+    let readable = rbac::guard::readable_table_definitions(pool, &role, &ids).await?;
+    expand(&mut pending, &readable, &links);
     let mut visible = Vec::new();
-    for (id, table_name) in tables {
-        if !rbac::may_read_table_definition(pool, &role, id).await? {
-            continue;
-        }
-        let change = &pending[&id];
-        if let Some(row_id) = change.row {
+    for (id, change) in pending {
+        let Some(table_name) = names.remove(&id) else { continue };
+        if let Some(scope) = change.records {
+            let (kind, row_id) = match scope {
+                ChangeScope::Row(row) => (RecordChangeKind::Row, Some(row)),
+                ChangeScope::Table => (RecordChangeKind::Table, None),
+            };
             visible.push(RecordChange {
-                kind: RecordChangeKind::Row.into(),
+                kind: kind.into(),
                 table_name: table_name.clone(),
                 row_id,
             });
@@ -193,7 +277,7 @@ async fn batch(
             visible.push(RecordChange {
                 kind: RecordChangeKind::DataMenu.into(),
                 table_name,
-                row_id: 0,
+                row_id: None,
             });
         }
     }
@@ -246,7 +330,9 @@ mod tests {
 
     #[test]
     fn only_valid_invalidation_ids_cross_the_channel() {
-        assert_eq!(parse(CHANNEL, "2:0"), Some(Notice::Row { table: 2, row: 0 }));
+        assert_eq!(parse(CHANNEL, "2:0"), Some(Notice::Records { table: 2, scope: ChangeScope::Table }));
+        assert_eq!(parse(CHANNEL, "2:9223372036854775807"),
+            Some(Notice::Records { table: 2, scope: ChangeScope::Row(i64::MAX) }));
         for payload in ["0:1", "-1:2", "2:-1", "3:1:4", "2:", "2:row"] {
             assert_eq!(parse(CHANNEL, payload), None);
         }
@@ -274,7 +360,7 @@ mod tests {
     #[test]
     fn lag_or_listener_reconnect_demands_a_full_refresh() {
         let (sender, mut changes) = broadcast::channel(2);
-        let row = Notice::Row { table: 2, row: 1 };
+        let row = Notice::Records { table: 2, scope: ChangeScope::Row(1) };
         sender.send(Notice::Resync).unwrap();
         assert!(collect(Uuid::nil(), 1, &mut changes, row).is_none());
         for _ in 0..3 {
@@ -286,11 +372,41 @@ mod tests {
     #[test]
     fn coalescing_preserves_whole_table_invalidation() {
         let mut pending = Pending::default();
-        pending.add_row(12);
-        pending.add_row(12);
-        assert_eq!(pending.row, Some(12));
-        pending.add_row(6);
-        pending.add_row(7);
-        assert_eq!(pending.row, Some(0));
+        pending.add(ChangeScope::Row(12));
+        pending.add(ChangeScope::Row(12));
+        assert_eq!(pending.records, Some(ChangeScope::Row(12)));
+        pending.add(ChangeScope::Row(6));
+        pending.add(ChangeScope::Row(7));
+        assert_eq!(pending.records, Some(ChangeScope::Table));
+    }
+
+    #[test]
+    fn ownership_and_lookup_refresh_is_recursive_and_stops_at_unreadable_tables() {
+        let mut pending = BTreeMap::<i64, Pending>::new();
+        pending.entry(1).or_default().add(ChangeScope::Row(45));
+        pending.entry(2).or_default().menu = true;
+        pending.entry(6).or_default().menu = true;
+        let links = [
+            (1, 2, true), (2, 3, true), (3, 2, true), // Live links may form a cycle.
+            (1, 4, true), (4, 5, true), (6, 7, true),
+        ];
+        expand(&mut pending, &HashSet::from([1, 2, 3, 5, 6, 7]), &links);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [1, 2, 3, 6]);
+        assert_eq!(pending[&1].records, Some(ChangeScope::Row(45)));
+        assert_eq!(pending[&2].records, Some(ChangeScope::Table));
+        assert!(pending[&2].menu);
+        assert_eq!(pending[&3].records, Some(ChangeScope::Table));
+        assert_eq!(pending[&6].records, None);
+    }
+
+    #[test]
+    fn refreshing_a_parent_count_does_not_reload_siblings_or_block_a_live_path() {
+        let mut pending = BTreeMap::<i64, Pending>::new();
+        pending.entry(1).or_default().add(ChangeScope::Row(4));
+        let links = [(1, 2, false), (2, 3, true), (1, 4, false), (1, 4, true), (4, 5, true)];
+        expand(&mut pending, &HashSet::from([1, 2, 3, 4, 5]), &links);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [1, 2, 4, 5]);
+        assert_eq!(pending[&2].records, Some(ChangeScope::Table));
+        assert_eq!(pending[&5].records, Some(ChangeScope::Table));
     }
 }
