@@ -226,6 +226,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
         GetJournalRequest {
             profile_name: profile.clone(),
             journal_id,
+            include_deleted: false,
         },
     )
     .await
@@ -360,6 +361,7 @@ async fn copied_head_link_posts_from_saved_snapshot() {
         GetJournalRequest {
             profile_name: profile.clone(),
             journal_id,
+            include_deleted: false,
         },
     )
     .await

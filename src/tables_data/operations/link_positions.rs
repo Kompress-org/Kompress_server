@@ -241,18 +241,17 @@ pub(super) async fn include_refreshed_links(
     table: i64,
     row: i64,
     before: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
-    data: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
-    accepted: &std::collections::HashMap<String, i64>,
+    reviewed_link_ids: &std::collections::HashMap<&str, i64>,
     changed: &mut Vec<String>,
 ) -> Result<(), Status> {
     let positions = stored(conn, table, row).await?;
     for edge in edges(conn, table).await? {
-        if !accepted.contains_key(&edge.column) || changed.contains(&edge.column) || changed.contains(&edge.key)
+        let Some(&id) = reviewed_link_ids.get(edge.column.as_str()) else { continue };
+        if changed.contains(&edge.column) || changed.contains(&edge.key)
             || !(edge.mode == LinkMode::Copied || edge.copied_values)
         {
             continue;
         }
-        let Some(id) = data.get(&edge.column).and_then(|cell| cell.link_id()) else { continue };
         if before.get(&edge.column).and_then(|cell| cell.link_id()) != Some(id) { continue }
         let prefix = crate::catalog::shared::link_paths::field_position_key(&edge.key, "");
         if positions.keys().any(|key| key.starts_with(&prefix))

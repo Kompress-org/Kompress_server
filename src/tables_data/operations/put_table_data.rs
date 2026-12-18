@@ -1304,6 +1304,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         expected_affected_profiles,
     };
 
+    let reviewed_link_ids = (review.is_some() && !accepted_link_versions.is_empty()).then(|| {
+        accepted_link_versions.keys().filter_map(|column| {
+            let id = data.get(column)?.link_id()?;
+            Some((column.as_str(), id))
+        }).collect::<HashMap<_, _>>()
+    });
+
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut assignments = Vec::new();
@@ -1396,9 +1403,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             changed.push(column.clone());
         }
     }
-    if review.is_some() && !accepted_link_versions.is_empty() {
+    if let Some(link_ids) = reviewed_link_ids {
         super::link_positions::include_refreshed_links(
-            tx, table_def.id, record_id, &current_row_data, &data, &accepted_link_versions, &mut changed,
+            tx, table_def.id, record_id, &current_row_data, &link_ids, &mut changed,
         ).await?;
     }
     if let Some(plan) = terms {
