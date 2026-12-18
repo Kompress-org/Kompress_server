@@ -2612,6 +2612,7 @@ server-cell-invalid-link = Érvénytelen hivatkozás a(z) „{ $v0 }” oszlopho
 server-cell-invalid-money = Érvénytelen pénzérték a(z) „{ $v0 }” oszlophoz: { $v1 }
 server-cell-invalid-text = Érvénytelen bemenet a(z) „{ $v0 }” oszlophoz: { $v1 }
 server-cell-kind-missing = A(z) „{ $v0 }” oszlop értékfajtát vár.
+server-cell-script-mode = A(z) „{ $v0 }” oszlopban csak akkor adható meg vagy törölhető kézi érték, ha a képlet engedélyezi a felülírást.
 server-cell-money-currency = A(z) „{ $v0 }” oszlop pénzértékének pénzneme { $v1 } kell legyen, de { $v2 } érkezett.
 
 server-company-directory-immutable = A nyilvántartási cégek pillanatképei és forrásazonosítói nem szerkeszthetők

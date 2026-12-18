@@ -982,7 +982,7 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         id: order, expected_revision: f.revision("orders", order).await,
         data: [("base".into(), integer(20))].into(), ..Default::default()
     };
-    for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (None, true, 20)] {
+    for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (Some(20), false, 20), (None, true, 20)] {
         let mut args = request.clone();
         if let Some(value) = value {
             args.data.insert("discount".into(), integer(value));
@@ -1002,6 +1002,10 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         let copied = service.duplicate_record(duplicate_confirmation(admin, args, Uuid::new_v4())).await.unwrap().into_inner();
         assert_eq!(f.read("orders", copied.new_id, "discount").await, expected.to_string());
         assert_eq!(f.read("orders", copied.new_id, "total").await, (expected * 2).to_string());
+        let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "orders".into(), id: copied.new_id,
+        }).await.unwrap();
+        assert_eq!(row.script_overrides.iter().any(|entry| entry.column == "discount"), !reset);
         let child = *duplicate_ids(&f, "lines").await.last().unwrap();
         assert_eq!(f.read("lines", child, "order").await, copied.new_id.to_string());
         assert_eq!(f.read("lines", child, "discount").await, "9");

@@ -63,6 +63,41 @@ pub(super) fn suffixed(name: &str) -> String {
     format!("{name}_{}", &Uuid::new_v4().simple().to_string()[..8])
 }
 
+#[tokio::test]
+async fn script_mode_survives_equal_values_until_an_explicit_reset() {
+    let f = Fixture::new().await;
+    let table = suffixed("quotes");
+    f.define(&table, vec![column("base", "int"), column("discount", "int")]).await;
+    server::table_script::post_table_script(&f.pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: f.table_id(&f.profile, &table).await,
+        target_column: "discount".into(), script: r#"(steel_get_column "base")"#.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let manual = |cell| Value { kind: Some(Kind::ManualScript(Box::new(cell))) };
+    let reset = |cell| Value { kind: Some(Kind::ResetScript(Box::new(cell))) };
+    let id = f.post(&table, vec![("base", integer(15)), ("DISCOUNT", manual(integer(15)))]).await.unwrap();
+    let read = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: table.clone(), id,
+    });
+    assert_eq!(read().await.unwrap().script_overrides.len(), 1);
+    for base in [20, 15, 25, 15] {
+        f.put(&table, id, vec![("base", integer(base))]).await.unwrap();
+        let row = read().await.unwrap();
+        assert_eq!(row.data["discount"], "15");
+        assert_eq!(row.script_overrides[0].expected_value, base.to_string());
+    }
+    assert_refused(f.put(&table, id, vec![("discount", reset(integer(14)))]).await);
+    assert_code(f.put(&table, id, vec![("base", manual(integer(15)))]).await, Code::InvalidArgument);
+    assert_code(f.put(&table, id, vec![("discount", manual(reset(integer(15))))]).await, Code::InvalidArgument);
+    let revision = f.revision(&table, id).await;
+    f.put(&table, id, vec![("discount", reset(integer(15)))]).await.unwrap();
+    assert!(read().await.unwrap().script_overrides.is_empty());
+    assert!(f.revision(&table, id).await > revision);
+    f.put(&table, id, vec![("discount", manual(integer(15)))]).await.unwrap();
+    assert_eq!(read().await.unwrap().script_overrides.len(), 1);
+}
+
 fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {
     let error = result.expect_err("the write must be refused");
     assert_eq!(error.code(), code, "{error:?}");

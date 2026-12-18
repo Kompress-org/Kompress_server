@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::catalog::shared::cell::{Cell, request_cells};
+use crate::catalog::shared::cell::Cell;
+use super::script_overrides::ScriptWrite;
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -569,12 +570,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
-    let mut data = crate::catalog::shared::row_data::PhysicalRow::from_public(
-        request_cells(std::mem::take(&mut request.data))?,
-        &column_names,
-        // Deletion goes through `delete_table_data`, where every capability
-        // checks it; an update never names `deleted`.
-        &[],
+    let (mut data, script_modes) = super::script_overrides::write_cells(
+        std::mem::take(&mut request.data), &column_names,
     )?;
     validate_user_maintained_system_table_write(
         &table_name,
@@ -708,6 +705,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     })
     .collect::<Result<Vec<_>, Status>>()?;
 
+    super::script_overrides::validate_modes(&script_modes, &column_names, |name| {
+        scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
+    })?;
     let mut required_columns = std::collections::HashSet::new();
 
     required_columns.insert("id".to_string());
@@ -1083,10 +1083,22 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     (!refresh).then_some((current, ComparedValueSource::StoredRow))
                 }
             };
+            let mode = script_modes.get(&target_column);
+            if mode == Some(&ScriptWrite::Reset)
+                && let Some((value, source)) = &kept
+                && !values_match(value, &script_output, target_mapping, *source)?
+            {
+                return Err(computed_value_mismatch_status("server-detail-03b9bf6b9b80", &[
+                    ("v0", target_label.to_owned()),
+                    ("v1", script_output.to_string()),
+                    ("v2", value.to_string()),
+                ]));
+            }
             let effective = match kept {
                 Some((value, source))
                     if saved_manual == Some(true)
-                        || (restore_from.is_some() && stored_overrides.contains(&target_column))
+                        || mode == Some(&ScriptWrite::Manual)
+                        || (mode != Some(&ScriptWrite::Reset) && stored_overrides.contains(&target_column))
                         || !values_match(&value, &script_output, target_mapping, source)? =>
                 {
                     override_changes.push((
@@ -1377,13 +1389,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
-    if let UpdatePurpose::Restore { manual_modes, .. } = purpose {
-        // Changing how a value is maintained changes its future behaviour
-        // even when a formula happens to return the same amount today.
-        for (column, manual) in manual_modes {
-            if stored_overrides.contains(column) != *manual && !changed.contains(column) {
-                changed.push(column.clone());
-            }
+    // Changing how a value is maintained changes its future behaviour
+    // even when a formula happens to return the same amount today.
+    for (column, manual) in &override_changes {
+        if stored_overrides.contains(column) != manual.is_some() && !changed.contains(column) {
+            changed.push(column.clone());
         }
     }
     if review.is_some() && !accepted_link_versions.is_empty() {

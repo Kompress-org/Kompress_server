@@ -16,7 +16,8 @@ use uuid::Uuid;
 use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
-use crate::catalog::shared::cell::{Cell, request_cells};
+use crate::catalog::shared::cell::Cell;
+use super::script_overrides::ScriptWrite;
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -298,6 +299,11 @@ fn post_request_hash(
                     None => hasher.update([0]),
                 }
             }
+            Some(Kind::ManualScript(_) | Kind::ResetScript(_)) => {
+                use prost::Message;
+                hasher.update([9]);
+                hash_bytes(&mut hasher, &value.encode_to_vec());
+            }
         }
     }
 
@@ -559,6 +565,7 @@ async fn post_table_data_attempt(
     let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
+    let mut script_modes = HashMap::new();
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
@@ -571,12 +578,11 @@ async fn post_table_data_attempt(
             import_links = Some(links);
             data
         }
-        IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
-            request_cells(data)?,
-            &column_names,
-            // Rows are created live; deletion goes through `delete_table_data`.
-            &[],
-        )?,
+        IncomingRow::Public(data) => {
+            let (values, modes) = super::script_overrides::write_cells(data, &column_names)?;
+            script_modes = modes;
+            values
+        }
         IncomingRow::Duplicate { data, original, review, stored_instants } => {
             inherited_instants = stored_instants;
             duplicate_terms = original;
@@ -897,6 +903,9 @@ async fn post_table_data_attempt(
     })
     .collect::<Result<Vec<_>, Status>>()?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
+    super::script_overrides::validate_modes(&script_modes, &column_names, |name| {
+        scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
+    })?;
 
     let mut linked_inputs = crate::steel::snapshot::LinkedInputs::default();
     derived_model.check_presence(&mut *tx, table_def.id, &validations, &script_data, &mut linked_inputs).await?;
@@ -934,6 +943,7 @@ async fn post_table_data_attempt(
                     && computed == ComputedValues::Server
                     && duplicate_review.is_none()
                     && restore_terms.is_none()
+                    && !script_modes.contains_key(&target_column)
                     && !script_record.enforcement.is_strict() =>
             {
                 None
@@ -1016,9 +1026,14 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )?;
-        // Recreated rows supply an overridable script target only when the
-        // saved input was manual. Today's formula may now give the same value.
-        if (!matches || restore_terms.is_some()) && script_record.enforcement == ScriptEnforcement::Overridable {
+        // Duplicated and restored rows only supply manual inputs. A formula
+        // giving the same result today does not make the value automatic.
+        let manual = match script_modes.get(&target_column) {
+            Some(ScriptWrite::Manual) => true,
+            Some(ScriptWrite::Reset) => false,
+            None => !matches || restore_terms.is_some() || duplicate_review.is_some(),
+        };
+        if manual && script_record.enforcement == ScriptEnforcement::Overridable {
             // The row keeps the submitted value, and later scripts read it.
             script_overrides.push(super::script_overrides::ScriptOverride::new(
                 &target_column,
