@@ -308,7 +308,7 @@ async fn source_account_correction_starts_a_new_stream_root() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn foreign_source_rate_correction_records_both_currency_streams() {
     let f = Fixture::new("CZK").await;
     let rate =
@@ -327,11 +327,13 @@ async fn foreign_source_rate_correction_records_both_currency_streams() {
         dec!(2500),
     );
     f.assert_effective_balances().await;
-    f.update(
-        &row,
-        HashMap::from([("rate".into(), crate::common::link_cell(next))]),
-    )
-    .await;
+    crate::common::reviewed_update(&f.pool, PutTableDataRequest {
+        profile_name: f.profile.clone(),
+        table_name: "account_ledger_rows".into(),
+        id: row.inserted_id,
+        expected_revision: row.row_revision,
+        data: HashMap::from([("rate".into(), crate::common::link_cell(next))]),
+    }).await.unwrap();
     assert_history(
         &f.history(f.accounts[0], None).await,
         &[dec!(100), dec!(-100), dec!(125)],

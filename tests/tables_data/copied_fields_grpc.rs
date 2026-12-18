@@ -50,10 +50,9 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     let automatic = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
 
     use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataConfirmedRequest, PutTableDataRequest};
-    let admin = actor(&f, "negotiated_price", rbac::ADMIN).await;
-    reload_permissions(&f).await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
-    let status = service.get_record_status(authenticated(admin, GetTableDataRequest {
+    let status = service.get_record_status(authenticated(writer, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: "lines".into(), id: negotiated,
     })).await.unwrap().into_inner();
     assert_eq!(status.review_link_columns, ["product"]);
@@ -65,11 +64,11 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
             profile_name: f.profile.clone(), table_name: "lines".into(), id, data,
             expected_revision: f.revision("lines", id).await,
         };
-        assert_code(service.put_table_data(authenticated(admin, update.clone())).await, Code::FailedPrecondition);
+        assert_code(service.put_table_data(authenticated(writer, update.clone())).await, Code::FailedPrecondition);
         let mut request = PutTableDataConfirmedRequest {
             update: Some(update), owner_move: Some(Default::default()), ..Default::default()
         };
-        let preview = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+        let preview = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
         assert_eq!(f.read("lines", id, "product").await, first.to_string());
         assert_eq!(f.read("lines", id, "purchase").await, "100.00");
         if id == negotiated {
@@ -81,20 +80,20 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
                 && change.after == Some(money_cell("150.00", "EUR"))));
         }
         request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
-        service.put_table_data_confirmed(authenticated(admin, request)).await.unwrap();
+        service.put_table_data_confirmed(authenticated(writer, request)).await.unwrap();
     }
     assert_eq!(f.read("lines", negotiated, "purchase").await, "100.00");
     assert_eq!(f.read("lines", automatic, "purchase").await, "150.00");
 
     // Resetting the manual price must reveal the second product's copy.
     let mut reset = review(&f, negotiated, "purchase", CopiedFieldAction::ResetOverride).await;
-    let preview = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
+    let preview = service.preview_copied_fields(authenticated(writer, reset.clone())).await.unwrap().into_inner();
     let field = preview.fields.iter().find(|field| field.column == "purchase").unwrap();
     assert_eq!(field.manual, Some(money_cell("100.00", "EUR")));
     assert_eq!(field.copied, Some(money_cell("150.00", "EUR")));
     assert_eq!(field.after, Some(money_cell("150.00", "EUR")));
     reset.preview_token = preview.preview_token;
-    service.apply_copied_fields(authenticated(admin, reset)).await.unwrap();
+    service.apply_copied_fields(authenticated(writer, reset)).await.unwrap();
     assert_eq!(f.read("lines", negotiated, "purchase").await, "150.00");
 }
 
@@ -110,8 +109,7 @@ async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_sta
     let first = f.post("products", vec![("price", integer(100))]).await.unwrap();
     let second = f.post("products", vec![("price", integer(150))]).await.unwrap();
     let id = f.post("lines", vec![("product", link_cell(first))]).await.unwrap();
-    let admin = actor(&f, "product_review", rbac::ADMIN).await;
-    reload_permissions(&f).await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let mut request = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
@@ -120,10 +118,10 @@ async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_sta
         }),
         owner_move: Some(Default::default()), ..Default::default()
     };
-    let preview = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let preview = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
     f.put("products", second, vec![("name", text("Renamed"))]).await.unwrap();
     request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
-    assert_code(service.put_table_data_confirmed(authenticated(admin, request)).await, Code::Aborted);
+    assert_code(service.put_table_data_confirmed(authenticated(writer, request)).await, Code::Aborted);
     assert_eq!(f.read("lines", id, "amount").await, "100");
 }
 
@@ -142,11 +140,10 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     let product = f.post("products", prices(150, 300)).await.unwrap();
     let line = f.post("lines", vec![("product", link_cell(product)), ("purchase", integer(130))]).await.unwrap();
     f.put("products", product, prices(200, 400)).await.unwrap();
-    let admin = actor(&f, "selective_refresh", rbac::ADMIN).await;
-    reload_permissions(&f).await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let mut request = review(&f, line, "PURCHASE", CopiedFieldAction::Refresh).await;
-    let first = service.preview_copied_fields(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let first = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let term = first.fields.iter().find(|field| field.column == "purchase").unwrap();
     assert_eq!((term.source_version, term.latest_version), (1, 2));
     assert_eq!(term.copied, Some(integer(150)));
@@ -158,11 +155,11 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     // Changing the source without editing the line invalidates the preview.
     f.put("products", product, prices(250, 450)).await.unwrap();
     request.preview_token = first.preview_token;
-    assert_code(service.apply_copied_fields(authenticated(admin, request.clone())).await, Code::FailedPrecondition);
+    assert_code(service.apply_copied_fields(authenticated(writer, request.clone())).await, Code::FailedPrecondition);
     request.preview_token.clear();
-    let fresh = service.preview_copied_fields(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let fresh = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     request.preview_token = fresh.preview_token;
-    service.apply_copied_fields(authenticated(admin, request.clone())).await.unwrap();
+    service.apply_copied_fields(authenticated(writer, request.clone())).await.unwrap();
     assert!(f.revision("lines", line).await > request.expected_revision);
     assert_eq!(f.read("lines", line, "purchase").await, "130");
     assert_eq!(f.read("lines", line, "sale").await, "300");
@@ -171,36 +168,36 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     // Root still names v1. The refreshed purchase price must pin v2 itself.
     f.put("products", product, prices(260, 460)).await.unwrap();
     let mut reset = review(&f, line, "purchase", CopiedFieldAction::ResetOverride).await;
-    let result = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
+    let result = service.preview_copied_fields(authenticated(writer, reset.clone())).await.unwrap().into_inner();
     let term = result.fields.iter().find(|field| field.column == "purchase").unwrap();
     assert_eq!((term.source_version, term.latest_version), (2, 3));
     for (column, version) in [("PURCHASE", 2), ("sale", 1)] {
         let selection = source(&reset, column);
-        let point = service.get_ledger_position(authenticated(admin, selection)).await.unwrap().into_inner();
+        let point = service.get_ledger_position(authenticated(writer, selection)).await.unwrap().into_inner();
         assert_eq!((point.row_id, point.row_version), (product, version));
         assert!(point.movements.is_empty());
     }
-    assert!(service.get_ledger_position(authenticated(admin, source(&reset, "unknown"))).await.is_err());
-    assert!(service.get_ledger_position(authenticated(admin, source(&reset, "note"))).await.is_err());
+    assert!(service.get_ledger_position(authenticated(writer, source(&reset, "unknown"))).await.is_err());
+    assert!(service.get_ledger_position(authenticated(writer, source(&reset, "note"))).await.is_err());
     assert_eq!(term.after, Some(integer(250)));
     assert_eq!(result.fields.iter().find(|field| field.column == "sale").unwrap().source_version, 1);
     reset.preview_token = result.preview_token;
-    service.apply_copied_fields(authenticated(admin, reset)).await.unwrap();
+    service.apply_copied_fields(authenticated(writer, reset)).await.unwrap();
     assert_eq!(f.read("lines", line, "purchase").await, "250");
     assert_eq!(f.read("lines", line, "sale").await, "300");
     f.put("lines", line, vec![("purchase", integer(140))]).await.unwrap();
     let mut replace = review(&f, line, "purchase", CopiedFieldAction::RefreshReplaceOverride).await;
-    let review_replace = service.preview_copied_fields(authenticated(admin, replace.clone())).await.unwrap().into_inner();
+    let review_replace = service.preview_copied_fields(authenticated(writer, replace.clone())).await.unwrap().into_inner();
     replace.preview_token = review_replace.preview_token;
-    service.apply_copied_fields(authenticated(admin, replace)).await.unwrap();
+    service.apply_copied_fields(authenticated(writer, replace)).await.unwrap();
     assert_eq!(f.read("lines", line, "purchase").await, "260");
     let no_change = review(&f, line, "purchase", CopiedFieldAction::Refresh).await;
-    let unchanged = service.preview_copied_fields(authenticated(admin, no_change)).await.unwrap().into_inner();
+    let unchanged = service.preview_copied_fields(authenticated(writer, no_change)).await.unwrap().into_inner();
     assert!(unchanged.preview_token.is_empty());
     assert!(unchanged.fields.iter().find(|field| field.column == "purchase").unwrap().manual.is_none());
     let mut duplicate = review(&f, line, "purchase", CopiedFieldAction::Refresh).await;
     duplicate.selections.push(choose("PURCHASE", CopiedFieldAction::RefreshReplaceOverride));
-    assert!(service.preview_copied_fields(authenticated(admin, duplicate)).await.is_err());
+    assert!(service.preview_copied_fields(authenticated(writer, duplicate)).await.is_err());
 }
 
 #[tokio::test]
@@ -217,11 +214,10 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     ]).await;
     let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
     f.post(&moves, post(-10)).await.unwrap();
-    let admin = actor(&f, "movement_refresh", rbac::ADMIN).await;
-    reload_permissions(&f).await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let mut request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
-    let result = service.preview_copied_fields(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let result = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let stock = result.fields.iter().find(|field| field.column == "quantity").unwrap();
     assert_eq!(stock.source_version, stock.latest_version);
     assert_ne!(stock.source_entry_id, stock.latest_entry_id);
@@ -230,27 +226,27 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     let previous = source(&request, "quantity");
     request.preview_token = result.preview_token;
-    service.apply_copied_fields(authenticated(admin, request)).await.unwrap();
+    service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
     f.post(&moves, post(-5)).await.unwrap();
     assert_eq!(f.read("lines", line, "quantity").await, "90");
     let request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
-    let next = service.preview_copied_fields(authenticated(admin, request)).await.unwrap().into_inner();
+    let next = service.preview_copied_fields(authenticated(writer, request)).await.unwrap().into_inner();
     let new = next.fields.iter().find(|field| field.column == "quantity").unwrap();
     assert_eq!(new.source_entry_id, stock.latest_entry_id);
     assert_ne!(new.latest_entry_id, new.source_entry_id);
     assert_eq!(new.after, Some(integer(85)));
-    assert_code(service.get_ledger_position(authenticated(admin, previous)).await, Code::FailedPrecondition);
+    assert_code(service.get_ledger_position(authenticated(writer, previous)).await, Code::FailedPrecondition);
     let request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
-    let position = service.get_ledger_position(authenticated(admin, source(&request, "quantity"))).await.unwrap().into_inner();
+    let position = service.get_ledger_position(authenticated(writer, source(&request, "quantity"))).await.unwrap().into_inner();
     assert_eq!((position.row_id, position.row_version), (product, new.source_version));
     assert_eq!(position.movements.len(), 1);
     assert_eq!(position.movements[0].entry_id, new.source_entry_id);
     assert_eq!(position.movements[0].balance, Some(crate::common::decimal_cell(90)));
-    let name = service.get_ledger_position(authenticated(admin, source(&request, "name"))).await.unwrap().into_inner();
+    let name = service.get_ledger_position(authenticated(writer, source(&request, "name"))).await.unwrap().into_inner();
     assert!(name.movements.is_empty());
     let mut ambiguous = source(&request, "quantity");
     ambiguous.path.push("product".into());
-    assert_code(service.get_ledger_position(authenticated(admin, ambiguous)).await, Code::InvalidArgument);
+    assert_code(service.get_ledger_position(authenticated(writer, ambiguous)).await, Code::InvalidArgument);
 }
 
 #[tokio::test]
@@ -265,7 +261,7 @@ async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_
     let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
     f.freeze("lines", line).await.unwrap();
     f.put("products", product, vec![("price", integer(150))]).await.unwrap();
-    let admin = actor(&f, "copy_admin", rbac::ADMIN).await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let reader = actor(&f, "copy_reader", rbac::GUEST).await;
     super::grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, "lines"), rbac::action::READ).await;
     reload_permissions(&f).await;
@@ -282,9 +278,9 @@ async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_
     let pin = service.get_ledger_position(authenticated(reader, source(&inspect, "amount"))).await.unwrap().into_inner();
     assert_eq!((pin.row_id, pin.row_version), (product, view.fields[0].source_version));
     assert_code(service.preview_copied_fields(authenticated(reader, refresh.clone())).await, Code::PermissionDenied);
-    assert_code(service.preview_copied_fields(authenticated(admin, refresh)).await, Code::FailedPrecondition);
+    assert_code(service.preview_copied_fields(authenticated(writer, refresh)).await, Code::FailedPrecondition);
     let illegal = CopiedFieldsRequest { preview_token: "unused".into(), ..inspect.clone() };
-    assert!(service.apply_copied_fields(authenticated(admin, illegal)).await.is_err());
+    assert!(service.apply_copied_fields(authenticated(writer, illegal)).await.is_err());
     assert_eq!(f.revision("lines", line).await, inspect.expected_revision);
 }
 
@@ -303,15 +299,14 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
         projected("quantity", "product", "stock", LinkMode::Copied),
     ]).await;
     let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
-    let admin = actor(&f, "whole_refresh", rbac::ADMIN).await;
-    reload_permissions(&f).await;
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let inspect = |revision| CopiedFieldsRequest {
         profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
         expected_revision: revision, ..Default::default()
     };
     let revision = f.revision("lines", line).await;
-    let original = service.preview_copied_fields(authenticated(admin, inspect(revision))).await.unwrap().into_inner();
+    let original = service.preview_copied_fields(authenticated(writer, inspect(revision))).await.unwrap().into_inner();
     let stock = &original.fields[0];
     let version = stock.source_version;
     let selected = CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(version) })) };
@@ -324,21 +319,21 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
         }),
         owner_move: Some(Default::default()), ..Default::default()
     };
-    let first = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let first = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
     assert!(first.changes.iter().any(|change| change.column == "quantity" && change.after == Some(integer(90))));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     f.post(&moves, post(10)).await.unwrap();
     request.owner_move.as_mut().unwrap().preview_token = first.preview_token;
-    assert_code(service.put_table_data_confirmed(authenticated(admin, request.clone())).await, Code::Aborted);
+    assert_code(service.put_table_data_confirmed(authenticated(writer, request.clone())).await, Code::Aborted);
     request.owner_move.as_mut().unwrap().preview_token.clear();
-    let fresh = service.preview_owner_move(authenticated(admin, request.clone())).await.unwrap().into_inner();
+    let fresh = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let source = fresh.refreshed_sources.iter().find(|source| source.column == "quantity").unwrap();
     assert_eq!((source.before_version, source.after_version), (version, version));
     assert_eq!(source.before_entry_id, stock.source_entry_id);
     assert_ne!(source.before_entry_id, source.after_entry_id);
     request.owner_move.as_mut().unwrap().preview_token = fresh.preview_token;
-    service.put_table_data_confirmed(authenticated(admin, request)).await.unwrap();
-    let saved = service.preview_copied_fields(authenticated(admin, inspect(f.revision("lines", line).await)))
+    service.put_table_data_confirmed(authenticated(writer, request)).await.unwrap();
+    let saved = service.preview_copied_fields(authenticated(writer, inspect(f.revision("lines", line).await)))
         .await.unwrap().into_inner();
     assert_eq!(saved.fields[0].source_entry_id, source.after_entry_id);
     assert_eq!(saved.fields[0].copied, Some(integer(100)));

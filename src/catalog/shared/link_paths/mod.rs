@@ -34,7 +34,8 @@ impl CompiledSource {
     pub(crate) fn snapshot_sql(&self, snapshot: &str) -> String {
         // Bind the input before entering compiled subqueries so their aliases
         // cannot capture references in the caller's snapshot expression.
-        format!("(SELECT frozen.* FROM (SELECT {snapshot} AS value) link_snapshot CROSS JOIN LATERAL ({}) frozen)",
+        // Keep PostgreSQL from inlining the entire source row into every projected field.
+        format!("(SELECT frozen.* FROM (SELECT {snapshot} AS value OFFSET 0) link_snapshot CROSS JOIN LATERAL ({}) frozen)",
             self.snapshot)
     }
 }
@@ -409,8 +410,8 @@ fn compile_table(
         )).collect::<String>();
         let kept = kept.iter().map(|output| format!(", link_overrides.{}", quote(output))).collect::<String>();
         let apply = |inner: &str| format!(
-            "SELECT (jsonb_populate_record(NULL::{physical}, to_jsonb(link_overrides){coalesced})).*{kept} \
-             FROM ({inner}) link_overrides"
+            "SELECT resolved.*{kept} FROM ({inner}) link_overrides \
+             CROSS JOIN LATERAL jsonb_populate_record(NULL::{physical}, to_jsonb(link_overrides){coalesced}) resolved"
         );
         select = apply(&select);
         snapshot_select = apply(&snapshot_select);

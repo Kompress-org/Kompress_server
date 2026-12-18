@@ -11,6 +11,38 @@ use crate::column_types::stored_money::read_money;
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
 const MAX_EVIDENCE_LIMIT: i32 = 500;
 
+const EVIDENCE_COLUMNS: &str = r#"evidence.id, evidence.original_amount, evidence.original_currency,
+            evidence.converted_amount AS accounting_amount,
+            evidence.converted_currency AS accounting_currency,
+            evidence.selected_by_user_id, evidence.rate_source AS source_id,
+            evidence.created_at AS evidence_created_at,
+            metadata.module_id, metadata.basis_date AS conversion_basis_date,
+            metadata.rate_date, metadata.target_units AS accounting_units,
+            metadata.source_units AS foreign_units, metadata.context AS conversion_context,
+            metadata.method AS determination_method, metadata.rounding AS rounding_method,
+            metadata.reason AS selection_reason, metadata.provider_evidence::JSONB,
+            (metadata.usage::JSONB ->> 'row_revision')::BIGINT AS row_revision"#;
+
+pub(crate) async fn review_evidence(
+    conn: &mut sqlx::PgConnection, profile: &str, id: i64,
+) -> Result<(ConversionEvidence, serde_json::Value), Status> {
+    let (_, conversions) = super::storage::source(&mut *conn, profile, super::storage::CONVERSIONS)
+        .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
+    let (_, metadata) = super::storage::source(&mut *conn, profile, super::storage::METADATA)
+        .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {EVIDENCE_COLUMNS}, metadata.requested_selection::JSONB AS selection
+         FROM {} evidence JOIN {} metadata ON metadata.id = evidence.metadata_id
+         WHERE evidence.id = $1", conversions.read_sql(), metadata.read_sql(),
+    ))).bind(id).fetch_one(conn).await.map_err(row_read_error)?;
+    let selection = row.try_get("selection").map_err(row_read_error)?;
+    let mut evidence = row_to_evidence(row)?;
+    // Preview rolls back the insert. Confirmation allocates its own ID and creation time.
+    evidence.evidence_id = 0;
+    evidence.evidence_created_at.clear();
+    Ok((evidence, selection))
+}
+
 pub async fn list_conversion_evidence(
     db_pool: &PgPool,
     request: ListConversionEvidenceRequest,
@@ -113,17 +145,7 @@ pub async fn list_conversion_evidence(
 
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT evidence.id, evidence.original_amount, evidence.original_currency,
-            evidence.converted_amount AS accounting_amount,
-            evidence.converted_currency AS accounting_currency,
-            evidence.selected_by_user_id, evidence.rate_source AS source_id,
-            evidence.created_at AS evidence_created_at,
-            metadata.module_id, metadata.basis_date AS conversion_basis_date,
-            metadata.rate_date, metadata.target_units AS accounting_units,
-            metadata.source_units AS foreign_units, metadata.context AS conversion_context,
-            metadata.method AS determination_method, metadata.rounding AS rounding_method,
-            metadata.reason AS selection_reason, metadata.provider_evidence::JSONB,
-            (metadata.usage::JSONB ->> 'row_revision')::BIGINT AS row_revision
+        r#"SELECT {EVIDENCE_COLUMNS}
         FROM {conversions} evidence
         JOIN {metadata} metadata
             ON metadata.id = evidence.metadata_id

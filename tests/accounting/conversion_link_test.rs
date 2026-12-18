@@ -354,7 +354,7 @@ async fn accounting_rows_post_with_every_rate_mode() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     use rust_decimal::Decimal;
     use sqlx::Row;
@@ -387,11 +387,11 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     let mut previous_lines: Vec<(i64, i64)> = originals.iter().map(|line| (line.1, line.0)).collect();
     for (rate, expected, count) in [(second_rate, 25, 6_i64), (third_rate, 20, 10_i64)] {
         for id in &ids {
-            put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+            crate::common::reviewed_update(&f.pool, PutTableDataRequest {
                 profile_name: f.profile_name.clone(), table_name: TABLE.into(), id: *id,
                 expected_revision: f.current_revision(*id).await,
                 data: HashMap::from([("rate".into(), crate::common::link_cell(rate))]),
-            }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+            }).await.unwrap();
         }
         let lines = sqlx::query(
             "SELECT * FROM public.journal_lines WHERE source_record_id = ANY($1) ORDER BY id",
@@ -468,8 +468,10 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
+    use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, tables_data_server::TablesData};
+
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
@@ -516,11 +518,33 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     }).await.unwrap();
     let first_proof: i64 = read.data["Price in EUR conversion"].parse().unwrap();
     assert_eq!(read.data["Price in EUR"], "50.00");
-    let updated = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+    let update = PutTableDataRequest {
         profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
         expected_revision: posted.row_revision,
         data: HashMap::from([("Price in EUR rate".into(), crate::common::link_cell(second_rate))]),
-    }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    };
+    let writer = crate::common::data_writer(&f.pool, &f.profile_name).await;
+    let service = server::tables_data::grpc::TablesDataService {
+        db_pool: f.pool.clone(), indexer_tx: f.indexer.clone(),
+    };
+    let request = |preview_token| {
+        let mut request = tonic::Request::new(PutTableDataConfirmedRequest {
+            update: Some(update.clone()),
+            owner_move: Some(common::proto::kompress::tables_data::OwnerMoveReview {
+                preview_token, ..Default::default()
+            }),
+            ..Default::default()
+        });
+        request.extensions_mut().insert(server::auth::jwt::Claims {
+            sub: writer, exp: i64::MAX, iat: 0, epoch: 0,
+        });
+        request
+    };
+    let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
+    assert!(preview.changes.iter().any(|change| change.column == "Price in EUR"
+        && change.after == Some(money_cell("25.00", "EUR"))));
+    assert!(!preview.changes.iter().any(|change| change.column == "Price in EUR conversion"));
+    let updated = service.put_table_data_confirmed(request(preview.preview_token)).await.unwrap().into_inner();
     let read = get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
     }).await.unwrap();

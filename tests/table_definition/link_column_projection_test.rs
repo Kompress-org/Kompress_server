@@ -1,4 +1,4 @@
-use crate::common::{resolve_db_column_name, setup_isolated_db, test_profile_name};
+use crate::common::{resolve_db_column_name, reviewed_update, setup_isolated_db, test_profile_name};
 use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
     MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest, LinkMode, CopyProfileRequest,
@@ -262,6 +262,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() {
     let pool = crate::common::setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
@@ -448,7 +449,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     )
     .await
     .unwrap();
-    let clear_required = reviewed_link_update(
+    let clear_required = reviewed_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -462,7 +463,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
                 },
             )]),
         },
-        &indexer,
     )
     .await
     .unwrap_err();
@@ -541,13 +541,12 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         "Newest address"
     );
 
-    let accepted = reviewed_link_update(
+    let accepted = reviewed_update(
         &pool,
         PutTableDataRequest {
             data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 3))]),
             ..request.clone()
         },
-        &indexer,
     )
     .await
     .unwrap();
@@ -585,7 +584,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     .await
     .unwrap_err();
     assert_eq!(spoofed.code(), tonic::Code::InvalidArgument);
-    reviewed_link_update(
+    reviewed_update(
         &pool,
         PutTableDataRequest {
             expected_revision: accepted.row_revision,
@@ -597,7 +596,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             )]),
             ..request
         },
-        &indexer,
     )
     .await
     .unwrap();
@@ -621,7 +619,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     )
     .await
     .unwrap();
-    reviewed_link_update(
+    reviewed_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -630,7 +628,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             expected_revision: cleared.data["row_revision"].parse().unwrap(),
             data: HashMap::from([("primary.link".into(), row_id(other.inserted_id))]),
         },
-        &indexer,
     )
     .await
     .unwrap();
@@ -829,6 +826,7 @@ fn text(value: &str) -> Value {
 
 #[rstest]
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn linked_sources_support_scripts_companions_and_fk_versions(
     #[future] pool: DatabaseContext,
 ) {
@@ -1232,7 +1230,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             .version,
         1
     );
-    let cleared = reviewed_link_update(
+    let cleared = reviewed_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -1246,7 +1244,6 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
                 },
             )]),
         },
-        &indexer,
     )
     .await
     .unwrap();
@@ -1274,33 +1271,6 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
     ] {
         assert_eq!(cleared.data[name], "");
     }
-}
-
-async fn reviewed_link_update(
-    pool: &DatabaseContext,
-    update: PutTableDataRequest,
-    indexer: &mpsc::Sender<IndexCommand>,
-) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, tonic::Status> {
-    use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, tables_data_server::TablesData};
-    use server::auth::jwt::Claims;
-    use server::tables_data::grpc::TablesDataService;
-
-    let sub = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&**pool).await.unwrap();
-    let service = TablesDataService { db_pool: pool.clone(), indexer_tx: indexer.clone() };
-    let request = |preview_token: String| {
-        let mut req = tonic::Request::new(PutTableDataConfirmedRequest {
-            update: Some(update.clone()),
-            owner_move: Some(common::proto::kompress::tables_data::OwnerMoveReview {
-                preview_token, ..Default::default()
-            }),
-            ..Default::default()
-        });
-        req.extensions_mut().insert(Claims { sub, exp: i64::MAX, iat: 0, epoch: 0 });
-        req
-    };
-    let preview = service.preview_owner_move(request(String::new())).await?.into_inner();
-    Ok(service.put_table_data_confirmed(request(preview.preview_token)).await?.into_inner())
 }
 
 fn selection(id: i64, version: i64) -> Value {
@@ -1393,6 +1363,7 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
 
 #[rstest]
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
@@ -1450,11 +1421,11 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: adresar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    reviewed_link_update(&pool, PutTableDataRequest {
+    reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: archived.row_revision,
         data: HashMap::from([("firma".into(), selection(directory.inserted_id, 2))]),
-    }, &indexer).await.unwrap();
+    }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
     let saved = get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap();
     assert_eq!(saved.data["ulica"], "Old street");
@@ -1464,11 +1435,11 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: tovar.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    reviewed_link_update(&pool, PutTableDataRequest {
+    reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: archived.row_revision,
         data: HashMap::from([("odberatel".into(), selection(adresar.inserted_id, 2))]),
-    }, &indexer).await.unwrap();
+    }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
 }
 
@@ -2281,6 +2252,7 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
 
 #[rstest]
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn a_historical_order_keeps_its_price_after_the_live_order_switches_product(
     #[future] pool: DatabaseContext,
 ) {
@@ -2308,11 +2280,11 @@ async fn a_historical_order_keeps_its_price_after_the_live_order_switches_produc
         profile_name: profile.clone(), table_name: "orders".into(),
         id: order.inserted_id, expected_revision: order.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
-    reviewed_link_update(&pool, PutTableDataRequest {
+    reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         id: order.inserted_id, expected_revision: saved.row_revision,
         data: HashMap::from([("product".into(), row_id(desk.inserted_id))]),
-    }, &indexer).await.unwrap();
+    }).await.unwrap();
 
     // Only the saved order still names the chair.
     put_table_data(&pool, PutTableDataRequest {
@@ -2441,6 +2413,7 @@ async fn only_a_copied_linked_value_can_be_overridable(#[future] pool: DatabaseC
 
 #[rstest]
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     #[future] pool: DatabaseContext,
 ) {
@@ -2502,10 +2475,11 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
 
     // Left out, or written as the copy itself, the value reads the copy.
     let copied = post_table_data(&pool, insert("lines", HashMap::from([
-        ("card".into(), row_id(card.inserted_id)),
+        ("card".into(), row_id(card.inserted_id)), ("total".into(), crate::common::decimal_cell("20")),
     ])), &indexer).await.unwrap();
     let matching = post_table_data(&pool, insert("lines", HashMap::from([
         ("card".into(), row_id(card.inserted_id)), ("price".into(), crate::common::decimal_cell("10")),
+        ("total".into(), crate::common::decimal_cell("20")),
     ])), &indexer).await.unwrap();
     for line in [&copied, &matching] {
         assert!(line.script_overrides.is_empty());
@@ -2518,6 +2492,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     // An override is stored, warned about and read by the script.
     let overridden = post_table_data(&pool, insert("lines", HashMap::from([
         ("card".into(), row_id(card.inserted_id)), ("price".into(), crate::common::decimal_cell("23")),
+        ("total".into(), crate::common::decimal_cell("46")),
     ])), &indexer).await.unwrap();
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("23"));
     let warning = |warnings: &[common::proto::kompress::tables_data::ScriptOverrideWarning], expected: &str| {
@@ -2551,20 +2526,23 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
 
     // Accepting a newer version of the same row keeps the override and
     // updates what it departs from; an unoverridden value takes the new copy.
-    let accepted = reviewed_link_update(&pool, PutTableDataRequest {
+    let accepted = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden.row_revision,
         data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
-    }, &indexer).await.unwrap();
+    }).await.unwrap();
     warning(&accepted.script_overrides, "12");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "23");
     assert_eq!(loaded.data["total"], "46");
-    reviewed_link_update(&pool, PutTableDataRequest {
+    reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
         expected_revision: copied.row_revision,
-        data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
-    }, &indexer).await.unwrap();
+        data: HashMap::from([
+            ("card".into(), selection(card.inserted_id, 2)),
+            ("total".into(), crate::common::decimal_cell("24")),
+        ]),
+    }).await.unwrap();
     let loaded = get_table_data(&pool, load(copied.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "12");
     assert_eq!(loaded.data["total"], "24");
@@ -2573,11 +2551,14 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
 
     // Each override is kept in the row's saved versions.
     let mut revision = accepted.row_revision;
-    for price in ["5", "0"] {
+    for (price, total) in [("5", "10"), ("0", "0")] {
         let updated = put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
             expected_revision: revision,
-            data: HashMap::from([("price".into(), crate::common::decimal_cell(price))]),
+            data: HashMap::from([
+                ("price".into(), crate::common::decimal_cell(price)),
+                ("total".into(), crate::common::decimal_cell(total)),
+            ]),
         }, &indexer).await.unwrap();
         revision = save_row_version(&pool, SaveRowVersionRequest {
             profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
@@ -2587,7 +2568,10 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let updated = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: revision,
-        data: HashMap::from([("price".into(), crate::common::decimal_cell("23"))]),
+        data: HashMap::from([
+            ("price".into(), crate::common::decimal_cell("23")),
+            ("total".into(), crate::common::decimal_cell("46")),
+        ]),
     }, &indexer).await.unwrap();
     warning(&updated.script_overrides, "12");
     let history = sqlx::query_scalar::<_, Option<String>>(
@@ -2612,10 +2596,10 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let reset = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: updated.row_revision,
-        data: HashMap::from([(
-            "price".into(),
-            Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) },
-        )]),
+        data: HashMap::from([
+            ("price".into(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
+            ("total".into(), crate::common::decimal_cell("24")),
+        ]),
     }, &indexer).await.unwrap();
     assert!(reset.script_overrides.is_empty());
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await, None);
@@ -2627,14 +2611,17 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let overridden_again = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: reset.row_revision,
-        data: HashMap::from([("price".into(), crate::common::decimal_cell("30"))]),
+        data: HashMap::from([
+            ("price".into(), crate::common::decimal_cell("30")),
+            ("total".into(), crate::common::decimal_cell("60")),
+        ]),
     }, &indexer).await.unwrap();
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
-    let moved = reviewed_link_update(&pool, PutTableDataRequest {
+    let moved = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden_again.row_revision,
         data: HashMap::from([("card".into(), row_id(other_card.inserted_id))]),
-    }, &indexer).await.unwrap();
+    }).await.unwrap();
     assert_eq!(moved.script_overrides.len(), 1);
     assert_eq!(moved.script_overrides[0].expected_value, "7");
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));

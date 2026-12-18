@@ -102,6 +102,50 @@ pub fn superadmin_request<T>(message: T) -> Request<T> {
     request
 }
 
+pub async fn data_writer(pool: &sqlx::PgPool, profile: &str) -> Uuid {
+    use rbac::action;
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('row_writer', 'data', FALSE) ON CONFLICT DO NOTHING")
+        .execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action)
+         SELECT 'row_writer', $1, unnest($2::text[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(rbac::profile_object(profile))
+    .bind(&[action::READ, action::INSERT, action::UPDATE, action::DELETE][..])
+    .execute(pool).await.unwrap();
+    let actor = sqlx::query_scalar(
+        "INSERT INTO users (username, role, timezone, phone_country)
+         VALUES ('row_writer', 'row_writer', 'Europe/Bratislava', 'SK')
+         ON CONFLICT (username) DO UPDATE SET role = EXCLUDED.role RETURNING id",
+    ).fetch_one(pool).await.unwrap();
+    let _ = rbac::init_rbac(pool).await;
+    rbac::reload(pool).await.unwrap();
+    actor
+}
+
+pub async fn reviewed_update(
+    pool: &DatabaseContext,
+    update: common::proto::kompress::tables_data::PutTableDataRequest,
+) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, tonic::Status> {
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, tables_data_server::TablesData,
+    };
+    let actor = data_writer(pool, &update.profile_name).await;
+    let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
+    let service = server::tables_data::grpc::TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let request = |preview_token| {
+        let mut request = Request::new(PutTableDataConfirmedRequest {
+            update: Some(update.clone()),
+            owner_move: Some(OwnerMoveReview { preview_token, ..Default::default() }),
+            ..Default::default()
+        });
+        request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+        request
+    };
+    let preview = service.preview_owner_move(request(String::new())).await?.into_inner();
+    service.put_table_data_confirmed(request(preview.preview_token)).await.map(tonic::Response::into_inner)
+}
+
 pub fn unique_profile_name() -> String {
     format!(
         "test_profile_{}_{}",

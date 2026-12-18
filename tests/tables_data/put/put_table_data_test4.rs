@@ -577,16 +577,11 @@ async fn test_update_concurrent_mixed_integer_updates(
                 data: update_data,
                 expected_revision: 1,
             };
-            put_table_data(&context.pool, request, &context.indexer_tx).await
+            let result = put_table_data(&context.pool, request.clone(), &context.indexer_tx).await;
+            (request, result.map(|_| ()))
         })
     }).collect();
-    // Wait for all tasks to complete
-    let results = futures::future::join_all(tasks).await;
-    // All should succeed
-    for (i, result) in results.into_iter().enumerate() {
-        let task_result = result.expect("Task should not panic");
-        assert!(task_result.is_ok(), "Concurrent integer update {} should succeed", i);
-    }
+    finish_concurrent_updates(&context.pool, &context.indexer_tx, tasks).await;
     let name_column =
         db_column_for(&context.pool, &context.profile_name, &context.mixed_integer_table, "name").await;
     // Verify all records were updated correctly
@@ -794,18 +789,12 @@ async fn test_update_concurrent_stress_mixed_data_types(
                 expected_revision: 1,
             };
 
-            put_table_data(&context.pool, request, &context.indexer_tx).await
+            let result = put_table_data(&context.pool, request.clone(), &context.indexer_tx).await;
+            (request, result.map(|_| ()))
         })
     }).collect();
 
-    // Wait for all concurrent updates to complete
-    let results = futures::future::join_all(tasks).await;
-
-    // All should succeed
-    for (i, result) in results.into_iter().enumerate() {
-        let task_result = result.expect("Task should not panic");
-        assert!(task_result.is_ok(), "Concurrent stress update {} should succeed", i);
-    }
+    finish_concurrent_updates(&context.pool, &context.indexer_tx, tasks).await;
     let test_name_column =
         db_column_for(&context.pool, &context.profile_name, &context.stress_table, "test_name").await;
 

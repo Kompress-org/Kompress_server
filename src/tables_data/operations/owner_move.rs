@@ -25,6 +25,7 @@ use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::catalog::shared::table_source;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::table_definition::models::companion_role;
 
 pub(crate) fn stale() -> Status {
     crate::i18n::status(Code::Aborted, "server-owner-move-stale")
@@ -161,12 +162,24 @@ pub(crate) async fn run(
     }
     let after = table.read(&mut tx, id).await?;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
+    let mut changes = table.changes(id, &before, &after, false).changes;
+    // Bind the new conversion itself. Its provisional link would point to a rolled-back row.
+    for column in &table.columns {
+        if column.generated_role.as_deref() != Some(companion_role::CONVERSION) { continue }
+        let name = &column.physical_name;
+        let Some(new_id) = after.values[name].link_id() else { continue };
+        let old_id = before.values[name].link_id();
+        if old_id == Some(new_id) { continue }
+        let evidence = crate::modules::exchange_rates::application::review_evidence(&mut tx, &profile, new_id).await?;
+        serde_json::to_writer(&mut proof, &(column.id, old_id, evidence)).map_err(internal)?;
+        changes.retain(|change| change.column != column.display_name);
+    }
     let mut preview = OwnerMovePreview {
         refreshed_sources: super::copied_fields::refreshed_sources(
             &mut tx, table.id, &table.columns, &original_positions, &positions,
         ).await?,
         underlying_copies: super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies),
-        changes: table.changes(id, &before, &after, false).changes,
+        changes,
         ledgers: effects.changes,
         preview_token: String::new(),
     };

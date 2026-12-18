@@ -1370,11 +1370,14 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
         profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
         expected_revision: middle.row_revision,
     }, actor).await.unwrap();
+    let current_leaf = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
+    }).await.unwrap();
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
         expected_revision: archived.row_revision,
         data: HashMap::from([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
-            id: leaf.inserted_id, version: Some(2),
+            id: leaf.inserted_id, version: Some(current_leaf.row_version),
         })) })]),
     }, &indexer_tx).await.unwrap();
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx };

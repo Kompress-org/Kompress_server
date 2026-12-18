@@ -547,6 +547,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
 }
 
 #[sqlx::test]
+#[serial_test::serial(db)]
 async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool: sqlx::PgPool) {
     let pool = DatabaseContext::uncached(pool);
     let profile = "quantity_effect";
@@ -885,7 +886,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     .await
     .unwrap();
 
-    let moved = put_table_data(
+    let moved = crate::common::reviewed_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.to_string(),
@@ -897,7 +898,6 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             )]),
             expected_revision: delivery.row_revision,
         },
-        &indexer_tx,
     )
     .await
     .unwrap();

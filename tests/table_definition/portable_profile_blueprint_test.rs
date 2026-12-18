@@ -27,7 +27,9 @@ async fn ensure_rbac(pool: &DatabaseContext) {
 #[tokio::test]
 #[parallel(db)]
 async fn prod9_import_keeps_the_receipt_owner_live_and_the_batch_overridable() {
-    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::table_definition::{
+        LinkMode, ModuleScope, SetModuleConfigurationRequest, module_scope, table_definition_server::TableDefinition,
+    };
 
     let blueprint_json = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -35,6 +37,12 @@ async fn prod9_import_keeps_the_receipt_owner_live_and_the_batch_overridable() {
     ).expect("the production blueprint in the matching Kompress workspace");
     let pool = setup_isolated_db().await;
     ensure_rbac(&pool).await;
+    server::table_definition::grpc::TableDefinitionService::new(pool.clone())
+        .set_module_configuration(superadmin_request(SetModuleConfigurationRequest {
+            scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName("global".into())) }),
+            enabled_modules: vec![common::company_registry::DIRECTORY_MODULE.into()],
+            ..Default::default()
+        })).await.expect("enable the global directory used by adresar");
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&pool).await.unwrap();
     let target = unique_profile_name();

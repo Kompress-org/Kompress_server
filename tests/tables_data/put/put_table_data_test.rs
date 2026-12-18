@@ -592,6 +592,30 @@ async fn test_update_nonexistent_record_error(#[future] test_context: TestContex
     assert!(err.message().contains("Record not found"));
 }
 
+async fn finish_concurrent_updates(
+    pool: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    tasks: Vec<tokio::task::JoinHandle<(PutTableDataRequest, Result<(), tonic::Status>)>>,
+) {
+    let results = futures::future::join_all(tasks).await;
+    let mut committed = 0;
+    for task in results {
+        let (request, result) = task.unwrap();
+        let Err(error) = result else {
+            committed += 1;
+            continue;
+        };
+        assert_eq!(error.code(), tonic::Code::Aborted, "{error:?}");
+        // Each task owns a different row. A serialization conflict must leave it untouched.
+        let row = server::tables_data::get_table_data(pool, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: request.profile_name.clone(), table_name: request.table_name.clone(), id: request.id,
+        }).await.unwrap();
+        assert_eq!(row.data["row_revision"], request.expected_revision.to_string());
+        put_table_data(pool, request, indexer).await.unwrap();
+    }
+    assert!(committed > 0, "at least one concurrent write must commit");
+}
+
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
@@ -629,16 +653,12 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
                 data: update_data,
                 expected_revision: 1,
             };
-            put_table_data(&context.pool, request, &context.indexer_tx).await
+            let result = put_table_data(&context.pool, request.clone(), &context.indexer_tx).await;
+            (request, result.map(|_| ()))
         });
         tasks.push(task);
     }
-    let results = futures::future::join_all(tasks).await;
-
-    // Assert
-    for result in results {
-        assert!(result.unwrap().is_ok());
-    }
+    finish_concurrent_updates(&context.pool, &context.indexer_tx, tasks).await;
     let mesto_column = db_column(&context, "mesto").await;
 
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

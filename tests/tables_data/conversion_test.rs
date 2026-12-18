@@ -15,7 +15,7 @@ use common::proto::kompress::tables_data::{
     BeginTableDataImportRequest, CommitTableDataImportRequest, GetTableDataRequest,
     ImportReferenceMatch, StageTableDataImportRequest, TableDataImportRow,
     PostTableDataRequest,
-    PutTableDataRequest,
+    PutTableDataConfirmedRequest, PutTableDataRequest,
 };
 use server::db::DatabaseContext;
 use server::table_definition::{post_table_definition, put_table_definition};
@@ -390,12 +390,23 @@ async fn every_written_conversion_input_is_final() {
         ("Quote date", temporal_cell("2026-11-03")),
         ("Price in EUR rate mode", text("rate")),
         ("Price in EUR rate date", temporal_cell("2026-10-30")),
-        ("Price in EUR rate", link(other)),
     ] {
         let error = f.put("quotes", id, revision, vec![change]).await.unwrap_err();
         assert_eq!(message_key(&error), "server-conversion-final");
         assert_eq!(f.stored("quotes", id).await, stored);
     }
+    let error = f.put("quotes", id, revision, vec![("Price in EUR rate", link(other))]).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-link-review-required");
+    let error = f.service.preview_owner_move(authorized(f.actor, PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "quotes".into(), id, expected_revision: revision,
+            data: [("Price in EUR rate".into(), link(other))].into(),
+        }),
+        owner_move: Some(Default::default()),
+        ..Default::default()
+    })).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-final");
+    assert_eq!(f.stored("quotes", id).await, stored);
     f.put("quotes", id, revision, vec![("Note", text("unchanged conversion"))]).await.unwrap();
     assert_eq!(f.stored("quotes", id).await, stored);
 }

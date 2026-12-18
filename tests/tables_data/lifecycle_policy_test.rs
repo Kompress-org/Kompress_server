@@ -391,6 +391,7 @@ async fn reconnect(f: &Fixture, table: &str, id: i64) {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacing_copied_pins() {
     let f = Fixture::new().await;
     post_table_definition(&f.pool, PostTableDefinitionRequest {
@@ -497,6 +498,7 @@ async fn retirement_and_sealing_suspend_nested_owned_lookups_without_locking_ref
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn ownership_is_explicit_and_never_orphans_live_rows() {
     let f = Fixture::new().await;
     let (orders, lines) = invoices_and_lines(&f).await;
@@ -793,6 +795,7 @@ impl Fixture {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_renames() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
@@ -909,6 +912,7 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     let f = Fixture::new().await;
     f.define("orders", vec![column("title", "text")]).await;
@@ -1921,6 +1925,7 @@ async fn locking_an_ordinary_reference_leaves_the_referring_row_editable() {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
 async fn a_locked_owner_protects_its_lines() {
     let fixture = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&fixture).await;
