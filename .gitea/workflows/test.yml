@@ -44,20 +44,30 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          REQUIRE_WORKSPACE: ${{ contains(github.event.pull_request.body, '[requires-kompress]') }}
         run: |
           set -eu
-          git check-ref-format "refs/heads/$HEAD_BRANCH"
-          candidate="$(git ls-remote --heads origin "refs/heads/$HEAD_BRANCH")"
+          ref="refs/heads/$HEAD_BRANCH"
+          git check-ref-format "$ref"
+          candidate="$(git ls-remote --heads origin "$ref")"
           if [ -n "$candidate" ]; then
-            git fetch --no-tags --depth=1 origin "refs/heads/$HEAD_BRANCH"
+            git fetch --no-tags --depth=1 origin "$ref"
             git checkout --detach FETCH_HEAD
+            git submodule sync --recursive
             git submodule update --init --recursive
+          elif [ "$REQUIRE_WORKSPACE" = true ]; then
+            echo "Missing required Kompress branch $HEAD_BRANCH. Push it before rerunning this PR." >&2
+            exit 1
+          else
+            echo "No Kompress branch $HEAD_BRANCH. Using main."
           fi
+          git --no-pager log -1 --format="Kompress workspace commit %H"
 
       - name: Checkout server
         uses: actions/checkout@v4
         with:
           path: server
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           token: ${{ secrets.SUBMODULES_TOKEN || github.token }}
 
       - name: Run make test_unit and make test (ephemeral PostgreSQL)
