@@ -40,6 +40,7 @@ pub(crate) struct ReviewLink {
 /// Both the editor and the writer use this list. Plain links with no dependent
 /// values need no extra confirmation. New rows use the ordinary insert path.
 pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
+    let priced = crate::modules::pricing::review_inputs(conn, table).await?;
     sqlx::query_as(
         "SELECT c.physical_name, c.display_name, l.linked_table_id
          FROM table_definition_links l
@@ -52,15 +53,10 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
                OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)
                OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
                OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
-               OR EXISTS (
-                   SELECT 1 FROM price_links price
-                   WHERE price.schema_id = t.schema_id AND price.sale_table_id = t.id
-                     AND price.enabled AND NOT price.deleted
-                     AND c.id IN (price.item_column_id, price.customer_link_column_id, price.date_link_column_id)
-               )
+               OR c.id = ANY($3)
            )
          ORDER BY c.id",
-    ).bind(table).bind(LinkMode::Copied as i16).fetch_all(conn).await.map_err(internal)
+    ).bind(table).bind(LinkMode::Copied as i16).bind(priced).fetch_all(conn).await.map_err(internal)
 }
 
 /// Use resolved physical input, excluding links that were only recalculated.
