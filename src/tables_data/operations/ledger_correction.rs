@@ -54,7 +54,7 @@ pub(super) struct Table {
 }
 
 pub(super) struct Snapshot {
-    revision: i64,
+    pub(super) revision: i64,
     pub(super) values: PhysicalRow<Cell>,
 }
 

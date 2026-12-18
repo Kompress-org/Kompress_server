@@ -93,6 +93,43 @@ async fn terms(conn: &mut PgConnection, table: i64) -> Result<Vec<Term>, Status>
     ).bind(table).bind(LinkMode::Copied as i16).fetch_all(conn).await.map_err(internal)
 }
 
+pub(crate) struct SourcePosition {
+    pub target: crate::catalog::shared::table_resolution::ResolvedTable,
+    pub column: String,
+    pub position: LinkPosition,
+}
+
+/// Read the same independently refreshed position as the copied-fields preview.
+/// Public aliases and the receipt revision are the only client input. The
+/// receipt's saved target, generation and movement come from its own pin.
+pub(crate) async fn source_position(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    role: &str,
+    origin: &common::proto::kompress::tables_data::GetTableDataVersionRequest,
+    copied: &common::proto::kompress::tables_data::CopiedFieldOrigin,
+) -> Result<SourcePosition, Status> {
+    let table = super::ledger_correction::Table::for_review(
+        tx, role, &origin.profile_name, &origin.table_name,
+    ).await?;
+    let names = ColumnNames::from_mappings(&table.columns)?;
+    let output = names.physical(&copied.column)?;
+    let term = terms(tx, table.id).await?.into_iter()
+        .find(|term| term.output == output).ok_or_else(unsupported)?;
+    let before = table.read(tx, origin.id).await?;
+    if before.revision != copied.expected_revision { return Err(stale()) }
+    let id = before.values.get(&term.link).and_then(Cell::link_id).ok_or_else(stale)?;
+    let positions = link_positions::stored(tx, table.id, origin.id).await?;
+    let position = term.position(&positions).filter(|p| {
+        p.table == term.target && p.id == id && p.version > 0
+    }).ok_or_else(stale)?;
+    let target = resolve_visible_table(&mut **tx, &origin.profile_name, &term.target_name).await?;
+    if target.table_definition_id != position.table { return Err(stale()) }
+    rbac::authorize_catalogue_on(tx, role, position.table, action::READ).await?;
+    Ok(SourcePosition {
+        target, position: term.own_position(position), column: term.source_column,
+    })
+}
+
 struct Replacement {
     target: Option<i64>,
     copied: Cell,

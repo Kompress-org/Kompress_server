@@ -10,6 +10,17 @@ use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
 use crate::common::{link_cell, money_cell};
 
+fn source(request: &CopiedFieldsRequest, column: &str) -> common::proto::kompress::tables_data::LedgerPositionRequest {
+    use common::proto::kompress::tables_data::{CopiedFieldOrigin, GetTableDataVersionRequest, LedgerPositionRequest};
+    LedgerPositionRequest {
+        origin: Some(GetTableDataVersionRequest {
+            profile_name: request.profile_name.clone(), table_name: request.table_name.clone(), id: request.id, version: 0,
+        }),
+        copied: Some(CopiedFieldOrigin { column: column.into(), expected_revision: request.expected_revision }),
+        path: vec![],
+    }
+}
+
 fn choose(column: &str, action: CopiedFieldAction) -> CopiedFieldSelection {
     CopiedFieldSelection { column: column.into(), action: action as i32 }
 }
@@ -106,6 +117,14 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     let result = service.preview_copied_fields(authenticated(admin, reset.clone())).await.unwrap().into_inner();
     let term = result.fields.iter().find(|field| field.column == "purchase").unwrap();
     assert_eq!((term.source_version, term.latest_version), (2, 3));
+    for (column, version) in [("PURCHASE", 2), ("sale", 1)] {
+        let selection = source(&reset, column);
+        let point = service.get_ledger_position(authenticated(admin, selection)).await.unwrap().into_inner();
+        assert_eq!((point.row_id, point.row_version), (product, version));
+        assert!(point.movements.is_empty());
+    }
+    assert!(service.get_ledger_position(authenticated(admin, source(&reset, "unknown"))).await.is_err());
+    assert!(service.get_ledger_position(authenticated(admin, source(&reset, "note"))).await.is_err());
     assert_eq!(term.after, Some(integer(250)));
     assert_eq!(result.fields.iter().find(|field| field.column == "sale").unwrap().source_version, 1);
     reset.preview_token = result.preview_token;
@@ -152,6 +171,7 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     assert_eq!(stock.copied, Some(integer(100)));
     assert_eq!(stock.after, Some(integer(90)));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
+    let previous = source(&request, "quantity");
     request.preview_token = result.preview_token;
     service.apply_copied_fields(authenticated(admin, request)).await.unwrap();
     f.post(&moves, post(-5)).await.unwrap();
@@ -162,4 +182,16 @@ async fn refreshed_stock_moves_just_its_own_pointer_even_at_the_same_generation(
     assert_eq!(new.source_entry_id, stock.latest_entry_id);
     assert_ne!(new.latest_entry_id, new.source_entry_id);
     assert_eq!(new.after, Some(integer(85)));
+    assert_code(service.get_ledger_position(authenticated(admin, previous)).await, Code::FailedPrecondition);
+    let request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
+    let position = service.get_ledger_position(authenticated(admin, source(&request, "quantity"))).await.unwrap().into_inner();
+    assert_eq!((position.row_id, position.row_version), (product, new.source_version));
+    assert_eq!(position.movements.len(), 1);
+    assert_eq!(position.movements[0].entry_id, new.source_entry_id);
+    assert_eq!(position.movements[0].balance, Some(crate::common::decimal_cell(90)));
+    let name = service.get_ledger_position(authenticated(admin, source(&request, "name"))).await.unwrap().into_inner();
+    assert!(name.movements.is_empty());
+    let mut ambiguous = source(&request, "quantity");
+    ambiguous.path.push("product".into());
+    assert_code(service.get_ledger_position(authenticated(admin, ambiguous)).await, Code::InvalidArgument);
 }

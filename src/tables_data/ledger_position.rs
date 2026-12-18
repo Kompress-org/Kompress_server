@@ -61,6 +61,20 @@ pub(super) async fn get_ledger_position(
     let mut schema = source.schema_id;
     let mut name = source.table_name;
     let mut position: Option<LinkPosition> = None;
+    let mut copied_column = None;
+    if let Some(copied) = args.copied {
+        if origin.version != 0 || !args.path.is_empty() || copied.expected_revision <= 0 {
+            return Err(invalid());
+        }
+        let saved = super::operations::copied_fields::source_position(
+            &mut tx, role, &origin, &copied,
+        ).await?;
+        schema = saved.target.schema_id;
+        table = saved.target.table_definition_id;
+        name = saved.target.table_name;
+        copied_column = Some(saved.column);
+        position = Some(saved.position);
+    }
     for alias in args.path {
         let columns = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
         let visibility = crate::capabilities::for_table_on(&mut tx, table).await?
@@ -108,6 +122,11 @@ pub(super) async fn get_ledger_position(
     let columns = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
     let visibility = crate::capabilities::for_table_on(&mut tx, table).await?
         .column_visibility(&name, &columns)?;
+    if let Some(column) = copied_column
+        && !columns.iter().any(|c| c.physical_name == column && visibility.is_visible(&c.display_name))
+    {
+        return Err(crate::i18n::status(Code::PermissionDenied, "server-copied-fields-unsupported"));
+    }
     let mut result = LedgerPosition {
         table_name: name, row_id: id, row_version: version, ..Default::default()
     };
