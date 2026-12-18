@@ -8,12 +8,28 @@ TEST_ENV_FILE ?= .env_test
 ACTIVE_ENV_FILE ?= ../.env
 SERVER_TEST_FEATURES ?= full
 
-test: reset_db
+TEST_MEMORY_HIGH ?= 14G
+TEST_MEMORY_MAX ?= 18G
+TEST_CPU_QUOTA ?= 900%
+INTEGRATION_TEST = cargo test -p server --test '*' --features "$(SERVER_TEST_FEATURES)"
+
+test test_ci: export RUST_MIN_STACK := 16777216
+
+# Keep cleanup outside the scope so it survives a group OOM kill.
+test:
+	@set -eu; tmp=$$(mktemp -d /tmp/kompress-test.XXXXXXXX); \
+	trap 'rm -rf -- "$$tmp"' EXIT; \
+	systemd-run --user --scope --collect --quiet --same-dir --unit=kompress-server-test \
+		--property=MemoryHigh=$(TEST_MEMORY_HIGH) --property=MemoryMax=$(TEST_MEMORY_MAX) \
+		--property=MemorySwapMax=0 --property=OOMPolicy=kill --property=CPUQuota=$(TEST_CPU_QUOTA) \
+		bash ./scripts/test_isolated.sh "$$tmp" $(INTEGRATION_TEST)
+
+# CI already provisions a disposable cluster for both test suites.
+test_ci: TEST_ENV_FILE := .env_test.ci
+test_ci: reset_db
 	@echo "Running integration tests..."
 	@set -a; . ./$(TEST_ENV_FILE); set +a; \
-	DATABASE_URL="$$TEST_DATABASE_URL" \
-	RUST_MIN_STACK=16777216 \
-	cargo test -p server --test '*' --features "$(SERVER_TEST_FEATURES)"
+	DATABASE_URL="$$TEST_DATABASE_URL" $(INTEGRATION_TEST)
 
 backup: backup-incr
 
@@ -60,4 +76,4 @@ mutants:
 		--property=MemorySwapMax=$(MUTANTS_SWAP_MAX) \
 		./scripts/mutants_resume.sh
 
-.PHONY: test test_unit reset_db backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants
+.PHONY: test test_ci test_unit reset_db backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants

@@ -13,6 +13,18 @@ cargo run --package server --features full -- server
 
 Migrations run automatically on startup.
 
+## Local integration tests
+
+Run `make test` from `server/` in the Nix development shell. It requires a systemd user session and starts a disposable PostgreSQL cluster on `127.0.0.1:55434`. It leaves the database in `.env_test` alone. Only one local run can be active at a time.
+
+Cargo, tests and PostgreSQL share a 14 GiB memory throttle, a 16 GiB hard limit, no swap and a CPU quota equivalent to nine logical CPUs. Cargo defaults to six build jobs. The test runner uses five threads unless you set `RUST_TEST_THREADS` to a lower positive value. A group out-of-memory kill stops the whole run. PostgreSQL cancels statements after 30 seconds. To reduce resource use further, run
+
+```sh
+make test TEST_MEMORY_HIGH=6G TEST_MEMORY_MAX=8G TEST_CPU_QUOTA=300% CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
+```
+
+These limits apply only to `make test`. CI uses `make test_ci` with its own disposable cluster.
+
 ## Features
 
 `default = []` builds core services only against an external PostgreSQL server.

@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   test:
-    name: Server Tests (make test_unit & make test)
+    name: Server Tests (make test_unit & make test_ci)
     runs-on: nixos
     steps:
       - name: Checkout workspace dependencies (kompress)
@@ -70,7 +70,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           token: ${{ secrets.SUBMODULES_TOKEN || github.token }}
 
-      - name: Run make test_unit and make test (ephemeral PostgreSQL)
+      - name: Run make test_unit and make test_ci (ephemeral PostgreSQL)
         run: |
           nix develop . --command bash -euo pipefail -c '
             PG_TMP="$(mktemp -d /tmp/kompress-server-ci-pg.XXXXXX)"
@@ -108,5 +108,5 @@ jobs:
 
             make -C server TEST_ENV_FILE=.env_test.ci reset_db
             make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test_unit
-            RUST_TEST_THREADS=4 make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test
+            RUST_TEST_THREADS=4 make -C server TEST_ENV_FILE=.env_test.ci ACTIVE_ENV_FILE=./.env_active.ci test_ci
           '

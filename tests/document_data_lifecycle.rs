@@ -4242,7 +4242,7 @@ fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionI
 }
 
 #[tokio::test]
-async fn generated_collection_ownership_survives_copy_import_and_line_moves() {
+async fn generated_collection_ownership_survives_copy_import_and_rejected_line_moves() {
     use common::proto::kompress::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         PlanProfileBlueprintImportRequest,
@@ -4347,24 +4347,31 @@ async fn generated_collection_ownership_survives_copy_import_and_line_moves() {
         expected_version_number: before.version_number,
     }).await.unwrap();
 
-    let row = server::tables_data::get_table_data(&db, GetTableDataRequest {
+    let item_request = GetTableDataRequest {
         profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
-    }).await.unwrap();
+    };
+    let row = server::tables_data::get_table_data(&db, item_request.clone()).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    server::tables_data::put_table_data(&db, PutTableDataRequest {
+    let rejected = server::tables_data::put_table_data(&db, PutTableDataRequest {
         profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
         expected_revision: row.data["row_revision"].parse().unwrap(),
         data: std::collections::HashMap::from([("Owner".into(), CellValue {
             kind: Some(link(second.record_id)),
         })]),
-    }, &indexer).await.unwrap();
+    }, &indexer).await.unwrap_err();
+    assert_eq!(rejected.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(rejected.metadata().get("kompress-message-key").unwrap(), "server-owner-move-review-required");
+    let unchanged = server::tables_data::get_table_data(&db, item_request).await.unwrap();
+    assert_eq!(unchanged.data["Owner"], row.data["Owner"]);
+    assert_eq!(unchanged.data["row_revision"], row.data["row_revision"]);
+
     let issue = get_latest_snapshot_for_run(&db, &imported, before.document_run_id).await.unwrap().unwrap();
     assert_eq!(issue.id, before.id);
     assert_eq!(issue.data, before.data);
-    let left = get_snapshot_version_for_run(
+    assert!(get_snapshot_version_for_run(
         &db, &imported, before.document_run_id, Some(before.version_number + 1),
-    ).await.unwrap().unwrap();
-    assert_eq!(left.data["lines"], json!([]));
-    let joined = get_latest_snapshot_for_run(&db, &imported, other.document_run_id).await.unwrap().unwrap();
-    assert_eq!(joined.data["lines"], before.data["lines"]);
+    ).await.unwrap().is_none());
+    let draft = get_latest_snapshot_for_run(&db, &imported, other.document_run_id).await.unwrap().unwrap();
+    assert_eq!(draft.id, other.id);
+    assert_eq!(draft.data, other.data);
 }
