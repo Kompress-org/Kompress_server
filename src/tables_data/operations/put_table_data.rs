@@ -1432,9 +1432,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     })?;
                 }
                 if let TransactionScope::Owned(tx) = transaction {
-                    tx.commit().await.map_err(|error| {
-                        crate::error::internal(format!("Transaction commit failed: {error}"))
-                    })?;
+                    tx.commit().await.map_err(crate::error::database)?;
                     if row_revision != current_revision {
                         notify_indexer(
                             indexer_tx,
@@ -1790,9 +1788,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit data transaction: {}", error))
-        })?;
+        tx.commit().await.map_err(crate::error::database)?;
     }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

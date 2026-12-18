@@ -135,7 +135,7 @@ impl<'a> RowBatch<'a> {
 
     pub(crate) async fn commit(mut self) -> Result<(), Status> {
         self.options.values().rows_written(&mut self.tx).await?;
-        self.tx.commit().await.map_err(crate::error::internal)?;
+        self.tx.commit().await.map_err(crate::error::database)?;
         for command in self.written {
             notify_indexer(self.indexer, command);
         }

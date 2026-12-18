@@ -14,10 +14,6 @@ struct InternalErrorDetail(String);
 /// Records the full internal failure and returns its detail and reference to the client.
 pub fn internal(detail: impl Display) -> Status {
     let detail = detail.to_string();
-    // Commit failures may have passed through a caller's context string.
-    if detail.ends_with("error returned from database: kompress_negative_column_balance") {
-        return crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance");
-    }
     if is_retryable_transaction_detail(&detail) {
         recorded_status(
             Code::Aborted,
@@ -27,6 +23,17 @@ pub fn internal(detail: impl Display) -> Status {
     } else {
         recorded_status(Code::Internal, "Internal server error", detail)
     }
+}
+
+/// Deferred ledger constraints can fail on either SET CONSTRAINTS or COMMIT.
+/// Classify them while SQLx still exposes PostgreSQL's structured diagnostics.
+pub(crate) fn database(error: sqlx::Error) -> Status {
+    if error.as_database_error().is_some_and(|db| {
+        db.is_check_violation() && db.constraint() == Some("quantity_ledger_nonnegative")
+    }) {
+        return crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance");
+    }
+    internal(error)
 }
 
 pub fn data_loss(detail: impl Display) -> Status {

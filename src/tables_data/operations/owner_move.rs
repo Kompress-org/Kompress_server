@@ -96,7 +96,7 @@ pub(crate) async fn run(
         tx.rollback().await.map_err(internal)?;
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(crate::error::database)?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

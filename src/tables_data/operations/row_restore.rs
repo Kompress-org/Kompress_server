@@ -538,6 +538,7 @@ pub(crate) async fn run(
             }
         }
     }
+    crate::ledgers::numeric::require_final_balances(&mut tx).await?;
     response.encode_length_delimited(&mut proof).map_err(internal)?;
     let digest = crate::digest::sha256_hex(&proof);
     if !apply {
@@ -547,7 +548,7 @@ pub(crate) async fn run(
     }
     if token != digest { return Err(stale()) }
     (response.current_version, response.row_revision) = final_revision.ok_or_else(stale)?;
-    tx.commit().await.map_err(internal)?;
+    tx.commit().await.map_err(crate::error::database)?;
     for edit in edits {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(),

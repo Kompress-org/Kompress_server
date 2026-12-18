@@ -1409,9 +1409,7 @@ async fn post_table_data_attempt(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit data transaction: {}", error))
-        })?;
+        tx.commit().await.map_err(crate::error::database)?;
     }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"

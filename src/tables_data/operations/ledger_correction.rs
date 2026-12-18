@@ -380,7 +380,7 @@ pub(crate) async fn correct(
         return Ok(result);
     }
     if blocked || digest != confirmation { return Err(stale()) }
-    tx.commit().await.map_err(internal)?;
+    tx.commit().await.map_err(crate::error::database)?;
     for selection in request.selections {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(), table_name: selection.table_name, row_id: selection.id,

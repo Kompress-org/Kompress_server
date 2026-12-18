@@ -27,11 +27,11 @@ pub(crate) async fn require_final_balances(
     sqlx::query("SET CONSTRAINTS quantity_ledger_nonnegative IMMEDIATE")
         .execute(&mut **tx)
         .await
-        .map_err(crate::error::internal)?;
+        .map_err(crate::error::database)?;
     sqlx::query("SET CONSTRAINTS quantity_ledger_nonnegative DEFERRED")
         .execute(&mut **tx)
         .await
-        .map_err(crate::error::internal)?;
+        .map_err(crate::error::database)?;
     Ok(())
 }
 
