@@ -7,8 +7,8 @@ use std::sync::Arc;
 use common::field_type::FieldType;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
-    PutTableDataRequest, RowRestoreChange, RowRestoreIssue, RowRestoreItem,
-    RowRestoreRequest, RowRestoreResponse,
+    PutTableDataRequest, RowRestoreChange, RowRestoreConflict, RowRestoreConflictKind,
+    RowRestoreIssue, RowRestoreItem, RowRestoreKeepCurrent, RowRestoreRequest, RowRestoreResponse,
 };
 use prost::Message;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -307,12 +307,37 @@ async fn children(
     Ok(())
 }
 
-fn incompatible_columns(
-    historic: &BTreeMap<i64, row_history::Field>, live: &BTreeMap<i64, &row_history::Field>,
-) -> Vec<String> {
+// Inspect only saved identities. Columns added later have no value to restore.
+// Each choice is consumed once and applies to exactly one row and schema.
+fn restore_conflicts(
+    historic: &BTreeMap<i64, row_history::Field>,
+    live: &BTreeMap<i64, &row_history::Field>,
+    aliases: &OutputAliases,
+    row: RowRestoreKeepCurrent,
+    decisions: &mut HashSet<RowRestoreKeepCurrent>,
+) -> Vec<RowRestoreConflict> {
     historic.values().filter(|old| !common::system_column::is_system_column(&old.physical))
-        .filter(|old| !live.get(&old.id).is_some_and(|now| old.can_restore_into(now)))
-        .map(|old| old.name.clone()).collect()
+        .filter_map(|old| {
+            let current = live.get(&old.id).copied();
+            let kind = match current {
+                None => RowRestoreConflictKind::Removed,
+                Some(now) if old.can_restore_into(now) => return None,
+                Some(now) if old.field_type == now.field_type && old.currency != now.currency =>
+                    RowRestoreConflictKind::CurrencyChanged,
+                Some(_) => RowRestoreConflictKind::DefinitionChanged,
+            };
+            let keep = RowRestoreKeepCurrent { column_id: old.id, ..row };
+            let saved = old.history_field(current.map(|now| now.name.clone()));
+            let current = current.map(|now| {
+                let mut field = now.history_field(Some(now.name.clone()));
+                field.value = Some(now.public_cell(aliases, &now.name).to_proto());
+                field
+            });
+            Some(RowRestoreConflict {
+                keep: Some(keep), kind: kind.into(), saved: Some(saved), current,
+                resolved: decisions.remove(&keep),
+            })
+        }).collect()
 }
 
 async fn prepare(
@@ -322,6 +347,7 @@ async fn prepare(
     member: Member,
     snapshot: &serde_json::Value,
     proof: &mut Vec<u8>,
+    decisions: &mut HashSet<RowRestoreKeepCurrent>,
     response: &mut RowRestoreResponse,
 ) -> Result<Option<Edit>, Status> {
     let table = &member.table;
@@ -339,16 +365,18 @@ async fn prepare(
     let historic = row_history::saved_fields(snapshot, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
-    // A selected child must be restorable in full. Only inspect columns
-    // present in the saved item, leaving later additions alone.
+    let conflicts = restore_conflicts(&historic, &live, &table.aliases, RowRestoreKeepCurrent {
+        table_id, row_id: id, version: member.version, row_revision: before.revision,
+        schema_revision: table.schema_revision, column_id: 0,
+    }, decisions);
+    let unresolved = conflicts.iter().any(|conflict| !conflict.resolved);
     if let Some(slot) = member.slot {
-        let incompatible = incompatible_columns(&historic, &live);
-        if !incompatible.is_empty() {
-            response.items[slot].issue = RowRestoreIssue::Incompatible.into();
-            response.items[slot].incompatible_columns = incompatible;
-            return Ok(None);
-        }
+        response.items[slot].conflicts = conflicts;
+        if unresolved { response.items[slot].issue = RowRestoreIssue::Incompatible.into() }
+    } else {
+        response.conflicts = conflicts;
     }
+    if unresolved { return Ok(None) }
     let plan = copied_fields::restore(tx, table_id, id, member.version).await?;
     let pins: HashSet<_> = plan.changed.into_iter().collect();
     let sources = plan.sources;
@@ -362,12 +390,14 @@ async fn prepare(
         let (Some(old), Some(now)) = (historic.get(&column.id), live.get(&column.id)) else { continue };
         let name = &column.physical_name;
         let source_changed = pins.contains(name);
-        if common::system_column::is_system_column(name)
-            || !old.can_restore_into(now)
-            || (!source_changed && old.value == now.value)
-        {
+        if common::system_column::is_system_column(name) { continue }
+        if !old.can_restore_into(now) {
+            // Even indirect changes (for example a recalculated value) must
+            // respect an explicit choice to keep the current value.
+            expected.insert(column.id, now.value.clone());
             continue;
         }
+        if !source_changed && old.value == now.value { continue }
         if table.posting_inputs.contains(name) && old.value != now.value {
             // Posting inputs are deliberately excluded in a single-record
             // restore. Never present an unchanged receipt as fully restored.
@@ -452,6 +482,8 @@ pub(crate) async fn run(
     }
     let token = std::mem::take(&mut request.preview_token);
     if apply == token.is_empty() { return Err(stale()) }
+    let mut decisions = request.keep_current.iter().copied().collect::<HashSet<_>>();
+    if decisions.len() != request.keep_current.len() { return Err(stale()) }
     let mut tx = pool.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx).await.map_err(internal)?;
@@ -489,12 +521,16 @@ pub(crate) async fn run(
             children(&mut tx, role, &member, &snapshot, &mut response, &mut pending, &mut tables).await?;
         }
         if let Some(edit) = prepare(
-            &mut tx, role, &request.profile_name, member, &snapshot, &mut proof, &mut response,
+            &mut tx, role, &request.profile_name, member, &snapshot, &mut proof, &mut decisions, &mut response,
         ).await? {
             edits.push(edit);
         }
     }
-    let blocked = response.items.iter().any(|item| !matches!(RowRestoreIssue::try_from(item.issue), Ok(RowRestoreIssue::Unspecified)));
+    // Unknown, repeated or stale choices cannot be applied to a different
+    // conflict. The preview digest also covers the decisions and both values.
+    if !decisions.is_empty() { return Err(stale()) }
+    let blocked = response.conflicts.iter().any(|conflict| !conflict.resolved)
+        || response.items.iter().any(|item| !matches!(RowRestoreIssue::try_from(item.issue), Ok(RowRestoreIssue::Unspecified)));
     if blocked || !edits.iter().any(Edit::writes) {
         if apply { return Err(stale()) }
         tx.rollback().await.map_err(internal)?;
@@ -565,7 +601,7 @@ mod compatibility_tests {
     use serde_json::json;
 
     #[test]
-    fn owned_items_require_all_saved_fields_even_when_other_fields_still_match() {
+    fn incompatible_fields_require_decisions_specific_to_the_row_and_schema() {
         let fields = |schema: serde_json::Value| {
             row_history::saved_fields(&json!({
                 "$history_fields": schema, "a": "original", "b": null, "c": null, "d": null, "e": null,
@@ -584,6 +620,31 @@ mod compatibility_tests {
             {"id":5, "name":"Removed", "physical":"e", "field_type":"text"}
         ]));
         let live = current.iter().map(|field| (field.id, field)).collect();
-        assert_eq!(incompatible_columns(&saved, &live), ["Price", "Count", "Removed"]);
+        let identity = RowRestoreKeepCurrent {
+            table_id: 83, row_id: i64::MAX, version: 1, row_revision: 10, schema_revision: 5, column_id: 0,
+        };
+        let aliases = OutputAliases::default();
+        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, row, decisions);
+        let conflicts = review(identity, &mut HashSet::new());
+        assert_eq!(conflicts.len(), 3);
+        assert!(conflicts.iter().all(|field| !field.resolved));
+        assert_eq!(conflicts[0].kind(), RowRestoreConflictKind::CurrencyChanged);
+        assert_eq!(conflicts[1].kind(), RowRestoreConflictKind::DefinitionChanged);
+        assert_eq!(conflicts[2].kind(), RowRestoreConflictKind::Removed);
+        assert!(conflicts[2].current.is_none());
+        assert_eq!(conflicts[2].saved.as_ref().unwrap().key, 4);
+        let mut decisions = conflicts.iter().map(|field| field.keep.unwrap()).collect::<HashSet<_>>();
+        for row in [
+            RowRestoreKeepCurrent { table_id: 84, ..identity },
+            RowRestoreKeepCurrent { row_id: 1, ..identity },
+            RowRestoreKeepCurrent { version: 2, ..identity },
+            RowRestoreKeepCurrent { row_revision: 11, ..identity },
+            RowRestoreKeepCurrent { schema_revision: 6, ..identity },
+        ] {
+            assert!(review(row, &mut decisions).iter().all(|field| !field.resolved));
+        }
+        assert_eq!(decisions.len(), 3);
+        assert!(review(identity, &mut decisions).iter().all(|field| field.resolved));
+        assert!(decisions.is_empty());
     }
 }

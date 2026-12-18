@@ -73,6 +73,21 @@ impl Field {
         self.value.clone()
     }
 
+    pub(super) fn history_field(&self, current_name: Option<String>) -> RowHistoryField {
+        let value = match &self.display_alias {
+            Some(alias) => Cell::Text(alias.clone()).to_proto(),
+            None => self.value.to_proto(),
+        };
+        RowHistoryField {
+            key: self.id,
+            name: self.name.clone(),
+            field_type: public_type(&self.field_type).into(),
+            value: Some(value),
+            unavailable: false,
+            current_name,
+        }
+    }
+
     fn stored(self, snapshot: &Value, aliases: &OutputAliases) -> StoredField {
         let display_alias = match &self.value {
             Cell::Text(value) => aliases.get(&self.name).and_then(|options| options.get(value)).cloned(),
@@ -337,15 +352,8 @@ fn present(
     }).map(|column| (column.id, column)).collect();
     let mut out = Vec::with_capacity(fields.len());
     for field in fields {
-        let cell = field.display_alias.map(Cell::Text).unwrap_or(field.value);
-        out.push(RowHistoryField {
-            key: field.id,
-            name: field.name,
-            field_type: public_type(&field.field_type).into(),
-            value: Some(cell.to_proto()),
-            unavailable: false,
-            current_name: current.remove(&field.id).map(|column| column.display_name.clone()),
-        });
+        let current_name = current.remove(&field.id).map(|column| column.display_name.clone());
+        out.push(field.history_field(current_name));
     }
     out.extend(current.values().map(|column| RowHistoryField {
         key: column.id,

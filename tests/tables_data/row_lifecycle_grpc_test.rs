@@ -1295,6 +1295,7 @@ async fn restore_preview_is_revision_bound_and_restoration_preserves_both_genera
     let name = old.fields.iter().find(|field| field.name == "old_name").unwrap();
     assert_eq!(name.current_name.as_deref(), Some("name"));
     let restore = |token| authenticated(admin, RowRestoreRequest {
+        keep_current: Vec::new(),
         profile_name: f.profile.clone(), table_name: table.into(), id, version: 1, preview_token: token, include_owned: false,
     });
     assert_code(service.preview_row_restore(authenticated(
@@ -1322,6 +1323,63 @@ async fn restore_preview_is_revision_bound_and_restoration_preserves_both_genera
     assert_code(service.restore_row_version(restore(fresh.preview_token)).await, Code::FailedPrecondition);
     f.freeze(table, id).await.unwrap();
     assert_code(service.preview_row_restore(restore(String::new())).await, Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restoring_a_parent_requires_explicit_review_of_a_removed_lookup() {
+    use common::proto::kompress::table_definition::{
+        GetProfileDetailsRequest, LinkMode, PutTableDefinitionRequest,
+    };
+    use common::proto::kompress::tables_data::{RowRestoreConflictKind, RowRestoreRequest};
+    use server::table_definition::{get_profile_details, put_table_definition};
+    use crate::common::{link_cell, superadmin_request};
+
+    let f = Fixture::new().await;
+    f.define("partners", vec![column("city", "text")]).await;
+    f.define("orders", vec![
+        column("title", "text"), column("partner", "link(partners)"),
+        projected("address", "partner", "city", LinkMode::Lookup),
+    ]).await;
+    let partner = f.post("partners", vec![("city", text("Bratislava"))]).await.unwrap();
+    let id = f.post("orders", vec![("partner", link_cell(partner)), ("title", text("June"))]).await.unwrap();
+    f.snapshot("orders", id).await.unwrap();
+    f.put("orders", id, vec![("title", text("July"))]).await.unwrap();
+    let admin = actor(&f, "restore_conflict_admin", rbac::ADMIN).await;
+    reload_permissions(&f).await;
+    let details = get_profile_details(&f.pool, superadmin_request(GetProfileDetailsRequest {
+        profile_name: f.profile.clone(),
+    })).await.unwrap().into_inner();
+    let table = details.tables.iter().find(|table| table.name == "orders").unwrap();
+    let removed = table.column_behaviors["address"].column_id;
+    put_table_definition(&f.pool, PutTableDefinitionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), new_table_name: "orders".into(),
+        expected_row_version: table.row_version, remove_column_ids: vec![removed], ..Default::default()
+    }).await.unwrap();
+
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let restore = |keep_current, preview_token| authenticated(admin, RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        version: 1, include_owned: false, keep_current, preview_token,
+    });
+    let blocked = service.preview_row_restore(restore(vec![], String::new())).await.unwrap().into_inner();
+    assert!(blocked.preview_token.is_empty());
+    assert_eq!(blocked.conflicts.len(), 1);
+    let conflict = &blocked.conflicts[0];
+    assert_eq!(conflict.kind(), RowRestoreConflictKind::Removed);
+    assert_eq!(conflict.saved.as_ref().unwrap().value, Some(text("Bratislava")));
+    assert!(!conflict.resolved);
+    let keep = conflict.keep.unwrap();
+    assert_eq!(keep.column_id, removed);
+    assert_code(service.preview_row_restore(restore(vec![keep, keep], String::new())).await, Code::FailedPrecondition);
+    let review = service.preview_row_restore(restore(vec![keep], String::new())).await.unwrap().into_inner();
+    assert!(review.conflicts[0].resolved);
+    assert_eq!(review.changes[0].column, "title");
+    assert!(!review.preview_token.is_empty());
+    assert_code(service.restore_row_version(restore(vec![], review.preview_token.clone())).await, Code::FailedPrecondition);
+    assert_eq!(f.read("orders", id, "title").await, "July");
+    service.restore_row_version(restore(vec![keep], review.preview_token)).await.unwrap();
+    assert_eq!(f.read("orders", id, "title").await, "June");
 }
 
 #[tokio::test]
@@ -1583,6 +1641,7 @@ async fn restore_owned_rows_binds_the_whole_tree_and_supports_an_items_only_chan
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let restore = |include_owned, preview_token| authenticated(admin, RowRestoreRequest {
+        keep_current: Vec::new(),
         profile_name: f.profile.clone(), table_name: "orders".into(), id, version: 1, include_owned, preview_token,
     });
     let parent = service.preview_row_restore(restore(false, String::new())).await.unwrap().into_inner();
@@ -1644,6 +1703,7 @@ async fn restore_lists_every_membership_conflict_and_never_undoes_a_move_or_dele
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let restore = |include_owned, preview_token| authenticated(admin, RowRestoreRequest {
+        keep_current: Vec::new(),
         profile_name: f.profile.clone(), table_name: "orders".into(), id, version: 1, include_owned, preview_token,
     });
     let tree = service.preview_row_restore(restore(true, String::new())).await.unwrap().into_inner();
@@ -1682,6 +1742,7 @@ async fn restoring_a_stock_card_cannot_replay_its_owned_receipt() {
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let request = RowRestoreRequest {
+        keep_current: Vec::new(),
         profile_name: f.profile.clone(), table_name: goods.table_name.clone(), id,
         version: 1, include_owned: true, preview_token: String::new(),
     };
@@ -1723,6 +1784,7 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let restore = |preview_token| authenticated(admin, RowRestoreRequest {
+        keep_current: Vec::new(),
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         version: 1, include_owned: true, preview_token,
     });
