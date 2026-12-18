@@ -927,12 +927,13 @@ async fn post_table_data_attempt(
         // Script target columns are required for INSERT, unless the server
         // supplies computed values for this writer.
         let user_value = match script_data.get(&target_column) {
-            // A duplicate only includes a script target for a manual override.
+            // A duplicate or restore includes a script target only for a manual override.
             // An explicit empty cell there is distinct from a request to recalculate.
             Some(value)
                 if value.is_empty()
                     && computed == ComputedValues::Server
                     && duplicate_review.is_none()
+                    && restore_terms.is_none()
                     && !script_record.enforcement.is_strict() =>
             {
                 None
@@ -1015,7 +1016,9 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )?;
-        if !matches && script_record.enforcement == ScriptEnforcement::Overridable {
+        // Recreated rows supply an overridable script target only when the
+        // saved input was manual. Today's formula may now give the same value.
+        if (!matches || restore_terms.is_some()) && script_record.enforcement == ScriptEnforcement::Overridable {
             // The row keeps the submitted value, and later scripts read it.
             script_overrides.push(super::script_overrides::ScriptOverride::new(
                 &target_column,

@@ -1081,6 +1081,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             let effective = match kept {
                 Some((value, source))
                     if saved_manual == Some(true)
+                        || (restore_from.is_some() && stored_overrides.contains(&target_column))
                         || !values_match(&value, &script_output, target_mapping, source)? =>
                 {
                     override_changes.push((

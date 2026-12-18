@@ -536,6 +536,7 @@ fn restore_conflicts(
     live: &BTreeMap<i64, &row_history::Field>,
     aliases: &OutputAliases,
     posting_inputs: Option<&HashSet<String>>,
+    incompatible_modes: &HashSet<i64>,
     row: RowRestoreKeepCurrent,
     decisions: &mut HashSet<RowRestoreKeepCurrent>,
 ) -> Vec<RowRestoreConflict> {
@@ -544,6 +545,7 @@ fn restore_conflicts(
             let current = live.get(&old.id).copied();
             let kind = match current {
                 None => RowRestoreConflictKind::Removed,
+                Some(_) if incompatible_modes.contains(&old.id) => RowRestoreConflictKind::DefinitionChanged,
                 Some(now) if old.can_restore_into(now) && old.value != now.value
                     && posting_inputs.is_some_and(|inputs| inputs.contains(&old.physical)) =>
                     RowRestoreConflictKind::LedgerInput,
@@ -592,7 +594,17 @@ async fn prepare(
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let posting_inputs = member.slot.is_none().then_some(&table.posting_inputs);
-    let conflicts = restore_conflicts(&historic, &live, &table.aliases, posting_inputs, RowRestoreKeepCurrent {
+    let manual_before = super::script_overrides::manual_modes(tx, table_id, id).await?;
+    // A formerly manual field may now be strict. Conversely, an older
+    // snapshot may predate the distinction between manual and calculated.
+    // In either case ask before keeping today's value.
+    let incompatible_modes = historic.values().filter(|old| {
+        let saved = snapshot["$script_manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
+        let overridable = manual_before.contains_key(&old.physical);
+        (saved == Some(true) && !overridable)
+            || (saved.is_none() && overridable && live.get(&old.id).is_some_and(|now| now.value != old.value))
+    }).map(|old| old.id).collect::<HashSet<_>>();
+    let conflicts = restore_conflicts(&historic, &live, &table.aliases, posting_inputs, &incompatible_modes, RowRestoreKeepCurrent {
         table_id, row_id: id, version: member.version, row_revision: before.revision,
         schema_revision: table.schema_revision, column_id: 0,
     }, decisions);
@@ -608,7 +620,6 @@ async fn prepare(
     let pins: HashSet<_> = plan.changed.into_iter().collect();
     let sources = plan.sources;
     copied_fields::authorize_restore(tx, role, table_id, &pins).await?;
-    let manual_before = super::script_overrides::manual_modes(tx, table_id, id).await?;
     let mut manual_modes = HashMap::new();
     let mut expected = BTreeMap::new();
     let mut data = HashMap::new();
@@ -620,7 +631,7 @@ async fn prepare(
         let name = &column.physical_name;
         let source_changed = pins.contains(name);
         if common::system_column::is_system_column(name) { continue }
-        if !old.can_restore_into(now) {
+        if incompatible_modes.contains(&column.id) || !old.can_restore_into(now) {
             // Even indirect changes (for example a recalculated value) must
             // respect an explicit choice to keep the current value.
             expected.insert(column.id, now.value.clone());
@@ -952,7 +963,10 @@ mod compatibility_tests {
             table_id: 83, row_id: i64::MAX, version: 1, row_revision: 10, schema_revision: 5, column_id: 0,
         };
         let aliases = OutputAliases::default();
-        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, None, row, decisions);
+        let review = |row, decisions: &mut HashSet<_>| restore_conflicts(&saved, &live, &aliases, None, &HashSet::new(), row, decisions);
+        let strict = restore_conflicts(&saved, &live, &aliases, None, &HashSet::from([1]), identity, &mut HashSet::new());
+        assert_eq!(strict[0].kind(), RowRestoreConflictKind::DefinitionChanged);
+        assert_eq!(strict[0].keep.unwrap().column_id, 1);
         let conflicts = review(identity, &mut HashSet::new());
         assert_eq!(conflicts.len(), 3);
         assert!(conflicts.iter().all(|field| !field.resolved));
