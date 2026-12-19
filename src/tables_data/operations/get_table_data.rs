@@ -674,7 +674,7 @@ pub(crate) async fn load_link_rows_batch(
             row_version: if saved_version == 0 { current_version } else { saved_version },
             module_records: Vec::new(),
             navigation: None,
-            script_overrides: Vec::new(),
+            value_overrides: Vec::new(),
             owned_children: None,
             lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         };
@@ -704,7 +704,7 @@ pub(crate) async fn load_link_rows_batch(
                 row_version: current_version,
                 module_records: Vec::new(),
                 navigation: None,
-                script_overrides: Vec::new(),
+                value_overrides: Vec::new(),
                 owned_children: None,
                 lookups_suspended: !row.try_get_raw("__current__suspended").map_err(plan_row_error)?.is_null(),
             })
@@ -1094,14 +1094,14 @@ async fn load_table_data_payload_with_plan(
     }
 
     // Overrides describe the row as it is now, not a saved version.
-    let mut script_overrides = if is_saved_version {
+    let mut value_overrides = if is_saved_version {
         Vec::new()
     } else {
         let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
         super::script_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
             .await?
     };
-    script_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
+    value_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
 
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {
@@ -1112,7 +1112,7 @@ async fn load_table_data_payload_with_plan(
             row_version: selected_version,
             module_records: Vec::new(),
             navigation: None,
-            script_overrides,
+            value_overrides,
             owned_children: None,
             lookups_suspended: requested_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         },
@@ -1185,7 +1185,7 @@ mod tests {
             row_version: 3,
             module_records: Vec::new(),
             navigation: None,
-            script_overrides: Vec::new(),
+            value_overrides: Vec::new(),
             owned_children: None,
             lookups_suspended: false,
         };

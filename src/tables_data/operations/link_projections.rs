@@ -3,7 +3,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use sqlx::{Postgres, Row, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 #[derive(Debug)]
@@ -31,6 +31,7 @@ pub(crate) async fn refresh_calculated_link(
     accepted_versions: &HashMap<String, i64>,
     versions: &mut Vec<(String, Option<i64>)>,
     projections: &mut Vec<ProjectionWrite>,
+    manual_copies: &HashSet<String>,
 ) -> Result<(), Status> {
     if !model.is_calculated_link(table_id, output) {
         return Ok(());
@@ -40,7 +41,7 @@ pub(crate) async fn refresh_calculated_link(
         inputs.remove(output);
     }
     let writes = resolve_writes_with_versions(tx, table_id, &inputs, previous, accepted_versions).await?;
-    merge_link_writes(writes, row, versions, projections);
+    merge_link_writes(writes, row, versions, projections, manual_copies);
     Ok(())
 }
 
@@ -50,9 +51,14 @@ fn merge_link_writes(
     row: &mut PhysicalRow<Cell>,
     versions: &mut Vec<(String, Option<i64>)>,
     projections: &mut Vec<ProjectionWrite>,
+    manual_copies: &HashSet<String>,
 ) {
     for projection in writes.projections {
-        row.insert(projection.output_physical_name.clone(), projection.cell.clone());
+        // Refresh the backing source without overwriting a pinned value in
+        // the calculation context read by downstream scripts and postings.
+        if !manual_copies.contains(&projection.output_physical_name) {
+            row.insert(projection.output_physical_name.clone(), projection.cell.clone());
+        }
         projections.retain(|old| old.output_physical_name != projection.output_physical_name);
         projections.push(projection);
     }
@@ -730,19 +736,17 @@ pub(crate) async fn stored_copies(
     Ok(copies)
 }
 
-/// Explicit manual values stay manual even when equal to the copy. A plain
-/// value may be an echo from the form. Omission retains any stored override.
+/// A manual value stays manual even when equal to the copy. Omission keeps the stored choice.
 /// Leave only changed overrides in `data` and return what each field reads.
 pub(super) fn settle_overrides(
     values: &[OverridableValue],
     projections: &[ProjectionWrite],
     stored: Option<&HashMap<String, StoredCopy>>,
     data: &mut PhysicalRow<Cell>,
-    mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
     modes: &HashMap<String, super::script_overrides::OverrideWrite>,
-) -> Result<HashMap<String, Cell>, Status> {
-    use super::script_overrides::OverrideWrite;
+) -> Result<(HashMap<String, Cell>, HashSet<String>), Status> {
     let mut effective = HashMap::new();
+    let mut pinned = HashSet::new();
     for value in values {
         let projection = projections
             .iter()
@@ -753,28 +757,20 @@ pub(super) fn settle_overrides(
             .or_else(|| current.map(|current| current.copied.clone()))
             .unwrap_or(Cell::Empty);
         let current = current.map_or(Cell::Empty, |current| current.stored.clone());
-        let mapping = mappings
-            .iter()
-            .find(|mapping| mapping.physical_name == value.output)
-            .ok_or_else(|| crate::error::internal(format!("Linked value '{}' has no column mapping", value.output)))?;
-        let kept = match (modes.get(&value.output), data.get(&value.output)) {
-            (Some(OverrideWrite::Manual), Some(written)) if !written.is_empty() => written.clone(),
-            (Some(OverrideWrite::Reset), Some(Cell::Empty)) => Cell::Empty,
-            (Some(_), _) => return Err(crate::i18n::status_args(
+        let manual = super::script_overrides::resolve(
+            modes.get(&value.output).copied(),
+            data.get(&value.output),
+            (!current.is_empty()).then_some(&current),
+        )?;
+        if manual.as_ref().is_some_and(Cell::is_empty) {
+            return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument, "server-cell-copy-mode", &[("v0", value.display.clone())],
-            )),
-            // A grid save can echo the negotiated price just as the source
-            // catches up to it. Only an explicit reset removes that override.
-            (None, Some(written)) if !current.is_empty() && written.same_value(&current) => current.clone(),
-            // An explicit price can match the old copy after a source change.
-            // Compare it only to the copy that will back this write.
-            (None, Some(written)) if written.is_empty()
-                || super::computed_value::values_match(
-                    written, &copied, mapping, super::computed_value::ComparedValueSource::Request,
-                )? => Cell::Empty,
-            (None, Some(written)) => written.clone(),
-            (None, None) => current.clone(),
-        };
+            ));
+        }
+        if manual.is_some() {
+            pinned.insert(value.output.clone());
+        }
+        let kept = manual.unwrap_or(Cell::Empty);
         if kept.same_value(&current) {
             data.remove(&value.output);
         } else {
@@ -782,7 +778,7 @@ pub(super) fn settle_overrides(
         }
         effective.insert(value.output.clone(), if kept.is_empty() { copied } else { kept });
     }
-    Ok(effective)
+    Ok((effective, pinned))
 }
 
 /// The overridable values each row holds an override of, as warnings.
@@ -790,7 +786,7 @@ pub(crate) async fn override_warnings(
     connection: &mut sqlx::PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
-) -> Result<HashMap<i64, Vec<common::proto::kompress::tables_data::ScriptOverrideWarning>>, Status> {
+) -> Result<HashMap<i64, Vec<common::proto::kompress::tables_data::ValueOverride>>, Status> {
     let values = overridable_values(&mut *connection, table_definition_id).await?;
     let copies = stored_copies(&mut *connection, table_definition_id, &values, row_ids).await?;
     Ok(copies
@@ -801,7 +797,7 @@ pub(crate) async fn override_warnings(
                 .filter_map(|value| {
                     let copy = row.get(&value.output)?;
                     (!copy.stored.is_empty()).then(|| {
-                        common::proto::kompress::tables_data::ScriptOverrideWarning {
+                        common::proto::kompress::tables_data::ValueOverride {
                             column: value.display.clone(),
                             expected_value: copy.copied.to_string(),
                             actual_value: copy.stored.to_string(),
@@ -854,6 +850,19 @@ mod tests {
     }
 
     #[test]
+    fn recalculating_a_link_keeps_manual_copies_in_the_script_context() {
+        let mut row = PhysicalRow::from_storage(HashMap::from([("price".into(), Cell::Integer(10))]));
+        let writes = LinkWrites {
+            versions: vec![],
+            projections: vec![projection("price", Cell::Integer(20))],
+        };
+        let mut projections = Vec::new();
+        merge_link_writes(writes, &mut row, &mut vec![], &mut projections, &HashSet::from(["price".into()]));
+        assert_eq!(row["price"], Cell::Integer(10));
+        assert_eq!(projections[0].cell, Cell::Integer(20));
+    }
+
+    #[test]
     fn refreshed_link_writes_replace_earlier_writes_of_the_same_columns() {
         let mut row = PhysicalRow::from_storage(HashMap::from([
             ("name".to_owned(), Cell::Text("old".into())),
@@ -864,7 +873,7 @@ mod tests {
             versions: vec![("customer_version".to_owned(), Some(2))],
             projections: vec![projection("name", Cell::Text("new".into()))],
         };
-        merge_link_writes(writes, &mut row, &mut versions, &mut projections);
+        merge_link_writes(writes, &mut row, &mut versions, &mut projections, &HashSet::new());
         assert_eq!(row.get("name"), Some(&Cell::Text("new".into())));
         assert_eq!(versions, vec![("other_version".to_owned(), Some(7)), ("customer_version".to_owned(), Some(2))]);
         let cells = projections.iter().map(|write| (write.output_physical_name.as_str(), &write.cell)).collect::<Vec<_>>();

@@ -341,7 +341,7 @@ impl Inserter<'_> {
                 profile_name: self.profile.to_string(),
                 table_name: scope_def.table_name.clone(),
                 // Keys come from the mapping, which stores physical columns.
-                row: IncomingRow::Physical(PhysicalRow::from_storage(data)),
+                row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
                 computed: ComputedValues::Server,
                 actor: self.writer.actor,
                 user_timezone: self.writer.timezone.clone(),

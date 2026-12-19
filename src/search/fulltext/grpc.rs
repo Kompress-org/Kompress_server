@@ -182,7 +182,7 @@ async fn read_hits(
                 display_value(names, column, value)
             })
             .collect();
-        let script_overrides = if row.is_saved_version {
+        let value_overrides = if row.is_saved_version {
             Vec::new()
         } else {
             overrides
@@ -206,7 +206,7 @@ async fn read_hits(
             position: row.position,
             version_number: row.version,
             is_saved_version: row.is_saved_version,
-            script_overrides,
+            value_overrides,
         });
     }
     Ok(hits)
