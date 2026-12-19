@@ -404,6 +404,26 @@ async fn missing_publications_wait_and_retry_on_each_save() {
 
 #[tokio::test]
 #[serial(db)]
+async fn switching_a_waiting_group_to_automatic_clears_the_disabled_date() {
+    let f = Fixture::new().await;
+    let price = inherited::grouped("USD", "Sale", false);
+    let tax = ColumnDefinition { name: "Tax".into(), ..price.clone() };
+    f.create("quotes", vec![quote_date(), tax, price]).await.unwrap();
+    let mut row = quote_row("110.00");
+    row.extend([("Sale rate mode", text("date")), ("Sale rate date", temporal_cell("2026-11-02"))]);
+    let (id, revision) = f.post("quotes", row).await.unwrap();
+    let revision = f.put("quotes", id, revision, vec![("Sale rate mode", text("none"))]).await.unwrap();
+    let read = f.service.get_table_data(authorized(f.actor, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), id,
+    })).await.unwrap().into_inner();
+    assert_eq!(read.data["Sale rate date"], "");
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.put("quotes", id, revision, vec![]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+}
+
+#[tokio::test]
+#[serial(db)]
 async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
     let f = Fixture::new().await;
     f.quotes().await;

@@ -933,14 +933,26 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         crate::column_types::conversion::read_saved(&mut tx, &conversions, &sources, &source, record_id).await?;
     // In automatic and saved-rate modes the actual date belongs to the proof.
     // A full form may echo it or submit an empty selector on a mode change.
+    let applied_dates = conversions.iter().zip(&saved_conversions)
+        .filter_map(|(column, saved)| saved.link.map(|_| &column.rate_date))
+        .collect::<HashSet<_>>();
     for (column, saved) in conversions.iter().zip(&saved_conversions) {
-        if saved.link.is_none() { continue }
         let mode = match data.get(&column.rate_mode) {
             Some(Cell::Text(value)) => RateMode::parse(value).map_err(crate::error::internal)?,
             _ => saved.rate_mode,
         };
-        if matches!(mode, RateMode::None | RateMode::Rate)
-            && let Some(date) = data.remove(&column.rate_date)
+        if !matches!(mode, RateMode::None | RateMode::Rate) { continue }
+        if !applied_dates.contains(&column.rate_date) {
+            // A waiting group has no proof to replace the old date. Clear
+            // the disabled input even when a partial edit omitted it.
+            if matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate)
+                && data.get(&column.rate_date).is_none_or(|date| current_row_data.get(&column.rate_date) == Some(date))
+            {
+                data.insert(column.rate_date.clone(), Cell::Empty);
+            }
+            continue;
+        }
+        if let Some(date) = data.remove(&column.rate_date)
             && restore_from.is_none() && !date.is_empty()
             && current_row_data.get(&column.rate_date) != Some(&date)
         {
