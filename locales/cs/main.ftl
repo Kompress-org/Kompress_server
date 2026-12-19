@@ -865,6 +865,7 @@ server-d00d91ff597c = Název profilu je vyhrazen a nelze jej použít
 server-e3852181b606 = Pro toto datum a měnový pár již existuje aktivní vlastní kurz
 server-9d0407511b22 = Hodnota rate_date musí být platné datum ve formátu YYYY-MM-DD
 server-62deb0301e6e = Hodnota record_id musí být větší než nula
+server-custom-rate-usage-cursor = Pokud chcete pokračovat, zadejte název poslední tabulky i kladné ID záznamu.
 server-f2dddd061a2a = Pole column_name je povinné
 server-e1b3a05491cc = Hodnota before_evidence_id musí být větší než nula
 server-78845169dedc = Sloupec nenalezen

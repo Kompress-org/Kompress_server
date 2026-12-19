@@ -54,16 +54,19 @@ impl RetirementView {
         let scope = source.scope_predicate();
         let owned = !dates.is_empty();
         let relation = if owned {
+            let states = (0..=dates.len()).map(|i| format!("r{i}.freeze_state")).collect::<Vec<_>>().join(", ");
             let ancestors = dates.join(", ");
             format!(
                 "(SELECT r0.id, r0.row_revision, r0.freeze_state, r0.deleted,
+                         ARRAY[{states}] AS freeze_states,
                          COALESCE(r0.retired_at, {ancestors}) AS retired_at,
                          COALESCE({ancestors}) IS NOT NULL AS owner_retired
                   FROM {physical} r0{joins})",
             )
         } else {
             format!(
-                "(SELECT id, row_revision, freeze_state, deleted, retired_at, FALSE AS owner_retired
+                "(SELECT id, row_revision, freeze_state, ARRAY[freeze_state] AS freeze_states,
+                         deleted, retired_at, FALSE AS owner_retired
                   FROM {physical} WHERE {scope})",
             )
         };

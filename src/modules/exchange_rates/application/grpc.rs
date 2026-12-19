@@ -2,7 +2,8 @@ use common::proto::kompress::common::Empty;
 use common::proto::kompress::exchange_rates::exchange_rate_service_server::ExchangeRateService;
 use common::proto::kompress::exchange_rates::{
     ExchangeRateSource, GetProfileExchangeRateSettingsRequest, ListConversionEvidenceRequest,
-    ListConversionEvidenceResponse, ListRateSourcesResponse, PreviewDirectConversionRequest,
+    ListConversionEvidenceResponse, ListCustomRateUsageRequest, ListCustomRateUsageResponse,
+    ListRateSourcesResponse, PreviewDirectConversionRequest,
     PreviewDirectConversionResponse, ProfileExchangeRateSettings, RateSourceProvider,
 };
 use sqlx::PgPool;
@@ -22,6 +23,14 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         request: Request<common::proto::kompress::exchange_rates::WaitingConversionsRequest>,
     ) -> Result<Response<common::proto::kompress::exchange_rates::ListWaitingConversionsResponse>, Status> {
         Ok(Response::new(super::waiting::list(&self.db_pool, request).await?))
+    }
+
+    async fn list_custom_rate_usage(
+        &self,
+        request: Request<ListCustomRateUsageRequest>,
+    ) -> Result<Response<ListCustomRateUsageResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::usage::list(&self.db_pool, &role, request.into_inner()).await?))
     }
 
     async fn list_rate_sources(

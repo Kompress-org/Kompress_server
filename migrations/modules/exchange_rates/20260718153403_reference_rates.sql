@@ -157,6 +157,11 @@ CREATE INDEX currency_conversion_metadata_usage ON rate_evidence (
     schema_id, (usage ->> 'table_definition_id'), (usage ->> 'record_id'),
     (usage ->> 'column_physical_name'), id
 ) WHERE usage ->> 'kind' = 'record';
+CREATE INDEX currency_conversion_custom_rate ON rate_evidence (
+    schema_id, (provider_evidence -> 'custom_rate_table_definition_id'),
+    (provider_evidence -> 'custom_rate_record_id')
+) WHERE module_id = 'exchange_rates' AND usage ->> 'kind' = 'record'
+    AND provider_evidence ->> 'custom_rate_record_id' IS NOT NULL;
 
 CREATE FUNCTION prevent_exchange_rate_evidence_mutation()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
