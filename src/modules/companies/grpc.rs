@@ -282,6 +282,13 @@ impl Companies for CompaniesService {
         refresh::list(self, request).await.map(Response::new)
     }
 
+    async fn preview_company_update(
+        &self,
+        request: Request<PreviewCompanyUpdateRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::OwnerMovePreview>, Status> {
+        refresh::preview(self, request).await.map(Response::new)
+    }
+
     async fn apply_company_updates(
         &self,
         request: Request<ApplyCompanyUpdatesRequest>,

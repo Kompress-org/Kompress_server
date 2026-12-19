@@ -13,11 +13,12 @@ use crate::tables_data::{
     operations::{
         computed_value::ComputedValues,
         get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
+        owner_move,
         row_batch::RowBatch,
     },
     retry::{TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry},
 };
-use common::proto::kompress::tables_data::{PutTableDataRequest, ResolvedTableLinkStatus};
+use common::proto::kompress::tables_data::{OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, ResolvedTableLinkStatus};
 use std::collections::{BTreeSet, HashSet};
 
 const MAX_ROWS: usize = 200;
@@ -32,6 +33,7 @@ struct Link {
     version_column: String,
     schema_id: i64,
     table_id: i64,
+    supports_review: bool,
     relation: String,
     column: String,
 }
@@ -74,6 +76,7 @@ async fn resolve(
         version_column,
         schema_id: table.schema_id,
         table_id: id,
+        supports_review: !table.is_global && storage.storage.is_none(),
         relation: format!("(SELECT * FROM {} WHERE {})", storage.physical_relation(), storage.scope_predicate()),
         column: physical.to_owned(),
         column_id: column.id,
@@ -195,6 +198,9 @@ pub(super) async fn list(
         return Err(Status::aborted("The company table changed"));
     }
     let mut page = offers(&mut tx, &link, input.after_row_id, limit + 1, None).await?;
+    let requires_impact_review = !page.is_empty() && link.supports_review
+        && owner_move::review_links(&mut tx, link.table_id).await?.iter()
+            .any(|candidate| candidate.physical_name == link.column);
     tx.commit().await.map_err(db)?;
     let mut response = ListCompanyUpdatesResponse::default();
     if page.is_empty() { return Ok(response) }
@@ -229,6 +235,7 @@ pub(super) async fn list(
             outcome: (if missing || available { offer.outcome } else { CompanyCheckOutcome::Unavailable }).into(),
             link: Some(resolved),
             proposal: (available && !missing).then_some(proposal),
+            requires_impact_review: available && !missing && requires_impact_review,
         });
     }
     Ok(response)
@@ -242,7 +249,84 @@ struct Writer<'a> {
     preferences: UserTablePreferences,
 }
 
-impl Writer<'_> {
+pub(super) async fn preview(
+    service: &CompaniesService,
+    request: Request<PreviewCompanyUpdateRequest>,
+) -> Result<OwnerMovePreview, Status> {
+    let input = request.get_ref();
+    let target = input.target.as_ref().ok_or_else(|| Status::invalid_argument("Missing company link target"))?;
+    let proposal = input.proposal.as_ref().ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
+    let writer = Writer::new(service, &request, target).await?;
+    writer.review(proposal, &input.expected_affected_profiles, None).await
+}
+
+impl<'a> Writer<'a> {
+    async fn new<T>(
+        service: &'a CompaniesService,
+        request: &Request<T>,
+        target: &'a CompanyLinkTarget,
+    ) -> Result<Self, Status> {
+        let actor = authorize_table_action(
+            &service.pool, request, &target.profile_name, &target.table_name, action::UPDATE,
+        ).await?;
+        Ok(Self {
+            table_id: authorize(service, request, target).await?,
+            service,
+            target,
+            actor,
+            preferences: load_user_table_preferences(&service.pool, actor).await?,
+        })
+    }
+
+    async fn lock_offer(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        proposal: &CompanyUpdateProposal,
+    ) -> Result<Option<Offer>, Status> {
+        let link = resolve(connection, self.target).await?;
+        if link.table_id != self.table_id || link.column_id != proposal.column_id {
+            return Ok(None);
+        }
+        Ok(offers(connection, &link, 0, 1, Some(proposal.row_id)).await?.pop()
+            .filter(|offer| &offer.proposal == proposal))
+    }
+
+    fn update(&self, proposal: &CompanyUpdateProposal) -> Result<PutTableDataRequest, Status> {
+        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
+            .map_err(Status::invalid_argument)?;
+        Ok(PutTableDataRequest {
+            profile_name: self.target.profile_name.clone(),
+            table_name: self.target.table_name.clone(),
+            id: proposal.row_id,
+            expected_revision: proposal.expected_revision,
+            data: HashMap::from([(self.target.link_column.clone(), value)]),
+        })
+    }
+
+    async fn review(
+        &self,
+        proposal: &CompanyUpdateProposal,
+        profiles: &[String],
+        confirmation: Option<&str>,
+    ) -> Result<OwnerMovePreview, Status> {
+        let mut tx = owner_move::begin_review(&self.service.pool).await?;
+        self.lock_offer(&mut tx, proposal).await?
+            .filter(|offer| offer.outcome != CompanyCheckOutcome::NotFound)
+            .ok_or_else(owner_move::stale)?;
+        // The user can authorize only this version of this link. The ordinary
+        // review computes and binds the resulting row, copies and ledger effects.
+        let review = OwnerMoveReview {
+            preview_token: confirmation.unwrap_or_default().to_owned(),
+            ..Default::default()
+        };
+        let (_, preview) = owner_move::run_locked(
+            tx, &self.service.pool, &self.service.indexer, self.update(proposal)?, self.actor,
+            &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
+            profiles, None, ComputedValues::Server, review, confirmation.is_some(),
+        ).await?;
+        Ok(preview)
+    }
+
     async fn save(
         &self,
         approval: &CompanyUpdateApproval,
@@ -251,7 +335,7 @@ impl Writer<'_> {
         let mut attempt = 1;
         loop {
             match self.save_attempt(approval, proposal).await {
-                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && is_retryable_transaction_failure(&error) => {
+                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && save_failure(&error) == CompanyApplyOutcome::Unavailable => {
                     wait_before_transaction_retry(attempt).await;
                     attempt += 1;
                 }
@@ -266,22 +350,22 @@ impl Writer<'_> {
         approval: &CompanyUpdateApproval,
         proposal: &CompanyUpdateProposal,
     ) -> Result<CompanyApplyOutcome, Status> {
+        if !approval.preview_token.is_empty() {
+            if approval.keep_current {
+                return Err(Status::invalid_argument("A dismissal cannot confirm a link update"));
+            }
+            self.review(proposal, &approval.expected_affected_profiles, Some(&approval.preview_token)).await?;
+            return Ok(CompanyApplyOutcome::Applied);
+        }
         let mut batch = RowBatch::begin(
             &self.service.pool,
             &self.service.indexer,
             crate::capabilities::RowOptions::new(Default::default(), Vec::new()),
         )
         .await?;
-        let link = resolve(batch.connection(), self.target).await?;
-        if link.table_id != self.table_id || link.column_id != proposal.column_id {
-            return Ok(CompanyApplyOutcome::Stale);
-        }
-        let Some(offer) = offers(batch.connection(), &link, 0, 1, Some(proposal.row_id)).await?.pop() else {
+        let Some(offer) = self.lock_offer(batch.connection(), proposal).await? else {
             return Ok(CompanyApplyOutcome::Stale);
         };
-        if &offer.proposal != proposal {
-            return Ok(CompanyApplyOutcome::Stale);
-        }
         if offer.outcome == CompanyCheckOutcome::NotFound {
             return Ok(CompanyApplyOutcome::NotFound);
         }
@@ -291,24 +375,15 @@ impl Writer<'_> {
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (column_id, row_id) DO UPDATE SET company_id = EXCLUDED.company_id,
                      accepted_version = EXCLUDED.accepted_version, proposed_version = EXCLUDED.proposed_version",
-            ).bind(link.column_id).bind(proposal.row_id).bind(proposal.company_id)
+            ).bind(proposal.column_id).bind(proposal.row_id).bind(proposal.company_id)
                 .bind(proposal.accepted_version).bind(proposal.proposed_version)
                 .execute(batch.connection()).await.map_err(db)?;
             batch.commit().await?;
             return Ok(CompanyApplyOutcome::Kept);
         }
-        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
-            .map_err(Status::invalid_argument)?;
-        let update = PutTableDataRequest {
-            profile_name: self.target.profile_name.clone(),
-            table_name: self.target.table_name.clone(),
-            id: proposal.row_id,
-            expected_revision: proposal.expected_revision,
-            data: HashMap::from([(self.target.link_column.clone(), value)]),
-        };
         batch
             .update(
-                update,
+                self.update(proposal)?,
                 self.actor,
                 &self.preferences.timezone,
                 Some(&self.preferences.phone_country),
@@ -361,21 +436,7 @@ pub(super) async fn apply(
         }
         approved.push((approval, proposal));
     }
-    let actor = authorize_table_action(
-        &service.pool,
-        &request,
-        &target.profile_name,
-        &target.table_name,
-        action::UPDATE,
-    )
-    .await?;
-    let writer = Writer {
-        table_id: authorize(service, &request, target).await?,
-        service,
-        target,
-        actor,
-        preferences: load_user_table_preferences(&service.pool, actor).await?,
-    };
+    let writer = Writer::new(service, &request, target).await?;
     let mut results = Vec::with_capacity(approved.len());
     for (approval, proposal) in approved {
         let mut result = CompanyUpdateResult { row_id: proposal.row_id, ..Default::default() };
@@ -406,6 +467,7 @@ mod tests {
     fn write_conflicts_are_distinct_from_stale_rows_and_validation_errors() {
         let stale = crate::tables_data::status::row_stale("server-detail-fcc3736dc10b", &[("v0", "42".into())]);
         assert_eq!(save_failure(&stale), CompanyApplyOutcome::Stale);
+        assert_eq!(save_failure(&owner_move::stale()), CompanyApplyOutcome::Stale);
         assert_eq!(save_failure(&Status::aborted("serialization conflict")), CompanyApplyOutcome::Unavailable);
         assert_eq!(save_failure(&Status::failed_precondition("locked")), CompanyApplyOutcome::Rejected);
     }

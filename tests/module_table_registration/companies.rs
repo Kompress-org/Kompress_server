@@ -429,6 +429,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
     })).await.unwrap().into_inner().updates;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].source(), CompanySource::Manual);
+    assert!(!changes[0].requires_impact_review);
     let link = changes[0].link.as_ref().unwrap();
     assert_eq!(link.saved.as_ref().unwrap().data["name"], "Manual company");
     assert_eq!(link.newer.as_ref().unwrap().data["name"], "Updated manually");
@@ -788,6 +789,7 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
         ]),
     }, &indexer).await;
     assert_eq!(stale_selection.err().unwrap().code(), tonic::Code::FailedPrecondition);
+    assert!(!first.updates[0].requires_impact_review);
     let offer = first.updates[0].proposal.as_ref().unwrap();
     assert_eq!((offer.company_id, offer.accepted_version, offer.proposed_version), (original.id, 1, 2));
     let link = first.updates[0].link.as_ref().unwrap();
@@ -934,4 +936,89 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
     let version: i64 = sqlx::query_scalar("SELECT version FROM company_directory WHERE id = $1")
         .bind(original.id).fetch_one(&pool).await.unwrap();
     assert_eq!(version, 5);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn company_acceptance_reviews_script_effects_and_rechecks_the_exact_proposal(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    set_modules(&db, admin, "first", &["company_directory"]).await.unwrap();
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "orders".into(),
+        columns: vec![
+            td::ColumnDefinition { name: "Supplier".into(), field_type: "link(company_directory)".into(), ..Default::default() },
+            td::ColumnDefinition { name: "Label".into(), field_type: "text".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let table_id = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = 'first') AND table_name = 'orders'",
+    ).fetch_one(&pool).await.unwrap();
+    server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: table_id,
+        target_column: "Label".into(),
+        script: r#"(steel_get_column "Supplier" "name")"#.into(),
+        ..Default::default()
+    }).await.unwrap();
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    let company = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "company_directory".into(),
+        data: HashMap::from([("name".into(), text("Before")), ("country_code".into(), text("SK"))]),
+    }, &indexer).await.unwrap();
+    let order = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "orders".into(),
+        data: HashMap::from([
+            ("Supplier".into(), crate::test_support::link_cell(company.inserted_id)),
+            ("Label".into(), text("Before")),
+        ]),
+    }, &indexer).await.unwrap();
+    server::tables_data::put_table_data(&db, data::PutTableDataRequest {
+        profile_name: "first".into(), table_name: "company_directory".into(),
+        id: company.inserted_id, expected_revision: company.row_revision,
+        data: HashMap::from([("name".into(), text("After"))]),
+    }, &indexer).await.unwrap();
+
+    let actor = crate::test_support::data_writer(&pool, "first").await;
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer).unwrap();
+    let target = CompanyLinkTarget {
+        profile_name: "first".into(), table_name: "orders".into(), link_column: "Supplier".into(),
+    };
+    let changes = service.list_company_updates(request(actor, ListCompanyUpdatesRequest {
+        target: Some(target.clone()), ..Default::default()
+    })).await.unwrap().into_inner().updates;
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].requires_impact_review);
+    let proposal = changes[0].proposal.unwrap();
+    let preview = |proposal| request(actor, PreviewCompanyUpdateRequest {
+        target: Some(target.clone()), proposal: Some(proposal), ..Default::default()
+    });
+    let apply = |token: &str| request(actor, ApplyCompanyUpdatesRequest {
+        target: Some(target.clone()),
+        approvals: vec![CompanyUpdateApproval {
+            proposal: Some(proposal), preview_token: token.into(), ..Default::default()
+        }],
+    });
+    let read = || server::tables_data::get_table_data(&db, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "orders".into(), id: order.inserted_id,
+    });
+    let unreviewed = service.apply_company_updates(apply("")).await.unwrap().into_inner();
+    assert_eq!(unreviewed.results[0].outcome(), CompanyApplyOutcome::Rejected);
+    let mut stale = proposal;
+    stale.company_revision += 1;
+    assert_eq!(service.preview_company_update(preview(stale)).await.unwrap_err().code(), Code::Aborted);
+    let impact = service.preview_company_update(preview(proposal)).await.unwrap().into_inner();
+    assert!(!impact.preview_token.is_empty());
+    let label = impact.changes.iter().find(|change| change.column == "Label").unwrap();
+    assert_eq!(label.before, Some(text("Before")));
+    assert_eq!(label.after, Some(text("After")));
+    assert_eq!(read().await.unwrap().data["Label"], "Before");
+    let wrong = service.apply_company_updates(apply("wrong token")).await.unwrap().into_inner();
+    assert_eq!(wrong.results[0].outcome(), CompanyApplyOutcome::Stale);
+    assert_eq!(read().await.unwrap().data["Label"], "Before");
+    let saved = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
+    assert_eq!(saved.results[0].outcome(), CompanyApplyOutcome::Applied, "{saved:?}");
+    assert_eq!(read().await.unwrap().data["Label"], "After");
+    let replay = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
+    assert_eq!(replay.results[0].outcome(), CompanyApplyOutcome::Stale);
 }
