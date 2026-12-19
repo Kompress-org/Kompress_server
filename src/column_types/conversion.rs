@@ -780,6 +780,13 @@ pub(crate) async fn plan_settlement<'a>(
         if let Some(previous) = before.and_then(|before| before.get(index)) {
             if let Some(proof) = previous.link {
                 previous_proofs.insert(key, proof);
+                // Scripts can also write selector columns. An actual date is
+                // only replaced by the settlement that supplies its proof.
+                if !restoring && matches!(current[index].rate_mode, RateMode::None | RateMode::Rate)
+                    && current[index].rate_date != previous.rate_date
+                {
+                    return Err(status("server-conversion-generated", [context.names.alias(&conversion.rate_date)?.to_owned()]));
+                }
                 let final_error = || -> Result<Status, Status> {
                     Ok(crate::i18n::status_args(
                         Code::FailedPrecondition,
@@ -811,7 +818,7 @@ pub(crate) async fn plan_settlement<'a>(
             continue;
         }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
-        let rate_date = if old_proof.is_some() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+        let rate_date = if (old_proof.is_some() || restore.is_some()) && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
             None
         } else { saved.rate_date };
         let options = if conversion.inherit_owner_rate {
