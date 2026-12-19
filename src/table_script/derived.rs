@@ -38,8 +38,9 @@ struct Link {
 
 pub struct DerivedModel {
     pub columns: Vec<DerivedColumn>,
-    /// Local dependencies that don't require a nonempty value to run a script.
-    pub(crate) aggregate_and_effect_inputs: BTreeSet<String>,
+    /// Local inputs that need no value to run a script, with the first
+    /// calculation to inspect if a conversion changes that input.
+    pub(crate) aggregate_and_effect_inputs: BTreeMap<String, String>,
     metadata: Vec<Column>,
     links: Vec<Link>,
     projection_outputs: BTreeSet<String>,
@@ -259,7 +260,7 @@ impl DependencyGraph {
                 .ok_or_else(|| crate::error::internal("Derived input column is missing"))
         };
         let mut columns = Vec::new();
-        let mut aggregate_and_effect_inputs = BTreeSet::new();
+        let mut aggregate_and_effect_inputs = BTreeMap::new();
         for script in self.scripts.iter().filter(|script| script.table_id == table_id) {
             let output = &script.target_column;
             let mut inputs = BTreeSet::new();
@@ -268,15 +269,15 @@ impl DependencyGraph {
                     ScriptDependencyContext::RelatedAggregate { column, path, .. } => {
                         if let Some(first) = path.first() {
                             if first.fk_source_table == first.from_table {
-                                aggregate_and_effect_inputs.insert(first.fk_column.clone());
+                                aggregate_and_effect_inputs.entry(first.fk_column.clone()).or_insert_with(|| output.clone());
                             }
-                        } else if dependency.target_table_id == table_id {
-                            aggregate_and_effect_inputs.extend(column.iter().cloned());
+                        } else if dependency.target_table_id == table_id && let Some(column) = column {
+                            aggregate_and_effect_inputs.entry(column.clone()).or_insert_with(|| output.clone());
                         }
                     }
                     ScriptDependencyContext::LedgerEffect { .. } => {
                         if let Some(id) = dependency.link_column_id {
-                            aggregate_and_effect_inputs.insert(name(id)?);
+                            aggregate_and_effect_inputs.entry(name(id)?).or_insert_with(|| output.clone());
                         }
                     }
                     ScriptDependencyContext::ColumnAccess { .. } => {}
@@ -600,7 +601,7 @@ mod tests {
     fn derived_presence_calculated_link_is_a_script_target_link_column() {
         let model = DerivedModel {
             columns: vec![],
-            aggregate_and_effect_inputs: BTreeSet::new(),
+            aggregate_and_effect_inputs: BTreeMap::new(),
             metadata: vec![
                 Column { id: 1, table_definition_id: 10, physical_name: "customer".into(), display_name: "Customer".into() },
                 Column { id: 2, table_definition_id: 10, physical_name: "copied".into(), display_name: "Copied".into() },
@@ -706,7 +707,7 @@ mod tests {
                 derived("total", &["subtotal"]),
                 derived("subtotal", &["amount"]),
             ],
-            aggregate_and_effect_inputs: BTreeSet::new(),
+            aggregate_and_effect_inputs: BTreeMap::new(),
             metadata: vec![],
             links: vec![],
             projection_outputs: BTreeSet::new(),

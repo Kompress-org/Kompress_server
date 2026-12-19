@@ -1370,8 +1370,9 @@ async fn post_table_data_attempt(
     )
     .await?;
     super::rate_cascade::guard_calculations(
-        &derived_model, &ledger_postings, &column_names, plan.changed_columns(),
+        &save_context, &derived_model, &ledger_postings, plan.changed_columns(),
     )?;
+    super::rate_cascade::guard_stored_calculations(tx, &save_context, plan.changed_columns()).await?;
     crate::column_types::conversion::apply_settlement(&mut *tx, plan, &save_context).await?;
 
     let revision_sql = format!(

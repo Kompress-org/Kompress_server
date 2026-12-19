@@ -722,22 +722,7 @@ pub(crate) async fn aggregate_dependency_value(
         return empty_aggregate_value(operation, money_currency);
     };
 
-    let mut sources = HashMap::new();
-    for table in
-        std::iter::once(start_table).chain(query_path.iter().map(|hop| hop.to_table.as_str()))
-    {
-        if !sources.contains_key(table) {
-            sources.insert(
-                table.to_string(),
-                crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-                    &mut **tx,
-                    schema_name,
-                    table,
-                )
-                .await?,
-            );
-        }
-    }
+    let sources = relationship_sources(tx, schema_name, start_table, query_path).await?;
     // Test the same distinct, reachable rows as the aggregate. An absent
     // original or one in the target currency needs no conversion.
     let needs_conversion = if let Some((table_id, amount)) = &original {
@@ -882,6 +867,26 @@ fn money_zero(currency_code: &str) -> Result<ScriptValue, Status> {
         .map_err(Status::failed_precondition)
 }
 
+pub(crate) async fn relationship_sources(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_name: &str,
+    start_table: &str,
+    path: &[RelationshipHop],
+) -> Result<HashMap<String, String>, Status> {
+    let mut sources = HashMap::new();
+    for table in std::iter::once(start_table).chain(path.iter().map(|hop| hop.to_table.as_str())) {
+        if !sources.contains_key(table) {
+            sources.insert(
+                table.to_string(),
+                crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
+                    &mut **tx, schema_name, table,
+                ).await?,
+            );
+        }
+    }
+    Ok(sources)
+}
+
 fn reachable_rows_sql(
     schema_name: &str,
     start_table: &str,
@@ -891,12 +896,32 @@ fn reachable_rows_sql(
     needs_conversion: Option<&str>,
     sources: &HashMap<String, String>,
 ) -> Result<String, Status> {
-    ensure_identifier(schema_name, "schema")?;
-    ensure_table_identifier(start_table)?;
-    ensure_table_identifier(target_table)?;
     if let Some(column) = physical_column {
         ensure_identifier(column, "physical column")?;
     }
+    let from = relationship_from_sql(schema_name, start_table, target_table, path, sources)?;
+    Ok(format!(
+        "SELECT DISTINCT t{}.id{}{} {from} WHERE t0.id = $1 AND t0.deleted = FALSE",
+        path.len(),
+        physical_column
+            .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
+            .unwrap_or_default(),
+        needs_conversion.map(|sql| format!(", ({sql}) AS needs_conversion")).unwrap_or_default(),
+    ))
+}
+
+/// Read the same path for an aggregate and for changes to its inputs. The
+/// caller chooses which end to constrain and must filter deleted start rows.
+pub(crate) fn relationship_from_sql(
+    schema_name: &str,
+    start_table: &str,
+    target_table: &str,
+    path: &[RelationshipHop],
+    sources: &HashMap<String, String>,
+) -> Result<String, Status> {
+    ensure_identifier(schema_name, "schema")?;
+    ensure_table_identifier(start_table)?;
+    ensure_table_identifier(target_table)?;
     for hop in path {
         ensure_table_identifier(&hop.to_table)?;
         ensure_identifier(&hop.fk_column, "relationship foreign key")?;
@@ -907,15 +932,7 @@ fn reachable_rows_sql(
             .get(table)
             .ok_or_else(|| crate::error::internal("Missing relationship table source"))
     };
-    let mut sql = format!(
-        "SELECT DISTINCT t{}.id{}{} FROM {} t0",
-        path.len(),
-        physical_column
-            .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
-            .unwrap_or_default(),
-        needs_conversion.map(|sql| format!(", ({sql}) AS needs_conversion")).unwrap_or_default(),
-        source(start_table)?,
-    );
+    let mut sql = format!("FROM {} t0", source(start_table)?);
     for (index, hop) in path.iter().enumerate() {
         let condition = if hop.fk_source_table == hop.from_table {
             format!("t{}.id = t{}.\"{}\"", index + 1, index, hop.fk_column)
@@ -930,7 +947,6 @@ fn reachable_rows_sql(
             index + 1
         ));
     }
-    sql.push_str(" WHERE t0.id = $1 AND t0.deleted = FALSE");
     if path
         .last()
         .map(|hop| hop.to_table.as_str())

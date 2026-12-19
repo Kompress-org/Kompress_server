@@ -55,14 +55,14 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     f.create("invoices", vec![column("Label", "text"), total()])
         .await
         .unwrap();
-    let mut price = converted_price("", "EUR");
+    let mut price = converted_price("", "Sale");
     price.row_currency = Some(RowCurrencyDefinition {
         fill: CurrencyFill::Manual as i32,
         ..Default::default()
     });
     f.create(
         "items",
-        vec![column("Invoice", "link(invoices)"), quote_date(), price],
+        vec![column("Invoice", "link(invoices)"), quote_date(), rate("Sale", "", "EUR"), price],
     )
     .await
     .unwrap();
@@ -133,7 +133,7 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
         .await
         .unwrap_err();
     assert_eq!(message_key(&partial), "server-conversion-aggregate-waiting");
-    f.put("items", waiting, item_revision, vec![])
+    let settled_revision = f.put("items", waiting, item_revision, vec![])
         .await
         .unwrap();
     assert_eq!(
@@ -148,6 +148,20 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     )
     .await
     .unwrap();
+
+    // Settling was safe while Total was empty. Now this exact invoice has a
+    // saved result. A new quote must not leave the old 150.00 EUR behind.
+    f.grant_rates().await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let mut refresh = f.review(waiting, settled_revision, vec![], &["Sale"]);
+    refresh.update.as_mut().unwrap().table_name = "items".into();
+    let error = f.preview(&refresh).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+    assert_eq!(blocker.table_name, "invoices");
+    assert_eq!(blocker.input_column, "Price in EUR");
+    assert_eq!(blocker.calculation_column, "Total");
+    assert_eq!(aggregate(&f, first).await.unwrap(), money_cell("150.00", "EUR"));
 }
 
 #[tokio::test]
@@ -156,13 +170,15 @@ async fn settling_a_script_input_rolls_back_but_independent_conversions_still_wo
     let f = Fixture::new().await;
     let extra = ColumnDefinition {
         name: "Fee".into(),
-        ..converted_price("USD", "EUR")
+        ..converted_price("USD", "Fee rate")
     };
     f.create(
         "quotes",
         vec![
             quote_date(),
-            converted_price("USD", "EUR"),
+            rate("Sale", "USD", "EUR"),
+            converted_price("USD", "Sale"),
+            rate("Fee rate", "USD", "EUR"),
             extra,
             column("Note", "text"),
             total(),
@@ -182,6 +198,10 @@ async fn settling_a_script_input_rolls_back_but_independent_conversions_still_wo
     let error = f.post("quotes", row).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert_eq!(message_key(&error), "server-conversion-calculation");
+    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+    assert_eq!(blocker.table_name, "quotes");
+    assert_eq!(blocker.input_column, "Price in EUR");
+    assert_eq!(blocker.calculation_column, "Total");
     for data in [vec![], vec![("Note", text("must roll back"))]] {
         let error = f.put("quotes", id, revision, data).await.unwrap_err();
         assert_eq!(message_key(&error), "server-conversion-calculation");
@@ -212,7 +232,7 @@ async fn settling_a_script_input_rolls_back_but_independent_conversions_still_wo
 async fn a_current_row_aggregate_cannot_keep_the_pre_refresh_total() {
     let f = Fixture::new().await;
     f.grant_rates().await;
-    f.create("quotes", vec![quote_date(), converted_price("USD", "EUR"), total()])
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), total()])
         .await
         .unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
@@ -224,9 +244,62 @@ async fn a_current_row_aggregate_cannot_keep_the_pre_refresh_total() {
     )
     .await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let request = f.review(id, revision, vec![("Total", money_cell("100.00", "EUR"))], &["Price"]);
+    let request = f.review(id, revision, vec![("Total", money_cell("100.00", "EUR"))], &["Sale"]);
     let error = f.preview(&request).await.unwrap_err();
     assert_eq!(message_key(&error), "server-conversion-calculation");
+    assert_eq!(common::grpc_error::rate_dependency_blocker(&error).unwrap().calculation_column, "Total");
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
     assert_eq!(f.conversion_count().await, 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn only_a_live_reference_to_the_changed_record_blocks_a_saved_formula() {
+    use common::proto::kompress::table_definition::LinkMode;
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.quotes().await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (active, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (pinned, pinned_revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    for (table, mode, id) in [("live", LinkMode::Lookup, active), ("copies", LinkMode::Copied, pinned)] {
+        let reference = ColumnDefinition {
+            link_mode: mode.into(),
+            ..column("Ticket", "link(quotes)")
+        };
+        f.create(table, vec![reference, total()]).await.unwrap();
+        // A direct script read requires COPIED. Aggregates evaluate the live
+        // relationship path, so only this one needs guarding on refresh.
+        let formula = if mode == LinkMode::Copied {
+            r#"(steel_get_column "Ticket" "Price in EUR")"#
+        } else {
+            r#"(steel_related_aggregate "sum" "quotes" "Price in EUR" "quotes")"#
+        };
+        script(&f, table, formula).await;
+        f.post(table, vec![("Ticket", link(id)), ("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+    }
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let refresh = f.review(active, revision, vec![], &["Sale"]);
+    let error = f.preview(&refresh).await.unwrap_err();
+    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+    assert_eq!(blocker.table_name, "live");
+    assert_eq!(blocker.input_column, "Price in EUR");
+    assert_eq!(blocker.calculation_column, "Total");
+    assert_eq!(f.stored("quotes", active).await.0.as_deref(), Some("100"));
+
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_read')")
+        .bind(server::auth::rbac::table_object(&f.profile, "live"))
+        .execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+    let restricted = f.preview(&refresh).await.unwrap_err();
+    let blocker = common::grpc_error::rate_dependency_blocker(&restricted).unwrap();
+    assert_eq!(blocker.table_name, "quotes");
+    assert_eq!(blocker.input_column, "Price in EUR");
+    assert!(blocker.calculation_column.is_empty());
+
+    let refresh = f.review(pinned, pinned_revision, vec![], &["Sale"]);
+    let preview = f.preview(&refresh).await.unwrap();
+    f.apply(refresh, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", pinned).await.0.as_deref(), Some("50"));
 }

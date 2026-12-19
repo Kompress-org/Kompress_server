@@ -1,7 +1,8 @@
 //! Propagate an accepted quote along explicit lifecycle ownership edges. The
 //! ordinary writer has already locked and preserved the owner's pre-edit tree.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use common::proto::kompress::{table_definition::LinkMode, tables_data::RateDependencyBlocker};
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
@@ -20,8 +21,8 @@ use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
 use crate::ledgers::posting::LedgerPosting;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
-use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
-use crate::table_script::derived::{DerivedModel, Input};
+use crate::table_script::dependencies::{DependencyKind, RelationshipHop, ScriptDependencyContext};
+use crate::table_script::derived::{DerivedModel, Input, effective_requirements};
 use crate::tables_data::row_locks::{self, RowMutationKind};
 
 #[derive(sqlx::FromRow)]
@@ -108,11 +109,7 @@ pub(super) async fn after_settlement(
     review: Option<&RateReview<'_>>,
     effects: Option<&mut Effects>,
 ) -> Result<(), Status> {
-    // Restore walks the reviewed membership itself. Validate its final tree
-    // after all selected edits, moves and removals, never midway through it.
-    if review.is_some_and(|rates| rates.restore.is_some())
-        || conversions.is_empty()
-    {
+    if conversions.is_empty() {
         return Ok(());
     }
     let table_id = context.table_definition_id;
@@ -123,11 +120,16 @@ pub(super) async fn after_settlement(
     let after =
         conversion::read_saved(tx, conversions, &sources, context.source, context.record_id)
             .await?;
+    // Include changed rate inputs, not just the outputs written at settlement.
+    // A linked calculation can read the basis date or the original amount.
+    let changed = changed_columns(conversions, before, &after);
+    guard_stored_calculations(tx, context, &changed).await?;
     let groups = changed_rates(conversions, before, &after);
-    if groups.is_empty() {
+    // Restore walks the reviewed membership itself. Validate its final tree
+    // after all selected edits, moves and removals, never midway through it.
+    if groups.is_empty() || review.is_some_and(|rates| rates.restore.is_some()) {
         return Ok(());
     }
-    let changed = changed_columns(conversions, before, &after);
     let role = effects.as_deref().map(|effects| effects.role.clone());
     Cascade {
         profile: context.profile_name,
@@ -135,7 +137,7 @@ pub(super) async fn after_settlement(
         role,
         purpose: Purpose::Settle(effects),
     }
-    .visit(tx, table_id, context.record_id, &groups, &changed)
+    .visit(tx, table_id, context.record_id, &groups)
     .await
 }
 
@@ -185,7 +187,7 @@ pub(super) async fn validate_restored_children(
         role: Some(role.to_owned()),
         purpose: Purpose::ValidateRestore,
     }
-    .visit(tx, table_id, row_id, groups, &BTreeSet::new())
+    .visit(tx, table_id, row_id, groups)
     .await
 }
 
@@ -212,7 +214,6 @@ impl Cascade<'_> {
         owner: i64,
         row_id: i64,
         groups: &[String],
-        owner_changed: &BTreeSet<String>,
     ) -> Result<(), Status> {
         for child in children(tx, owner, groups).await? {
             let source = table_source::load(&mut **tx, child.id).await?;
@@ -310,15 +311,19 @@ impl Cascade<'_> {
                 .await?;
                 row_locks::guard_owner_chain(tx, table.id, BTreeSet::from([id])).await?;
                 if dependencies.is_none() {
-                    dependencies =
-                        Some(dependent_inputs(tx, &table, &child.owner_link, owner_changed).await?);
+                    let model = DerivedModel::load(tx, table.id).await?;
+                    let postings = crate::ledgers::posting::load(&mut **tx, table.id).await?;
+                    dependencies = Some(calculation_inputs(&model, &postings));
                 }
-                if dependencies
-                    .as_ref()
-                    .is_some_and(|inputs| !inputs.is_disjoint(&changed))
-                {
-                    return Err(dependent(&table.name));
+                if let Some(inputs) = &dependencies {
+                    for input in &changed {
+                        if let Some(output) = inputs.get(input) {
+                            return Err(blocker(dependent(&table.name), &table.name, names.alias(input)?,
+                                output.as_deref().map(|name| names.alias(name)).transpose()?));
+                        }
+                    }
                 }
+                guard_stored_calculations(tx, &context, &changed).await?;
 
                 let before = if effects.is_some() {
                     Some(table.read(tx, id).await?)
@@ -375,7 +380,7 @@ impl Cascade<'_> {
                     .map(|column| column.accepted.clone())
                     .collect::<Vec<_>>();
                 if !groups.is_empty() {
-                    Box::pin(self.visit(tx, table.id, id, &groups, &changed)).await?;
+                    Box::pin(self.visit(tx, table.id, id, &groups)).await?;
                 }
             }
         }
@@ -391,8 +396,16 @@ fn dependent(table: &str) -> Status {
     )
 }
 
-fn calculation_inputs(model: &DerivedModel, postings: &[LedgerPosting]) -> BTreeSet<String> {
-    let mut inputs = model.aggregate_and_effect_inputs.clone();
+fn blocker(status: Status, table: &str, input: &str, calculation: Option<&str>) -> Status {
+    common::grpc_error::with_rate_dependency_blocker(status, &RateDependencyBlocker {
+        table_name: table.to_owned(),
+        input_column: input.to_owned(),
+        calculation_column: calculation.unwrap_or_default().to_owned(),
+    })
+}
+
+fn calculation_inputs(model: &DerivedModel, postings: &[LedgerPosting]) -> BTreeMap<String, Option<String>> {
+    let mut inputs = model.aggregate_and_effect_inputs.keys().cloned().collect::<BTreeSet<_>>();
     for posting in postings {
         inputs.extend(posting.row_columns().map(str::to_owned));
     }
@@ -401,31 +414,36 @@ fn calculation_inputs(model: &DerivedModel, postings: &[LedgerPosting]) -> BTree
             inputs.insert(column.output.clone());
         }
     }
-    inputs
+    effective_requirements(&model.columns, inputs).into_iter().filter_map(|(input, outputs)| {
+        let Input::SameRow(name) = input else { return None };
+        let calculation = outputs.into_iter().find(|output| !model.projection_outputs().contains(output))
+            .or_else(|| model.aggregate_and_effect_inputs.get(&name).cloned());
+        Some((name, calculation))
+    }).collect()
 }
 
 /// Scripts and postings ran before settlement, including the decision to
 /// leave a result empty. Replaying a script here could repeat ledger effects.
 pub(super) fn guard_calculations(
+    context: &SaveContext<'_>,
     model: &DerivedModel,
     postings: &[LedgerPosting],
-    names: &ColumnNames,
     changed: &BTreeSet<String>,
 ) -> Result<(), Status> {
     if changed.is_empty() {
         return Ok(());
     }
-    let required = crate::table_script::derived::effective_requirements(
-        &model.columns,
-        calculation_inputs(model, postings),
-    );
+    let required = calculation_inputs(model, postings);
     for name in changed {
-        if required.contains_key(&Input::SameRow(name.clone())) {
-            return Err(crate::i18n::status_args(
+        if let Some(output) = required.get(name) {
+            let input = context.names.alias(name)?;
+            let status = crate::i18n::status_args(
                 Code::FailedPrecondition,
                 "server-conversion-calculation",
-                &[("v0", names.alias(name)?.to_owned())],
-            ));
+                &[("v0", input.to_owned())],
+            );
+            return Err(blocker(status, &context.source.relation, input,
+                output.as_deref().map(|name| context.names.alias(name)).transpose()?));
         }
     }
     Ok(())
@@ -434,14 +452,14 @@ pub(super) fn guard_calculations(
 async fn aggregate_inputs(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
-    owner: Option<i64>,
+    owner: i64,
 ) -> Result<BTreeSet<String>, Status> {
     let mut inputs = BTreeSet::new();
     let aggregates: Vec<sqlx::types::Json<ScriptDependencyContext>> = sqlx::query_scalar(
         "SELECT dependency.context_info FROM script_dependencies dependency
          JOIN table_scripts script ON script.id = dependency.script_id
          WHERE dependency.target_table_id = $1 AND dependency.dependency_type = $2
-           AND ($3::BIGINT IS NULL OR script.table_definitions_id = $3)",
+           AND script.table_definitions_id = $3",
     ).bind(table).bind(DependencyKind::RelatedAggregate.as_str()).bind(owner)
         .fetch_all(&mut **tx).await.map_err(internal)?;
     for aggregate in aggregates {
@@ -472,43 +490,149 @@ pub(super) async fn guard_owner_aggregates(
     let Some((owner, _)) = row_locks::owner_link(tx, table).await? else {
         return Ok(());
     };
-    let inputs = aggregate_inputs(tx, table, Some(owner)).await?;
+    let inputs = aggregate_inputs(tx, table, owner).await?;
     if !inputs.is_empty() {
         let model = DerivedModel::load(tx, table).await?;
-        let required = crate::table_script::derived::effective_requirements(&model.columns, inputs);
-        if changed.into_iter().any(|key| required.contains_key(&Input::SameRow(key))) {
-            return Err(dependent(name));
+        let required = effective_requirements(&model.columns, inputs);
+        if let Some(key) = changed.into_iter().find(|key| required.contains_key(&Input::SameRow(key.clone()))) {
+            let mappings = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(internal)?;
+            let names = ColumnNames::from_mappings(&mappings)?;
+            return Err(blocker(dependent(name), name, names.alias(&key)?, None));
         }
     }
     Ok(())
 }
 
-/// The ordinary writer has finished its scripts and postings. Until those
-/// effects can be included in this review, reject an affected dependency
-/// instead of saving a result computed from the old quote.
-async fn dependent_inputs(
+#[derive(sqlx::FromRow)]
+struct StoredCalculation {
+    table_id: i64,
+    table_name: String,
+    output: String,
+    calculation: String,
+    input: String,
+    path: sqlx::types::Json<Vec<RelationshipHop>>,
+    input_table: String,
+    projections: sqlx::types::Json<Vec<Lookup>>,
+    posts: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Lookup {
+    table_id: i64,
+    output: String,
+    link: String,
+    target: String,
+}
+
+/// TODO #40. Until a review can include a second record's recalculation,
+/// stop if a stored aggregate reads this live value. Direct linked script
+/// inputs must be COPIED, so only aggregates can read across live rows.
+/// A blank total can settle its first waiting line.
+pub(super) async fn guard_stored_calculations(
     tx: &mut Transaction<'_, Postgres>,
-    table: &Table,
-    owner_link: &str,
-    owner_changed: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, Status> {
-    let model = DerivedModel::load(tx, table.id).await?;
-    let postings = crate::ledgers::posting::load(&mut **tx, table.id).await?;
-    let mut inputs = calculation_inputs(&model, &postings);
-    inputs.extend(aggregate_inputs(tx, table.id, None).await?);
-    let required = crate::table_script::derived::effective_requirements(&model.columns, inputs);
-    let mut same_row = BTreeSet::new();
-    for input in required.into_keys() {
-        match input {
-            Input::SameRow(name) => {
-                same_row.insert(name);
+    context: &SaveContext<'_>,
+    changed: &BTreeSet<String>,
+) -> Result<(), Status> {
+    if changed.is_empty() { return Ok(()) }
+    let readers = sqlx::query_as::<_, StoredCalculation>(
+        "WITH RECURSIVE inputs AS (
+             SELECT id, physical_name, '[]'::JSONB AS projections FROM table_definition_columns
+             WHERE table_definition_id = $1 AND physical_name = ANY($2)
+             UNION ALL
+             SELECT p.output_column_id, c.physical_name,
+                    jsonb_build_array(jsonb_build_object(
+                        'table_id', output.table_definition_id, 'output', output.physical_name,
+                        'link', edge.physical_name, 'target', source.table_name
+                    )) || c.projections
+             FROM inputs c
+             JOIN table_definition_link_projections p ON p.source_column_id = c.id AND p.mode = $3
+             JOIN table_definition_columns output ON output.id = p.output_column_id
+             JOIN table_definition_columns edge ON edge.id = p.link_column_id
+             JOIN table_definition_links link ON link.column_id = edge.id
+             JOIN active_table_definitions source ON source.id = link.linked_table_id
+         )
+         SELECT owner.id AS table_id, owner.table_name, result.physical_name AS output, result.display_name AS calculation,
+                inputs.physical_name AS input, d.context_info -> 'path' AS path,
+                target.table_name AS input_table, inputs.projections,
+                EXISTS (SELECT 1 FROM script_dependencies effect WHERE effect.script_id = script.id AND effect.dependency_type = $5) AS posts
+         FROM inputs
+         JOIN table_definition_columns field ON field.id = inputs.id
+         JOIN active_table_definitions target ON target.id = field.table_definition_id
+         JOIN script_dependencies d ON d.target_table_id = target.id AND d.context_info ->> 'column' = field.physical_name
+         JOIN table_scripts script ON script.id = d.script_id
+         JOIN active_table_definitions owner ON owner.id = script.table_definitions_id AND owner.schema_id = $6
+         JOIN table_definition_columns result ON result.table_definition_id = owner.id AND result.physical_name = script.target_column
+         WHERE d.dependency_type = $4
+         ORDER BY script.id, d.id",
+    ).bind(context.table_definition_id).bind(changed.iter().cloned().collect::<Vec<_>>())
+        .bind(LinkMode::Lookup as i16).bind(DependencyKind::RelatedAggregate.as_str())
+        .bind(DependencyKind::LedgerEffect.as_str())
+        .bind(context.source.schema_id).fetch_all(&mut **tx).await.map_err(internal)?;
+    for reader in readers {
+        if !reader.reads_record(tx, context).await? { continue; }
+        let input = context.names.alias(&reader.input)?;
+        if let Some(actor) = context.actor {
+            let role = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+                .bind(actor).fetch_one(&mut **tx).await.map_err(internal)?;
+            if rbac::authorize_catalogue_read_on(tx, &role, reader.table_id).await.is_ok() {
+                let modules = crate::capabilities::for_profile_on(tx, context.profile_name).await?;
+                let mappings = load_table_column_mappings(&mut **tx, reader.table_id, &[]).await.map_err(internal)?;
+                if modules.column_visibility(&reader.table_name, &mappings)?.is_visible(&reader.calculation) {
+                    return Err(blocker(dependent(&reader.table_name), &reader.table_name, input, Some(&reader.calculation)));
+                }
             }
-            Input::LinkedRow { link_column, column }
-                if link_column == owner_link && owner_changed.contains(&column) => {
-                return Err(dependent(&table.name));
-            }
-            Input::LinkedRow { .. } => {}
         }
+        // The user may change the source but have no access to the reader.
+        return Err(blocker(dependent(&context.source.relation), &context.source.relation, input, None));
     }
-    Ok(same_row)
+    Ok(())
+}
+
+impl StoredCalculation {
+    async fn reads_record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &SaveContext<'_>,
+    ) -> Result<bool, Status> {
+        use crate::steel::snapshot::{relationship_from_sql, relationship_sources};
+        let hop = |from: &str, to: &str, link: &str| RelationshipHop {
+            from_table: from.to_owned(), fk_source_table: from.to_owned(),
+            to_table: to.to_owned(), fk_column: link.to_owned(),
+        };
+        let mut path = self.path.0.clone();
+        // A stored calculation can read a chain of virtual LOOKUP fields.
+        // Each hop may have its own frozen snapshot on a locked row.
+        let mut live = String::new();
+        let mut from_table = &self.input_table;
+        for (index, projection) in self.projections.iter().enumerate() {
+            let row = path.len();
+            let table = projection.table_id;
+            let parameter = 5 + index;
+            live.push_str(&format!(
+                " AND NOT EXISTS (SELECT 1 FROM table_row_lookup_suspensions held
+                                  WHERE held.table_definition_id = {table} AND held.row_id = t{row}.id
+                                    AND held.lookup_values ? ${parameter}::TEXT)",
+            ));
+            path.push(hop(from_table, &projection.target, &projection.link));
+            from_table = &projection.target;
+        }
+        if path.is_empty() { return Ok(false); } // Same-row dependencies were checked above.
+        let sources = relationship_sources(tx, context.profile_name, &self.table_name, &path).await?;
+        let from = relationship_from_sql(context.profile_name, &self.table_name, &context.source.relation, &path, &sources)?;
+        let last = path.len();
+        let output = quote(&self.output);
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (
+                 SELECT 1 {from}
+                 WHERE NOT t0.deleted AND t{last}.id = $1 AND (t0.{output} IS NOT NULL OR $2)
+                   AND NOT EXISTS (SELECT 1 FROM table_row_script_overrides manual
+                                   WHERE manual.table_definition_id = $3 AND manual.row_id = t0.id AND manual.target_column = $4)
+                   {live}
+             )",
+        ))).bind(context.record_id).bind(self.posts).bind(self.table_id).bind(&self.output);
+        for projection in self.projections.iter() {
+            query = query.bind(&projection.output);
+        }
+        query.fetch_one(&mut **tx).await.map_err(internal)
+    }
 }

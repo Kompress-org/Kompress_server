@@ -1530,7 +1530,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             .await?;
             if !plan.is_empty() {
                 super::rate_cascade::guard_calculations(
-                    &derived_model, &ledger_postings, &column_names, plan.changed_columns(),
+                    &save_context, &derived_model, &ledger_postings, plan.changed_columns(),
                 )?;
                 history.before_settlement(&mut tx, &mut plan, false).await?;
                 crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
@@ -1853,7 +1853,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         ).await?;
     }
     super::rate_cascade::guard_calculations(
-        &derived_model, &ledger_postings, &column_names, settlement_plan.changed_columns(),
+        &save_context, &derived_model, &ledger_postings, settlement_plan.changed_columns(),
     )?;
     history.before_settlement(&mut tx, &mut settlement_plan, wrote_data).await?;
     crate::column_types::conversion::apply_settlement(&mut tx, settlement_plan, &save_context)
