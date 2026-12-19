@@ -820,6 +820,11 @@ async fn prepare(
         .map(|field| (field.physical.as_str(), field)).collect::<HashMap<_, _>>();
     let mut retained = HashSet::new();
     for column in &table.rates.columns {
+        // A later addition keeps its live input. It cannot veto the saved
+        // selector of the members that already existed in this version.
+        if [&column.amount, &column.link, &column.converted].into_iter().all(|key| snapshot.get(key).is_none()) {
+            continue;
+        }
         for key in [&column.amount, &column.date, &column.rate_mode, &column.rate_date, &column.rate, &column.link, &column.converted] {
             if !compatible.contains_key(key.as_str()) {
                 retained.insert(&column.rate_mode);

@@ -133,6 +133,40 @@ async fn restore_changes_only_the_observation_and_never_reuses_a_proof() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn restoring_a_group_keeps_a_new_members_amount_on_the_historical_quote() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), inherited::grouped("USD", "Sale", false)])
+        .await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let revision = f.refresh(id, revision).await;
+    let mut tax = inherited::grouped("USD", "Sale", false);
+    tax.name = "Tax".into();
+    server::table_definition::add_table_columns(
+        &f.pool,
+        common::proto::kompress::table_definition::AddTableColumnsRequest {
+            profile_name: f.profile.clone(),
+            table_name: "quotes".into(),
+            columns: vec![tax],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let edit = f.review(id, revision, vec![("Tax", money_cell("22.00", "USD"))], &[]);
+    let preview = f.preview(&edit).await.unwrap();
+    f.apply(edit, preview).await.unwrap();
+    assert_eq!(f.stored_as("quotes", id, "Tax in EUR").await.0.as_deref(), Some("10"));
+    let request = f.restore_request(id);
+    let preview = f.restore_preview(&request).await.unwrap();
+    assert_eq!(preview.conversions.len(), 2);
+    f.restore(request, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+    assert_eq!(f.stored_as("quotes", id, "Tax in EUR").await.0.as_deref(), Some("20"));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     let f = Fixture::new().await;
     f.grant_rates().await;
