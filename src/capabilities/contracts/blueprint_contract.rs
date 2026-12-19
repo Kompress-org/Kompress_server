@@ -78,6 +78,8 @@ pub(crate) struct ConversionContract {
     pub converted_physical_column: String,
     pub link_physical_column: String,
     pub date_physical_column: String,
+    pub rate_group: String,
+    pub inherit_owner_rate: bool,
 }
 
 /// A column posting into a ledger column of the table one of its links

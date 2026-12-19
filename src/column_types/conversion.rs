@@ -5,7 +5,7 @@
 //! transaction. The value follows the row's
 //! amount, currency and date; it does not move when rates later change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use common::alias::canonical_alias;
 use common::field_type::{FieldType, ExchangeRatesField, RateMode};
@@ -46,6 +46,12 @@ pub(crate) struct DeclaredConversion {
     pub(crate) amount_column: String,
     pub(crate) target_currency: &'static Currency,
     pub(crate) date_column: String,
+    pub(crate) rate_group: String,
+    pub(crate) inherit_owner_rate: bool,
+}
+
+fn group_error(group: &str) -> Status {
+    status("server-conversion-group", [group.to_owned()])
 }
 
 /// Reads the conversions a request declares.
@@ -53,6 +59,7 @@ pub(crate) fn declared(
     columns: &[ColumnDeclaration],
     global: bool,
 ) -> Result<Vec<DeclaredConversion>, Status> {
+    let mut groups = HashMap::new();
     columns
         .iter()
         .filter_map(|column| column.conversion.as_ref().map(|conversion| (column, conversion)))
@@ -63,11 +70,24 @@ pub(crate) fn declared(
             if global {
                 return Err(status("server-conversion-global", [column.name.clone()]));
             }
+            let group = &conversion.rate_group;
+            if group.is_empty() {
+                if conversion.inherit_owner_rate { return Err(group_error(group)); }
+            } else {
+                let key = canonical_alias(group);
+                if key.is_empty() || group.trim() != group { return Err(group_error(group)); }
+                let identity = (group, canonical_alias(&conversion.date_column), &conversion.target_currency, conversion.inherit_owner_rate);
+                if groups.entry(key).or_insert_with(|| identity.clone()) != &identity {
+                    return Err(group_error(group));
+                }
+            }
             Ok(DeclaredConversion {
                 amount_column: column.name.clone(),
                 target_currency: require_iso_currency_code(&conversion.target_currency)
                     .map_err(Status::invalid_argument)?,
                 date_column: conversion.date_column.clone(),
+                rate_group: group.clone(),
+                inherit_owner_rate: conversion.inherit_owner_rate,
             })
         })
         .collect()
@@ -78,11 +98,12 @@ pub(crate) fn expand(
     amount_column: &str,
     field_type: &FieldType,
     conversion: &ConversionDefinition,
+    generate_selector: bool,
     aliases: &GeneratedAliases,
     requested_names: &HashSet<String>,
     generated_names: &mut HashSet<String>,
     claimed: &mut HashSet<String>,
-) -> Result<[ExpandedColumn; 5], Status> {
+) -> Result<Vec<ExpandedColumn>, Status> {
     if !field_type.is_money() {
         return Err(status("server-conversion-not-money", [amount_column.to_string()]));
     }
@@ -115,13 +136,7 @@ pub(crate) fn expand(
         FieldType::Link(CONVERSIONS_TABLE.into()),
     );
     link.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
-    let mut mode = ColumnDeclaration::new(generated_name(format!("{default_name} rate mode"))?, ExchangeRatesField::RateMode);
-    mode.required = true;
-    let rate_date = ColumnDeclaration::new(generated_name(format!("{default_name} rate date"))?, FieldType::Date);
-    let mut rate = ColumnDeclaration::new(generated_name(format!("{default_name} rate"))?, FieldType::Link(
-        crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()));
-    rate.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
-    Ok([
+    let mut columns = vec![
         ExpandedColumn {
             definition: converted,
             generated_from: Some(amount_column.to_string()),
@@ -132,10 +147,21 @@ pub(crate) fn expand(
             generated_from: Some(amount_column.to_string()),
             generated_role: Some(companion_role::CONVERSION),
         },
+    ];
+    if !generate_selector { return Ok(columns); }
+    let selector = if conversion.rate_group.is_empty() { &default_name } else { &conversion.rate_group };
+    let mut mode = ColumnDeclaration::new(generated_name(format!("{selector} rate mode"))?, ExchangeRatesField::RateMode);
+    mode.required = true;
+    let rate_date = ColumnDeclaration::new(generated_name(format!("{selector} rate date"))?, FieldType::Date);
+    let mut rate = ColumnDeclaration::new(generated_name(format!("{selector} rate"))?, FieldType::Link(
+        crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()));
+    rate.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
+    columns.extend([
         ExpandedColumn { definition: mode, generated_from: Some(amount_column.to_string()), generated_role: Some(companion_role::RATE_MODE) },
         ExpandedColumn { definition: rate_date, generated_from: Some(amount_column.to_string()), generated_role: Some(companion_role::RATE_DATE) },
         ExpandedColumn { definition: rate, generated_from: Some(amount_column.to_string()), generated_role: Some(companion_role::RATE) },
-    ])
+    ]);
+    Ok(columns)
 }
 
 /// Checks a declaration against the table it ends up in.
@@ -200,10 +226,17 @@ pub(crate) async fn record_declared(
             .map_err(crate::error::internal)?;
     for conversion in declared {
         validate_declared(conversion, columns, accounting_currency.as_deref())?;
-        let recorded = sqlx::query!(
+        let recorded = sqlx::query(
             "INSERT INTO table_definition_conversions
-                 (amount_column_id, converted_column_id, link_column_id, date_column_id)
-             SELECT amount.id, converted.id, link.id, date_column.id
+                 (amount_column_id, converted_column_id, link_column_id, date_column_id,
+                  selector_amount_id, rate_group, inherit_owner_rate)
+             SELECT amount.id, converted.id, link.id, date_column.id,
+                    COALESCE((
+                        SELECT existing.selector_amount_id FROM table_definition_conversions existing
+                        JOIN table_definition_columns member ON member.id = existing.amount_column_id
+                        WHERE member.table_definition_id = $1 AND $6 <> '' AND existing.rate_group = $6
+                        LIMIT 1
+                    ), amount.id), $6, $7
              FROM table_definition_columns amount
              JOIN table_definition_columns converted
                ON converted.table_definition_id = amount.table_definition_id
@@ -217,12 +250,14 @@ pub(crate) async fn record_declared(
                ON date_column.table_definition_id = amount.table_definition_id
               AND date_column.canonical_display_name = $3
              WHERE amount.table_definition_id = $1 AND amount.canonical_display_name = $2",
-            table_definition_id,
-            canonical_alias(&conversion.amount_column),
-            canonical_alias(&conversion.date_column),
-            companion_role::CONVERTED,
-            companion_role::CONVERSION,
         )
+        .bind(table_definition_id)
+        .bind(canonical_alias(&conversion.amount_column))
+        .bind(canonical_alias(&conversion.date_column))
+        .bind(companion_role::CONVERTED)
+        .bind(companion_role::CONVERSION)
+        .bind(&conversion.rate_group)
+        .bind(conversion.inherit_owner_rate)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -230,6 +265,24 @@ pub(crate) async fn record_declared(
             return Err(crate::error::internal(
                 "A converted money column is missing its generated columns",
             ));
+        }
+    }
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_definition_id, &[])
+        .await.map_err(crate::error::internal)?;
+    let conversions = load(&mut **tx, table_definition_id, &mappings).await?;
+    validate_groups(&conversions)
+}
+
+fn validate_groups(conversions: &[ConversionColumn]) -> Result<(), Status> {
+    let mut groups = HashMap::new();
+    for column in conversions.iter().filter(|column| !column.rate_group.is_empty()) {
+        let first = *groups.entry(canonical_alias(&column.rate_group)).or_insert(column);
+        if column.rate_group != first.rate_group || column.date != first.date
+            || column.target != first.target || column.fixed_currency != first.fixed_currency
+            || column.row_currency.currency_key() != first.row_currency.currency_key()
+            || column.inherit_owner_rate != first.inherit_owner_rate || column.rate != first.rate
+        {
+            return Err(group_error(&column.rate_group));
         }
     }
     Ok(())
@@ -241,10 +294,11 @@ pub(crate) async fn copy_table(
     source_table_id: i64,
     target_table_id: i64,
 ) -> Result<(), Status> {
-    sqlx::query!(
+    sqlx::query(
         "INSERT INTO table_definition_conversions
-             (amount_column_id, converted_column_id, link_column_id, date_column_id)
-         SELECT target_amount.id, target_converted.id, target_link.id, target_date.id
+             (amount_column_id, converted_column_id, link_column_id, date_column_id, selector_amount_id, rate_group, inherit_owner_rate)
+         SELECT target_amount.id, target_converted.id, target_link.id, target_date.id,
+                target_selector.id, conversion.rate_group, conversion.inherit_owner_rate
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
@@ -258,10 +312,12 @@ pub(crate) async fn copy_table(
            ON target_link.table_definition_id = $2 AND target_link.physical_name = link.physical_name
          JOIN table_definition_columns target_date
            ON target_date.table_definition_id = $2 AND target_date.physical_name = date_column.physical_name
+         JOIN table_definition_columns selector ON selector.id = conversion.selector_amount_id
+         JOIN table_definition_columns target_selector ON target_selector.table_definition_id = $2 AND target_selector.physical_name = selector.physical_name
          WHERE amount.table_definition_id = $1",
-        source_table_id,
-        target_table_id,
     )
+    .bind(source_table_id)
+    .bind(target_table_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -284,6 +340,11 @@ pub(crate) async fn guard_column_removal(
         remove_ids,
     ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(row) = companion { return Err(status("server-conversion-removal", [row.removed, row.amount])); }
+    let shared: Option<String> = sqlx::query_scalar(
+        "SELECT rate_group FROM table_definition_conversions
+         WHERE selector_amount_id = ANY($1) AND NOT amount_column_id = ANY($1) LIMIT 1",
+    ).bind(remove_ids).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some(group) = shared { return Err(status("server-conversion-group-removal", [group])); }
     let dependent = sqlx::query!(
         "SELECT removed.display_name AS removed, amount.display_name AS amount
          FROM table_definition_conversions conversion
@@ -311,16 +372,18 @@ pub(crate) async fn guard_column_removal(
 /// Columns are named physically.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConversionColumn {
-    amount: String,
-    row_currency: RowCurrency,
-    fixed_currency: Option<String>,
-    converted: String,
-    link: String,
-    date: String,
-    rate_mode: String,
-    rate_date: String,
-    rate: String,
-    target: &'static Currency,
+    pub(crate) amount: String,
+    pub(crate) row_currency: RowCurrency,
+    pub(crate) fixed_currency: Option<String>,
+    pub(crate) converted: String,
+    pub(crate) link: String,
+    pub(crate) date: String,
+    pub(crate) rate_mode: String,
+    pub(crate) rate_date: String,
+    pub(crate) rate: String,
+    pub(crate) target: &'static Currency,
+    pub(crate) rate_group: String,
+    pub(crate) inherit_owner_rate: bool,
 }
 
 impl ConversionColumn {
@@ -370,23 +433,24 @@ pub(crate) async fn load(
     table_definition_id: i64,
     mappings: &[TableColumnMapping],
 ) -> Result<Vec<ConversionColumn>, Status> {
-    let rows = sqlx::query!(
-        "SELECT amount.physical_name AS amount, converted.physical_name AS converted, link.physical_name AS link, date_column.physical_name AS date
+    let rows = sqlx::query_as::<_, (String, String, String, String, String, String, bool)>(
+        "SELECT amount.physical_name, converted.physical_name, link.physical_name, date_column.physical_name,
+                selector.physical_name, conversion.rate_group, conversion.inherit_owner_rate
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
          JOIN table_definition_columns link ON link.id = conversion.link_column_id
          JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
+         JOIN table_definition_columns selector ON selector.id = conversion.selector_amount_id
          WHERE amount.table_definition_id = $1
          ORDER BY amount.ordinal",
-        table_definition_id,
     )
+    .bind(table_definition_id)
     .fetch_all(executor)
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
-        .map(|row| {
-            let (amount, converted, link, date) = (row.amount, row.converted, row.link, row.date);
+        .map(|(amount, converted, link, date, selector, rate_group, inherit_owner_rate)| {
             let mapping = |physical: &str| {
                 mappings
                     .iter()
@@ -402,9 +466,11 @@ pub(crate) async fn load(
                 row_currency: amount_mapping.row_currency.clone(),
                 fixed_currency: amount_mapping.currency.clone(),
                 target: require_iso_currency_code(target).map_err(crate::error::internal)?,
-                rate_mode: companion(mappings, &amount, companion_role::RATE_MODE)?.physical_name.clone(),
-                rate_date: companion(mappings, &amount, companion_role::RATE_DATE)?.physical_name.clone(),
-                rate: companion(mappings, &amount, companion_role::RATE)?.physical_name.clone(),
+                rate_group,
+                inherit_owner_rate,
+                rate_mode: companion(mappings, &selector, companion_role::RATE_MODE)?.physical_name.clone(),
+                rate_date: companion(mappings, &selector, companion_role::RATE_DATE)?.physical_name.clone(),
+                rate: companion(mappings, &selector, companion_role::RATE)?.physical_name.clone(),
                 amount,
                 converted,
                 link,
@@ -457,15 +523,15 @@ pub(crate) fn reject_user_writes(
 /// One conversion's columns as stored on a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedConversion {
-    amount: Option<Decimal>,
-    currency: Option<String>,
-    date: Option<Date>,
-    converted: Option<Decimal>,
-    link: Option<i64>,
-    rate_mode: RateMode,
-    rate_date: Option<Date>,
-    rate: Option<i64>,
-    rate_version: Option<i64>,
+    pub(crate) amount: Option<Decimal>,
+    pub(crate) currency: Option<String>,
+    pub(crate) date: Option<Date>,
+    pub(crate) converted: Option<Decimal>,
+    pub(crate) link: Option<i64>,
+    pub(crate) rate_mode: RateMode,
+    pub(crate) rate_date: Option<Date>,
+    pub(crate) rate: Option<i64>,
+    pub(crate) rate_version: Option<i64>,
 }
 
 impl SavedConversion {
@@ -1039,6 +1105,7 @@ mod tests {
             amount_column: "Price".into(),
             target_currency: eur(),
             date_column: date_column.into(),
+            rate_group: String::new(), inherit_owner_rate: false,
         }
     }
 
@@ -1052,6 +1119,7 @@ mod tests {
             date: "4".into(),
             rate_mode: "5".into(), rate_date: "6".into(), rate: "7".into(),
             target: eur(),
+            rate_group: String::new(), inherit_owner_rate: false,
         }
     }
 
@@ -1151,17 +1219,19 @@ mod tests {
             column: String::new(),
             target_currency: "EUR".into(),
             date_column: "Quote date".into(),
+            ..Default::default()
         };
-        let [converted, link, _, _, _] = expand(
+        let columns = expand(
             "Price",
             &FieldType::Money,
-            &conversion,
+            &conversion, true,
             &aliases,
             &HashSet::new(),
             &mut HashSet::new(),
             &mut HashSet::new(),
         )
         .unwrap();
+        let [converted, link, _, _, _] = columns.as_slice() else { panic!("missing rate controls") };
         assert_eq!(converted.definition.name, "Price in EUR");
         assert_eq!(converted.definition.currency, "EUR");
         assert_eq!(converted.generated_role, Some(companion_role::CONVERTED));
@@ -1171,18 +1241,55 @@ mod tests {
     }
 
     #[test]
+    fn one_selector_per_named_group_with_independent_outputs() {
+        let amount = |name: &str, group: &str| {
+            let mut column = ColumnDeclaration::new(name, FieldType::Money);
+            column.conversion = Some(ConversionDefinition {
+                target_currency: "EUR".into(), date_column: "Quote date".into(),
+                rate_group: group.into(), ..Default::default()
+            });
+            column
+        };
+        let expanded = crate::table_definition::models::expand_generated_columns(
+            vec![date_column(true), amount("Net", "Invoice"), amount("VAT", "Invoice"),
+                 amount("Payment", "Settlement"), amount("Fee", "")],
+            &GeneratedAliases::default(),
+        ).unwrap();
+        let names = |role| expanded.iter().filter(|c| c.generated_role == Some(role))
+            .map(|c| c.definition.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(companion_role::RATE), ["Invoice rate", "Settlement rate", "Fee in EUR rate"]);
+        assert_eq!(names(companion_role::CONVERSION).len(), 4);
+        assert!(declared(&[amount("Net", "Invoice"), amount("VAT", "invoice")], false).is_err());
+        let mut other = amount("VAT", "Invoice");
+        other.conversion.as_mut().unwrap().date_column = "Tax date".into();
+        assert!(declared(&[amount("Net", "Invoice"), other], false).is_err());
+    }
+
+    #[test]
+    fn incompatible_currency_sources_cannot_share_a_rate() {
+        let mut first = fixed_usd();
+        first.rate_group = "Invoice".into();
+        let mut second = first.clone();
+        second.amount = "8".into();
+        assert!(validate_groups(&[first.clone(), second.clone()]).is_ok());
+        second.fixed_currency = Some("CZK".into());
+        assert!(validate_groups(&[first, second]).is_err());
+    }
+
+    #[test]
     fn a_generated_name_cannot_take_a_declared_columns_name() {
         let aliases = GeneratedAliases::new(&[]).unwrap();
         let conversion = ConversionDefinition {
             column: "Taken".into(),
             target_currency: "EUR".into(),
             date_column: "Quote date".into(),
+            ..Default::default()
         };
         assert!(
             expand(
                 "Price",
                 &FieldType::Money,
-                &conversion,
+                &conversion, true,
                 &aliases,
                 &HashSet::from([canonical_alias("Taken")]),
                 &mut HashSet::new(),
@@ -1199,6 +1306,7 @@ mod tests {
             column: String::new(),
             target_currency: "EUR".into(),
             date_column: "Quote date".into(),
+            ..Default::default()
         });
         assert!(declared(std::slice::from_ref(&column), true).is_err());
         assert_eq!(declared(&[column], false).unwrap(), vec![quote("Quote date")]);

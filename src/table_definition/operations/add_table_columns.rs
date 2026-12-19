@@ -443,6 +443,28 @@ pub(crate) async fn execute_add_columns(
         crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_def.id, &[])
             .await
             .map_err(crate::error::internal)?;
+    // A standalone batch expands each new group's controls. Reuse an existing
+    // selector by identity even when its generated columns have been renamed.
+    if prepared.conversions.iter().any(|column| !column.rate_group.is_empty()) {
+        use crate::table_definition::models::companion_role;
+        let existing = crate::column_types::conversion::load(&mut **tx, table_def.id, &existing_mappings).await?;
+        let mut shared = HashSet::new();
+        for column in &prepared.conversions {
+            let group = &column.rate_group;
+            if group.is_empty() || !existing.iter().any(|other| other.rate_group == *group) { continue; }
+            if prepared.recipe_aliases.iter().any(|alias| {
+                ["rate mode", "rate date", "rate"].into_iter().any(|suffix| alias.generated_name.trim() == format!("{group} {suffix}"))
+            }) {
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument,
+                    "server-conversion-group", &[("v0", group.clone())]));
+            }
+            shared.insert(column.amount_column.as_str());
+        }
+        prepared.columns.retain(|column| {
+            !(column.generated_from.as_deref().is_some_and(|parent| shared.contains(parent))
+                && matches!(column.generated_role, Some(companion_role::RATE_MODE | companion_role::RATE_DATE | companion_role::RATE)))
+        });
+    }
     for column in &mut prepared.columns {
         if column.field_type.is_money() && !column.row_currency.is_row_money() {
             column.currency = Some(super::post_table_definition::resolve_money_currency(

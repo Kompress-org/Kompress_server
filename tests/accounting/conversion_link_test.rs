@@ -495,6 +495,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
             name: "Price".into(), field_type: "money".into(), currency: "USD".into(),
             conversion: Some(common::proto::kompress::table_definition::ConversionDefinition {
                 column: String::new(), target_currency: "EUR".into(), date_column: "Quote date".into(),
+                ..Default::default()
             }),
             ..Default::default()
         },

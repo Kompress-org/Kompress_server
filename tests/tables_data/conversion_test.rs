@@ -53,6 +53,7 @@ fn converted_price(currency: &str, target: &str) -> ColumnDefinition {
             column: String::new(),
             target_currency: target.into(),
             date_column: "Quote date".into(),
+            ..Default::default()
         }),
         ..column("Price", "money")
     }

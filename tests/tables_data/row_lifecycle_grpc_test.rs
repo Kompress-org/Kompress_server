@@ -1680,6 +1680,7 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
         owner_move: Some(OwnerMoveReview {
             owner: Some(OwnerDestination { id: next, revision: destination_revision }), preview_token: String::new(),
             expected_values: [("item".into(), text(product))].into(),
+            ..Default::default()
         }),
     });
     let old = f.revision("cards", next).await;

@@ -1650,22 +1650,24 @@ async fn load_table_contract(
             overridable: row.overridable,
         })).collect::<Result<Vec<_>, Status>>()?;
     projections.sort();
-    let mut conversions = sqlx::query!(
+    let mut conversions = sqlx::query_as::<_, (String, String, String, String, String, bool)>(
         "SELECT amount.physical_name AS amount, converted.physical_name AS converted,
-                link.physical_name AS link, date_column.physical_name AS date
+                link.physical_name AS link, date_column.physical_name AS date,
+                conversion.rate_group, conversion.inherit_owner_rate
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
          JOIN table_definition_columns link ON link.id = conversion.link_column_id
          JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
          WHERE amount.table_definition_id = $1",
-        id,
-    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
-        .into_iter().map(|row| ConversionContract {
-            amount_physical_column: row.amount,
-            converted_physical_column: row.converted,
-            link_physical_column: row.link,
-            date_physical_column: row.date,
+    ).bind(id).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
+        .into_iter().map(|(amount, converted, link, date, rate_group, inherit_owner_rate)| ConversionContract {
+            amount_physical_column: amount,
+            converted_physical_column: converted,
+            link_physical_column: link,
+            date_physical_column: date,
+            rate_group,
+            inherit_owner_rate,
         }).collect::<Vec<_>>();
     conversions.sort();
     let validations = sqlx::query!("SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key", id)

@@ -501,6 +501,7 @@ mod tests {
         });
         amount.conversion = Some(ConversionDeclaration {
             column: String::new(), target_currency: "EUR".into(), date_column: "Date".into(),
+            rate_group: String::new(), inherit_owner_rate: false,
         });
         amount.ledger_postings.push(LedgerPostingDeclaration {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),

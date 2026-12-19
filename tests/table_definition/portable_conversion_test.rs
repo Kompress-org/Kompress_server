@@ -42,6 +42,7 @@ fn converted_price(currency: &str, target: &str) -> ColumnDefinition {
             column: String::new(),
             target_currency: target.into(),
             date_column: "Quote date".into(),
+            ..Default::default()
         }),
         ..column("Price", "money")
     }
@@ -198,8 +199,14 @@ async fn portable_conversion_round_trip_and_copy() {
         plan_profile_blueprint_import,
     };
     let fixture = Fixture::new().await;
+    let grouped = |name: &str| {
+        let mut amount = converted_price("USD", "EUR");
+        amount.name = name.into();
+        amount.conversion.as_mut().unwrap().rate_group = "Invoice".into();
+        amount
+    };
     fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
+        .create("quotes", vec![quote_date(), converted_price("USD", "EUR"), grouped("Net"), grouped("Tax")])
         .await
         .unwrap();
     let exported = export_profile_blueprint(
@@ -226,6 +233,8 @@ async fn portable_conversion_round_trip_and_copy() {
         .find(|column| column["name"] == "Price")
         .unwrap();
     assert_eq!(price["conversion"]["date_column"], "Quote date");
+    assert_eq!(table["columns"].as_array().unwrap().iter()
+        .filter(|column| column["conversion"]["rate_group"] == "Invoice").count(), 2);
     let imported = crate::common::unique_profile_name();
     let copied = crate::common::unique_profile_name();
     let plan = plan_profile_blueprint_import(
@@ -275,6 +284,9 @@ async fn portable_conversion_round_trip_and_copy() {
         let rate = crate::common::saved_rate_fixture(&target.pool, &target.profile, "2026-11-02", "USD", "1.10").await;
         let mut row = quote_row("110.00");
         row.extend([("Price in EUR rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }), ("Price in EUR rate", crate::common::link_cell(rate))]);
+        row.extend([("Net", money_cell("55.00", "USD")), ("Tax", money_cell("11.00", "USD")),
+            ("Invoice rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }),
+            ("Invoice rate", crate::common::link_cell(rate))]);
         let (id, _) = target
             .post("quotes", row)
             .await
@@ -295,6 +307,9 @@ async fn portable_conversion_round_trip_and_copy() {
             .await
             .unwrap()
             .into_inner();
+        assert_eq!(read.data["Net in EUR"], "50.00");
+        assert_eq!(read.data["Tax in EUR"], "10.00");
+        assert_ne!(read.resolved_links["Net in EUR conversion"].id, read.resolved_links["Tax in EUR conversion"].id);
         assert_eq!(
             read.resolved_links["Price in EUR conversion"].id,
             link.unwrap()

@@ -614,6 +614,7 @@ pub(crate) fn expand_generated_columns_with_modules(
         .collect::<HashSet<_>>();
     let mut generated_names = HashSet::new();
     let mut expanded = Vec::with_capacity(columns.len());
+    let mut rate_groups = HashSet::new();
     let column_types = crate::column_types::registry::column_type_catalog();
     // The generated columns this request really produces, under the names the
     // backend gives them. An alias for anything not in here is a mistake.
@@ -654,6 +655,7 @@ pub(crate) fn expand_generated_columns_with_modules(
                 &source_name,
                 &field_type,
                 &conversion,
+                conversion.rate_group.is_empty() || rate_groups.insert(conversion.rate_group.clone()),
                 aliases,
                 &requested_names,
                 &mut generated_names,
