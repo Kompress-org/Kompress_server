@@ -111,6 +111,7 @@ async fn authorize<T>(
 #[derive(serde::Serialize)]
 struct Offer {
     proposal: CompanyUpdateProposal,
+    manual_link: bool,
     source: CompanySource,
     outcome: CompanyCheckOutcome,
 }
@@ -125,16 +126,27 @@ async fn offers(
     lock_row: Option<i64>,
 ) -> Result<Vec<Offer>, Status> {
     let lock = if lock_row.is_some() { " FOR UPDATE OF r FOR SHARE OF d" } else { "" };
+    // Accepting a version may retain a manual link, but must never pin an automatic script result.
     let sql = format!(
         "SELECT r.id, r.row_revision, r.{version} AS accepted, d.id AS company_id,
-                d.version, d.row_revision AS company_revision, d.source, d.status, d.registry_missing
+                d.version, d.row_revision AS company_revision, d.source, d.status, d.registry_missing,
+                script.id IS NOT NULL AS manual_link
          FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
+         LEFT JOIN table_scripts script ON script.table_definitions_id = $5
+              AND script.target_column = $6 AND script.enforcement = $8
          WHERE NOT r.deleted AND NOT d.deleted AND r.id > $2 AND ($3::bigint IS NULL OR r.id = $3)
-           AND (d.registry_missing OR (d.version > r.{version} AND NOT EXISTS (
-               SELECT 1 FROM company_update_refusals f
-               WHERE f.column_id = $4 AND f.row_id = r.id AND f.company_id = d.id
-                 AND f.accepted_version = r.{version} AND f.proposed_version = d.version
-           )))
+           AND (d.registry_missing OR (
+               d.version > r.{version}
+               AND (script.id IS NULL OR EXISTS (
+                   SELECT 1 FROM table_row_script_overrides o
+                   WHERE o.table_definition_id = $5 AND o.row_id = r.id AND o.target_column = $6
+               ))
+               AND NOT EXISTS (
+                   SELECT 1 FROM company_update_refusals f
+                   WHERE f.column_id = $4 AND f.row_id = r.id AND f.company_id = d.id
+                     AND f.accepted_version = r.{version} AND f.proposed_version = d.version
+               )
+           ))
            AND NOT EXISTS (
                SELECT 1 FROM table_row_locks held
                WHERE held.schema_id = $1 AND held.table_definition_id = $5 AND held.row_id = r.id
@@ -146,6 +158,7 @@ async fn offers(
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(link.schema_id).bind(after).bind(lock_row).bind(link.column_id)
         .bind(link.table_id).bind(&link.column).bind(limit as i64)
+        .bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
         .fetch_all(connection).await.map_err(db)?;
     rows.iter().map(|row| {
         let source = row.try_get::<Option<i32>, _>("source").map_err(db)?.unwrap_or(CompanySource::Manual as i32);
@@ -158,6 +171,7 @@ async fn offers(
             CompanyCheckOutcome::Changed
         };
         Ok(Offer {
+            manual_link: row.try_get("manual_link").map_err(db)?,
             proposal: CompanyUpdateProposal {
                 row_id: row.try_get("id").map_err(db)?,
                 expected_revision: row.try_get("row_revision").map_err(db)?,
@@ -291,9 +305,14 @@ impl<'a> Writer<'a> {
             .filter(|offer| &offer.proposal == proposal))
     }
 
-    fn update(&self, proposal: &CompanyUpdateProposal) -> Result<PutTableDataRequest, Status> {
-        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
+    fn update(&self, offer: &Offer) -> Result<PutTableDataRequest, Status> {
+        use common::proto::kompress::common::{CellValue, cell_value::Kind};
+        let proposal = &offer.proposal;
+        let mut value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
             .map_err(Status::invalid_argument)?;
+        if offer.manual_link {
+            value = CellValue { kind: Some(Kind::ManualValue(Box::new(value))) };
+        }
         Ok(PutTableDataRequest {
             profile_name: self.target.profile_name.clone(),
             table_name: self.target.table_name.clone(),
@@ -310,7 +329,7 @@ impl<'a> Writer<'a> {
         confirmation: Option<&str>,
     ) -> Result<OwnerMovePreview, Status> {
         let mut tx = owner_move::begin_review(&self.service.pool).await?;
-        self.lock_offer(&mut tx, proposal).await?
+        let offer = self.lock_offer(&mut tx, proposal).await?
             .filter(|offer| offer.outcome != CompanyCheckOutcome::NotFound)
             .ok_or_else(owner_move::stale)?;
         // The user can authorize only this version of this link. The ordinary
@@ -320,7 +339,7 @@ impl<'a> Writer<'a> {
             ..Default::default()
         };
         let (_, preview) = owner_move::run_locked(
-            tx, &self.service.pool, &self.service.indexer, self.update(proposal)?, self.actor,
+            tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
             &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
             profiles, None, ComputedValues::Server, review, confirmation.is_some(),
         ).await?;
@@ -383,7 +402,7 @@ impl<'a> Writer<'a> {
         }
         batch
             .update(
-                self.update(proposal)?,
+                self.update(&offer)?,
                 self.actor,
                 &self.preferences.timezone,
                 Some(&self.preferences.phone_country),

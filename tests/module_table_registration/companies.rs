@@ -941,6 +941,16 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn company_acceptance_reviews_script_effects_and_rechecks_the_exact_proposal(pool: PgPool) {
+    review_company_acceptance(pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn company_acceptance_preserves_manual_links_and_skips_automatic_script_results(pool: PgPool) {
+    review_company_acceptance(pool, true).await;
+}
+
+async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
     let (db, admin) = setup(&pool).await;
     set_modules(&db, admin, "first", &["company_directory"]).await.unwrap();
     server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
@@ -966,10 +976,29 @@ async fn company_acceptance_reviews_script_effects_and_rechecks_the_exact_propos
         profile_name: "first".into(), table_name: "company_directory".into(),
         data: HashMap::from([("name".into(), text("Before")), ("country_code".into(), text("SK"))]),
     }, &indexer).await.unwrap();
+    let mut supplier = crate::test_support::link_cell(company.inserted_id);
+    if scripted_supplier {
+        server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: table_id,
+            target_column: "Supplier".into(),
+            script: company.inserted_id.to_string(),
+            enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+        // Both rows point to the same company. Only the manual one can accept a version.
+        server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "orders".into(),
+            data: HashMap::from([
+                ("Supplier".into(), crate::test_support::automatic_cell()),
+                ("Label".into(), text("Before")),
+            ]),
+        }, &indexer).await.unwrap();
+        supplier = crate::test_support::manual_cell(supplier);
+    }
     let order = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "orders".into(),
         data: HashMap::from([
-            ("Supplier".into(), crate::test_support::link_cell(company.inserted_id)),
+            ("Supplier".into(), supplier),
             ("Label".into(), text("Before")),
         ]),
     }, &indexer).await.unwrap();
@@ -988,6 +1017,7 @@ async fn company_acceptance_reviews_script_effects_and_rechecks_the_exact_propos
         target: Some(target.clone()), ..Default::default()
     })).await.unwrap().into_inner().updates;
     assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].row_id, order.inserted_id);
     assert!(changes[0].requires_impact_review);
     let proposal = changes[0].proposal.unwrap();
     let preview = |proposal| request(actor, PreviewCompanyUpdateRequest {
@@ -1018,7 +1048,9 @@ async fn company_acceptance_reviews_script_effects_and_rechecks_the_exact_propos
     assert_eq!(read().await.unwrap().data["Label"], "Before");
     let saved = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
     assert_eq!(saved.results[0].outcome(), CompanyApplyOutcome::Applied, "{saved:?}");
-    assert_eq!(read().await.unwrap().data["Label"], "After");
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.data["Label"], "After");
+    assert_eq!(accepted.value_overrides.iter().any(|entry| entry.column == "Supplier"), scripted_supplier);
     let replay = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
     assert_eq!(replay.results[0].outcome(), CompanyApplyOutcome::Stale);
 }
