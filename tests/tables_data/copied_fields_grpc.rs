@@ -81,6 +81,10 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     let issue = tables.iter().find(|table| table.name == "Vydaj").unwrap();
     let field = |name: &str| issue.columns.iter().find(|column| column.name == name).unwrap();
     assert_eq!(field("Karta").link_mode, LinkMode::Copied as i32);
+    assert_eq!(field("C.Tovaru").linked_value.as_ref().unwrap().mode, LinkMode::Copied as i32);
+    let description = field("Tovar").linked_value.as_ref().unwrap();
+    assert_eq!(description.link_column, "C.Tovaru");
+    assert_eq!(description.mode, LinkMode::Lookup as i32);
     for (column, source) in [("Sarza", "Sarza"), ("Cena", "PC")] {
         let copy = field(column).linked_value.as_ref().unwrap();
         assert_eq!(copy.link_column, "Karta");
@@ -109,6 +113,55 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "24.00");
     assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
     assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "8");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_catalog() {
+    use common::proto::kompress::table_definition::GetProfileDetailsRequest;
+    let (f, card) = prod10_card().await;
+    let tables = server::table_definition::get_profile_details(&f.pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: f.profile.clone() },
+    )).await.unwrap().into_inner().tables;
+    let item = tables.iter().find(|table| table.name == "Tovar").unwrap();
+    assert_eq!(item.owner_link_column.as_deref(), Some("C.Zakazky"));
+    let field = |name: &str| item.columns.iter().find(|column| column.name == name).unwrap();
+    for link in ["C.Zakazky", "C.Karty"] {
+        assert_eq!(field(link).link_mode, LinkMode::Lookup as i32);
+    }
+    for column in ["C.Tovaru", "Tovar", "Dodavatel", "Odberatel"] {
+        assert_eq!(field(column).linked_value.as_ref().unwrap().mode, LinkMode::Lookup as i32);
+    }
+    for column in ["JNC", "JPC", "DPH %", "Sarza", "Ks v Kart"] {
+        let copy = field(column).linked_value.as_ref().unwrap();
+        assert_eq!(copy.mode, LinkMode::Copied as i32);
+        assert_eq!(copy.overridable, matches!(column, "JPC" | "DPH %"));
+    }
+
+    prod10_receipt(&f, card).await;
+    let order = f.post("Zakazka", vec![("C.Zakazky", text("Z2"))]).await.unwrap();
+    let line = f.post("Tovar", vec![
+        ("C.Zakazky", link_cell(order)), ("C.Karty", link_cell(card)),
+        ("PocetMJ", decimal_cell("1")), ("NC", money_cell("8.00", "EUR")),
+        ("JPC", money_cell("9.00", "EUR")), ("DPH %", decimal_cell("15")),
+    ]).await.unwrap();
+    let product = f.read("Skladova_karta", card, "C.Tovaru").await.parse::<i64>().unwrap();
+    f.put("Sk_Osnova", product, vec![("Tovar", text("Steel bolt"))]).await.unwrap();
+    f.put("Skladova_karta", card, vec![
+        ("Sarza", text("B2")), ("Balenie", text("24")),
+        ("PC", money_cell("11.00", "EUR")), ("DPH %", decimal_cell("23")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Tovar", line, "Tovar").await, "Steel bolt");
+    assert_eq!(f.read("Tovar", line, "Sarza").await, "B1");
+    assert_eq!(f.read("Tovar", line, "Ks v Kart").await, "12");
+    let price = refresh_copy(&f, "Tovar", line, "JPC").await;
+    assert_eq!(price.after, Some(money_cell("9.00", "EUR")));
+    let tax = refresh_copy(&f, "Tovar", line, "DPH %").await;
+    assert_eq!(tax.copied, Some(decimal_cell("20")));
+    assert_eq!(tax.after, Some(decimal_cell("15")));
+    refresh_copy(&f, "Tovar", line, "Sarza").await;
+    assert_eq!(f.read("Tovar", line, "Sarza").await, "B2");
+    assert_eq!(f.read("Tovar", line, "Ks v Kart").await, "12");
 }
 
 #[tokio::test]
