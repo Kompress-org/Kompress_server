@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use common::iso_money::{
-    IsoMoney, format_decimal, money_from_decimal, money_to_proto, optional_money_to_proto,
-    parse_decimal_exact,
+    IsoMoney, can_pad_to_currency, format_decimal, money_from_decimal, money_to_proto,
+    optional_money_to_proto, parse_decimal_exact,
 };
 use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
@@ -98,13 +98,8 @@ impl<'a> Node<'a> {
             )));
         }
         let money = money_from_decimal(amount, currency).map_err(invalid_document)?;
-        let exponent = money.currency().exponent;
-        if amount.scale() < exponent {
-            let mut padded = amount;
-            padded.rescale(exponent);
-            if padded.scale() != exponent {
-                return Err(invalid_document("amount exceeds currency precision"));
-            }
+        if !can_pad_to_currency(&money) {
+            return Err(invalid_document("amount exceeds currency precision"));
         }
         Ok(money)
     }
@@ -621,6 +616,20 @@ mod tests {
             .replace(">34.50<", ">0<")
             .replace(">184.50<", ">150<");
         assert_eq!(parse(&exempt).unwrap().tax.unwrap().amount, "0.00");
+    }
+
+    #[test]
+    fn rejects_amounts_that_only_fit_part_of_the_currency_padding() {
+        // This integer fits one more decimal place, but EUR needs two.
+        let amount = xml::parse(
+            r#"<Amount currencyID="EUR">1000000000000000000000000000</Amount>"#,
+        )
+        .unwrap();
+        assert!(Node(&amount).money("EUR").is_err());
+        let amount = xml::parse(r#"<Amount currencyID="EUR">10.5</Amount>"#).unwrap();
+        let money = Node(&amount).money("EUR").unwrap();
+        assert_eq!(money.amount().scale(), 1);
+        assert_eq!(money_to_proto(&money).amount, "10.50");
     }
 
     #[test]
