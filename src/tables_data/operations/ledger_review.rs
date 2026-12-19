@@ -83,6 +83,42 @@ impl Effects {
         Ok(Some(evidence))
     }
 
+    pub(super) async fn acceptance(
+        &mut self,
+        tx: &mut sqlx::PgConnection,
+        id: Option<i64>,
+    ) -> Result<Option<common::proto::kompress::exchange_rates::AcceptedRate>, Status> {
+        let Some(id) = id else { return Ok(None) };
+        let quote = crate::modules::exchange_rates::application::accepted_quote(tx, &self.profile, id).await?;
+        let public = quote.to_proto();
+        if let Some(table) = public.custom_rate_table_definition_id {
+            rbac::authorize_catalogue_read_on(tx, &self.role, table).await?;
+        }
+        // Never bind the provisional metadata ID, which changes at confirmation.
+        serde_json::to_writer(&mut self.conversion_proof, &(&quote.selection, &quote.details.evidence))
+            .map_err(internal)?;
+        Ok(Some(public))
+    }
+
+    pub(super) async fn capture_rate(
+        &mut self,
+        tx: &mut sqlx::PgConnection,
+        table: &str,
+        id: i64,
+        rate_column: &str,
+        before: (Option<i64>, bool),
+        after: (Option<i64>, bool),
+    ) -> Result<(), Status> {
+        let before_rate = self.acceptance(tx, before.0).await?;
+        let after_rate = self.acceptance(tx, after.0).await?;
+        self.conversions.push(ConversionChange {
+            table_name: table.to_owned(), id, rate_column: rate_column.to_owned(),
+            before_rate, after_rate, before_waiting: before.1, waiting: after.1,
+            ..Default::default()
+        });
+        Ok(())
+    }
+
     pub(super) async fn capture_conversions(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -93,11 +129,11 @@ impl Effects {
     ) -> Result<(), Status> {
         let links = table.columns.iter()
             .filter(|column| column.generated_role.as_deref() == Some(companion_role::CONVERSION));
-        if links.clone().next().is_none() { return Ok(()) }
+        if links.clone().next().is_none() && !table.columns.iter().any(crate::column_types::conversion::is_accepted_link) { return Ok(()) }
         let conversions = crate::column_types::conversion::load(&mut **tx, table.id, &table.columns).await?;
         // Pricing and posting have their own proof links, outside the ordinary
         // conversion definitions. Keep binding those results to the review too.
-        for column in links.filter(|link| !conversions.iter().any(|column| column.link == link.physical_name)) {
+        for column in links.filter(|link| !conversions.iter().any(|column| column.member.as_ref().is_some_and(|member| member.link == link.physical_name))) {
             let old = before.values[&column.physical_name].link_id();
             let new = after.values[&column.physical_name].link_id();
             if old == new { continue }
@@ -105,18 +141,38 @@ impl Effects {
             serde_json::to_writer(&mut self.conversion_proof, &(column.id, old, proof)).map_err(internal)?;
         }
         let names = ColumnNames::from_mappings(&table.columns)?;
-        for column in conversions {
-            let old = before.values[&column.link].link_id();
-            let new = after.values[&column.link].link_id();
-            let waiting = |row: &Snapshot| {
-                row.values[&column.link].is_empty()
-                    && matches!(&row.values[&column.amount], Cell::Money(value) if value.currency() != column.target)
+        let mut header_rates = BTreeSet::new();
+        for column in &conversions {
+            let has_amount = |member: &crate::column_types::conversion::ConversionMember| {
+                !before.values[&member.amount].is_empty() || !after.values[&member.amount].is_empty()
             };
-            let inputs_changed = [&column.amount, &column.date, &column.rate_mode, &column.rate_date, &column.rate]
-                .iter().any(|key| before.values.get(*key) != after.values.get(*key));
+            let member = column.member.as_ref().filter(|member| has_amount(member));
+            if member.is_none() && (conversions.iter().any(|other| other.accepted == column.accepted
+                && other.member.as_ref().is_some_and(has_amount)) || !header_rates.insert(&column.accepted)) {
+                continue;
+            }
+            let receipt = |row: &Snapshot| member.and_then(|m| row.values[&m.link].link_id());
+            let acceptance = |row: &Snapshot| row.values[&column.accepted].link_id();
+            let old = receipt(before);
+            let new = receipt(after);
+            let rate_waiting = |row: &Snapshot| {
+                let currency = column.fixed_currency.as_deref().or_else(|| {
+                    match row.values.get(column.row_currency.stored_currency_column()?) {
+                        Some(Cell::Text(code)) => Some(code.as_str()),
+                        _ => None,
+                    }
+                });
+                acceptance(row).is_none() && currency.is_some_and(|code| code != column.target.iso_alpha_code)
+            };
+            let waiting = |row: &Snapshot| match member {
+                Some(member) => receipt(row).is_none()
+                    && matches!(&row.values[&member.amount], Cell::Money(value) if value.currency() != column.target),
+                None => rate_waiting(row),
+            };
+            let inputs_changed = column.inputs().any(|key| before.values.get(key) != after.values.get(key));
             let requested = self.refresh.contains(&(table.id, column.rate_mode.clone()));
             let pending = waiting(after);
-            if old == new && !requested && !(inputs_changed && (pending || waiting(before))) {
+            if old == new && acceptance(before) == acceptance(after) && !requested && !(inputs_changed && (pending || waiting(before))) {
                 continue;
             }
             self.authorize_rates()?;
@@ -125,15 +181,29 @@ impl Effects {
                 rbac::authorize_catalogue_read_on(tx, &self.role, owner).await?;
             }
             serde_json::to_writer(&mut self.conversion_proof, &(
-                table.id, table.revision, id, before.revision, after.revision, &column.amount,
+                table.id, table.revision, id, before.revision, after.revision, &column.accepted, member.map(|m| &m.amount),
             )).map_err(internal)?;
             let original = self.evidence(tx, old, false).await?;
             let replacement = self.evidence(tx, new, old != new).await?;
+            // The first amount can be added (or the last cleared) during
+            // a refresh. Its missing proof cannot describe that side's rate.
+            let unrepresented = |row: &Snapshot| {
+                !conversions.iter().filter(|other| other.accepted == column.accepted)
+                    .filter_map(|other| other.member.as_ref()).any(|m| !row.values[&m.amount].is_empty())
+            };
+            if member.is_none() || (acceptance(before) != acceptance(after)
+                && (unrepresented(before) || unrepresented(after)) && header_rates.insert(&column.accepted))
+            {
+                self.capture_rate(tx, &table.name, id, &column.rate_column,
+                    (acceptance(before), rate_waiting(before)), (acceptance(after), rate_waiting(after))).await?;
+                if member.is_none() { continue; }
+            }
             self.conversions.push(ConversionChange {
                 table_name: table.name.clone(), id,
-                amount_column: names.alias(&column.amount)?.to_owned(),
-                rate_group: column.rate_group,
-                before: original, after: replacement, waiting: pending,
+                amount_column: member.map(|member| names.alias(&member.amount)).transpose()?.unwrap_or_default().to_owned(),
+                rate_column: column.rate_column.clone(),
+                before: original, after: replacement, before_waiting: waiting(before), waiting: pending,
+                ..Default::default()
             });
         }
         Ok(())

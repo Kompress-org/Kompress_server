@@ -24,24 +24,58 @@ const EVIDENCE_COLUMNS: &str = r#"evidence.id, evidence.original_amount, evidenc
             metadata.reason AS selection_reason, metadata.provider_evidence::JSONB,
             (metadata.usage::JSONB ->> 'row_revision')::BIGINT AS row_revision"#;
 
-/// The link is read from the row, its verified snapshot or its explicit owner.
-/// A public evidence ID is never accepted as a rate selection.
-pub(crate) async fn stored_rate(
+#[derive(Clone, Debug)]
+pub(crate) struct AcceptedQuote {
+    pub id: i64,
+    pub original_currency: String,
+    pub target_currency: String,
+    pub basis: jiff::civil::Date,
+    pub details: ConversionDetails,
+    pub selection: serde_json::Value,
+}
+
+impl AcceptedQuote {
+    pub(crate) fn to_proto(&self) -> common::proto::kompress::exchange_rates::AcceptedRate {
+        let details = &self.details;
+        common::proto::kompress::exchange_rates::AcceptedRate {
+            original_currency: self.original_currency.clone(),
+            target_currency: self.target_currency.clone(),
+            conversion_basis_date: self.basis.to_string(),
+            rate_date: details.rate_date.map(|date| date.to_string()).unwrap_or_default(),
+            source_id: details.source_id.clone(),
+            target_units: details.target_units.map(|value| format_decimal(&value)).unwrap_or_default(),
+            source_units: details.source_units.map(|value| format_decimal(&value)).unwrap_or_default(),
+            official_observation_id: details.evidence["official_observation_id"].as_i64(),
+            custom_rate_table_definition_id: details.evidence["custom_rate_table_definition_id"].as_i64(),
+            custom_rate_record_id: details.evidence["custom_rate_record_id"].as_i64(),
+            custom_rate_version: details.evidence["custom_rate_version"].as_i64(),
+        }
+    }
+
+    pub(crate) fn require_pair(&self, original: &str, target: &str) -> Result<(), Status> {
+        if self.original_currency != original || self.target_currency != target {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-link-review-required"));
+        }
+        Ok(())
+    }
+}
+
+/// Only a server-read live, owner, or history link can supply this ID.
+pub(crate) async fn accepted_quote(
     conn: &mut sqlx::PgConnection, profile: &str, id: i64,
-    original_currency: &str, target_currency: &str,
-) -> Result<(jiff::civil::Date, ConversionDetails), Status> {
-    let (_, conversions) = super::storage::source(&mut *conn, profile, super::storage::CONVERSIONS)
-        .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
+) -> Result<AcceptedQuote, Status> {
     let (_, metadata) = super::storage::source(&mut *conn, profile, super::storage::METADATA)
         .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {EVIDENCE_COLUMNS}
-         FROM {} evidence JOIN {} metadata ON metadata.id = evidence.metadata_id
-         WHERE evidence.id = $1 AND evidence.original_currency = $2 AND evidence.converted_currency = $3
-           AND metadata.module_id = 'exchange_rates'",
-        conversions.read_sql(), metadata.read_sql(),
+        "SELECT usage ->> 'original_currency' AS original_currency, usage ->> 'target_currency' AS target_currency,
+                usage ->> 'source_id' AS source_id, basis_date AS conversion_basis_date, rate_date,
+                target_units AS accounting_units, source_units AS foreign_units, context AS conversion_context,
+                method AS determination_method, reason AS selection_reason, provider_evidence, requested_selection
+         FROM {} metadata WHERE id = $1 AND schema_id = $2 AND module_id = 'exchange_rates'
+           AND usage ->> 'kind' = 'accepted_rate'",
+        metadata.physical_relation(),
     )))
-    .bind(id).bind(original_currency).bind(target_currency)
+    .bind(id).bind(metadata.schema_id)
     .fetch_optional(conn).await.map_err(row_read_error)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-link-review-required"))?;
     let basis = row.try_get::<jiff_sqlx::Date, _>("conversion_basis_date").map_err(row_read_error)?.to_jiff();
@@ -55,18 +89,12 @@ pub(crate) async fn stored_rate(
         reason: row.try_get("selection_reason").map_err(row_read_error)?,
         evidence: row.try_get("provider_evidence").map_err(row_read_error)?,
     };
-    Ok((basis, details))
-}
-
-pub(crate) async fn pinned_rate(
-    conn: &mut sqlx::PgConnection, request: &ConversionRequest, id: i64,
-) -> Result<ConversionDetails, Status> {
-    let (basis, details) = stored_rate(conn, &request.profile_name, id,
-        request.original.currency().iso_alpha_code, request.target_currency.iso_alpha_code).await?;
-    if basis != request.basis_date {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-link-review-required"));
-    }
-    Ok(details)
+    Ok(AcceptedQuote {
+        id, basis, details,
+        original_currency: row.try_get("original_currency").map_err(row_read_error)?,
+        target_currency: row.try_get("target_currency").map_err(row_read_error)?,
+        selection: row.try_get("requested_selection").map_err(row_read_error)?,
+    })
 }
 
 pub(crate) fn apply_rate(

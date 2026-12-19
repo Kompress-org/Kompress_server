@@ -419,6 +419,7 @@ async fn plan(
                 continue;
             }
             let mapping = columns.iter().find(|c| &c.physical_name == name).ok_or_else(unsupported)?;
+            if rates.proof(name) { continue }
             if !mapping.accepts_record_input() && !mapping.field_type.is_currency() && !selectors.contains(name) {
                 continue;
             }
@@ -568,11 +569,11 @@ async fn plan(
                 if rates.columns.iter().zip(&original_rates).any(|(column, saved)| {
                     if &column.rate != name { return false }
                     let changed = |key: &str| data.get(key) != original.get(key);
-                    changed(&column.date) || changed(&column.rate_mode)
+                    column.date.as_deref().is_some_and(changed) || changed(&column.rate_mode)
                         || (matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate) && changed(&column.rate_date))
                         || column.row_currency.stored_currency_column().is_some_and(changed)
-                        || matches!(data.get(&column.amount), Some(Cell::Money(value))
-                            if saved.currency.as_deref() != Some(value.currency().iso_alpha_code))
+                        || column.member.as_ref().is_some_and(|member| matches!(data.get(&member.amount), Some(Cell::Money(value))
+                            if saved.currency.as_deref() != Some(value.currency().iso_alpha_code)))
                 }) {
                     continue;
                 }
@@ -588,7 +589,7 @@ async fn plan(
                 terms.values.insert(output.clone(), (version.clone(), old.clone()));
             }
             let can_refresh = !terms.versions.is_empty() || rates.columns.iter().zip(&original_rates)
-                .any(|(column, saved)| !column.inherit_owner_rate && saved.amount.is_some()
+                .any(|(column, saved)| !column.inherit_owner_rate && saved.currency.is_some()
                     && saved.currency.as_deref() != Some(column.target.iso_alpha_code));
             let item = PlannedRow {
                 original_id: id, table_name: source.relation.clone(), owner, data, modes, terms, stored_instants,
@@ -627,11 +628,14 @@ async fn plan(
                 // A copied owner position can contain a nested proof link.
                 // Its identity is local, just like the new owner's identity.
                 for (column, saved) in rates.columns.iter().zip(saved) {
-                    let Some(receipt) = saved.link else { continue };
-                    let target = columns.iter().find(|mapping| mapping.physical_name == column.link)
-                        .and_then(|mapping| links.get(&mapping.id)).ok_or_else(unsupported)?.target;
-                    let local = -(generated.rows.len() as i64) - 1;
-                    generated.rows.insert((target, receipt), local);
+                    let proof = column.member.as_ref().and_then(|member| saved.link.map(|id| (&member.link, id)));
+                    let acceptance = saved.accepted.map(|id| (&column.accepted, id));
+                    for (name, receipt) in proof.into_iter().chain(acceptance) {
+                        let target = columns.iter().find(|mapping| &mapping.physical_name == name)
+                            .and_then(|mapping| links.get(&mapping.id)).ok_or_else(unsupported)?.target;
+                        let local = -(generated.rows.len() as i64) - 1;
+                        generated.rows.entry((target, receipt)).or_insert(local);
+                    }
                 }
             }
             if !reviewed.movements.is_empty() {

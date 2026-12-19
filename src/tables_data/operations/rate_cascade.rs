@@ -1,6 +1,6 @@
 //! Propagate an accepted quote along explicit lifecycle ownership edges. The
 //! ordinary writer has already locked and preserved the owner's pre-edit tree.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
@@ -19,7 +19,6 @@ use crate::column_types::conversion::{
 use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
 use crate::ledgers::posting::LedgerPosting;
-use crate::modules::exchange_rates::application::stored_rate;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
 use crate::table_script::derived::{DerivedModel, Input};
@@ -47,10 +46,11 @@ async fn children(
          JOIN table_definition_columns col ON col.id = link.column_id AND col.table_definition_id = child.id
            AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
          WHERE parent.id = $1 AND EXISTS (
-             SELECT 1 FROM table_definition_conversions rate
-             JOIN table_definition_columns amount ON amount.id = rate.amount_column_id
-             WHERE amount.table_definition_id = child.id AND rate.inherit_owner_rate
-               AND rate.rate_group = ANY($2)
+             SELECT 1 FROM table_definition_rates rate
+             JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+             JOIN table_definition_columns inherited ON inherited.id = rate.owner_rate_column_id
+             WHERE selection.table_definition_id = child.id AND inherited.table_definition_id = parent.id
+               AND inherited.physical_name = ANY($2)
          )
          ORDER BY child.id FOR SHARE OF child",
     )
@@ -88,46 +88,16 @@ pub(super) async fn has_inheriting_children(
     Ok(false)
 }
 
-/// Changing an amount creates new row evidence even when its quote stays
-/// exactly the same. Compare the basis and the observation of the group,
-/// taking the first nonempty proof on each side independently.
-pub(super) async fn changed_groups(
-    tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
+/// Changing an amount alone never changes an accepted quote.
+pub(super) fn changed_rates(
     columns: &[ConversionColumn],
     before: &[SavedConversion],
     after: &[SavedConversion],
-) -> Result<Vec<String>, Status> {
-    let mut groups = BTreeMap::new();
-    for (index, column) in columns.iter().enumerate() {
-        if column.rate_group.is_empty() {
-            continue;
-        }
-        let (_, old, new) = groups
-            .entry(&column.rate_group)
-            .or_insert((index, None, None));
-        *old = old.or(before[index].link);
-        *new = new.or(after[index].link);
-    }
-    let mut changed = Vec::new();
-    for (group, (index, old, new)) in groups {
-        if before[index].currency == after[index].currency {
-            if old == new {
-                continue;
-            }
-            if let (Some(a), Some(b), Some(currency)) = (old, new, after[index].currency.as_deref())
-            {
-                let target = columns[index].target.iso_alpha_code;
-                if stored_rate(tx, profile, a, currency, target).await?
-                    == stored_rate(tx, profile, b, currency, target).await?
-                {
-                    continue;
-                }
-            }
-        }
-        changed.push(group.clone());
-    }
-    Ok(changed)
+) -> Vec<String> {
+    columns.iter().zip(before).zip(after)
+        .filter(|((_, old), new)| old.accepted != new.accepted || old.currency != new.currency)
+        .map(|((column, _), _)| column.accepted.clone())
+        .collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 pub(super) async fn after_settlement(
@@ -141,9 +111,7 @@ pub(super) async fn after_settlement(
     // Restore walks the reviewed membership itself. Validate its final tree
     // after all selected edits, moves and removals, never midway through it.
     if review.is_some_and(|rates| rates.restore.is_some())
-        || conversions
-            .iter()
-            .all(|column| column.rate_group.is_empty())
+        || conversions.is_empty()
     {
         return Ok(());
     }
@@ -155,7 +123,7 @@ pub(super) async fn after_settlement(
     let after =
         conversion::read_saved(tx, conversions, &sources, context.source, context.record_id)
             .await?;
-    let groups = changed_groups(tx, context.profile_name, conversions, before, &after).await?;
+    let groups = changed_rates(conversions, before, &after);
     if groups.is_empty() {
         return Ok(());
     }
@@ -178,35 +146,22 @@ fn changed_columns(
 ) -> BTreeSet<String> {
     let mut changed = BTreeSet::new();
     for (index, (column, new)) in conversions.iter().zip(after).enumerate() {
-        let Some(old) = before.get(index) else {
-            // A new line also affects a total if its conversion is waiting.
-            if new.amount.is_some() {
-                changed.insert(column.amount.clone());
-                changed.insert(column.converted.clone());
+        let old = before.get(index);
+        if let Some(member) = &column.member {
+            if old.and_then(|row| row.amount) != new.amount || old.is_some_and(|row| row.currency != new.currency) {
+                changed.insert(member.amount.clone());
             }
-            continue;
-        };
-        for (name, differs) in [
-            (
-                &column.amount,
-                old.amount != new.amount || old.currency != new.currency,
-            ),
-            (
-                &column.converted,
-                old.converted != new.converted || old.amount.is_some() != new.amount.is_some(),
-            ),
-            (&column.link, old.link != new.link),
-            (&column.date, old.date != new.date),
-            (&column.rate_mode, old.rate_mode != new.rate_mode),
-            (&column.rate_date, old.rate_date != new.rate_date),
-            (
-                &column.rate,
-                old.rate != new.rate || old.rate_version != new.rate_version,
-            ),
-        ] {
-            if differs {
-                changed.insert(name.clone());
+            if old.and_then(|row| row.converted) != new.converted || old.and_then(|row| row.amount).is_some() != new.amount.is_some() {
+                changed.insert(member.converted.clone());
             }
+            if old.and_then(|row| row.link) != new.link { changed.insert(member.link.clone()); }
+        }
+        if old.and_then(|row| row.accepted) != new.accepted { changed.insert(column.accepted.clone()); }
+        if let Some(old) = old {
+            if let Some(date) = &column.date && old.date != new.date { changed.insert(date.clone()); }
+            if old.rate_mode != new.rate_mode { changed.insert(column.rate_mode.clone()); }
+            if old.rate_date != new.rate_date { changed.insert(column.rate_date.clone()); }
+            if old.rate != new.rate || old.rate_version != new.rate_version { changed.insert(column.rate.clone()); }
         }
     }
     changed
@@ -289,7 +244,7 @@ impl Cascade<'_> {
             }
             let mut columns = conversion::load(&mut **tx, table.id, &table.columns).await?;
             columns
-                .retain(|column| column.inherit_owner_rate && groups.contains(&column.rate_group));
+                .retain(|column| column.owner_rate.as_ref().is_some_and(|owner| groups.contains(owner)));
             let names = ColumnNames::from_mappings(&table.columns)?;
             let sources = CurrencySources::load(tx, table.id, &table.columns).await?;
             let rates = RateReview {
@@ -336,7 +291,7 @@ impl Cascade<'_> {
                 rbac::authorize_catalogue_on(tx, &role, table.id, action::UPDATE).await?;
                 if effects.is_none()
                     && columns.iter().zip(&saved).any(|(column, value)| {
-                        value.link.is_some() && changed.contains(&column.link)
+                        value.accepted.is_some() && changed.contains(&column.accepted)
                     })
                 {
                     return Err(crate::i18n::status(
@@ -416,8 +371,8 @@ impl Cascade<'_> {
                 .map_err(internal)?;
                 let groups = columns
                     .iter()
-                    .filter(|column| changed.contains(&column.link))
-                    .map(|column| column.rate_group.clone())
+                    .filter(|column| changed.contains(&column.accepted))
+                    .map(|column| column.accepted.clone())
                     .collect::<Vec<_>>();
                 if !groups.is_empty() {
                     Box::pin(self.visit(tx, table.id, id, &groups, &changed)).await?;

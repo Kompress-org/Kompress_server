@@ -490,7 +490,8 @@ pub(super) async fn restore(
             return Err(unsupported());
         };
         // Settlement records its own proof and version on the restored row.
-        if link.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION) {
+        if link.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION)
+            || crate::column_types::conversion::is_accepted_link(link) {
             continue;
         }
         if !restore_field(link.id) {

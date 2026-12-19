@@ -25,6 +25,28 @@ pub(crate) async fn convert_official_on_connection(
             source_id: source_id.to_string(),
         });
     }
+    let official = resolve_official_on_connection(
+        connection, source_id, accounting_currency, foreign_currency, context,
+    ).await?;
+    let converted_money = official.quote.convert(original_money)?;
+    Ok(DirectConversion {
+        original_money,
+        converted_money,
+        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
+        context,
+        rate: ConversionRate::Official(official),
+        selection_reason: String::new(),
+        source_id: source_id.to_string(),
+    })
+}
+
+pub(crate) async fn resolve_official_on_connection(
+    connection: &mut PgConnection,
+    source_id: &str,
+    accounting_currency: CurrencyCode,
+    foreign_currency: CurrencyCode,
+    context: DirectConversionContext,
+) -> Result<super::OfficialRateObservation, ExchangeRateError> {
     let provider = source(source_id).ok_or_else(|| {
         ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
             "server-final-e5c35f56fff1",
@@ -48,14 +70,5 @@ pub(crate) async fn convert_official_on_connection(
             crate::i18n::text("server-final-7644f84b0529").into(),
         ));
     }
-    let converted_money = official.quote.convert(original_money)?;
-    Ok(DirectConversion {
-        original_money,
-        converted_money,
-        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
-        context,
-        rate: ConversionRate::Official(official),
-        selection_reason: String::new(),
-        source_id: source_id.to_string(),
-    })
+    Ok(official)
 }

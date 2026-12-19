@@ -19,24 +19,28 @@ pub fn conversion_options(
     })
 }
 
+pub(super) fn row_selection(
+    options: Option<&CurrencyConversionOptions>,
+) -> Result<Option<ExchangeRateSelection>, Status> {
+    options
+        .map(|options| {
+            let selection = serde_json::from_str(&options.options_json).map_err(|error| {
+                crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-ed84b47f03d9",
+                    &[("detail0", format!("{}", error))],
+                )
+            })?;
+            Selection::from_proto(selection).map(|selection| selection.to_proto())
+        })
+        .transpose()
+}
+
 pub(super) fn selection_for_request(
     request: &ConversionRequest,
 ) -> Result<Option<ExchangeRateSelection>, Status> {
     match &request.purpose {
-        ConversionPurpose::Posting | ConversionPurpose::RowValue => request
-            .options
-            .as_ref()
-            .map(|options| {
-                let selection = serde_json::from_str(&options.options_json).map_err(|error| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-ed84b47f03d9",
-                        &[("detail0", format!("{}", error))],
-                    )
-                })?;
-                Selection::from_proto(selection).map(|selection| selection.to_proto())
-            })
-            .transpose(),
+        ConversionPurpose::Posting | ConversionPurpose::RowValue => row_selection(request.options.as_ref()),
         ConversionPurpose::ClosingValuation {
             policy,
             source_id,

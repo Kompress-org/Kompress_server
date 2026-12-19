@@ -31,6 +31,29 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
     original_money: IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
+    let custom = resolve_custom_on_connection(
+        connection, profile_name, source_id, accounting_currency, foreign_currency, context,
+    ).await?;
+    let converted_money = custom.quote.convert(original_money)?;
+    Ok(DirectConversion {
+        original_money,
+        converted_money,
+        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
+        context,
+        rate: ConversionRate::SavedCustom(custom),
+        selection_reason: String::new(),
+        source_id: source_id.to_string(),
+    })
+}
+
+pub(crate) async fn resolve_custom_on_connection(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    source_id: &str,
+    accounting_currency: CurrencyCode,
+    foreign_currency: CurrencyCode,
+    context: DirectConversionContext,
+) -> Result<CustomRateObservation, ExchangeRateError> {
     let provider = source(source_id).ok_or_else(|| {
         ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
             "server-final-e5c35f56fff1",
@@ -50,16 +73,7 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
         currency: foreign_currency.code().to_string(),
         date: rate_date,
     })?;
-    let converted_money = custom.quote.convert(original_money)?;
-    Ok(DirectConversion {
-        original_money,
-        converted_money,
-        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
-        context,
-        rate: ConversionRate::SavedCustom(custom),
-        selection_reason: String::new(),
-        source_id: source_id.to_string(),
-    })
+    Ok(custom)
 }
 
 async fn custom_rate_on_connection(

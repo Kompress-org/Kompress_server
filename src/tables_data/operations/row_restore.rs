@@ -598,7 +598,7 @@ async fn recreate(
             data.insert(name.clone(), Cell::Link { id: owner, version: None });
             continue;
         }
-        if (table.ignored.contains(name) && !manual)
+        if table.rates.proof(name) || (table.ignored.contains(name) && !manual)
             || (!column.accepts_record_input() && !column.field_type.is_currency()
                 && !table.rates.restore_input(name, &original)?) { continue }
         let cell = restored_value(column, &old.value)?;
@@ -828,24 +828,20 @@ async fn prepare(
         .map(|field| (field.physical.as_str(), field)).collect::<HashMap<_, _>>();
     let mut retained = HashSet::new();
     for column in &table.rates.columns {
-        // A later addition keeps its live input. It cannot veto the saved
-        // selector of the members that already existed in this version.
-        if [&column.amount, &column.link, &column.converted].into_iter().all(|key| snapshot.get(key).is_none()) {
-            continue;
-        }
-        for key in [&column.amount, &column.date, &column.rate_mode, &column.rate_date, &column.rate, &column.link, &column.converted] {
-            if !compatible.contains_key(key.as_str()) {
+        if snapshot.get(&column.accepted).is_none() { continue; }
+        for key in column.inputs().chain(column.outputs()) {
+            if snapshot.get(key).is_some() && !compatible.contains_key(key) {
                 retained.insert(&column.rate_mode);
             }
         }
     }
     for column in &table.rates.columns {
         if retained.contains(&column.rate_mode) {
-            snapshot.as_object_mut().ok_or_else(incomplete)?.remove(&column.link);
+            snapshot.as_object_mut().ok_or_else(incomplete)?.remove(&column.accepted);
         }
     }
     let rates_before = table.rates.read(tx, &table.source, id).await?;
-    let quote_changed = table.rates.quote_changed(tx, profile, &snapshot, &compatible, &rates_before).await?;
+    let quote_changed = table.rates.quote_changed(&snapshot, &rates_before)?;
     let mut keep = kinds.keys().copied().collect::<HashSet<_>>();
     for column in table.rates.columns.iter().filter(|column| retained.contains(&column.rate_mode)) {
         if let Some(rate) = compatible.get(column.rate.as_str()) {
@@ -893,7 +889,7 @@ async fn prepare(
             continue;
         }
         let move_owner = member.destination.is_some() && table.policy.owner_link_column.as_ref() == Some(name);
-        let editable = (column.accepts_record_input() || table.rates.restore_input(name, &snapshot)?)
+        let editable = !table.rates.proof(name) && (column.accepts_record_input() || table.rates.restore_input(name, &snapshot)?)
             && (move_owner || !table.ignored.contains(name));
         if !editable && !source_changed && !script_input { continue }
         if script_input {
@@ -1168,9 +1164,9 @@ pub(crate) async fn run(
             &mut tx, role, &request.profile_name, &table.target.table_name, &table.visibility, edit.member.id,
             crate::capabilities::RowMutation::Update, &edit.rates_before, &rates, &mut proof,
         ).await?;
-        let changed_groups = super::rate_cascade::changed_groups(
-            &mut tx, &request.profile_name, &table.rates.columns, &edit.rates_before, &rates,
-        ).await?;
+        let changed_groups = super::rate_cascade::changed_rates(
+            &table.rates.columns, &edit.rates_before, &rates,
+        );
         if !changed_groups.is_empty() {
             super::rate_cascade::validate_restored_children(
                 &mut tx, &request.profile_name, table.target.table_definition_id, edit.member.id, actor, role,

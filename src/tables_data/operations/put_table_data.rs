@@ -376,13 +376,14 @@ impl EditHistory<'_> {
         let mut preserve = self.shared || self.restore_from.is_some();
         let mut groups = Vec::new();
         for (column, saved) in self.conversions.iter().zip(self.saved_conversions) {
-            if !changed.contains(&column.link) { continue }
-            if saved.link.is_some() {
+            let proof = column.member.as_ref().is_some_and(|member| changed.contains(&member.link));
+            if !changed.contains(&column.accepted) && !proof { continue }
+            if saved.accepted.is_some() {
                 preserve = true;
                 break;
             }
-            if !column.rate_group.is_empty() && !groups.contains(&column.rate_group) {
-                groups.push(column.rate_group.clone());
+            if !groups.contains(&column.accepted) {
+                groups.push(column.accepted.clone());
             }
         }
         if !preserve && !groups.is_empty() {
@@ -949,7 +950,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // In automatic and saved-rate modes the actual date belongs to the proof.
     // A full form may echo it or submit an empty selector on a mode change.
     let applied_dates = conversions.iter().zip(&saved_conversions)
-        .filter_map(|(column, saved)| saved.link.map(|_| &column.rate_date))
+        .filter_map(|(column, saved)| saved.accepted.map(|_| &column.rate_date))
         .collect::<HashSet<_>>();
     for (column, saved) in conversions.iter().zip(&saved_conversions) {
         let mode = match data.get(&column.rate_mode) {
@@ -1619,7 +1620,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         // possible outputs while the pre-edit row can still be saved.
         if let Some(rates) = &rate_review {
             for column in &conversions {
-                if rates.refresh.contains(&column.amount) || (rates.inherited && column.inherit_owner_rate) {
+                if rates.refresh.contains(&column.accepted) || (rates.inherited && column.inherit_owner_rate) {
                     affected.insert(column.rate_mode.clone());
                 }
             }

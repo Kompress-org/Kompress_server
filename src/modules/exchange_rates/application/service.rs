@@ -4,7 +4,7 @@ use tonic::Status;
 use super::capability::ExchangeRatesCapability;
 use crate::currency_conversion::{
     ConversionContext, ConversionDetails, ConversionQuote, ConversionRecord, ConversionRequest,
-    ConversionResult, CurrencyConversion,
+    ConversionResult, CurrencyConversion, RateRequest,
 };
 
 impl CurrencyConversion for ExchangeRatesCapability {
@@ -27,17 +27,33 @@ impl CurrencyConversion for ExchangeRatesCapability {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
-        quote(connection, request, false).await?.ok_or_else(|| {
-            crate::error::internal("A required exchange-rate quote is missing")
-        })
+        quote(connection, request).await
     }
 
     async fn quote_row(
         &self,
         connection: &mut PgConnection,
-        request: &ConversionRequest,
-    ) -> Result<Option<ConversionQuote>, Status> {
-        quote(connection, request, true).await
+        request: &RateRequest,
+    ) -> Result<Option<ConversionDetails>, Status> {
+        let selection = super::resolve_exchange_rate_selection(
+            super::options::row_selection(request.options.as_ref())?, request.basis_date,
+        ).map_err(error)?;
+        for currency in [request.original_currency, request.target_currency] {
+            self.validate_currency(connection, &request.profile_name, currency, false).await?;
+        }
+        let result = super::conversion::resolve_rate_on_connection(
+            connection, &request.profile_name,
+            super::CurrencyCode::from_iso(request.original_currency),
+            super::CurrencyCode::from_iso(request.target_currency),
+            &selection,
+        ).await;
+        match result {
+            Ok((rate, source_id)) => Ok(Some(details(&rate, &source_id, &selection, request.target_currency))),
+            Err(super::ExchangeRateError::UnsupportedCurrencyForDate { .. }
+                | super::ExchangeRateError::CoverageIncomplete { .. }
+                | super::ExchangeRateError::CustomRateNotEntered { .. }) => Ok(None),
+            Err(cause) => Err(error(cause)),
+        }
     }
 
     async fn validate_currency(
@@ -70,8 +86,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
 async fn quote(
     connection: &mut PgConnection,
     request: &ConversionRequest,
-    waiting_allowed: bool,
-) -> Result<Option<ConversionQuote>, Status> {
+) -> Result<ConversionQuote, Status> {
     if request.original.currency() == request.target_currency && request.options.is_some() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -87,34 +102,23 @@ async fn quote(
         connection,
         &request.profile_name,
         request.original.currency(),
-        !waiting_allowed && selection.custom_rate_record_id.is_none(),
+        selection.custom_rate_record_id.is_none(),
     )
     .await?;
     ExchangeRatesCapability.validate_currency(
         connection,
         &request.profile_name,
         request.target_currency,
-        !waiting_allowed && selection.custom_rate_record_id.is_none(),
+        selection.custom_rate_record_id.is_none(),
     )
     .await?;
-    let date_rule = selection.date_rule();
-    let source = selection.source();
     let conversion = super::convert_with_selection_on_connection(
         connection,
         &request.profile_name,
         request.original,
         super::CurrencyCode::from_iso(request.target_currency),
-        selection,
-    )
-    .await;
-    let conversion = match conversion {
-        Ok(conversion) => conversion,
-        Err(super::ExchangeRateError::UnsupportedCurrencyForDate { .. }
-            | super::ExchangeRateError::CoverageIncomplete { .. }
-            | super::ExchangeRateError::CustomRateNotEntered { .. }) if waiting_allowed => return Ok(None),
-        Err(cause) => return Err(error(cause)),
-    }
-    .rounded(request.rounding);
+        selection.clone(),
+    ).await.map_err(error)?.rounded(request.rounding);
     let converted = conversion.converted_money();
     if converted.currency() != request.target_currency {
         return Err(crate::i18n::status(
@@ -122,49 +126,58 @@ async fn quote(
             "server-93894b8ed106",
         ));
     }
-    let official = conversion.official_observation();
-    let custom = conversion.custom_rate();
-    Ok(Some(ConversionQuote {
+    Ok(ConversionQuote {
         converted,
-        details: ConversionDetails {
-            source_id: conversion.source_id().to_string(),
-            method: conversion.determination_method().to_string(),
-            context: conversion.context().database_name().to_string(),
-            rate_date: conversion.rate_date(),
-            // Converted = original * target_units / source_units, in either direction.
-            target_units: conversion.quote().map(|quote| {
-                if quote.accounting_currency().as_iso() == request.target_currency {
-                    quote.accounting_units()
-                } else {
-                    quote.foreign_units()
-                }
-            }),
-            source_units: conversion.quote().map(|quote| {
-                if quote.accounting_currency().as_iso() == request.target_currency {
-                    quote.foreign_units()
-                } else {
-                    quote.accounting_units()
-                }
-            }),
-            reason: conversion.selection_reason().to_string(),
-            evidence: serde_json::json!({
-                "version": 1,
-                "applied_date_rule": i32::from(date_rule),
-                "applied_source": i32::from(source),
-                "official_observation_id": official.map(|value| value.id),
-                "observation_hash": official.map(|value| &value.observation_hash),
-                "source_payload_hash": official.map(|value| &value.source_payload_hash),
-                "rate_fetched_at": official.map(|value| value.fetched_at.to_string()),
-                "import_batch_id": official.map(|value| value.import_batch_id),
-                "source_endpoint": official.map(|value| &value.source_endpoint),
-                "custom_rate_table_definition_id": custom.map(|value| value.table_definition_id),
-                "custom_rate_record_id": custom.map(|value| value.record_id),
-                "custom_rate_row_revision": custom.map(|value| value.row_revision),
-                "custom_rate_version": custom.map(|value| value.version),
-                "custom_rate_note": custom.map(|value| &value.note),
-            }),
-        },
-    }))
+        details: details(conversion.rate(), conversion.source_id(), &selection, request.target_currency),
+    })
+}
+
+fn details(
+    rate: &super::ConversionRate,
+    source_id: &str,
+    selection: &super::ResolvedExchangeRateSelection,
+    target: &'static rusty_money::iso::Currency,
+) -> ConversionDetails {
+    let official = rate.official_observation();
+    let custom = rate.custom_rate();
+    ConversionDetails {
+        source_id: source_id.to_string(),
+        method: rate.determination_method().to_string(),
+        context: selection.context.database_name().to_string(),
+        rate_date: rate.rate_date(),
+        // Converted = original * target_units / source_units, in either direction.
+        target_units: rate.quote().map(|quote| {
+            if quote.accounting_currency().as_iso() == target {
+                quote.accounting_units()
+            } else {
+                quote.foreign_units()
+            }
+        }),
+        source_units: rate.quote().map(|quote| {
+            if quote.accounting_currency().as_iso() == target {
+                quote.foreign_units()
+            } else {
+                quote.accounting_units()
+            }
+        }),
+        reason: selection.reason.to_string(),
+        evidence: serde_json::json!({
+            "version": 1,
+            "applied_date_rule": i32::from(selection.date_rule()),
+            "applied_source": i32::from(selection.source()),
+            "official_observation_id": official.map(|value| value.id),
+            "observation_hash": official.map(|value| &value.observation_hash),
+            "source_payload_hash": official.map(|value| &value.source_payload_hash),
+            "rate_fetched_at": official.map(|value| value.fetched_at.to_string()),
+            "import_batch_id": official.map(|value| value.import_batch_id),
+            "source_endpoint": official.map(|value| &value.source_endpoint),
+            "custom_rate_table_definition_id": custom.map(|value| value.table_definition_id),
+            "custom_rate_record_id": custom.map(|value| value.record_id),
+            "custom_rate_row_revision": custom.map(|value| value.row_revision),
+            "custom_rate_version": custom.map(|value| value.version),
+            "custom_rate_note": custom.map(|value| &value.note),
+        }),
+    }
 }
 
 /// The message key and arguments of an exchange-rate error the user can act on.

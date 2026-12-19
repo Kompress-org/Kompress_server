@@ -52,10 +52,10 @@ impl CurrencyConversion for CorporateConversion {
     }
     async fn quote_row(
         &self,
-        connection: &mut PgConnection,
-        request: &ConversionRequest,
-    ) -> Result<Option<ConversionQuote>, Status> {
-        self.quote(connection, request).await.map(Some)
+        _connection: &mut PgConnection,
+        _request: &RateRequest,
+    ) -> Result<Option<ConversionDetails>, Status> {
+        Err(Status::unimplemented("This test provider only supports direct conversions"))
     }
 
     async fn quote(

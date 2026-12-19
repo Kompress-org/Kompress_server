@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::currency_conversion::{
-    ConversionContext, ConversionRecord, ConversionRequest, ConversionResult,
+    ConversionContext, ConversionDetails, ConversionRecord, ConversionRequest, ConversionResult, RateRequest, RecordReference,
 };
 
 pub(crate) const CONVERSIONS: &str = "conversions";
@@ -83,76 +83,21 @@ pub(super) async fn insert(
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-72018ff7d239")
         })?;
-    let (_, metadata) = source(&mut **tx, &request.profile_name, METADATA)
-        .await?
-        .ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542")
-        })?;
-    if conversions.schema_id != schema_id || metadata.schema_id != schema_id {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-646446b89250",
-        ));
+    if conversions.schema_id != schema_id {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-646446b89250"));
     }
     let details = &result.details;
-    if let Some(rate_id) = details.evidence["custom_rate_record_id"].as_i64() {
-        let version = details.evidence["custom_rate_version"].as_i64()
-            .ok_or_else(|| crate::error::internal("Custom rate version is missing"))?;
-        let (table_id, rates) = source(&mut **tx, &request.profile_name, super::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-            .await?.ok_or_else(|| crate::error::internal("Custom rate table is missing"))?;
-        let revision = details.evidence["custom_rate_row_revision"].as_i64()
-            .ok_or_else(|| crate::error::internal("Custom rate revision is missing"))?;
-        // A posting can use a rate without a COPIED column. Protect that same
-        // generation, and reject a concurrent in-place edit before committing.
-        let current = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT version, row_revision FROM {} WHERE id = $1 AND {} FOR SHARE",
-            rates.physical_relation(), rates.scope_predicate(),
-        ))).bind(rate_id).fetch_one(&mut **tx).await.map_err(db)?;
-        if current.0 == version {
-            if current.1 != revision {
-                return Err(crate::i18n::status(tonic::Code::Aborted, "server-copied-fields-stale"));
-            }
-            crate::tables_data::operations::row_versioning::protect_version_links(
-                tx, &std::collections::BTreeSet::from([(table_id, rate_id, version)]),
-            ).await?;
-        } else {
-            let saved = super::super::rates::custom::rate_by_id(&mut **tx, &request.profile_name, rate_id, Some(version))
-                .await.map_err(super::service::error)?;
-            if saved.is_none_or(|rate| rate.row_revision != revision) {
-                return Err(crate::i18n::status(tonic::Code::Aborted, "server-copied-fields-stale"));
-            }
-        }
+    let mut usage = serde_json::to_value(&context.target).map_err(json_error)?;
+    if let Some(id) = result.accepted_rate_id {
+        usage["accepted_rate_id"] = id.into();
     }
-    let usage = serde_json::to_value(&context.target).map_err(json_error)?;
     let selection = serde_json::json!({
         "purpose": request.purpose,
         "options": request.options,
     });
-    let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (
-            module_id, basis_date, rate_date, target_units, source_units,
-            context, method, rounding, reason, usage, requested_selection, provider_evidence, schema_id
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-        RETURNING id"#,
-        metadata.physical_relation(),
-    )))
-    .bind(result.module_id)
-    .bind(request.basis_date.to_sqlx())
-    .bind(details.rate_date.map(|date| date.to_sqlx()))
-    .bind(details.target_units)
-    .bind(details.source_units)
-    .bind(&details.context)
-    .bind(&details.method)
-    .bind(request.rounding.as_storage_str())
-    .bind(&details.reason)
-    .bind(usage)
-    .bind(selection)
-    .bind(&details.evidence)
-    .bind(schema_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
+    let metadata_id = insert_metadata(
+        tx, schema_id, &request.profile_name, request.basis_date, request.rounding, details, usage, selection,
+    ).await?;
     let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (
             original_amount, original_currency, converted_amount, converted_currency,
@@ -177,6 +122,105 @@ pub(super) async fn insert(
         table_definition_id,
         record_id: id,
     })
+}
+
+/// An acceptance has an actor and a currency pair, but does not require
+/// a conversion. All proofs that use this acceptance reference its key.
+pub(crate) async fn accept(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    request: &RateRequest,
+    details: &ConversionDetails,
+    actor: uuid::Uuid,
+    record: RecordReference,
+) -> Result<i64, Status> {
+    let mut usage = serde_json::to_value(record).map_err(json_error)?;
+    usage["kind"] = "accepted_rate".into();
+    usage["selected_by_user_id"] = actor.to_string().into();
+    usage["original_currency"] = request.original_currency.iso_alpha_code.into();
+    usage["target_currency"] = request.target_currency.iso_alpha_code.into();
+    usage["source_id"] = details.source_id.clone().into();
+    insert_metadata(
+        tx, schema_id, &request.profile_name, request.basis_date,
+        common::proto::kompress::table_definition::MoneyRounding::None,
+        details, usage, serde_json::json!({ "options": request.options }),
+    ).await
+}
+
+async fn insert_metadata(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile: &str,
+    basis_date: jiff::civil::Date,
+    rounding: common::proto::kompress::table_definition::MoneyRounding,
+    details: &ConversionDetails,
+    usage: serde_json::Value,
+    selection: serde_json::Value,
+) -> Result<i64, Status> {
+    let (_, metadata) = source(&mut **tx, profile, METADATA)
+        .await?
+        .ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542")
+        })?;
+    if metadata.schema_id != schema_id {
+        return Err(crate::i18n::status(
+            tonic::Code::InvalidArgument,
+            "server-646446b89250",
+        ));
+    }
+    if let Some(rate_id) = details.evidence["custom_rate_record_id"].as_i64() {
+        let version = details.evidence["custom_rate_version"].as_i64()
+            .ok_or_else(|| crate::error::internal("Custom rate version is missing"))?;
+        let (table_id, rates) = source(&mut **tx, profile, super::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+            .await?.ok_or_else(|| crate::error::internal("Custom rate table is missing"))?;
+        let revision = details.evidence["custom_rate_row_revision"].as_i64()
+            .ok_or_else(|| crate::error::internal("Custom rate revision is missing"))?;
+        // A posting can use a rate without a COPIED column. Protect that same
+        // generation, and reject a concurrent in-place edit before committing.
+        let current = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
+            "SELECT version, row_revision FROM {} WHERE id = $1 AND {} FOR SHARE",
+            rates.physical_relation(), rates.scope_predicate(),
+        ))).bind(rate_id).fetch_one(&mut **tx).await.map_err(db)?;
+        if current.0 == version {
+            if current.1 != revision {
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-copied-fields-stale"));
+            }
+            crate::tables_data::operations::row_versioning::protect_version_links(
+                tx, &std::collections::BTreeSet::from([(table_id, rate_id, version)]),
+            ).await?;
+        } else {
+            let saved = super::super::rates::custom::rate_by_id(&mut **tx, profile, rate_id, Some(version))
+                .await.map_err(super::service::error)?;
+            if saved.is_none_or(|rate| rate.row_revision != revision) {
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-copied-fields-stale"));
+            }
+        }
+    }
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO {} (
+            module_id, basis_date, rate_date, target_units, source_units,
+            context, method, rounding, reason, usage, requested_selection, provider_evidence, schema_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        RETURNING id"#,
+        metadata.physical_relation(),
+    )))
+    .bind("exchange_rates")
+    .bind(basis_date.to_sqlx())
+    .bind(details.rate_date.map(|date| date.to_sqlx()))
+    .bind(details.target_units)
+    .bind(details.source_units)
+    .bind(&details.context)
+    .bind(&details.method)
+    .bind(rounding.as_storage_str())
+    .bind(&details.reason)
+    .bind(usage)
+    .bind(selection)
+    .bind(&details.evidence)
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
 }
 
 fn db(error: sqlx::Error) -> Status {

@@ -98,6 +98,31 @@ pub(crate) async fn convert_with_selection_on_connection(
     target_currency: CurrencyCode,
     selection: ResolvedExchangeRateSelection,
 ) -> Result<DirectConversion, ExchangeRateError> {
+    let (rate, source_id) = resolve_rate_on_connection(
+        connection, profile_name, CurrencyCode::from_iso(original_money.currency()), target_currency, &selection,
+    ).await?;
+    let converted_money = match &rate {
+        ConversionRate::SameCurrency => original_money,
+        ConversionRate::SavedCustom(custom) => custom.quote.convert(original_money)?,
+        ConversionRate::Official(official) => official.quote.convert(original_money)?,
+    };
+    Ok(DirectConversion {
+        original_money, converted_money, rate, source_id,
+        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
+        context: selection.context,
+        selection_reason: selection.reason,
+    })
+}
+
+/// Resolve the observation without an amount. Documents with amounts only on
+/// their lines accept the same observation as a document with a local total.
+pub(super) async fn resolve_rate_on_connection(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    original_currency: CurrencyCode,
+    target_currency: CurrencyCode,
+    selection: &ResolvedExchangeRateSelection,
+) -> Result<(ConversionRate, String), ExchangeRateError> {
     let profile = sqlx::query_scalar!(
         "SELECT accounting_currency FROM schemas WHERE name = $1",
         profile_name,
@@ -108,17 +133,8 @@ pub(crate) async fn convert_with_selection_on_connection(
         profile: profile_name.to_string(),
     })?;
     let accounting_currency = accounting_currency(profile)?;
-    let original_currency = CurrencyCode::from_iso(original_money.currency());
     if original_currency == target_currency {
-        return Ok(DirectConversion {
-            original_money,
-            converted_money: original_money,
-            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
-            context: selection.context,
-            rate: ConversionRate::SameCurrency,
-            selection_reason: selection.reason,
-            source_id: String::new(),
-        });
+        return Ok((ConversionRate::SameCurrency, String::new()));
     }
     let foreign_currency = if target_currency == accounting_currency {
         original_currency
@@ -154,15 +170,7 @@ pub(crate) async fn convert_with_selection_on_connection(
                 return Err(choice_error("server-conversion-choice-date-mismatch"));
             }
         }
-        return Ok(DirectConversion {
-            original_money,
-            converted_money: custom.quote.convert(original_money)?,
-            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
-            context: selection.context,
-            rate: ConversionRate::SavedCustom(custom),
-            selection_reason: selection.reason,
-            source_id: String::new(),
-        });
+        return Ok((ConversionRate::SavedCustom(custom), String::new()));
     }
     let (source_id, source_override) = super::settings_read::resolve_profile_source(
         &mut *connection,
@@ -177,38 +185,24 @@ pub(crate) async fn convert_with_selection_on_connection(
             crate::i18n::text("server-extra-8944f4187ee8").as_str(),
         ));
     }
-    let mut conversion = match selection.source {
-        ExchangeRateSource::Official => {
-            convert_official_on_connection(
-                connection,
-                &source_id,
-                accounting_currency,
-                foreign_currency,
-                original_money,
-                selection.context,
-            )
-            .await?
-        }
-        ExchangeRateSource::SavedCustom => {
-            convert_with_custom_rate_on_connection(
-                connection,
-                profile_name,
-                &source_id,
-                accounting_currency,
-                foreign_currency,
-                original_money,
-                selection.context,
-            )
-            .await?
-        }
+    let rate = match selection.source {
+        ExchangeRateSource::Official => ConversionRate::Official(
+            super::super::rates::conversion::resolve_official_on_connection(
+                connection, &source_id, accounting_currency, foreign_currency, selection.context,
+            ).await?,
+        ),
+        ExchangeRateSource::SavedCustom => ConversionRate::SavedCustom(
+            super::super::rates::custom::resolve_custom_on_connection(
+                connection, profile_name, &source_id, accounting_currency, foreign_currency, selection.context,
+            ).await?,
+        ),
         ExchangeRateSource::Unspecified => {
             return Err(invalid(
                 crate::i18n::text("server-extra-a0c008b65cdf").as_str(),
             ));
         }
     };
-    conversion.selection_reason = selection.reason;
-    Ok(conversion)
+    Ok((rate, source_id))
 }
 
 fn invalid(message: &str) -> ExchangeRateError {

@@ -35,6 +35,16 @@ pub enum ConversionPurpose {
     },
 }
 
+/// A row can accept a quote before it carries any money.
+#[derive(Clone, Debug)]
+pub(crate) struct RateRequest {
+    pub profile_name: String,
+    pub original_currency: &'static iso::Currency,
+    pub target_currency: &'static iso::Currency,
+    pub basis_date: Date,
+    pub options: Option<CurrencyConversionOptions>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ConversionRequest {
     pub profile_name: String,
@@ -82,8 +92,8 @@ pub(crate) trait CurrencyConversion: Sync {
     async fn quote_row(
         &self,
         connection: &mut PgConnection,
-        request: &ConversionRequest,
-    ) -> Result<Option<ConversionQuote>, Status>;
+        request: &RateRequest,
+    ) -> Result<Option<ConversionDetails>, Status>;
     async fn validate_currency(
         &self,
         connection: &mut PgConnection,
@@ -96,6 +106,7 @@ pub(crate) trait CurrencyConversion: Sync {
 
 #[derive(Clone, Debug)]
 pub struct ConversionResult {
+    pub accepted_rate_id: Option<i64>,
     pub original: IsoMoney,
     pub converted: IsoMoney,
     pub module_id: &'static str,
@@ -146,8 +157,8 @@ pub async fn preview(
 
 pub(crate) async fn quote_row(
     tx: &mut Transaction<'_, Postgres>,
-    request: &ConversionRequest,
-) -> Result<Option<ConversionQuote>, Status> {
+    request: &RateRequest,
+) -> Result<Option<ConversionDetails>, Status> {
     let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (_, provider) = selected.currency_conversion()?;
     provider.quote_row(&mut **tx, request).await
@@ -208,6 +219,7 @@ fn checked_quote(
         ));
     }
     Ok(ConversionResult {
+        accepted_rate_id: None,
         original: request.original,
         converted: quote.converted,
         module_id,
@@ -246,6 +258,7 @@ pub(crate) async fn record_row_quote(
     request: &ConversionRequest,
     context: ConversionContext,
     quote: ConversionQuote,
+    accepted_rate_id: i64,
 ) -> Result<ConversionReceipt, Status> {
     let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
@@ -255,7 +268,8 @@ pub(crate) async fn record_row_quote(
         ));
     }
     let schema_id = validate_target(tx, request, &context).await?;
-    let result = checked_quote(request, module_id, quote)?;
+    let mut result = checked_quote(request, module_id, quote)?;
+    result.accepted_rate_id = Some(accepted_rate_id);
     record_result(tx, request, context, &provider, schema_id, result).await
 }
 

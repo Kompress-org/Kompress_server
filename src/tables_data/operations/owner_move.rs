@@ -62,9 +62,9 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
                (target.canonical_table_name <> $4 AND (l.mode = $2
                    OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
                OR (target.canonical_table_name = $4 AND l.mode = $2 AND EXISTS (
-                   SELECT 1 FROM table_definition_conversions rate
-                   JOIN table_definition_columns amount ON amount.id = rate.amount_column_id
-                   WHERE amount.table_definition_id = t.id
+                   SELECT 1 FROM table_definition_rates rate
+                   JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+                   WHERE selection.table_definition_id = t.id
                ))
                OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
                OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
@@ -91,13 +91,13 @@ pub(super) async fn rate_review(
     effects.authorize_rates()?;
     let links = review_links(conn, table).await?;
     for alias in &review.refresh_rate_columns {
-        let amount = names.physical(alias)?;
+        let selection = names.physical(alias)?;
         let conversion = conversions.iter()
-            .find(|column| column.amount == amount && !column.inherit_owner_rate)
+            .find(|column| column.accepted == selection && !column.inherit_owner_rate)
             .ok_or_else(|| crate::i18n::status_args(
                 Code::InvalidArgument, "server-template-9d4241e07afd", &[("v0", alias.clone())],
             ))?;
-        if !rates.refresh.insert(amount.to_owned()) {
+        if !rates.refresh.insert(selection.to_owned()) {
             return Err(crate::i18n::status_args(
                 Code::InvalidArgument, "server-template-400afd157ef5", &[("v0", alias.clone())],
             ));
@@ -258,7 +258,8 @@ pub(crate) async fn run_locked(
         let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table.id).await?;
         for (physical, value) in PhysicalRow::from_public(expected, &names, &[])?.into_inner() {
             if table.columns.iter().any(|column| column.physical_name == physical
-                && column.generated_role.as_deref() == Some(companion_role::CONVERSION))
+                && (column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+                    || crate::column_types::conversion::is_accepted_link(column)))
             {
                 return Err(stale());
             }
@@ -275,7 +276,8 @@ pub(crate) async fn run_locked(
     effects.capture_conversions(&mut tx, &table, id, &before, &after).await?;
     // The preview carries the evidence itself. A provisional link would point to a rolled-back row.
     for column in &table.columns {
-        if column.generated_role.as_deref() != Some(companion_role::CONVERSION) { continue }
+        if column.generated_role.as_deref() != Some(companion_role::CONVERSION)
+            && !crate::column_types::conversion::is_accepted_link(column) { continue }
         changes.retain(|change| change.column != column.display_name);
     }
     let mut preview = OwnerMovePreview {

@@ -1,7 +1,6 @@
 //! An owned row can use a named quote of its live lifecycle owner. Other
 //! links, including links with matching column names, never select a rate.
 
-use jiff::civil::Date;
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use tonic::{Code, Status};
@@ -13,8 +12,7 @@ use crate::catalog::shared::{
     column_mapping::load_table_column_mappings,
     table_source::{self, quote},
 };
-use crate::currency_conversion::ConversionDetails;
-use crate::modules::exchange_rates::application::stored_rate;
+use crate::modules::exchange_rates::application::{AcceptedQuote, accepted_quote};
 use crate::table_definition::lifecycle_policy::invalid_owner;
 use crate::tables_data::row_locks::owner_link;
 
@@ -31,70 +29,39 @@ pub(crate) async fn validate(
     tx: &mut Transaction<'_, Postgres>,
     child_id: i64,
 ) -> Result<(), Status> {
-    let groups = sqlx::query_as::<_, (String, Option<String>, String)>(
-        "SELECT DISTINCT rate.rate_group, amount.currency, converted.currency
-         FROM table_definition_conversions rate
-         JOIN table_definition_columns amount ON amount.id = rate.amount_column_id
-         JOIN table_definition_columns converted ON converted.id = rate.converted_column_id
-         WHERE amount.table_definition_id = $1 AND rate.inherit_owner_rate",
-    )
-    .bind(child_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    if groups.is_empty() {
-        return Ok(());
-    }
+    let inherited = sqlx::query_as::<_, (i64, String, Option<String>, String)>(
+        "SELECT rate.rate_column_id, COALESCE(parent.display_name, rate.owner_rate_name),
+                rate.source_currency, rate.target_currency
+         FROM table_definition_rates rate
+         JOIN table_definition_columns child ON child.id = rate.rate_column_id
+         LEFT JOIN table_definition_columns parent ON parent.id = rate.owner_rate_column_id
+         WHERE child.table_definition_id = $1 AND rate.date_column_id IS NULL",
+    ).bind(child_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    if inherited.is_empty() { return Ok(()) }
     let (parent, _) = owner_link(tx, child_id).await?.ok_or_else(invalid_owner)?;
-    let mappings = load_table_column_mappings(&mut **tx, parent, &[])
-        .await
-        .map_err(crate::error::internal)?;
-    let conversions = conversion::load(&mut **tx, parent, &mappings).await?;
-    for (group, currency, target) in groups {
-        if !conversions.iter().any(|column| {
-            column.rate_group == group
-                && column.target.iso_alpha_code == target
-                && currency
-                    .as_ref()
-                    .zip(column.fixed_currency.as_ref())
-                    .is_none_or(|(child, parent)| child == parent)
-        }) {
-            return Err(invalid(&group));
-        }
+    let rates = sqlx::query_as::<_, (i64, String, Option<String>, String)>(
+        "SELECT rate.rate_column_id, selection.display_name, rate.source_currency, rate.target_currency
+         FROM table_definition_rates rate
+         JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+         WHERE selection.table_definition_id = $1 FOR SHARE OF rate, selection",
+    ).bind(parent).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    for (child, owner_rate, source, target) in inherited {
+        let (id, _, _, _) = rates.iter().find(|(_, alias, currency, to)| {
+            common::alias::canonical_alias(alias) == common::alias::canonical_alias(&owner_rate)
+                && *to == target && currency.as_ref().zip(source.as_ref()).is_none_or(|(a, b)| a == b)
+        }).ok_or_else(|| invalid(&owner_rate))?;
+        sqlx::query(
+            "UPDATE table_definition_rates SET owner_rate_column_id = $2, owner_rate_name = NULL
+             WHERE rate_column_id = $1 AND owner_rate_column_id IS DISTINCT FROM $2",
+        ).bind(child).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(())
 }
 
-pub(super) async fn guard_removal(
-    tx: &mut Transaction<'_, Postgres>,
-    remove_ids: &[i64],
-) -> Result<(), Status> {
-    let group: Option<String> = sqlx::query_scalar(
-        "SELECT parent.rate_group FROM table_definition_conversions parent
-         JOIN table_definition_columns anchor ON anchor.id = parent.selector_amount_id
-         JOIN table_definition_links link ON link.linked_table_id = anchor.table_definition_id
-         JOIN active_table_definitions child ON child.id = link.source_table_id
-         JOIN table_definition_columns owner ON owner.id = link.column_id
-           AND owner.physical_name = child.lifecycle_policy->>'owner_link_column'
-         JOIN table_definition_columns amount ON amount.table_definition_id = child.id
-         JOIN table_definition_conversions rate ON rate.amount_column_id = amount.id
-           AND rate.inherit_owner_rate AND rate.rate_group = parent.rate_group
-         WHERE parent.selector_amount_id = ANY($1) LIMIT 1",
-    )
-    .bind(remove_ids)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    if let Some(group) = group {
-        return Err(invalid(&group));
-    }
-    Ok(())
-}
+pub(super) type OwnerQuotes = HashMap<String, Option<AcceptedQuote>>;
 
-pub(super) type OwnerQuotes = HashMap<String, Option<(Date, ConversionDetails)>>;
-
-/// Read each group from one locked owner. A missing proof means the owner
-/// has no accepted quote. Resolving the provider here would split the group.
+/// An inherited selection follows the locked owner's acceptance directly.
+/// Never run a fresh provider lookup on the child.
 pub(super) async fn resolve(
     tx: &mut Transaction<'_, Postgres>,
     context: &SaveContext<'_>,
@@ -138,34 +105,24 @@ pub(super) async fn resolve(
     let parent_values =
         conversion::read_saved(tx, &parent_columns, &sources, &source, parent_id).await?;
     for (column, value) in columns.iter().zip(values) {
-        let group = &column.rate_group;
-        if !column.inherit_owner_rate || value.amount.is_none() || quotes.contains_key(group) {
-            continue;
+        let Some(owner_rate) = &column.owner_rate else { continue };
+        if quotes.contains_key(&column.accepted) { continue; }
+        let (parent, saved) = parent_columns.iter().zip(&parent_values)
+            .find(|(candidate, _)| &candidate.accepted == owner_rate)
+            .ok_or_else(|| invalid(&column.rate_column))?;
+        if parent.target != column.target || saved.currency != value.currency {
+            return Err(invalid(&column.rate_column));
         }
-        let currency = value.currency.as_deref().ok_or_else(|| invalid(group))?;
-        let mut members = parent_columns
-            .iter()
-            .zip(&parent_values)
-            .filter(|(candidate, _)| &candidate.rate_group == group)
-            .peekable();
-        let (first, saved) = members.peek().ok_or_else(|| invalid(group))?;
-        if first.target != column.target || saved.currency.as_deref() != Some(currency) {
-            return Err(invalid(group));
-        }
-        let quote = match members.find_map(|(_, saved)| saved.link) {
-            Some(proof) => Some(
-                stored_rate(
-                    tx,
-                    context.profile_name,
-                    proof,
-                    currency,
-                    column.target.iso_alpha_code,
-                )
-                .await?,
-            ),
+        let quote = match saved.accepted {
+            Some(id) => {
+                let quote = accepted_quote(tx, context.profile_name, id).await?;
+                quote.require_pair(value.currency.as_deref().ok_or_else(|| invalid(&column.rate_column))?,
+                    column.target.iso_alpha_code)?;
+                Some(quote)
+            }
             None => None,
         };
-        quotes.insert(group.clone(), quote);
+        quotes.insert(column.accepted.clone(), quote);
     }
     Ok(quotes)
 }

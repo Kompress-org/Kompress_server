@@ -101,37 +101,55 @@ impl DirectConversion {
     pub fn source_id(&self) -> &str {
         &self.source_id
     }
+    pub fn selection_reason(&self) -> &str {
+        &self.selection_reason
+    }
     pub fn official_observation(&self) -> Option<&OfficialRateObservation> {
-        match &self.rate {
+        self.rate.official_observation()
+    }
+    pub fn custom_rate(&self) -> Option<&super::CustomRateObservation> {
+        self.rate.custom_rate()
+    }
+    pub fn rate_date(&self) -> Option<Date> {
+        self.rate.rate_date()
+    }
+    pub fn quote(&self) -> Option<DirectQuote> {
+        self.rate.quote()
+    }
+    pub fn determination_method(&self) -> &'static str {
+        self.rate.determination_method()
+    }
+}
+
+impl ConversionRate {
+    pub fn official_observation(&self) -> Option<&OfficialRateObservation> {
+        match self {
             ConversionRate::Official(value) => Some(value),
             _ => None,
         }
     }
     pub fn custom_rate(&self) -> Option<&super::CustomRateObservation> {
-        match &self.rate {
+        match self {
             ConversionRate::SavedCustom(value) => Some(value),
             _ => None,
         }
     }
-    pub fn selection_reason(&self) -> &str {
-        &self.selection_reason
-    }
     pub fn rate_date(&self) -> Option<Date> {
-        match &self.rate {
+        match self {
             ConversionRate::SameCurrency => None,
             ConversionRate::Official(value) => Some(value.rate_date),
             ConversionRate::SavedCustom(value) => Some(value.rate_date),
         }
     }
     pub fn quote(&self) -> Option<DirectQuote> {
-        match &self.rate {
+        match self {
             ConversionRate::SameCurrency => None,
             ConversionRate::Official(value) => Some(value.quote),
             ConversionRate::SavedCustom(value) => Some(value.quote),
         }
     }
     pub fn determination_method(&self) -> &'static str {
-        match self.rate {
+        match self {
             ConversionRate::SameCurrency => "same_currency",
             ConversionRate::Official(_) => "official",
             ConversionRate::SavedCustom(_) => "saved_custom",
