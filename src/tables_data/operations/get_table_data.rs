@@ -232,54 +232,20 @@ pub(crate) async fn load_table_data_version_with_resolved(
                     *output = captured.currency().unwrap_or_default().to_owned();
                 }
             }
-            let display_values = link.read.label.as_ref().unwrap_or(&resolved.row_display_values);
-            if !target_readable {
-                let mut restricted = restricted_link_version(resolved.row_version, resolved.clone());
-                restricted.row_display_values = display_values.clone();
-                loaded.response.resolved_links.insert(
-                    link.display_name,
-                    ResolvedTableLink {
-                        id,
-                        saved: Some(restricted),
-                        status: ResolvedTableLinkStatus::Restricted as i32,
-                        newer: None,
-                    },
-                );
-                continue;
+            if let Some(label) = link.read.label {
+                resolved.row_display_values = label;
             }
-            let (status, newer) = if saved.current_deleted {
-                (ResolvedTableLinkStatus::Deleted, None)
-            } else if link.mode == LinkMode::Lookup || saved.current_version == link.read.version {
-                (ResolvedTableLinkStatus::Current, None)
+            let value = if target_readable {
+                saved.resolved_link(id, resolved)?
             } else {
-                let current = saved.current.as_ref().ok_or_else(|| {
-                    crate::error::internal("Current linked row data was not loaded")
-                })?;
-                let changed_fields = changed_link_fields(&resolved.data, &current.data);
-                (
-                    ResolvedTableLinkStatus::Superseded,
-                    Some(ResolvedTableLinkUpdate {
-                        version: saved.current_version,
-                        data: current.data.clone(),
-                        row_display_values: current.row_display_values.clone(),
-                        changed_fields,
-                    }),
-                )
-            };
-            loaded.response.resolved_links.insert(
-                link.display_name,
                 ResolvedTableLink {
                     id,
-                    saved: Some(ResolvedTableLinkVersion {
-                        version: resolved.row_version,
-                        data: resolved.data,
-                        row_display_values: display_values.clone(),
-                        row_display_columns: resolved.row_display_columns,
-                    }),
-                    status: status as i32,
-                    newer,
-                },
-            );
+                    saved: Some(restricted_link_version(resolved.row_version, resolved)),
+                    status: ResolvedTableLinkStatus::Restricted as i32,
+                    newer: None,
+                }
+            };
+            loaded.response.resolved_links.insert(link.display_name, value);
         }
     }
 
@@ -471,10 +437,47 @@ pub(crate) struct BatchedLinkRow {
     pub(crate) saved: GetTableDataResponse,
     pub(crate) current: Option<GetTableDataResponse>,
     current_version: i64,
+    pub(crate) current_revision: i64,
     pub(crate) current_deleted: bool,
     pub(crate) current_retired: bool,
     pub(crate) saved_link_versions: HashMap<String, LinkRead>,
     pub(crate) current_link_versions: HashMap<String, LinkRead>,
+}
+
+impl BatchedLinkRow {
+    /// Compare the visible values saved on this edge with the current row.
+    pub(crate) fn resolved_link(&self, id: i64, resolved: GetTableDataResponse) -> Result<ResolvedTableLink, Status> {
+        let (status, newer) = if self.current_deleted {
+            (ResolvedTableLinkStatus::Deleted, None)
+        } else if self.current_version == resolved.row_version {
+            (ResolvedTableLinkStatus::Current, None)
+        } else {
+            let current = self.current.as_ref().ok_or_else(|| {
+                crate::error::internal("Current linked row data was not loaded")
+            })?;
+            let changed_fields = changed_link_fields(&resolved.data, &current.data);
+            (
+                ResolvedTableLinkStatus::Superseded,
+                Some(ResolvedTableLinkUpdate {
+                    version: self.current_version,
+                    data: current.data.clone(),
+                    row_display_values: current.row_display_values.clone(),
+                    changed_fields,
+                }),
+            )
+        };
+        Ok(ResolvedTableLink {
+            id,
+            saved: Some(ResolvedTableLinkVersion {
+                version: resolved.row_version,
+                data: resolved.data,
+                row_display_values: resolved.row_display_values,
+                row_display_columns: resolved.row_display_columns,
+            }),
+            status: status as i32,
+            newer,
+        })
+    }
 }
 
 fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<String> {
@@ -505,6 +508,7 @@ pub(crate) async fn load_link_rows_batch(
         "requested.id AS __requested_id".to_string(),
         "requested.saved_version AS __saved_version".to_string(),
         "current_row.version AS __current_version".to_string(),
+        "current_row.row_revision AS __current_revision".to_string(),
         "current_row.deleted AS __current_deleted".to_string(),
         if plan.retirement_relation.is_some() {
             "__retirement.retired_at IS NOT NULL AS __current_retired".to_string()
@@ -674,7 +678,7 @@ pub(crate) async fn load_link_rows_batch(
             row_version: if saved_version == 0 { current_version } else { saved_version },
             module_records: Vec::new(),
             navigation: None,
-            script_overrides: Vec::new(),
+            value_overrides: Vec::new(),
             owned_children: None,
             lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         };
@@ -704,7 +708,7 @@ pub(crate) async fn load_link_rows_batch(
                 row_version: current_version,
                 module_records: Vec::new(),
                 navigation: None,
-                script_overrides: Vec::new(),
+                value_overrides: Vec::new(),
                 owned_children: None,
                 lookups_suspended: !row.try_get_raw("__current__suspended").map_err(plan_row_error)?.is_null(),
             })
@@ -715,6 +719,7 @@ pub(crate) async fn load_link_rows_batch(
                 saved,
                 current,
                 current_version,
+                current_revision: row.try_get("__current_revision").map_err(plan_row_error)?,
                 current_deleted,
                 current_retired,
                 saved_link_versions: read_link_versions(&row, plan, "", saved_version != 0)?,
@@ -1094,14 +1099,14 @@ async fn load_table_data_payload_with_plan(
     }
 
     // Overrides describe the row as it is now, not a saved version.
-    let mut script_overrides = if is_saved_version {
+    let mut value_overrides = if is_saved_version {
         Vec::new()
     } else {
         let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
         super::script_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
             .await?
     };
-    script_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
+    value_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
 
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {
@@ -1112,7 +1117,7 @@ async fn load_table_data_payload_with_plan(
             row_version: selected_version,
             module_records: Vec::new(),
             navigation: None,
-            script_overrides,
+            value_overrides,
             owned_children: None,
             lookups_suspended: requested_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         },
@@ -1120,7 +1125,7 @@ async fn load_table_data_payload_with_plan(
     })
 }
 
-fn unavailable_link(id: i64) -> ResolvedTableLink {
+pub(crate) fn unavailable_link(id: i64) -> ResolvedTableLink {
     ResolvedTableLink {
         id,
         saved: None,
@@ -1185,7 +1190,7 @@ mod tests {
             row_version: 3,
             module_records: Vec::new(),
             navigation: None,
-            script_overrides: Vec::new(),
+            value_overrides: Vec::new(),
             owned_children: None,
             lookups_suspended: false,
         };

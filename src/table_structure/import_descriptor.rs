@@ -82,6 +82,9 @@ pub async fn get_table_import_descriptor(
     })?
     .into_iter()
     .collect::<HashSet<_>>();
+    let overridable = crate::tables_data::operations::script_overrides::targets(
+        db_pool, resolved.table_definition_id,
+    ).await?;
     let mut links = load_links(db_pool, resolved.table_definition_id).await?;
     let bindings = crate::capabilities::registry()
         .load_value_bindings(db_pool, resolved.table_definition_id)
@@ -123,10 +126,11 @@ pub async fn get_table_import_descriptor(
             // Imported rows are created live, so no system column is writable.
             let writable = !column.is_primary_key && !column.read_only && !system;
             let calculated = mapping.is_some_and(|mapping| script_targets.contains(&mapping.physical_name));
+            let overridable = mapping.is_some_and(|mapping| overridable.contains_key(&mapping.physical_name));
             let required = requirements.contains_key(&column.name)
                 || mapping.is_some_and(|mapping| metadata.owner_link.as_ref() == Some(&mapping.physical_name));
             let required_by = requirements.get(&column.name).cloned().unwrap_or_default();
-            let (may_omit, accepts_null) = import_presence(writable, required, calculated, column.generated_role == common::proto::kompress::table_structure::CompanionRole::RateMode as i32);
+            let (may_omit, accepts_null) = import_presence(writable, required, calculated || overridable, column.generated_role == common::proto::kompress::table_structure::CompanionRole::RateMode as i32);
             let accepted_kinds = accepted_kinds(
                 writable,
                 CellKind::try_from(column.cell_kind).map_err(crate::error::internal)?,
@@ -150,6 +154,7 @@ pub async fn get_table_import_descriptor(
                 accepted_kinds,
                 module_reference,
                 calculated,
+                overridable,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

@@ -3,21 +3,23 @@ use crate::catalog::shared::{
     column_mapping::load_table_column_mappings_by_table,
     row_data::ColumnNames,
     schema_qualifier::quote_identifier,
-    table_resolution::{require_data_scope, resolve_visible_table},
+    table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table},
     table_source,
 };
-use crate::modules::{companies_cz, companies_sk, company_directory::is_company_link};
+use crate::column_types::temporal::InstantText;
+use crate::modules::company_directory::is_company_link;
 use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
-    operations::{computed_value::ComputedValues, row_batch::RowBatch},
+    operations::{
+        computed_value::ComputedValues,
+        get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
+        owner_move,
+        row_batch::RowBatch,
+    },
     retry::{TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry},
 };
-use common::proto::kompress::{
-    common::{CellValue, LinkValue, cell_value},
-    tables_data::PutTableDataRequest,
-};
-use futures::{StreamExt, stream};
-use std::collections::{HashMap, HashSet};
+use common::proto::kompress::tables_data::{OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, ResolvedTableLinkStatus};
+use std::collections::{BTreeSet, HashSet};
 
 const MAX_ROWS: usize = 200;
 
@@ -27,13 +29,13 @@ pub(super) use notifications::{Pending, watch};
 
 struct Link {
     column_id: i64,
-    directory: i64,
+    directory: ResolvedTable,
     version_column: String,
     schema_id: i64,
     table_id: i64,
+    supports_review: bool,
     relation: String,
     column: String,
-    sources: Vec<i32>,
 }
 
 async fn resolve(
@@ -60,19 +62,13 @@ async fn resolve(
         .ok_or_else(|| Status::invalid_argument("Expected a company directory link"))?;
     let modules = crate::capabilities::for_table_on(&mut *connection, id).await?;
     modules.require_modules(&[DIRECTORY_MODULE])?;
-    let mut sources = Vec::new();
-    if modules.contains(companies_sk::MODULE) {
-        sources.push(CompanySource::SlovakRpo as i32);
-    }
-    if modules.contains(companies_cz::MODULE) {
-        sources.push(CompanySource::CzechAres as i32);
-    }
-    let (directory, version_column): (i64, String) = sqlx::query_as(
-        "SELECT linked_table_id, version_column_name FROM table_definition_links
-         WHERE column_id = $1 AND mode = $2
+    let directory = resolve_visible_table(&mut *connection, &table.schema_name, DIRECTORY_TABLE).await?;
+    let version_column = sqlx::query_scalar(
+        "SELECT version_column_name FROM table_definition_links
+         WHERE column_id = $1 AND mode = $2 AND linked_table_id = $3
            AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1)",
     ).bind(column.id).bind(common::proto::kompress::table_definition::LinkMode::Copied as i16)
-        .fetch_optional(&mut *connection).await.map_err(db)?
+        .bind(directory.table_definition_id).fetch_optional(&mut *connection).await.map_err(db)?
         .ok_or_else(|| Status::failed_precondition("Expected a versioned company reference"))?;
     let storage = table_source::load(connection, id).await?;
     Ok(Link {
@@ -80,35 +76,18 @@ async fn resolve(
         version_column,
         schema_id: table.schema_id,
         table_id: id,
+        supports_review: !table.is_global && storage.storage.is_none(),
         relation: format!("(SELECT * FROM {} WHERE {})", storage.physical_relation(), storage.scope_predicate()),
         column: physical.to_owned(),
         column_id: column.id,
-        sources,
     })
 }
 
-#[derive(Clone)]
-struct Saved {
-    id: i64,
-    revision: i64,
-    company_id: i64,
-    accepted: i64,
-    latest: i64,
-    latest_hash: String,
-    refused: bool,
-    key: CompanyKey,
-    hash: String,
-    current: CompanyDetails,
-}
-
-async fn load<T>(
+async fn authorize<T>(
     service: &CompaniesService,
     request: &Request<T>,
     target: &CompanyLinkTarget,
-    after: i64,
-    ids: Option<&[i64]>,
-    limit: usize,
-) -> Result<(Link, Vec<Saved>), Status> {
+) -> Result<i64, Status> {
     authorize_table_action(
         &service.pool,
         request,
@@ -126,275 +105,86 @@ async fn load<T>(
         action::READ,
     )
     .await?;
-    let mut tx = service.pool.begin().await.map_err(db)?;
-    let link = resolve(&mut tx, target).await?;
-    if owner.table_definition_id != link.table_id {
-        return Err(Status::aborted("The company table changed"));
-    }
-    let saved = read_page(&mut tx, &link, after, ids, limit).await?;
-    tx.commit().await.map_err(db)?;
-    Ok((link, saved))
+    Ok(owner.table_definition_id)
 }
 
-async fn read_page(
+#[derive(serde::Serialize)]
+struct Offer {
+    proposal: CompanyUpdateProposal,
+    manual_link: bool,
+    source: CompanySource,
+    outcome: CompanyCheckOutcome,
+}
+
+// The notice, the review page and the final locked decision all use the same
+// eligibility rules. Only the review page needs the actual linked values.
+async fn offers(
     connection: &mut sqlx::PgConnection,
     link: &Link,
     after: i64,
-    ids: Option<&[i64]>,
     limit: usize,
-) -> Result<Vec<Saved>, Status> {
+    lock_row: Option<i64>,
+) -> Result<Vec<Offer>, Status> {
+    let lock = if lock_row.is_some() { " FOR UPDATE OF r FOR SHARE OF d" } else { "" };
+    // Accepting a version may retain a manual link, but must never pin an automatic script result.
     let sql = format!(
-        "SELECT r.id AS record_id, r.row_revision AS revision, d.version AS latest_version,
-                d.content_hash AS latest_hash, accepted.*,
-                EXISTS (
-                    SELECT 1 FROM company_update_refusals f
-                    WHERE f.column_id = $9 AND f.row_id = r.id AND f.company_id = d.id
-                      AND f.accepted_version = r.{version} AND f.proposed_version = d.version
-                ) AS refused
-        FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
-        LEFT JOIN table_row_versions v ON v.table_definition_id = $8 AND v.source_row_id = d.id
-            AND v.version_number = r.{version}
-        CROSS JOIN LATERAL jsonb_populate_record(NULL::company_directory,
-            CASE WHEN d.version = r.{version} THEN to_jsonb(d) ELSE v.snapshot END) accepted
-        WHERE NOT r.deleted AND NOT d.deleted AND d.source = ANY($2)
-          AND r.id > $3 AND ($4::bigint[] IS NULL OR r.id = ANY($4))
-          AND NOT EXISTS (
-              SELECT 1 FROM table_row_locks held
-              WHERE held.schema_id = $1 AND held.table_definition_id = $6 AND held.row_id = r.id
-                AND (held.lock_level IN ('frozen', 'sealed') OR $7 = ANY(held.locked_columns))
-          )
-        ORDER BY r.id LIMIT $5",
-        link.relation, quote_identifier(&link.column), version = quote_identifier(&link.version_column)
+        "SELECT r.id, r.row_revision, r.{version} AS accepted, d.id AS company_id,
+                d.version, d.row_revision AS company_revision, d.source, d.status, d.registry_missing,
+                script.id IS NOT NULL AS manual_link
+         FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
+         LEFT JOIN table_scripts script ON script.table_definitions_id = $5
+              AND script.target_column = $6 AND script.enforcement = $8
+         WHERE NOT r.deleted AND NOT d.deleted AND r.id > $2 AND ($3::bigint IS NULL OR r.id = $3)
+           AND (d.registry_missing OR (
+               d.version > r.{version}
+               AND (script.id IS NULL OR EXISTS (
+                   SELECT 1 FROM table_row_script_overrides o
+                   WHERE o.table_definition_id = $5 AND o.row_id = r.id AND o.target_column = $6
+               ))
+               AND NOT EXISTS (
+                   SELECT 1 FROM company_update_refusals f
+                   WHERE f.column_id = $4 AND f.row_id = r.id AND f.company_id = d.id
+                     AND f.accepted_version = r.{version} AND f.proposed_version = d.version
+               )
+           ))
+           AND NOT EXISTS (
+               SELECT 1 FROM table_row_locks held
+               WHERE held.schema_id = $1 AND held.table_definition_id = $5 AND held.row_id = r.id
+                 AND (held.lock_level IN ('frozen', 'sealed') OR $6 = ANY(held.locked_columns))
+           )
+         ORDER BY r.id LIMIT $7{lock}",
+        link.relation, quote_identifier(&link.column), version = quote_identifier(&link.version_column),
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(link.schema_id)
-        .bind(&link.sources)
-        .bind(after)
-        .bind(ids)
-        .bind(limit as i64)
-        .bind(link.table_id)
-        .bind(&link.column)
-        .bind(link.directory)
-        .bind(link.column_id)
-        .fetch_all(connection)
-        .await
-        .map_err(db)?;
-    let mut saved = Vec::with_capacity(rows.len());
-    for row in rows {
-        let key = CompanyKey {
-            source: row.try_get("source").map_err(db)?,
-            id: row.try_get("source_id").map_err(db)?,
+        .bind(link.schema_id).bind(after).bind(lock_row).bind(link.column_id)
+        .bind(link.table_id).bind(&link.column).bind(limit as i64)
+        .bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
+        .fetch_all(connection).await.map_err(db)?;
+    rows.iter().map(|row| {
+        let source = row.try_get::<Option<i32>, _>("source").map_err(db)?.unwrap_or(CompanySource::Manual as i32);
+        let status = row.try_get::<Option<i32>, _>("status").map_err(db)?.unwrap_or_default();
+        let outcome = if row.try_get::<bool, _>("registry_missing").map_err(db)? {
+            CompanyCheckOutcome::NotFound
+        } else if CompanyStatus::try_from(status).map_err(crate::error::data_loss)? == CompanyStatus::Terminated {
+            CompanyCheckOutcome::Terminated
+        } else {
+            CompanyCheckOutcome::Changed
         };
-        let current = details(&row)?;
-        saved.push(Saved {
-            id: row.try_get("record_id").map_err(db)?,
-            revision: row.try_get("revision").map_err(db)?,
-            company_id: row.try_get("id").map_err(db)?,
-            accepted: row.try_get("version").map_err(db)?,
-            latest: row.try_get("latest_version").map_err(db)?,
-            latest_hash: row.try_get("latest_hash").map_err(db)?,
-            refused: row.try_get("refused").map_err(db)?,
-            key,
-            hash: content_hash(&current)?,
-            current,
-        });
-    }
-    Ok(saved)
-}
-
-enum Lookup {
-    Found(CompanyDetails),
-    WithoutVat(CompanyDetails),
-    Missing,
-    Unavailable,
-}
-
-async fn czech(service: &CompaniesService, key: &CompanyKey) -> Result<Lookup, Status> {
-    let Some(local) = companies_cz::detail(&service.data, &key.id).await? else {
-        return Ok(Lookup::Missing);
-    };
-    // Selection caches previews. Approval must see an intervening ARES change.
-    let ares = service.fresh_detail(key).await?.details;
-    let (details, _) = service.czech_details(local, ares).await?;
-    Ok(Lookup::Found(details))
-}
-
-#[derive(Clone, Copy)]
-enum LookupMode {
-    Background,
-    Review,
-}
-
-#[derive(Default)]
-struct RegistryPage {
-    companies: HashMap<CompanyKey, Lookup>,
-    tax_ready: bool,
-    vat_ready: bool,
-}
-
-impl RegistryPage {
-    // The same registry key can have several saved snapshots with different tax data.
-    fn lookup(&self, row: &Saved) -> Option<&Lookup> {
-        let value = self.companies.get(&row.key)?;
-        if let Lookup::Found(company) = value {
-            if row.key.source() == CompanySource::SlovakRpo {
-                let lost_tax = !row.current.tax_id.is_empty() && company.tax_id.is_empty();
-                let lost_vat = !row.current.vat_id.is_empty() && company.vat_id.is_empty();
-                if (lost_tax && !self.tax_ready) || (lost_vat && !self.vat_ready) {
-                    return None;
-                }
-            }
-        }
-        Some(value)
-    }
-}
-
-async fn latest(
-    service: &CompaniesService,
-    rows: &[Saved],
-    mode: LookupMode,
-) -> Result<RegistryPage, Status> {
-    let mut page = RegistryPage::default();
-    let found = &mut page.companies;
-    let mut sk = HashMap::new();
-    let mut cz = HashSet::new();
-    for row in rows {
-        match validate_key(&row.key).map_err(crate::error::internal)? {
-            CompanySource::SlovakRpo => {
-                sk.insert(
-                    row.key.id.parse::<i64>().map_err(crate::error::internal)?,
-                    row.key.clone(),
-                );
-            }
-            CompanySource::CzechAres => {
-                cz.insert(row.key.clone());
-            }
-            _ => return Err(crate::error::internal("Unexpected registry source")),
-        }
-    }
-    if !sk.is_empty() && matches!(companies_sk::ready(&service.data).await, Ok(true)) {
-        (page.tax_ready, page.vat_ready) = companies_sk::tax_feeds_ready(&service.data)
-            .await
-            .unwrap_or_default();
-        let ids = sk.keys().copied().collect::<Vec<_>>();
-        if let Ok(records) = companies_sk::refresh_details(&service.data, &ids).await {
-            for key in sk.into_values() {
-                found.insert(key, Lookup::Missing);
-            }
-            for item in records {
-                if let (Some(key), Some(company)) = (item.key, item.details) {
-                    found.insert(key, Lookup::Found(company));
-                }
-            }
-        }
-    }
-    if !cz.is_empty() && matches!(companies_cz::ready(&service.data).await, Ok(true)) {
-        if matches!(mode, LookupMode::Background) {
-            let ids = cz.iter().map(|key| key.id.clone()).collect::<Vec<_>>();
-            if let Ok(records) = companies_cz::refresh_details(&service.data, &ids).await {
-                for key in cz {
-                    found.insert(key, Lookup::Missing);
-                }
-                for (mut company, vat) in records {
-                    let key = CompanyKey {
-                        source: CompanySource::CzechAres.into(),
-                        id: company.registration_number.clone(),
-                    };
-                    let result = if let Some(vat) = vat {
-                        company.vat_id = vat;
-                        Lookup::Found(company)
-                    } else {
-                        Lookup::WithoutVat(company)
-                    };
-                    found.insert(key, result);
-                }
-            }
-            return Ok(page);
-        }
-        let results = stream::iter(cz)
-            .map(|key| async move {
-                let result = czech(service, &key).await.unwrap_or(Lookup::Unavailable);
-                (key, result)
-            })
-            .buffer_unordered(4)
-            .collect::<Vec<_>>()
-            .await;
-        found.extend(results);
-    }
-    Ok(page)
-}
-
-fn changed_fields(old: &CompanyDetails, new: &CompanyDetails) -> Vec<i32> {
-    let mut fields = Vec::new();
-    macro_rules! compare {
-        ($field:ident, $kind:ident) => {
-            if old.$field != new.$field {
-                fields.push(CompanyField::$kind as i32);
-            }
-        };
-    }
-    compare!(name, Name);
-    compare!(registration_number, RegistrationNumber);
-    compare!(country_code, CountryCode);
-    compare!(address, Address);
-    compare!(street, Street);
-    compare!(postal_code, PostalCode);
-    compare!(city, City);
-    compare!(vat_id, VatId);
-    compare!(tax_id, TaxId);
-    compare!(legal_form, LegalForm);
-    compare!(status, Status);
-    compare!(established_on, EstablishedOn);
-    compare!(terminated_on, TerminatedOn);
-    compare!(headquarters_address, HeadquartersAddress);
-    compare!(registration_authority, RegistrationAuthority);
-    fields
-}
-
-fn preview(
-    column_id: i64,
-    row: &Saved,
-    lookup: Option<&Lookup>,
-) -> Result<Option<CompanyUpdate>, Status> {
-    let mut update = CompanyUpdate {
-        row_id: row.id,
-        key: Some(row.key.clone()),
-        current: Some(row.current.clone()),
-        ..Default::default()
-    };
-    let outcome = match lookup {
-        Some(Lookup::Found(company)) => {
-            let hash = content_hash(company)?;
-            if row.refused || hash == row.hash {
-                return Ok(None);
-            }
-            if hash != row.latest_hash || row.latest <= row.accepted {
-                // A provider change raced the scan. Never offer an unversioned value.
-                update.outcome = CompanyCheckOutcome::Unavailable.into();
-                return Ok(Some(update));
-            }
-            update.changed_fields = changed_fields(&row.current, company);
-            update.proposed = Some(company.clone());
-            update.proposal = Some(CompanyUpdateProposal {
-                row_id: row.id,
-                expected_revision: row.revision,
-                company_id: row.company_id,
-                accepted_version: row.accepted,
-                proposed_version: row.latest,
-                proposed_content_hash: hash,
-                column_id,
-            });
-            if company.status() == CompanyStatus::Terminated {
-                CompanyCheckOutcome::Terminated
-            } else {
-                CompanyCheckOutcome::Changed
-            }
-        }
-        Some(Lookup::Missing) => CompanyCheckOutcome::NotFound,
-        _ => CompanyCheckOutcome::Unavailable,
-    };
-    update.outcome = outcome.into();
-    Ok(Some(update))
+        Ok(Offer {
+            manual_link: row.try_get("manual_link").map_err(db)?,
+            proposal: CompanyUpdateProposal {
+                row_id: row.try_get("id").map_err(db)?,
+                expected_revision: row.try_get("row_revision").map_err(db)?,
+                company_id: row.try_get("company_id").map_err(db)?,
+                column_id: link.column_id,
+                accepted_version: row.try_get("accepted").map_err(db)?,
+                proposed_version: row.try_get("version").map_err(db)?,
+                company_revision: row.try_get("company_revision").map_err(db)?,
+            },
+            source: CompanySource::try_from(source).map_err(crate::error::data_loss)?,
+            outcome,
+        })
+    }).collect()
 }
 
 pub(super) async fn list(
@@ -414,31 +204,53 @@ pub(super) async fn list(
     if limit > MAX_ROWS || input.after_row_id < 0 {
         return Err(Status::invalid_argument("Invalid company update page"));
     }
-    let mut response = ListCompanyUpdatesResponse::default();
-    let mut ids = service
-        .pending
-        .borrow()
-        .iter()
-        .find(|group| &group.target == target)
-        .map(|group| {
-            let start = group.ids.partition_point(|id| *id <= input.after_row_id);
-            group.ids[start..]
-                .iter()
-                .take(limit + 1)
-                .copied()
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if ids.len() > limit {
-        ids.truncate(limit);
-        response.next_after_row_id = ids[limit - 1];
+    let table_id = authorize(service, &request, target).await?;
+    let plans = crate::catalog::shared::read_plan_cache::read(&service.pool).await;
+    let mut tx = service.pool.begin().await.map_err(db)?;
+    let link = resolve(&mut tx, target).await?;
+    if table_id != link.table_id {
+        return Err(Status::aborted("The company table changed"));
     }
-    let (link, rows) = load(service, &request, target, 0, Some(&ids), limit).await?;
-    let registry = latest(service, &rows, LookupMode::Review).await?;
-    for row in rows {
-        if let Some(update) = preview(link.column_id, &row, registry.lookup(&row))? {
-            response.updates.push(update);
-        }
+    let mut page = offers(&mut tx, &link, input.after_row_id, limit + 1, None).await?;
+    let requires_impact_review = !page.is_empty() && link.supports_review
+        && owner_move::review_links(&mut tx, link.table_id).await?.iter()
+            .any(|candidate| candidate.physical_name == link.column);
+    tx.commit().await.map_err(db)?;
+    let mut response = ListCompanyUpdatesResponse::default();
+    if page.is_empty() { return Ok(response) }
+    if page.len() > limit {
+        page.truncate(limit);
+        response.next_after_row_id = page[limit - 1].proposal.row_id;
+    }
+
+    let profile = &link.directory.schema_name;
+    let plan = plans.load(link.directory.table_definition_id, || {
+        load_table_read_plan(&service.pool, link.directory.clone())
+    }).await?;
+    let requested = page.iter().map(|offer| (offer.proposal.company_id, offer.proposal.accepted_version))
+        .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let rows = load_link_rows_batch(&service.pool, profile, &plan, &requested, InstantText::Canonical, true).await?;
+    for offer in page {
+        let proposal = offer.proposal;
+        // A missing snapshot or a concurrent change must never give the user
+        // a decision for different values. Other links on the page remain usable.
+        let resolved = match rows.get(&(proposal.company_id, proposal.accepted_version)) {
+            Some(row) if row.current_revision == proposal.company_revision => {
+                row.resolved_link(proposal.company_id, row.saved.clone())?
+            }
+            _ => unavailable_link(proposal.company_id),
+        };
+        let missing = offer.outcome == CompanyCheckOutcome::NotFound;
+        let available = resolved.status() == ResolvedTableLinkStatus::Superseded
+            && resolved.newer.as_ref().is_some_and(|newer| newer.version == proposal.proposed_version);
+        response.updates.push(CompanyUpdate {
+            row_id: proposal.row_id,
+            source: offer.source.into(),
+            outcome: (if missing || available { offer.outcome } else { CompanyCheckOutcome::Unavailable }).into(),
+            link: Some(resolved),
+            proposal: (available && !missing).then_some(proposal),
+            requires_impact_review: available && !missing && requires_impact_review,
+        });
     }
     Ok(response)
 }
@@ -446,22 +258,103 @@ pub(super) async fn list(
 struct Writer<'a> {
     service: &'a CompaniesService,
     target: &'a CompanyLinkTarget,
+    table_id: i64,
     actor: uuid::Uuid,
     preferences: UserTablePreferences,
 }
 
-impl Writer<'_> {
+pub(super) async fn preview(
+    service: &CompaniesService,
+    request: Request<PreviewCompanyUpdateRequest>,
+) -> Result<OwnerMovePreview, Status> {
+    let input = request.get_ref();
+    let target = input.target.as_ref().ok_or_else(|| Status::invalid_argument("Missing company link target"))?;
+    let proposal = input.proposal.as_ref().ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
+    let writer = Writer::new(service, &request, target).await?;
+    writer.review(proposal, &input.expected_affected_profiles, None).await
+}
+
+impl<'a> Writer<'a> {
+    async fn new<T>(
+        service: &'a CompaniesService,
+        request: &Request<T>,
+        target: &'a CompanyLinkTarget,
+    ) -> Result<Self, Status> {
+        let actor = authorize_table_action(
+            &service.pool, request, &target.profile_name, &target.table_name, action::UPDATE,
+        ).await?;
+        Ok(Self {
+            table_id: authorize(service, request, target).await?,
+            service,
+            target,
+            actor,
+            preferences: load_user_table_preferences(&service.pool, actor).await?,
+        })
+    }
+
+    async fn lock_offer(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        proposal: &CompanyUpdateProposal,
+    ) -> Result<Option<Offer>, Status> {
+        let link = resolve(connection, self.target).await?;
+        if link.table_id != self.table_id || link.column_id != proposal.column_id {
+            return Ok(None);
+        }
+        Ok(offers(connection, &link, 0, 1, Some(proposal.row_id)).await?.pop()
+            .filter(|offer| &offer.proposal == proposal))
+    }
+
+    fn update(&self, offer: &Offer) -> Result<PutTableDataRequest, Status> {
+        use common::proto::kompress::common::{CellValue, cell_value::Kind};
+        let proposal = &offer.proposal;
+        let mut value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
+            .map_err(Status::invalid_argument)?;
+        if offer.manual_link {
+            value = CellValue { kind: Some(Kind::ManualValue(Box::new(value))) };
+        }
+        Ok(PutTableDataRequest {
+            profile_name: self.target.profile_name.clone(),
+            table_name: self.target.table_name.clone(),
+            id: proposal.row_id,
+            expected_revision: proposal.expected_revision,
+            data: HashMap::from([(self.target.link_column.clone(), value)]),
+        })
+    }
+
+    async fn review(
+        &self,
+        proposal: &CompanyUpdateProposal,
+        profiles: &[String],
+        confirmation: Option<&str>,
+    ) -> Result<OwnerMovePreview, Status> {
+        let mut tx = owner_move::begin_review(&self.service.pool).await?;
+        let offer = self.lock_offer(&mut tx, proposal).await?
+            .filter(|offer| offer.outcome != CompanyCheckOutcome::NotFound)
+            .ok_or_else(owner_move::stale)?;
+        // The user can authorize only this version of this link. The ordinary
+        // review computes and binds the resulting row, copies and ledger effects.
+        let review = OwnerMoveReview {
+            preview_token: confirmation.unwrap_or_default().to_owned(),
+            ..Default::default()
+        };
+        let (_, preview) = owner_move::run_locked(
+            tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
+            &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
+            profiles, None, ComputedValues::Server, review, confirmation.is_some(),
+        ).await?;
+        Ok(preview)
+    }
+
     async fn save(
         &self,
         approval: &CompanyUpdateApproval,
-        row: &Saved,
-        company: &CompanyDetails,
-        column_id: i64,
-    ) -> Result<Option<i64>, Status> {
+        proposal: &CompanyUpdateProposal,
+    ) -> Result<CompanyApplyOutcome, Status> {
         let mut attempt = 1;
         loop {
-            match self.save_attempt(approval, row, company, column_id).await {
-                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && is_retryable_transaction_failure(&error) => {
+            match self.save_attempt(approval, proposal).await {
+                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && save_failure(&error) == CompanyApplyOutcome::Unavailable => {
                     wait_before_transaction_retry(attempt).await;
                     attempt += 1;
                 }
@@ -474,66 +367,42 @@ impl Writer<'_> {
     async fn save_attempt(
         &self,
         approval: &CompanyUpdateApproval,
-        row: &Saved,
-        company: &CompanyDetails,
-        column_id: i64,
-    ) -> Result<Option<i64>, Status> {
+        proposal: &CompanyUpdateProposal,
+    ) -> Result<CompanyApplyOutcome, Status> {
+        if !approval.preview_token.is_empty() {
+            if approval.keep_current {
+                return Err(Status::invalid_argument("A dismissal cannot confirm a link update"));
+            }
+            self.review(proposal, &approval.expected_affected_profiles, Some(&approval.preview_token)).await?;
+            return Ok(CompanyApplyOutcome::Applied);
+        }
         let mut batch = RowBatch::begin(
             &self.service.pool,
             &self.service.indexer,
             crate::capabilities::RowOptions::new(Default::default(), Vec::new()),
         )
         .await?;
-        let link = resolve(batch.connection(), self.target).await?;
-        if link.column_id != column_id || !link.sources.contains(&row.key.source) {
-            return Ok(None);
+        let Some(offer) = self.lock_offer(batch.connection(), proposal).await? else {
+            return Ok(CompanyApplyOutcome::Stale);
+        };
+        if offer.outcome == CompanyCheckOutcome::NotFound {
+            return Ok(CompanyApplyOutcome::NotFound);
         }
-        let sql = format!(
-            "SELECT r.id FROM {} r JOIN company_directory d ON d.id = r.{} AND d.schema_id = $1
-             WHERE r.id = $2 AND NOT r.deleted AND r.row_revision = $3 AND d.id = $4
-               AND r.{} = $5 AND d.version = $6 AND d.content_hash = $7 AND NOT d.deleted
-               AND NOT EXISTS (SELECT 1 FROM table_row_locks held
-                   WHERE held.table_definition_id = $9 AND held.row_id = r.id
-                     AND (held.lock_level IN ('frozen', 'sealed') OR $10 = ANY(held.locked_columns)))
-               AND NOT EXISTS (SELECT 1 FROM company_update_refusals f
-                   WHERE f.column_id = $8 AND f.row_id = r.id AND f.company_id = d.id
-                     AND f.accepted_version = $5 AND f.proposed_version = $6)
-             FOR UPDATE OF r FOR SHARE OF d",
-            link.relation, quote_identifier(&link.column), quote_identifier(&link.version_column),
-        );
-        let matches = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(link.schema_id).bind(row.id).bind(row.revision).bind(row.company_id)
-            .bind(row.accepted).bind(row.latest).bind(content_hash(company)?).bind(column_id)
-            .bind(link.table_id).bind(&link.column)
-            .fetch_optional(batch.connection()).await.map_err(db)?;
-        if matches.is_none() {
-            return Ok(None);
-        }
-        let id = row.company_id;
         if approval.keep_current {
             sqlx::query(
                 "INSERT INTO company_update_refusals (column_id, row_id, company_id, accepted_version, proposed_version)
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (column_id, row_id) DO UPDATE SET company_id = EXCLUDED.company_id,
                      accepted_version = EXCLUDED.accepted_version, proposed_version = EXCLUDED.proposed_version",
-            ).bind(column_id).bind(row.id).bind(id).bind(row.accepted).bind(row.latest)
+            ).bind(proposal.column_id).bind(proposal.row_id).bind(proposal.company_id)
+                .bind(proposal.accepted_version).bind(proposal.proposed_version)
                 .execute(batch.connection()).await.map_err(db)?;
             batch.commit().await?;
-            return Ok(Some(id));
+            return Ok(CompanyApplyOutcome::Kept);
         }
-        let value = CellValue {
-            kind: Some(cell_value::Kind::Link(LinkValue { id, version: Some(row.latest) })),
-        };
-        let update = PutTableDataRequest {
-            profile_name: self.target.profile_name.clone(),
-            table_name: self.target.table_name.clone(),
-            id: row.id,
-            expected_revision: row.revision,
-            data: HashMap::from([(self.target.link_column.clone(), value)]),
-        };
         batch
             .update(
-                update,
+                self.update(&offer)?,
                 self.actor,
                 &self.preferences.timezone,
                 Some(&self.preferences.phone_country),
@@ -543,7 +412,7 @@ impl Writer<'_> {
             )
             .await?;
         batch.commit().await?;
-        Ok(Some(id))
+        Ok(CompanyApplyOutcome::Applied)
     }
 }
 
@@ -572,86 +441,40 @@ pub(super) async fn apply(
             "Invalid company update batch size",
         ));
     }
-    let mut ids = Vec::new();
+    let mut ids = HashSet::new();
     let mut approved = Vec::new();
     for approval in &input.approvals {
         let proposal = approval
             .proposal
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
-        if proposal.row_id <= 0 || ids.contains(&proposal.row_id) {
+        if proposal.row_id <= 0 || !ids.insert(proposal.row_id) {
             return Err(Status::invalid_argument(
                 "Expected distinct positive row IDs",
             ));
         }
-        ids.push(proposal.row_id);
         approved.push((approval, proposal));
     }
-    let actor = authorize_table_action(
-        &service.pool,
-        &request,
-        &target.profile_name,
-        &target.table_name,
-        action::UPDATE,
-    )
-    .await?;
-    let writer = Writer {
-        service,
-        target,
-        actor,
-        preferences: load_user_table_preferences(&service.pool, actor).await?,
-    };
-    let (link, rows) = load(service, &request, target, 0, Some(&ids), ids.len()).await?;
-    let registry = latest(service, &rows, LookupMode::Review).await?;
-    let rows = rows
-        .into_iter()
-        .map(|row| (row.id, row))
-        .collect::<HashMap<_, _>>();
-    let mut results = Vec::new();
+    let writer = Writer::new(service, &request, target).await?;
+    let mut results = Vec::with_capacity(approved.len());
     for (approval, proposal) in approved {
-        let mut result = CompanyUpdateResult {
-            row_id: proposal.row_id,
-            outcome: CompanyApplyOutcome::Stale.into(),
-            ..Default::default()
-        };
-        let Some(row) = rows.get(&proposal.row_id) else {
-            results.push(result);
-            continue;
-        };
-        let lookup = registry.lookup(row);
-        let outcome = match lookup {
-            Some(Lookup::Found(company)) => {
-                let current = preview(link.column_id, row, lookup)?.and_then(|u| u.proposal);
-                if current.as_ref() != Some(proposal) {
-                    results.push(result);
-                    continue;
-                }
-                match writer.save(approval, row, company, link.column_id).await {
-                    Ok(None) => CompanyApplyOutcome::Stale,
-                    Ok(Some(id)) => {
-                        result.company_id = id;
-                        if approval.keep_current {
-                            result.version = row.accepted;
-                            CompanyApplyOutcome::Kept
-                        } else {
-                            result.version = row.latest;
-                            CompanyApplyOutcome::Applied
-                        }
-                    }
-                    Err(error) => {
-                        result.error_message = error.message().to_owned();
-                        result.error_details = error.details().to_vec();
-                        save_failure(&error)
-                    }
-                }
+        let mut result = CompanyUpdateResult { row_id: proposal.row_id, ..Default::default() };
+        let outcome = match writer.save(approval, proposal).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                result.error_message = error.message().to_owned();
+                result.error_details = error.details().to_vec();
+                save_failure(&error)
             }
-            Some(Lookup::Missing) => CompanyApplyOutcome::NotFound,
-            _ => CompanyApplyOutcome::Unavailable,
         };
+        if matches!(outcome, CompanyApplyOutcome::Applied | CompanyApplyOutcome::Kept) {
+            result.company_id = proposal.company_id;
+            result.version = if approval.keep_current { proposal.accepted_version } else { proposal.proposed_version };
+        }
         result.outcome = outcome.into();
         results.push(result);
     }
-    service.wake.notify_one();
+    service.review_wake.notify_one();
     Ok(ApplyCompanyUpdatesResponse { results })
 }
 
@@ -660,82 +483,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unavailable_feeds_only_block_snapshots_that_would_lose_identifiers() {
-        let key = CompanyKey { source: CompanySource::SlovakRpo.into(), id: "42".into() };
-        let mut page = RegistryPage::default();
-        page.companies.insert(key.clone(), Lookup::Found(CompanyDetails::default()));
-        let plain = Saved {
-            id: 1, revision: 1, company_id: 1, accepted: 1, latest: 1, latest_hash: String::new(),
-            refused: false, key, hash: String::new(), current: CompanyDetails::default(),
-        };
-        let mut saved = plain.clone();
-        saved.current.tax_id = "123".into();
-        assert!(page.lookup(&saved).is_none());
-        assert!(page.lookup(&plain).is_some());
-        page.tax_ready = true;
-        assert!(page.lookup(&saved).is_some());
-        saved.current.vat_id = "SK123".into();
-        assert!(page.lookup(&saved).is_none());
-        assert!(page.lookup(&plain).is_some());
-        page.vat_ready = true;
-        assert!(page.lookup(&saved).is_some());
-    }
-
-    #[test]
     fn write_conflicts_are_distinct_from_stale_rows_and_validation_errors() {
         let stale = crate::tables_data::status::row_stale("server-detail-fcc3736dc10b", &[("v0", "42".into())]);
         assert_eq!(save_failure(&stale), CompanyApplyOutcome::Stale);
+        assert_eq!(save_failure(&owner_move::stale()), CompanyApplyOutcome::Stale);
         assert_eq!(save_failure(&Status::aborted("serialization conflict")), CompanyApplyOutcome::Unavailable);
         assert_eq!(save_failure(&Status::failed_precondition("locked")), CompanyApplyOutcome::Rejected);
-    }
-
-    #[test]
-    fn czech_preview_covers_tax_and_termination_and_skips_unavailable_records() {
-        let current = CompanyDetails {
-            name: "Company".into(),
-            country_code: "CZ".into(),
-            registration_number: "00123456".into(),
-            status: CompanyStatus::Active.into(),
-            ..Default::default()
-        };
-        let mut row = Saved {
-            id: 12,
-            revision: 3,
-            company_id: 45,
-            accepted: 2,
-            latest: 3,
-            latest_hash: String::new(),
-            refused: false,
-            key: CompanyKey {
-                source: CompanySource::CzechAres.into(),
-                id: current.registration_number.clone(),
-            },
-            hash: content_hash(&current).unwrap(),
-            current: current.clone(),
-        };
-        let updated = CompanyDetails {
-            vat_id: "CZ00123456".into(),
-            status: CompanyStatus::Terminated.into(),
-            terminated_on: "2026-10-10".into(),
-            ..current
-        };
-        let hash = content_hash(&updated).unwrap();
-        row.latest_hash = hash.clone();
-        let change = preview(4, &row, Some(&Lookup::Found(updated)))
-            .unwrap()
-            .unwrap();
-        assert_eq!(change.outcome(), CompanyCheckOutcome::Terminated);
-        assert_eq!(
-            change.changed_fields,
-            [
-                CompanyField::VatId as i32,
-                CompanyField::Status as i32,
-                CompanyField::TerminatedOn as i32
-            ]
-        );
-        assert_eq!(change.proposal.unwrap().proposed_content_hash, hash);
-        let unavailable = preview(4, &row, None).unwrap().unwrap();
-        assert_eq!(unavailable.outcome(), CompanyCheckOutcome::Unavailable);
-        assert!(unavailable.proposal.is_none());
     }
 }
