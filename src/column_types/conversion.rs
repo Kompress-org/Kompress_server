@@ -488,10 +488,12 @@ pub(crate) fn companion<'a>(mappings: &'a [TableColumnMapping], amount: &str, ro
         .ok_or_else(|| crate::error::internal("A conversion companion is missing"))
 }
 
-pub(crate) fn prepare_modes(mappings: &[TableColumnMapping], data: &mut PhysicalRow<Cell>, insert: bool, names: &ColumnNames) -> Result<(), Status> {
+pub(crate) fn prepare_modes(
+    mappings: &[TableColumnMapping], data: &mut PhysicalRow<Cell>, default_for: impl Fn(&str) -> bool, names: &ColumnNames,
+) -> Result<(), Status> {
     for mapping in mappings.iter().filter(|mapping| mapping.field_type == FieldType::ExchangeRates(ExchangeRatesField::RateMode)) {
-        if insert && !data.contains_key(&mapping.physical_name) {
-            data.insert(mapping.physical_name.clone(), Cell::Text("none".into()));
+        if !data.contains_key(&mapping.physical_name) && default_for(&mapping.physical_name) {
+            data.insert(mapping.physical_name.clone(), Cell::Text(RateMode::None.as_str().into()));
         }
         if let Some(value) = data.get(&mapping.physical_name) {
             let valid = matches!(value, Cell::Text(value) if RateMode::parse(value).is_ok());

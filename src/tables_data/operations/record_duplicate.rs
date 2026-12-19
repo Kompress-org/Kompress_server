@@ -523,7 +523,7 @@ async fn plan(
                         if matches!(mode, RateMode::None | RateMode::Rate) {
                             data.remove(&column.rate_date);
                         }
-                        if matches!(mode, RateMode::None | RateMode::Date) {
+                        if matches!(mode, RateMode::None | RateMode::Date) && !modes.contains_key(&column.rate) {
                             data.remove(&column.rate);
                         }
                     }

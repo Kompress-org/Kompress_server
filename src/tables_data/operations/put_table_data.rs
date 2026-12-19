@@ -36,7 +36,7 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use crate::steel::execution;
-use crate::table_definition::models::is_ledger_backed;
+use crate::table_definition::models::{companion_role, is_ledger_backed};
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use tokio::sync::mpsc;
 use tracing::error;
@@ -44,6 +44,7 @@ use tracing::error;
 use super::cell_binding::{BoundColumn, bind_cell};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
 use super::owner_move::stale as stale_move;
+use super::script_overrides::OverrideWrite;
 use super::{computed_value_mismatch_status, row_stale_status};
 
 struct ScriptValidationRecord {
@@ -645,7 +646,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     super::link_projections::reject_user_writes(&mut **tx, table_def.id, &data).await?;
     let conversions =
         crate::column_types::conversion::load(&mut **tx, table_def.id, &column_mappings).await?;
-    crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, false, &column_names)?;
+    crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, |_| false, &column_names)?;
     crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, false)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;
@@ -800,6 +801,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         read_stored_row(&current_row, &required_columns, &logical_types, &column_mappings)?;
     // A partial mode edit can omit the now-disabled custom selector. Clear
     // its COPIED link through the same review path as an explicit removal.
+    let mut disabled_script_links = HashSet::new();
     if matches!(purpose, UpdatePurpose::Edit) {
         for column in &conversions {
             if !column.inherit_owner_rate && !data.contains_key(&column.rate)
@@ -807,7 +809,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 && let Some(Cell::Text(mode)) = data.get(&column.rate_mode)
                 && matches!(RateMode::parse(mode), Ok(RateMode::None | RateMode::Date))
             {
-                data.insert(column.rate.clone(), Cell::Empty);
+                if scripts.iter().any(|script| script.target_column == column.rate && script.enforcement == ScriptEnforcement::Overridable) {
+                    // A stored manual link needs an explicit reset. Steel
+                    // computes an automatic one before the review below.
+                    disabled_script_links.insert(column.rate.clone());
+                } else {
+                    data.insert(column.rate.clone(), Cell::Empty);
+                }
             }
         }
     }
@@ -893,7 +901,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // Keep explicit automatic/reset link choices in review, even though
     // their destinations become known only after evaluating Steel.
     let explicit_links = logical_types.iter().filter(|(name, kind)| {
-        matches!(kind, FieldType::Link(_)) && (data.contains_key(*name) || write_modes.contains_key(*name))
+        matches!(kind, FieldType::Link(_))
+            && (data.contains_key(*name) || write_modes.contains_key(*name) || disabled_script_links.contains(*name))
     }).map(|(name, _)| name.clone()).collect::<Vec<_>>();
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
@@ -1127,8 +1136,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             let current = current_row_data.get(&target_column).ok_or_else(|| {
                 crate::error::internal(format!("Current script value for '{target_column}' is missing"))
             })?;
+            // A refresh pins the old link before Steel runs. Only an explicit
+            // manual selection supplies a script value with that pin.
+            let refresh_pin = target_mapping.generated_role.as_deref() == Some(companion_role::RATE)
+                && mode != Some(OverrideWrite::Manual) && accepted_link_versions.contains_key(&target_column);
             let manual = super::script_overrides::resolve(
-                mode, data.get(&target_column), stored_overrides.contains(&target_column).then_some(current),
+                mode, data.get(&target_column).filter(|_| !refresh_pin),
+                stored_overrides.contains(&target_column).then_some(current),
             )?;
             let effective = if let Some(value) = manual {
                 override_changes.push((
@@ -1139,6 +1153,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             } else {
                 // Both explicit source selections and an omitted automatic
                 // output whose inputs changed are computed by this transaction.
+                if refresh_pin && current.link_id() != script_output.link_id() {
+                    accepted_link_versions.remove(&target_column);
+                }
                 data.insert(target_column.clone(), script_output.clone());
                 changed_columns.insert(target_column.clone());
                 override_changes.push((target_column.clone(), None));

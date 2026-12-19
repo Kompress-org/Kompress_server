@@ -713,7 +713,10 @@ async fn post_table_data_attempt(
     super::link_projections::reject_user_writes(&mut **tx, table_def.id, &data).await?;
     let conversions =
         crate::column_types::conversion::load(&mut **tx, table_def.id, &column_mappings).await?;
-    crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, true, &column_names)?;
+    // Steel supplies a scripted selector. A default would look like a manual input.
+    crate::column_types::conversion::prepare_modes(
+        &column_mappings, &mut data, |name| !scripts.iter().any(|script| script.target_column == name), &column_names,
+    )?;
     crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
     enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
     enrich_iban_values(&mut data, &logical_types, &companions)?;

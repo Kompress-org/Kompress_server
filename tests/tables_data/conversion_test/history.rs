@@ -167,6 +167,65 @@ async fn restoring_a_group_keeps_a_new_members_amount_on_the_historical_quote() 
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
+    use crate::common::{automatic_cell, manual_cell, reset_cell};
+    use common::blueprint::ScriptEnforcement;
+    use common::proto::kompress::table_script::PostTableScriptRequest;
+
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.quotes().await;
+    let original = f.custom("2026-11-02", "USD", "1.10").await;
+    let automatic = f.custom("2026-10-30", "USD", "2.20").await;
+    let table_definition_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'quotes'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    let mode = "Price in EUR rate mode";
+    let rate = "Price in EUR rate";
+    for (target, script) in [(mode, r#"(if #true "rate" "none")"#.to_owned()), (rate, automatic.to_string())] {
+        server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+            table_definition_id, target_column: target.into(), script,
+            enforcement: ScriptEnforcement::Overridable.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let mut row = quote_row("110.00");
+    row.extend([(mode, automatic_cell()), (rate, manual_cell(link(original)))]);
+    let (id, revision) = f.post("quotes", row).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+    let mut copy = f.duplicate_request(id, revision);
+    copy.data.insert(mode.into(), manual_cell(text("none")));
+    let error = f.duplicate_preview(&copy).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-choice-empty");
+    let disabled = f.review(id, revision, vec![(mode, manual_cell(text("none")))], &[]);
+    let error = f.preview(&disabled).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-choice-empty");
+
+    f.put("custom_rates", original, 1, vec![("foreign_units", crate::common::decimal_cell("4.40"))]).await.unwrap();
+    let revision = f.refresh(id, revision).await;
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("25"));
+    let error = f.put("quotes", id, revision, vec![(rate, reset_cell())]).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-link-review-required");
+    let request = f.review(id, revision, vec![(rate, reset_cell())], &["Price"]);
+    let preview = f.preview(&request).await.unwrap();
+    let change = &preview.conversions[0];
+    assert_eq!(change.before.as_ref().unwrap().custom_rate_version, Some(2));
+    let after = change.after.as_ref().unwrap();
+    assert_eq!(after.custom_rate_record_id, Some(automatic));
+    assert_eq!(after.custom_rate_version, Some(1));
+    let revision = f.apply(request, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
+    f.put("custom_rates", automatic, 1, vec![("foreign_units", crate::common::decimal_cell("1.10"))]).await.unwrap();
+    let request = f.review(id, revision, vec![(rate, automatic_cell())], &["Price"]);
+    let preview = f.preview(&request).await.unwrap();
+    assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_version, Some(2));
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     let f = Fixture::new().await;
     f.grant_rates().await;
