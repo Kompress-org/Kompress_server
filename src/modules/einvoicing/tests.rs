@@ -2030,11 +2030,15 @@ pub(super) mod database {
     async fn only_one_approved_receipt_can_create_one_open_journal(pool: sqlx::PgPool) {
         use api::einvoicing_server::Einvoicing;
         use common::proto::kompress::accounting as ledger;
+        use crate::catalog::shared::cell::Cell;
         use crate::modules::accounting;
 
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
         let mut tx = db.begin().await.unwrap();
         let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
+        // The XML fixture already created this profile. A table default cannot initialize its books.
+        crate::capabilities::runtime::configuration::set_accounting_currency(&mut tx, schema_id, "EUR")
+            .await.unwrap();
         crate::ledgers::numeric::provision_quantity_ledger_system_table(&mut tx, schema_id, PROFILE)
             .await.unwrap();
         tx.commit().await.unwrap();
@@ -2043,7 +2047,6 @@ pub(super) mod database {
             td::PostTableDefinitionRequest {
                 profile_name: PROFILE.into(),
                 table_name: "accounts".into(),
-                accounting_currency: "EUR".into(),
                 columns: vec![td::ColumnDefinition {
                     name: "code".into(),
                     field_type: "account".into(),
@@ -2053,8 +2056,18 @@ pub(super) mod database {
                 ..Default::default()
             },
         ).await.unwrap();
+        let (indexer, _rx) = mpsc::channel(64);
         for code in ["321", "518", "343"] {
-            insert(&db, PROFILE, "accounts", &[("code", code)]).await;
+            // The account catalog resolves an external text code to its stored integer id.
+            crate::tables_data::post_table_data(
+                &db,
+                PostTableDataRequest {
+                    profile_name: PROFILE.into(),
+                    table_name: "accounts".into(),
+                    data: HashMap::from([("code".into(), Cell::Text(code.into()).to_proto())]),
+                },
+                &indexer,
+            ).await.unwrap();
         }
         accounting::configure_accounting_period(
             &pool,
@@ -2104,7 +2117,6 @@ pub(super) mod database {
         stale = a.clone();
         stale.profile_name = "global".into();
         assert!(incoming::decide(&db, writer.actor, &stale).await.is_err());
-        let (indexer, _rx) = mpsc::channel(8);
         let mut request = api::CreateReceivedJournalRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
