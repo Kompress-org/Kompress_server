@@ -658,7 +658,7 @@ async fn read_row(
     Ok((revision, saved))
 }
 
-/// The row as it stands before an update, for [`settle`] to compare with.
+/// The row as it stands before an update, for [`plan_settlement`] to compare with.
 pub(crate) async fn read_saved(
     tx: &mut Transaction<'_, Postgres>,
     conversions: &[ConversionColumn],
@@ -1023,19 +1023,6 @@ pub(crate) async fn apply_settlement(
             .unwrap_or_else(|| crate::error::internal(error))
     })?;
     Ok(())
-}
-
-/// Fills the generated columns of a row just written. Runs in the save's
-/// transaction, so a row never has a value without its proof.
-pub(crate) async fn settle(
-    tx: &mut Transaction<'_, Postgres>,
-    conversions: &[ConversionColumn],
-    currency_sources: &CurrencySources,
-    context: SaveContext<'_>,
-    review: Option<&RateReview<'_>>,
-) -> Result<(), Status> {
-    let plan = plan_settlement(tx, conversions, currency_sources, &context, None, review).await?;
-    apply_settlement(tx, plan, &context).await
 }
 
 fn validate_choice_inputs(mode: RateMode, date: Option<Date>, rate: Option<i64>, mode_alias: &str, date_alias: &str, rate_alias: &str) -> Result<(), Status> {

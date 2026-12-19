@@ -2655,6 +2655,7 @@ server-conversion-replacement-unavailable = No replacement rate is available for
 server-conversion-group = Give each shared rate a distinct name. Amounts using '{ $v0 }' must share the same currency pair, date column and owner setting.
 server-conversion-inherited = To inherit '{ $v0 }', use the same currency pair as the owner's named rate and select the rate on the owner.
 server-conversion-dependent = An inherited rate in '{ $v0 }' feeds a script or ledger posting. Updating it would leave the result out of date.
+server-conversion-calculation = Saving this rate would change '{ $v0 }' after a script or ledger posting used it. Change the calculation to use the original amount or calculate the result on a separate row.
 server-conversion-aggregate-waiting = A related amount in '{ $v0 }' is waiting for an exchange rate. Save the missing conversion before calculating the result.
 server-conversion-restore-children = Restore the affected items together with their owner to keep their exchange rates in sync.
 server-conversion-group-removal = Remove all amounts using '{ $v0 }' before removing the amount that defines its exchange rate.

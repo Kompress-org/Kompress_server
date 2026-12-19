@@ -18,6 +18,7 @@ use crate::column_types::conversion::{
 };
 use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
+use crate::ledgers::posting::LedgerPosting;
 use crate::modules::exchange_rates::application::stored_rate;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
@@ -415,6 +416,46 @@ fn dependent(table: &Table) -> Status {
     )
 }
 
+fn calculation_inputs(model: &DerivedModel, postings: &[LedgerPosting]) -> BTreeSet<String> {
+    let mut inputs = model.aggregate_and_effect_inputs.clone();
+    for posting in postings {
+        inputs.extend(posting.row_columns().map(str::to_owned));
+    }
+    for column in &model.columns {
+        if !model.projection_outputs().contains(&column.output) {
+            inputs.insert(column.output.clone());
+        }
+    }
+    inputs
+}
+
+/// Scripts and postings ran before settlement, including the decision to
+/// leave a result empty. Replaying a script here could repeat ledger effects.
+pub(super) fn guard_calculations(
+    model: &DerivedModel,
+    postings: &[LedgerPosting],
+    names: &ColumnNames,
+    changed: &BTreeSet<String>,
+) -> Result<(), Status> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let required = crate::table_script::derived::effective_requirements(
+        &model.columns,
+        calculation_inputs(model, postings),
+    );
+    for name in changed {
+        if required.contains_key(&Input::SameRow(name.clone())) {
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition,
+                "server-conversion-calculation",
+                &[("v0", names.alias(name)?.to_owned())],
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The ordinary writer has finished its scripts and postings. Until those
 /// effects can be included in this review, reject an affected dependency
 /// instead of saving a result computed from the old quote.
@@ -425,10 +466,8 @@ async fn dependent_inputs(
     owner_changed: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, Status> {
     let model = DerivedModel::load(tx, table.id).await?;
-    let mut inputs = BTreeSet::new();
-    for posting in crate::ledgers::posting::load(&mut **tx, table.id).await? {
-        inputs.extend(posting.row_columns().map(str::to_owned));
-    }
+    let postings = crate::ledgers::posting::load(&mut **tx, table.id).await?;
+    let mut inputs = calculation_inputs(&model, &postings);
     // A total on the owner can also read a row from this collection.
     let aggregates: Vec<sqlx::types::Json<ScriptDependencyContext>> = sqlx::query_scalar(
         "SELECT context_info FROM script_dependencies WHERE target_table_id = $1 AND dependency_type = $2",
@@ -441,13 +480,6 @@ async fn dependent_inputs(
         {
             inputs.insert(name);
         }
-    }
-    for column in model
-        .columns
-        .iter()
-        .filter(|column| !model.projection_outputs().contains(&column.output))
-    {
-        inputs.insert(column.output.clone());
     }
     // Follow dependent values backwards, including a projected value read by
     // a script or used as a posting input. Ignore independent projections.

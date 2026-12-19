@@ -1378,21 +1378,27 @@ async fn post_table_data_attempt(
         })?;
     }
 
-    crate::column_types::conversion::settle(
+    let save_context = crate::column_types::conversion::SaveContext {
+        profile_name: &profile_name,
+        table_definition_id: table_def.id,
+        source: &source,
+        names: &column_names,
+        record_id: inserted_id,
+        actor: selected_by_user_id,
+    };
+    let plan = crate::column_types::conversion::plan_settlement(
         &mut *tx,
         &conversions,
         &currency_sources,
-        crate::column_types::conversion::SaveContext {
-            profile_name: &profile_name,
-            table_definition_id: table_def.id,
-            source: &source,
-            names: &column_names,
-            record_id: inserted_id,
-            actor: selected_by_user_id,
-        },
+        &save_context,
+        None,
         rate_review.as_ref(),
     )
     .await?;
+    super::rate_cascade::guard_calculations(
+        &derived_model, &ledger_postings, &column_names, plan.changed_columns(),
+    )?;
+    crate::column_types::conversion::apply_settlement(&mut *tx, plan, &save_context).await?;
 
     let revision_sql = format!(
         "SELECT row_revision FROM {} current_source WHERE id = $1",

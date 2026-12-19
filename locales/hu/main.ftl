@@ -2655,6 +2655,7 @@ server-conversion-replacement-unavailable = Nincs új árfolyam ehhez a mezőhö
 server-conversion-group = Minden közös árfolyamnak külön neve legyen. A(z) „{ $v0 }” árfolyamhoz tartozó összegek devizapárja, dátumoszlopa és tulajdonosi beállítása legyen azonos.
 server-conversion-inherited = A(z) „{ $v0 }” árfolyam örökléséhez használja a tulajdonos devizapárját, és a tulajdonosnál adja meg az árfolyamot.
 server-conversion-dependent = A(z) „{ $v0 }” táblában örökölt árfolyamot egy szkript vagy egy nyilvántartási bejegyzés használja. Az árfolyam módosítása után az eredmény elavult lenne.
+server-conversion-calculation = Az árfolyam mentése módosítaná a(z) „{ $v0 }” értékét, amelyet egy szkript vagy egy nyilvántartási bejegyzés már felhasznált. Használja az eredeti összeget a számításhoz, vagy számítsa ki az eredményt egy külön sorban.
 server-conversion-aggregate-waiting = A(z) „{ $v0 }” táblában egy kapcsolódó összeg árfolyamra vár. A számítás előtt mentse a hiányzó átváltást.
 server-conversion-restore-children = Az érintett tételeket a tulajdonosukkal együtt állítsa vissza, hogy az árfolyamok megegyezzenek.
 server-conversion-group-removal = A(z) „{ $v0 }” árfolyamot meghatározó összeg törlése előtt törölje a többi, ezt az árfolyamot használó összeget.

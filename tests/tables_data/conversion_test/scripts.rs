@@ -149,3 +149,84 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn settling_a_script_input_rolls_back_but_independent_conversions_still_work() {
+    let f = Fixture::new().await;
+    let extra = ColumnDefinition {
+        name: "Fee".into(),
+        ..converted_price("USD", "EUR")
+    };
+    f.create(
+        "quotes",
+        vec![
+            quote_date(),
+            converted_price("USD", "EUR"),
+            extra,
+            column("Note", "text"),
+            total(),
+        ],
+    )
+    .await
+    .unwrap();
+    script(&f, "quotes", r#"(steel_get_column "Price in EUR")"#).await;
+    let empty = CellValue {
+        kind: Some(Kind::Empty(Default::default())),
+    };
+    let mut row = quote_row("110.00");
+    row.push(("Total", empty.clone()));
+    let (id, revision) = f.post("quotes", row.clone()).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+
+    let error = f.post("quotes", row).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(message_key(&error), "server-conversion-calculation");
+    for data in [vec![], vec![("Note", text("must roll back"))]] {
+        let error = f.put("quotes", id, revision, data).await.unwrap_err();
+        assert_eq!(message_key(&error), "server-conversion-calculation");
+        assert_eq!(f.stored("quotes", id).await, (None, None));
+        assert_eq!(f.conversion_count().await, 0);
+    }
+
+    let (independent, _) = f
+        .post(
+            "quotes",
+            vec![
+                ("Quote date", temporal_cell("2026-11-02")),
+                ("Fee", money_cell("55.00", "USD")),
+                ("Total", empty),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.stored_as("quotes", independent, "Fee in EUR").await.0.as_deref(),
+        Some("50")
+    );
+    assert_eq!(f.conversion_count().await, 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_current_row_aggregate_cannot_keep_the_pre_refresh_total() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), converted_price("USD", "EUR"), total()])
+        .await
+        .unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    script(
+        &f,
+        "quotes",
+        r#"(steel_related_aggregate "sum" "quotes" "Price in EUR" "quotes")"#,
+    )
+    .await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let request = f.review(id, revision, vec![("Total", money_cell("100.00", "EUR"))], &["Price"]);
+    let error = f.preview(&request).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-calculation");
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+    assert_eq!(f.conversion_count().await, 1);
+}

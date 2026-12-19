@@ -2655,6 +2655,7 @@ server-conversion-replacement-unavailable = Pre { $v0 } nie je dostupný nový k
 server-conversion-group = Každý spoločný kurz musí mať vlastný názov. Sumy s kurzom „{ $v0 }“ musia mať rovnaký menový pár, stĺpec dátumu a nastavenie vlastníka.
 server-conversion-inherited = Ak chcete prevziať kurz „{ $v0 }“, použite rovnaký menový pár ako vlastník a nastavte kurz u vlastníka.
 server-conversion-dependent = Zdedený kurz v tabuľke „{ $v0 }“ používa skript alebo zápis do evidencie. Po zmene kurzu by výsledok už nebol aktuálny.
+server-conversion-calculation = Uloženie kurzu by zmenilo hodnotu v stĺpci „{ $v0 }“ po tom, čo ju použil skript alebo zápis do evidencie. Použite vo výpočte pôvodnú sumu alebo vypočítajte výsledok v samostatnom riadku.
 server-conversion-aggregate-waiting = Súvisiaca suma v tabuľke „{ $v0 }“ čaká na výmenný kurz. Pred výpočtom výsledku uložte chýbajúci prepočet.
 server-conversion-restore-children = Obnovte príslušné položky spolu s ich vlastníkom, aby sa ich výmenné kurzy zhodovali.
 server-conversion-group-removal = Pred odstránením sumy, ktorá určuje kurz „{ $v0 }“, odstráňte ostatné sumy používajúce tento kurz.
