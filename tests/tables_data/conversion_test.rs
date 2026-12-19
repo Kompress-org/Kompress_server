@@ -405,6 +405,75 @@ async fn missing_publications_wait_and_retry_on_each_save() {
 
 #[tokio::test]
 #[serial(db)]
+async fn company_acceptance_reviews_a_waiting_conversion_and_keeps_a_manual_copy() {
+    use common::proto::kompress::companies::{
+        ApplyCompanyUpdatesRequest, CompanyApplyOutcome, CompanyLinkTarget, CompanyUpdateApproval,
+        ListCompanyUpdatesRequest, PreviewCompanyUpdateRequest, companies_server::Companies,
+    };
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use server::modules::companies::grpc::CompaniesService;
+
+    let f = Fixture::new().await;
+    enable_profile_modules(&f.pool, &f.profile, &["company_directory"]).await;
+    f.grant_rates().await;
+    f.create("quotes", vec![
+        quote_date(), converted_price("USD", "EUR"), column("Supplier", "link(company_directory)"),
+        ColumnDefinition {
+            name: "Supplier name".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "Supplier".into(), source_column: "name".into(),
+                mode: LinkMode::Copied.into(), overridable: true,
+            }),
+            ..Default::default()
+        },
+    ]).await.unwrap();
+    let (company, revision) = f.post("company_directory", vec![
+        ("name", text("Original")), ("country_code", text("SK")),
+    ]).await.unwrap();
+    let mut row = quote_row("110");
+    row.extend([("Supplier", link(company)), ("Supplier name", crate::common::manual_cell(text("Original")))]);
+    let (id, _) = f.post("quotes", row).await.unwrap();
+    f.put("company_directory", company, revision, vec![("name", text("Current"))]).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+
+    let service = CompaniesService::new(f.pool.clone(), f.pool.pool().clone(), f.service.indexer_tx.clone()).unwrap();
+    let target = Some(CompanyLinkTarget {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), link_column: "Supplier".into(),
+    });
+    let updates = service.list_company_updates(authorized(f.actor, ListCompanyUpdatesRequest {
+        target: target.clone(), ..Default::default()
+    })).await.unwrap().into_inner().updates;
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].requires_impact_review);
+    let proposal = updates[0].proposal;
+    let approval = |preview_token| authorized(f.actor, ApplyCompanyUpdatesRequest {
+        target: target.clone(),
+        approvals: vec![CompanyUpdateApproval { proposal, preview_token, ..Default::default() }],
+    });
+    let result = service.apply_company_updates(approval(String::new())).await.unwrap().into_inner();
+    assert_eq!(result.results[0].outcome(), CompanyApplyOutcome::Rejected);
+    let preview = service.preview_company_update(authorized(f.actor, PreviewCompanyUpdateRequest {
+        target: target.clone(), proposal, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(preview.conversions.len(), 1);
+    assert!(preview.conversions[0].before.is_none());
+    assert_eq!(preview.conversions[0].after.as_ref().unwrap().converted.as_ref().unwrap().amount, "100.00");
+    assert_eq!(preview.underlying_copies.len(), 1);
+    assert_eq!(preview.underlying_copies[0].after, Some(text("Current")));
+    assert_eq!(preview.underlying_copies[0].retained_manual, Some(text("Original")));
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+    let result = service.apply_company_updates(approval(preview.preview_token)).await.unwrap().into_inner();
+    assert_eq!(result.results[0].outcome(), CompanyApplyOutcome::Applied);
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+    let saved = f.service.get_table_data(authorized(f.actor, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), id,
+    })).await.unwrap().into_inner();
+    assert_eq!(saved.data["Supplier name"], "Original");
+    assert_eq!(saved.value_overrides[0].expected_value, "Current");
+}
+
+#[tokio::test]
+#[serial(db)]
 async fn switching_a_waiting_group_to_automatic_clears_the_disabled_date() {
     let f = Fixture::new().await;
     let price = inherited::grouped("USD", "Sale", false);

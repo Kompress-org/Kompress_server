@@ -48,6 +48,8 @@ pub(crate) struct ReviewLink {
 /// values need no extra confirmation. New rows use the ordinary insert path.
 pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
     let priced = crate::modules::pricing::review_inputs(conn, table).await?;
+    // Accepting a directory version can settle a waiting conversion, even
+    // when no calculation reads the changed company fields.
     sqlx::query_as(
         "SELECT c.physical_name, c.display_name, l.linked_table_id
          FROM table_definition_links l
@@ -59,6 +61,11 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
            AND (
                (target.canonical_table_name <> $4 AND (l.mode = $2
                    OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
+               OR (target.canonical_table_name = $4 AND l.mode = $2 AND EXISTS (
+                   SELECT 1 FROM table_definition_conversions rate
+                   JOIN table_definition_columns amount ON amount.id = rate.amount_column_id
+                   WHERE amount.table_definition_id = t.id
+               ))
                OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
                OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
                OR c.id = ANY($3)
