@@ -33,6 +33,7 @@ use crate::common::{
 
 mod inherited;
 mod history;
+mod scripts;
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {

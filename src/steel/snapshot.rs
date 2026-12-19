@@ -10,7 +10,10 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::cell::{Cell, read_cast};
+use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::column_types::row_currency::{CurrencySources, currency_sql};
 use crate::column_types::stored_decimal;
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
 
@@ -566,6 +569,33 @@ fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<Strin
     ))
 }
 
+/// Only generated conversion outputs have a missing value that can mean
+/// "waiting for a rate". Resolve the original by ID, even after a rename.
+async fn aggregate_original(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &str,
+    table: &str,
+    column: &str,
+) -> Result<Option<(i64, TableColumnMapping)>, Status> {
+    let Some((table_id, amount_id)) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT target.id, conversion.amount_column_id
+         FROM active_table_definitions target
+         JOIN schemas profile ON profile.id = target.schema_id
+         JOIN table_definition_columns output ON output.table_definition_id = target.id
+         JOIN table_definition_conversions conversion ON conversion.converted_column_id = output.id
+         WHERE profile.name = $1 AND target.table_name = $2 AND output.physical_name = $3",
+    )
+    .bind(schema).bind(table).bind(column)
+    .fetch_optional(&mut **tx).await.map_err(crate::error::internal)? else {
+        return Ok(None);
+    };
+    let amount = load_table_column_mappings(&mut **tx, table_id, &[])
+        .await.map_err(crate::error::internal)?
+        .into_iter().find(|mapping| mapping.id == amount_id)
+        .ok_or_else(|| crate::error::internal("Converted aggregate has no original amount"))?;
+    Ok(Some((table_id, amount)))
+}
+
 pub(crate) async fn aggregate_dependency_value(
     tx: &mut Transaction<'_, Postgres>,
     schema_name: &str,
@@ -639,11 +669,28 @@ pub(crate) async fn aggregate_dependency_value(
         None
     };
 
+    let original = match (money_currency, column) {
+        (Some(_), Some(column)) => aggregate_original(tx, schema_name, target_table, column).await?,
+        _ => None,
+    };
+    let waiting = || crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-conversion-aggregate-waiting",
+        &[("v0", target_table.to_owned())],
+    );
     if path.is_empty()
         && (current_row_id.is_none()
             || column.is_none()
-            || column.is_some_and(|column| row_data.contains_key(column)))
+            || (column.is_some_and(|column| row_data.contains_key(column))
+                && original.as_ref().is_none_or(|(_, amount)| row_data.contains_key(&amount.physical_name))))
     {
+        if let Some((_, amount)) = &original
+            && column.and_then(|name| row_data.get(name)).is_none_or(Cell::is_empty)
+            && let Some(Cell::Money(value)) = row_data.get(&amount.physical_name)
+            && Some(value.currency().iso_alpha_code) != money_currency
+        {
+            return Err(waiting());
+        }
         return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
     }
 
@@ -691,12 +738,27 @@ pub(crate) async fn aggregate_dependency_value(
             );
         }
     }
+    // Test the same distinct, reachable rows as the aggregate. An absent
+    // original or one in the target currency needs no conversion.
+    let needs_conversion = if let Some((table_id, amount)) = &original {
+        let currencies = CurrencySources::load(tx, *table_id, std::slice::from_ref(amount)).await?;
+        let target = format!("t{}.", query_path.len());
+        let currency = currency_sql(&amount.row_currency, &target, &currencies)?
+            .unwrap_or_else(|| "NULL::TEXT".to_owned());
+        Some(format!(
+            "{target}{} IS NOT NULL AND COALESCE({currency}, $3::TEXT) IS DISTINCT FROM $2::TEXT",
+            quote_identifier(&amount.physical_name),
+        ))
+    } else {
+        None
+    };
     let reachable = reachable_rows_sql(
         schema_name,
         start_table,
         target_table,
         query_path,
         column,
+        needs_conversion.as_deref(),
         &sources,
     )?;
 
@@ -704,17 +766,25 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
-    let sql = format!(
-        "SELECT {}{} AS value FROM ({}) reachable",
-        expression, cast, reachable
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(start_row_id)
+    let completeness = if original.is_some() {
+        ", COUNT(*) FILTER (WHERE needs_conversion AND value IS NULL) > 0 AS waiting"
+    } else {
+        ""
+    };
+    let sql = format!("SELECT {expression}{cast} AS value{completeness} FROM ({reachable}) reachable");
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(start_row_id);
+    if let Some((_, amount)) = &original {
+        query = query.bind(money_currency).bind(amount.currency.as_deref());
+    }
+    let row = query
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
     let read_error =
         |error: sqlx::Error| crate::error::internal(format!("Related aggregate failed: {}", error));
+    if original.is_some() && row.try_get::<bool, _>("waiting").map_err(read_error)? {
+        return Err(waiting());
+    }
     match operation {
         AggregateOperation::Exists => {
             let count: i64 = row.try_get("value").map_err(read_error)?;
@@ -818,6 +888,7 @@ fn reachable_rows_sql(
     target_table: &str,
     path: &[RelationshipHop],
     physical_column: Option<&str>,
+    needs_conversion: Option<&str>,
     sources: &HashMap<String, String>,
 ) -> Result<String, Status> {
     ensure_identifier(schema_name, "schema")?;
@@ -837,11 +908,12 @@ fn reachable_rows_sql(
             .ok_or_else(|| crate::error::internal("Missing relationship table source"))
     };
     let mut sql = format!(
-        "SELECT DISTINCT t{}.id{} FROM {} t0",
+        "SELECT DISTINCT t{}.id{}{} FROM {} t0",
         path.len(),
         physical_column
             .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
             .unwrap_or_default(),
+        needs_conversion.map(|sql| format!(", ({sql}) AS needs_conversion")).unwrap_or_default(),
         source(start_table)?,
     );
     for (index, hop) in path.iter().enumerate() {
@@ -1033,6 +1105,7 @@ mod tests {
             "item",
             &path,
             Some("column_2"),
+            None,
             &HashMap::from([
                 ("invoice".into(), "\"finance\".\"invoice\"".into()),
                 ("item".into(), "\"finance\".\"item\"".into()),
@@ -1072,6 +1145,7 @@ mod tests {
             "invoice",
             "payment",
             &path,
+            None,
             None,
             &HashMap::from([
                 ("invoice".into(), "\"finance\".\"invoice\"".into()),

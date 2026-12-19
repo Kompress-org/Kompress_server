@@ -1,0 +1,151 @@
+use super::*;
+use common::proto::kompress::table_script::{
+    HydrateScriptDependenciesRequest, PostTableScriptRequest,
+};
+
+fn total() -> ColumnDefinition {
+    ColumnDefinition {
+        currency: "EUR".into(),
+        ..column("Total", "money")
+    }
+}
+
+async fn script(f: &Fixture, table: &str, expression: &str) {
+    let table_definition_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = $2",
+    )
+    .bind(&f.profile)
+    .bind(table)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    server::table_script::post_table_script(
+        &f.pool,
+        PostTableScriptRequest {
+            table_definition_id,
+            target_column: "Total".into(),
+            script: expression.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn aggregate(f: &Fixture, id: i64) -> Result<CellValue, tonic::Status> {
+    let result = server::table_script::hydrate_script_dependencies(
+        &f.pool,
+        HydrateScriptDependenciesRequest {
+            profile_name: f.profile.clone(),
+            table_name: "invoices".into(),
+            row_id: id,
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(result.aggregates.len(), 1);
+    Ok(result.aggregates[0].value.clone().unwrap())
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_converted() {
+    let f = Fixture::new().await;
+    f.create("invoices", vec![column("Label", "text"), total()])
+        .await
+        .unwrap();
+    let mut price = converted_price("", "EUR");
+    price.row_currency = Some(RowCurrencyDefinition {
+        fill: CurrencyFill::Manual as i32,
+        ..Default::default()
+    });
+    f.create(
+        "items",
+        vec![column("Invoice", "link(invoices)"), quote_date(), price],
+    )
+    .await
+    .unwrap();
+    let (first, revision) = f
+        .post("invoices", vec![("Label", text("waiting"))])
+        .await
+        .unwrap();
+    let (second, _) = f
+        .post("invoices", vec![("Label", text("ready"))])
+        .await
+        .unwrap();
+    let (third, _) = f
+        .post("invoices", vec![("Label", text("empty"))])
+        .await
+        .unwrap();
+    let line = |invoice, currency, amount| {
+        vec![
+            ("Invoice", link(invoice)),
+            ("Quote date", temporal_cell("2026-11-02")),
+            ("currency", text(currency)),
+            ("Price", money_cell(amount, currency)),
+        ]
+    };
+    let (waiting, item_revision) = f.post("items", line(first, "USD", "55.00")).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.post("items", line(first, "USD", "110.00")).await.unwrap();
+    f.post("items", line(second, "USD", "220.00"))
+        .await
+        .unwrap();
+    f.post("items", line(second, "EUR", "25.00")).await.unwrap();
+    f.post(
+        "items",
+        vec![
+            ("Invoice", link(second)),
+            ("Quote date", temporal_cell("2026-11-02")),
+            ("currency", text("USD")),
+        ],
+    )
+    .await
+    .unwrap();
+
+    for operation in ["min", "max", "sum"] {
+        script(
+            &f,
+            "invoices",
+            &format!(r#"(steel_related_aggregate "{operation}" "items" "Price in EUR" "items")"#),
+        )
+        .await;
+        let error = aggregate(&f, first).await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        assert_eq!(message_key(&error), "server-conversion-aggregate-waiting");
+        assert_eq!(
+            aggregate(&f, second).await.unwrap(),
+            money_cell("200.00", "EUR")
+        );
+    }
+    assert_eq!(
+        aggregate(&f, third).await.unwrap(),
+        money_cell("0.00", "EUR")
+    );
+    let partial = f
+        .put(
+            "invoices",
+            first,
+            revision,
+            vec![("Total", money_cell("100.00", "EUR"))],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(message_key(&partial), "server-conversion-aggregate-waiting");
+    f.put("items", waiting, item_revision, vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        aggregate(&f, first).await.unwrap(),
+        money_cell("150.00", "EUR")
+    );
+    f.put(
+        "invoices",
+        first,
+        revision,
+        vec![("Total", money_cell("150.00", "EUR"))],
+    )
+    .await
+    .unwrap();
+}
