@@ -42,9 +42,6 @@ async fn prod10_card() -> (Fixture, i64) {
     let card = f.post("Skladova_karta", vec![
         ("C.Karty", text("A")), ("C.Tovaru", link_cell(product)), ("Sarza", text("B1")),
         ("Balenie", text("12")), ("PC", money_cell("10.00", "EUR")), ("DPH %", decimal_cell("20")),
-        ("Nakupna_cena", common::proto::kompress::common::CellValue {
-            kind: Some(common::proto::kompress::common::cell_value::Kind::Empty(Default::default())),
-        }),
     ]).await.unwrap();
     (f, card)
 }
@@ -112,6 +109,40 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "24.00");
     assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
     assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "8");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_until_refresh() {
+    let (f, card) = prod10_card().await;
+    assert_eq!(f.read("Skladova_karta", card, "Nakupna_cena").await, "0.00");
+    let receipt = prod10_receipt(&f, card).await;
+    assert_code(f.post("Prijem", vec![
+        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("1")),
+        ("Cena", money_cell("7.00", "EUR")), ("Spolu", money_cell("7.00", "EUR")),
+    ]).await, Code::AlreadyExists);
+    assert_eq!(f.read("Skladova_karta", card, "Nakupna_cena").await, "8.00");
+    let order = f.post("Zakazka", vec![("C.Zakazky", text("Z1"))]).await.unwrap();
+    let line = f.post("Tovar", vec![
+        ("C.Zakazky", link_cell(order)), ("C.Karty", link_cell(card)),
+        ("PocetMJ", decimal_cell("3")), ("NC", money_cell("24.00", "EUR")),
+    ]).await.unwrap();
+    f.put("Prijem", receipt, vec![
+        ("Cena", money_cell("9.00", "EUR")), ("Spolu", money_cell("90.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Nakupna_cena").await, "9.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "90.00");
+    assert_eq!(f.read("Tovar", line, "JNC").await, "8.00");
+    assert_eq!(f.read("Tovar", line, "NC").await, "24.00");
+
+    let cost = refresh_copy(&f, "Tovar", line, "JNC").await;
+    assert!(cost.source_entry_id.is_some());
+    assert!(cost.latest_entry_id.is_some());
+    assert_ne!(cost.source_entry_id, cost.latest_entry_id);
+    assert_eq!(cost.copied, Some(money_cell("8.00", "EUR")));
+    assert_eq!(cost.after, Some(money_cell("9.00", "EUR")));
+    assert_eq!(f.read("Tovar", line, "JNC").await, "9.00");
+    assert_eq!(f.read("Tovar", line, "NC").await, "27.00");
 }
 
 #[tokio::test]
