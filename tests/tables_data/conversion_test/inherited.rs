@@ -122,6 +122,10 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn a_waiting_owner_never_allows_the_child_to_pick_a_newer_publication() {
+    use common::proto::kompress::exchange_rates::{
+        WaitingConversionsRequest, WaitingReason, exchange_rate_service_server::ExchangeRateService,
+    };
+    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
     let f = Fixture::new().await;
     f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false)])
         .await
@@ -135,4 +139,12 @@ async fn a_waiting_owner_never_allows_the_child_to_pick_a_newer_publication() {
     line.push(("Invoice", link(parent)));
     let (item, _) = f.post("items", line).await.unwrap();
     assert_eq!(f.stored("items", item).await, (None, None));
+    f.grant_rates().await;
+    let service = ExchangeRateServiceImpl { db_pool: f.pool.pool().clone() };
+    let request = WaitingConversionsRequest { profile_name: f.profile.clone() };
+    let listed = service.list_waiting_conversions(authorized(f.actor, request)).await.unwrap().into_inner();
+    let reason = |table: &str| listed.rows.iter().find(|row| row.table_name == table).unwrap().reason();
+    assert_eq!(reason("quotes"), WaitingReason::Ready);
+    assert_eq!(reason("items"), WaitingReason::Owner);
+    assert_eq!(f.conversion_count().await, 0);
 }

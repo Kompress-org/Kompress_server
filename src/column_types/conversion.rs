@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use common::alias::canonical_alias;
 use common::field_type::{FieldType, ExchangeRatesField, RateMode};
 use common::proto::kompress::table_definition::{ConversionDefinition, MoneyRounding};
+use common::proto::kompress::exchange_rates::{ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -1026,9 +1027,6 @@ pub(crate) async fn row_options(
     original_currency: &str, target_currency: &str,
     mode_alias: &str, date_alias: &str, rate_alias: &str,
 ) -> Result<Option<CurrencyConversionOptions>, Status> {
-    use common::proto::kompress::exchange_rates::{ExchangeRateSelection, ExchangeRateDateRule, ExchangeRateSource};
-    let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
-    let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
     validate_choice_inputs(mode, date, rate, mode_alias, date_alias, rate_alias)?;
     if let Some(date) = date {
         if date > basis { return Err(status("server-conversion-choice-future", [date_alias.to_string()])); }
@@ -1051,23 +1049,39 @@ pub(crate) async fn row_options(
             crate::modules::exchange_rates::DirectConversionContext::SpecificPublicationDate { basis_date: basis, publication_date: date })
             .map_err(|_| status("server-conversion-choice-publication", [date_alias.to_string()]))?;
     }
-    if mode == RateMode::None { return Ok(None); }
-    crate::modules::exchange_rates::conversion_options(ExchangeRateSelection {
+    row_selection(mode, date, rate, rate_version)
+        .map(crate::modules::exchange_rates::conversion_options).transpose()
+}
+
+fn row_selection(
+    mode: RateMode, date: Option<Date>, rate: Option<i64>, rate_version: Option<i64>,
+) -> Option<ExchangeRateSelection> {
+    if mode == RateMode::None { return None; }
+    let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
+    let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
+    Some(ExchangeRateSelection {
         date_rule: i32::from(if requires_date { ExchangeRateDateRule::SpecificPublicationDate } else { ExchangeRateDateRule::PreviousPublication }),
         source: i32::from(if requires_rate { ExchangeRateSource::SavedCustom } else { ExchangeRateSource::Official }),
-        specific_rate_date: date.map(|date| date.to_string()),
+        specific_rate_date: date.filter(|_| requires_date).map(|date| date.to_string()),
         custom_rate_record_id: rate,
         custom_rate_version: rate_version,
         ..Default::default()
-    }).map(Some)
+    })
+}
+
+pub(crate) enum WaitingSelection {
+    Owner,
+    Local(Option<ExchangeRateSelection>),
 }
 
 pub(crate) struct WaitingRow {
     pub(crate) record_id: i64,
-    pub(crate) amount: common::proto::kompress::common::Money,
+    pub(crate) amount: crate::column_types::money::IsoMoney,
     pub(crate) date: Date,
     pub(crate) amount_column_name: String,
-    pub(crate) target_currency: String,
+    pub(crate) target_currency: &'static Currency,
+    pub(crate) selector: String,
+    pub(crate) selection: WaitingSelection,
 }
 
 // Listing and the closing check both use this query.
@@ -1117,9 +1131,15 @@ pub(crate) async fn waiting_rows(
                 .map_err(crate::error::internal)?;
             waiting.push(WaitingRow {
                 record_id: row.try_get("id").map_err(crate::error::internal)?,
-                amount: common::iso_money::money_to_proto(&money),
+                amount: money,
                 date, amount_column_name: names.alias(&conversion.amount)?.to_string(),
-                target_currency: conversion.target.iso_alpha_code.to_string(),
+                target_currency: conversion.target,
+                selector: conversion.rate_mode.clone(),
+                selection: if conversion.inherit_owner_rate {
+                    WaitingSelection::Owner
+                } else {
+                    WaitingSelection::Local(row_selection(saved.rate_mode, saved.rate_date, saved.rate, saved.rate_version))
+                },
             });
         }
     }
