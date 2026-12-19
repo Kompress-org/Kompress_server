@@ -8,7 +8,7 @@ use tonic::Code;
 
 use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
-use crate::common::{link_cell, money_cell};
+use crate::common::{decimal_cell, link_cell, money_cell};
 
 fn source(request: &CopiedFieldsRequest, column: &str) -> common::proto::kompress::tables_data::LedgerPositionRequest {
     use common::proto::kompress::tables_data::{CopiedFieldOrigin, GetTableDataVersionRequest, LedgerPositionRequest};
@@ -32,6 +32,86 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
         expected_revision: f.revision("lines", id).await,
         selections: vec![choose(column, action)], preview_token: String::new(),
     }
+}
+
+async fn prod10_card() -> (Fixture, i64) {
+    use crate::table_definition::portable_profile_blueprint_test::import_rok2017_profile;
+    let mut f = Fixture::new().await;
+    f.profile = import_rok2017_profile(&f.pool, "rok_2017_prod10.kompress-profile.json").await;
+    let product = f.post("Sk_Osnova", vec![("C.Tovaru", integer(1)), ("Tovar", text("Bolt"))]).await.unwrap();
+    let card = f.post("Skladova_karta", vec![
+        ("C.Karty", text("A")), ("C.Tovaru", link_cell(product)), ("Sarza", text("B1")),
+        ("Balenie", text("12")), ("PC", money_cell("10.00", "EUR")), ("DPH %", decimal_cell("20")),
+        ("Nakupna_cena", common::proto::kompress::common::CellValue {
+            kind: Some(common::proto::kompress::common::cell_value::Kind::Empty(Default::default())),
+        }),
+    ]).await.unwrap();
+    (f, card)
+}
+
+async fn prod10_receipt(f: &Fixture, card: i64) -> i64 {
+    f.post("Prijem", vec![
+        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("10")),
+        ("Cena", money_cell("8.00", "EUR")), ("Spolu", money_cell("80.00", "EUR")),
+    ]).await.unwrap()
+}
+
+async fn refresh_copy(
+    f: &Fixture, table: &str, id: i64, column: &str,
+) -> common::proto::kompress::tables_data::CopiedField {
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let mut request = CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), id,
+        expected_revision: f.revision(table, id).await,
+        selections: vec![choose(column, CopiedFieldAction::Refresh)], preview_token: String::new(),
+    };
+    let preview = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    request.preview_token = preview.preview_token;
+    service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
+    preview.fields.into_iter().find(|field| field.column == column).unwrap()
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effective_total() {
+    use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
+    use common::proto::kompress::table_definition::GetProfileDetailsRequest;
+    let (f, card) = prod10_card().await;
+    let tables = server::table_definition::get_profile_details(&f.pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: f.profile.clone() },
+    )).await.unwrap().into_inner().tables;
+    let issue = tables.iter().find(|table| table.name == "Vydaj").unwrap();
+    let field = |name: &str| issue.columns.iter().find(|column| column.name == name).unwrap();
+    assert_eq!(field("Karta").link_mode, LinkMode::Copied as i32);
+    for (column, source) in [("Sarza", "Sarza"), ("Cena", "PC")] {
+        let copy = field(column).linked_value.as_ref().unwrap();
+        assert_eq!(copy.link_column, "Karta");
+        assert_eq!(copy.source_column, source);
+        assert_eq!(copy.mode, LinkMode::Copied as i32);
+        assert!(copy.overridable);
+    }
+
+    prod10_receipt(&f, card).await;
+    let manual = CellValue { kind: Some(Kind::ManualValue(Box::new(money_cell("10.00", "EUR")))) };
+    let id = f.post("Vydaj", vec![
+        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("2")), ("Cena", manual),
+        ("Spolu", money_cell("20.00", "EUR")),
+    ]).await.unwrap();
+    f.put("Skladova_karta", card, vec![("PC", money_cell("12.00", "EUR")), ("Sarza", text("B2"))]).await.unwrap();
+    let price = refresh_copy(&f, "Vydaj", id, "Cena").await;
+    assert_eq!(price.copied, Some(money_cell("10.00", "EUR")));
+    assert_eq!(price.manual, price.copied);
+    assert_eq!(price.latest, Some(money_cell("12.00", "EUR")));
+    assert_eq!(f.read("Vydaj", id, "Sarza").await, "B1");
+    assert_eq!(f.read("Vydaj", id, "Spolu").await, "20.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "60.00");
+    let reset = CellValue { kind: Some(Kind::ResetValue(Box::new(CellValue { kind: Some(Kind::Empty(Empty {})) }))) };
+    f.put("Vydaj", id, vec![("Cena", reset), ("Spolu", money_cell("24.00", "EUR"))]).await.unwrap();
+    assert_eq!(f.read("Vydaj", id, "Cena").await, "12.00");
+    assert_eq!(f.read("Vydaj", id, "Spolu").await, "24.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "8");
 }
 
 #[tokio::test]
