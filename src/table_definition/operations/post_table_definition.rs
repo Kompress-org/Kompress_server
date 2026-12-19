@@ -653,6 +653,9 @@ pub async fn post_table_definition(
     db_pool: &DatabaseContext,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    if request.columns.iter().any(|column| column.conversion.as_ref().is_some_and(|rate| rate.inherit_owner_rate)) {
+        return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+    }
     if request
         .columns
         .iter()

@@ -4,6 +4,7 @@ pub(crate) mod credit_card;
 pub(crate) mod email_address;
 pub(crate) mod gtin;
 pub(crate) mod iban;
+pub(crate) mod inherited_rate;
 pub(crate) mod money;
 pub(crate) mod phone_number;
 pub(crate) mod registry;

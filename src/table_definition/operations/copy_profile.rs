@@ -359,6 +359,9 @@ async fn execute_copy_profile(
     for (source_table_id, target_table_id) in &table_id_map {
         crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
     }
+    for target_table_id in table_id_map.values() {
+        crate::column_types::inherited_rate::validate(tx, *target_table_id).await?;
+    }
     crate::ledgers::posting::copy_tables(
         tx,
         &table_id_map.iter().map(|(source, target)| (*source, *target)).collect::<Vec<_>>(),

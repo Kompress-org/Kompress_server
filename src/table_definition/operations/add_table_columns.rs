@@ -893,6 +893,11 @@ pub(crate) async fn execute_add_columns(
         &stored_columns,
     )
     .await?;
+    if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate)
+        && prepared.conversions.iter().any(|rate| rate.inherit_owner_rate)
+    {
+        crate::column_types::inherited_rate::validate(tx, table_def.id).await?;
+    }
     crate::ledgers::posting::record_declared(
         tx,
         table_def.id,

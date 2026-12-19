@@ -834,7 +834,14 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     }
     let mut owners = HashMap::new();
     for table in &blueprint.tables {
-        let Some(alias) = &table.lifecycle_policy.owner_link_column else { continue };
+        let mut inherited = table.columns.iter().filter_map(|column| column.conversion.as_ref())
+            .filter(|rate| rate.inherit_owner_rate);
+        let Some(alias) = &table.lifecycle_policy.owner_link_column else {
+            if inherited.next().is_some() {
+                return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+            }
+            continue;
+        };
         let parent = table.columns.iter()
             .find(|column| canonical_alias(&column.name) == canonical_alias(alias))
             .filter(|column| column.linked_value.is_none())
@@ -842,6 +849,13 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             .and_then(|target| find_declaration(&blueprint.tables, table.global, target))
             .filter(|parent| parent.global == table.global)
             .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+        for rate in inherited {
+            if !parent.columns.iter().filter_map(|column| column.conversion.as_ref())
+                .any(|candidate| candidate.rate_group == rate.rate_group && candidate.target_currency == rate.target_currency)
+            {
+                return Err(crate::column_types::inherited_rate::invalid(&rate.rate_group));
+            }
+        }
         owners.insert(table_key(table), table_key(parent));
     }
     crate::table_definition::lifecycle_policy::validate_ownership_graph(&owners)?;

@@ -1,7 +1,6 @@
 use common::proto::kompress::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
-use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use sqlx::Row;
 use tonic::Status;
@@ -27,25 +26,26 @@ const EVIDENCE_COLUMNS: &str = r#"evidence.id, evidence.original_amount, evidenc
 
 /// The link is read from the row, its verified snapshot or its explicit owner.
 /// A public evidence ID is never accepted as a rate selection.
-pub(crate) async fn pinned_rate(
-    conn: &mut sqlx::PgConnection, request: &ConversionRequest, id: i64,
-) -> Result<ConversionDetails, Status> {
-    let (_, conversions) = super::storage::source(&mut *conn, &request.profile_name, super::storage::CONVERSIONS)
+pub(crate) async fn stored_rate(
+    conn: &mut sqlx::PgConnection, profile: &str, id: i64,
+    original_currency: &str, target_currency: &str,
+) -> Result<(jiff::civil::Date, ConversionDetails), Status> {
+    let (_, conversions) = super::storage::source(&mut *conn, profile, super::storage::CONVERSIONS)
         .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
-    let (_, metadata) = super::storage::source(&mut *conn, &request.profile_name, super::storage::METADATA)
+    let (_, metadata) = super::storage::source(&mut *conn, profile, super::storage::METADATA)
         .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {EVIDENCE_COLUMNS}
          FROM {} evidence JOIN {} metadata ON metadata.id = evidence.metadata_id
          WHERE evidence.id = $1 AND evidence.original_currency = $2 AND evidence.converted_currency = $3
-           AND metadata.basis_date = $4 AND metadata.module_id = 'exchange_rates'",
+           AND metadata.module_id = 'exchange_rates'",
         conversions.read_sql(), metadata.read_sql(),
     )))
-    .bind(id).bind(request.original.currency().iso_alpha_code).bind(request.target_currency.iso_alpha_code)
-    .bind(request.basis_date.to_sqlx())
+    .bind(id).bind(original_currency).bind(target_currency)
     .fetch_optional(conn).await.map_err(row_read_error)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-link-review-required"))?;
-    Ok(ConversionDetails {
+    let basis = row.try_get::<jiff_sqlx::Date, _>("conversion_basis_date").map_err(row_read_error)?.to_jiff();
+    let details = ConversionDetails {
         source_id: row.try_get("source_id").map_err(row_read_error)?,
         method: row.try_get("determination_method").map_err(row_read_error)?,
         context: row.try_get("conversion_context").map_err(row_read_error)?,
@@ -54,7 +54,19 @@ pub(crate) async fn pinned_rate(
         source_units: crate::column_types::stored_decimal::read_optional(&row, "foreign_units").map_err(row_read_error)?,
         reason: row.try_get("selection_reason").map_err(row_read_error)?,
         evidence: row.try_get("provider_evidence").map_err(row_read_error)?,
-    })
+    };
+    Ok((basis, details))
+}
+
+pub(crate) async fn pinned_rate(
+    conn: &mut sqlx::PgConnection, request: &ConversionRequest, id: i64,
+) -> Result<ConversionDetails, Status> {
+    let (basis, details) = stored_rate(conn, &request.profile_name, id,
+        request.original.currency().iso_alpha_code, request.target_currency.iso_alpha_code).await?;
+    if basis != request.basis_date {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-link-review-required"));
+    }
+    Ok(details)
 }
 
 pub(crate) fn apply_rate(
@@ -84,11 +96,7 @@ pub(crate) async fn review_evidence(
          WHERE evidence.id = $1", conversions.read_sql(), metadata.read_sql(),
     ))).bind(id).fetch_one(conn).await.map_err(row_read_error)?;
     let selection = row.try_get("selection").map_err(row_read_error)?;
-    let mut evidence = row_to_evidence(row)?;
-    // Preview rolls back the insert. Confirmation allocates its own ID and creation time.
-    evidence.evidence_id = 0;
-    evidence.evidence_created_at.clear();
-    Ok((evidence, selection))
+    Ok((row_to_evidence(row)?, selection))
 }
 
 pub async fn list_conversion_evidence(

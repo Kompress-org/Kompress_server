@@ -2653,6 +2653,7 @@ server-conversion-generated = '{ $v0 }' vypĺňa server pri uložení riadka.
 server-conversion-no-date = '{ $v0 }' potrebuje na prepočet dátum v '{ $v1 }'.
 server-conversion-replacement-unavailable = Pre { $v0 } nie je dostupný nový kurz. Pôvodný prepočet sa zachoval.
 server-conversion-group = Každý spoločný kurz musí mať vlastný názov. Sumy s kurzom „{ $v0 }“ musia mať rovnaký menový pár, stĺpec dátumu a nastavenie vlastníka.
+server-conversion-inherited = Ak chcete prevziať kurz „{ $v0 }“, použite rovnaký menový pár ako vlastník a nastavte kurz u vlastníka.
 server-conversion-group-removal = Pred odstránením sumy, ktorá určuje kurz „{ $v0 }“, odstráňte ostatné sumy používajúce tento kurz.
 server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.
 server-conversion-final = { $v0 } už má svoj výmenný kurz (doklad č. { $v1 }). Zapísaný prepočet nemožno zmeniť; zadajte nový riadok.

@@ -345,6 +345,7 @@ pub(crate) async fn guard_column_removal(
          WHERE selector_amount_id = ANY($1) AND NOT amount_column_id = ANY($1) LIMIT 1",
     ).bind(remove_ids).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(group) = shared { return Err(status("server-conversion-group-removal", [group])); }
+    super::inherited_rate::guard_removal(tx, remove_ids).await?;
     let dependent = sqlx::query!(
         "SELECT removed.display_name AS removed, amount.display_name AS amount
          FROM table_definition_conversions conversion
@@ -746,6 +747,8 @@ pub(crate) async fn plan_settlement<'a>(
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     // A selector belongs to one amount or one named group. Index the previous
     // proof before iterating, since the first member can be empty or newly added.
+    let inherited = super::inherited_rate::resolve(tx, context, conversions, &current).await?;
+    let restoring = review.is_some_and(|review| review.restore.is_some());
     let mut previous_proofs = HashMap::new();
     let mut restored_proofs = HashMap::new();
     let mut refresh = HashSet::new();
@@ -755,9 +758,19 @@ pub(crate) async fn plan_settlement<'a>(
         if review.is_some_and(|review| review.refresh.contains(&conversion.amount)) {
             refresh.insert(key);
         }
+        if conversion.inherit_owner_rate {
+            let saved = &current[index];
+            let applied = before.and_then(|rows| rows.get(index)).and_then(|row| row.rate_date);
+            if saved.rate_mode != RateMode::None || saved.rate.is_some() || refresh.contains(key)
+                || (!restoring && saved.rate_date != applied)
+            {
+                return Err(super::inherited_rate::invalid(&conversion.rate_group));
+            }
+        }
         if let Some(snapshot) = review.and_then(|review| review.restore)
-            && let Some(proof) = snapshot.get(&conversion.link).and_then(serde_json::Value::as_i64)
+            && let Some(id) = snapshot.get(&conversion.link).filter(|id| !id.is_null())
         {
+            let proof = id.as_i64().ok_or_else(|| crate::error::internal("Invalid conversion proof in row history"))?;
             restored_proofs.insert(key, proof);
         }
         if current[index].amount.is_some() && current[index].currency.as_deref() != Some(conversion.target.iso_alpha_code) {
@@ -790,17 +803,19 @@ pub(crate) async fn plan_settlement<'a>(
         let restore = restored_proofs.get(key).copied();
         let old_proof = previous_proofs.get(key).copied();
         let selection_changed = previous.is_some_and(|old| old.selection_differs(saved));
-        if !refresh_requested && restore.is_none() && previous.is_some_and(|old| old.link.is_some() && !old.inputs_differ(saved)) {
+        let owner_changed = conversion.inherit_owner_rate && review.is_some_and(|review| review.inherited);
+        if !refresh_requested && !restoring && !owner_changed
+            && previous.is_some_and(|old| old.link.is_some() && !old.inputs_differ(saved))
+        {
             continue;
-        }
-        if conversion.inherit_owner_rate {
-            return Err(group_error(&conversion.rate_group));
         }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
         let rate_date = if old_proof.is_some() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
             None
         } else { saved.rate_date };
-        let options = if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
+        let options = if conversion.inherit_owner_rate {
+            None
+        } else if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
             row_options(tx, context.profile_name, saved.rate_mode, rate_date, saved.rate, saved.rate_version,
                 date, currency, conversion.target.iso_alpha_code,
                 context.names.alias(&conversion.rate_mode)?, context.names.alias(&conversion.rate_date)?, context.names.alias(&conversion.rate)?).await?
@@ -828,6 +843,20 @@ pub(crate) async fn plan_settlement<'a>(
                 }
             }
             Outcome::Convert { amount, date } => {
+                let owner_quote = inherited.get(&conversion.rate_group).and_then(Option::as_ref);
+                // Replaying a historical waiting row must not resolve today's provider.
+                if restoring && restore.is_none() {
+                    if conversion.inherit_owner_rate && owner_quote.is_some() {
+                        return Err(super::inherited_rate::invalid(&conversion.rate_group));
+                    }
+                    let date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate)
+                        .then_some(saved.rate_date).flatten();
+                    if saved.link.is_some() || saved.converted.is_some() || saved.rate_date != date {
+                        changed_columns.extend(conversion.outputs().map(str::to_string));
+                        writes.push((conversion, PlannedWrite::Clear { rate_date: date }));
+                    }
+                    continue;
+                }
                 let currency = saved
                     .currency
                     .as_deref()
@@ -837,17 +866,25 @@ pub(crate) async fn plan_settlement<'a>(
                     original: money_from_decimal(amount, currency)
                         .map_err(crate::error::internal)?,
                     target_currency: conversion.target,
-                    basis_date: date,
+                    basis_date: owner_quote.map_or(date, |(basis, _)| *basis),
                     rounding: MoneyRounding::HalfUp,
                     purpose: ConversionPurpose::RowValue,
                     options,
                 };
-                use crate::modules::exchange_rates::application::{apply_rate, pinned_rate};
+                use crate::modules::exchange_rates::application::{apply_rate, pinned_rate, stored_rate};
                 if !quotes.contains_key(key) {
-                    let pin = restore.or_else(|| old_proof.filter(|_| !selection_changed && !refresh_requested));
-                    let details = match pin {
-                        Some(proof) => Some(pinned_rate(&mut **tx, &request, proof).await?),
-                        None => crate::currency_conversion::quote_row(tx, &request).await?.map(|quote| quote.details),
+                    let details = if conversion.inherit_owner_rate {
+                        if let Some(proof) = restore {
+                            let restored = pinned_rate(tx, &request, proof).await?;
+                            if owner_quote.is_none_or(|(_, details)| *details != restored) {
+                                return Err(super::inherited_rate::invalid(&conversion.rate_group));
+                            }
+                        }
+                        owner_quote.map(|(_, details)| details.clone())
+                    } else if let Some(proof) = restore.or_else(|| old_proof.filter(|_| !selection_changed && !refresh_requested)) {
+                        Some(pinned_rate(tx, &request, proof).await?)
+                    } else {
+                        crate::currency_conversion::quote_row(tx, &request).await?.map(|quote| quote.details)
                     };
                     quotes.insert(key, details);
                 }
@@ -859,8 +896,8 @@ pub(crate) async fn plan_settlement<'a>(
                 };
                 let quoted = apply_rate(&request, details)?;
                 if previous.is_some_and(|old| !old.inputs_differ(saved)) && let Some(proof) = saved.link {
-                    let original = pinned_rate(&mut **tx, &request, proof).await?;
-                    if original == quoted.details { continue; }
+                    let (basis, original) = stored_rate(tx, context.profile_name, proof, currency, conversion.target.iso_alpha_code).await?;
+                    if basis == request.basis_date && original == quoted.details { continue; }
                 }
                 if Some(*quoted.converted.amount()) != saved.converted {
                     changed_columns.insert(conversion.converted.clone());

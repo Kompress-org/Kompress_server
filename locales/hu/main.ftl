@@ -2653,6 +2653,7 @@ server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor 
 server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
 server-conversion-replacement-unavailable = Nincs új árfolyam ehhez a mezőhöz: { $v0 }. A korábbi átváltás megmaradt.
 server-conversion-group = Minden közös árfolyamnak külön neve legyen. A(z) „{ $v0 }” árfolyamhoz tartozó összegek devizapárja, dátumoszlopa és tulajdonosi beállítása legyen azonos.
+server-conversion-inherited = A(z) „{ $v0 }” árfolyam örökléséhez használja a tulajdonos devizapárját, és a tulajdonosnál adja meg az árfolyamot.
 server-conversion-group-removal = A(z) „{ $v0 }” árfolyamot meghatározó összeg törlése előtt törölje a többi, ezt az árfolyamot használó összeget.
 server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.
 server-conversion-final = A(z) { $v0 } árfolyama már rögzítve van (bizonylat: #{ $v1 }). A rögzített átváltás nem módosítható; vigyen fel új sort.

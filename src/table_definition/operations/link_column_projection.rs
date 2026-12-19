@@ -130,6 +130,11 @@ pub(crate) async fn post_table_definition(
     definition: PostTableDefinitionRequest,
     policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
+    if policy.as_ref().is_none_or(|policy| policy.owner_link_column.is_none())
+        && definition.columns.iter().any(|column| column.conversion.as_ref().is_some_and(|rate| rate.inherit_owner_rate))
+    {
+        return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+    }
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
