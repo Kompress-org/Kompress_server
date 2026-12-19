@@ -7,7 +7,7 @@ use crate::db::DatabaseContext;
 use crate::ledgers::numeric::provision_quantity_ledger_system_table;
 use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
 use crate::table_definition::models::{
-    ColumnDeclaration, TableDefinitionRequest, GeneratedAliases, expand_generated_columns, field_type_sql,
+    ColumnDeclaration, TableDefinitionRequest, GeneratedAliases, expand_with_rate_targets, field_type_sql,
     validate_ledger_configuration, validate_unique_configuration,
 };
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
@@ -96,7 +96,7 @@ pub async fn add_table_columns(
     if request
         .columns
         .iter()
-        .any(super::link_column_projection::has_linked_value)
+        .any(|column| super::link_column_projection::has_linked_value(column) || column.conversion.is_some())
     {
         return super::link_column_projection::add_table_columns(db_pool, request).await;
     }
@@ -208,6 +208,13 @@ async fn resolve_row_currencies(
 pub(crate) fn prepare_typed_add_columns(
     request: TableDefinitionRequest,
 ) -> Result<PreparedAddColumns, Status> {
+    prepare_with_rate_targets(request, Default::default())
+}
+
+pub(super) fn prepare_with_rate_targets(
+    request: TableDefinitionRequest,
+    targets: std::collections::HashMap<String, String>,
+) -> Result<PreparedAddColumns, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(crate::i18n::status(
@@ -251,7 +258,7 @@ pub(crate) fn prepare_typed_add_columns(
     let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
     let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
-    let requested_columns = expand_generated_columns(columns, &aliases)?;
+    let requested_columns = expand_with_rate_targets(columns, &aliases, &crate::capabilities::registry(), targets)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
     for expanded in requested_columns {
@@ -443,29 +450,9 @@ pub(crate) async fn execute_add_columns(
         crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_def.id, &[])
             .await
             .map_err(crate::error::internal)?;
-    // A standalone batch expands each new group's controls. Reuse an existing
-    // selector by identity even when its generated columns have been renamed.
-    if prepared.conversions.iter().any(|column| !column.rate_group.is_empty()) {
-        use crate::table_definition::models::companion_role;
-        let existing = crate::column_types::conversion::load(&mut **tx, table_def.id, &existing_mappings).await?;
-        let mut shared = HashSet::new();
-        for column in &prepared.conversions {
-            let group = &column.rate_group;
-            if group.is_empty() || !existing.iter().any(|other| other.rate_group == *group) { continue; }
-            // Blueprint creation may add posting columns in a later batch,
-            // replaying the selector aliases already applied to the group.
-            if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate) && prepared.recipe_aliases.iter().any(|alias| {
-                ["rate mode", "rate date", "rate"].into_iter().any(|suffix| alias.generated_name.trim() == format!("{group} {suffix}"))
-            }) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument,
-                    "server-conversion-group", &[("v0", group.clone())]));
-            }
-            shared.insert(column.amount_column.as_str());
-        }
-        prepared.columns.retain(|column| {
-            !(column.generated_from.as_deref().is_some_and(|parent| shared.contains(parent))
-                && matches!(column.generated_role, Some(companion_role::RATE_MODE | companion_role::RATE_DATE | companion_role::RATE)))
-        });
+    if resolved.is_global && !prepared.conversions.is_empty() {
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument,
+            "server-conversion-global", &[("v0", prepared.table_name.clone())]));
     }
     for column in &mut prepared.columns {
         if column.field_type.is_money() && !column.row_currency.is_row_money() {
@@ -677,6 +664,7 @@ pub(crate) async fn execute_add_columns(
             linked_value: None,
             row_currency: None,
             conversion: None,
+            exchange_rate: None,
             ledger_postings: Vec::new(),
             accounting: None,
         });
@@ -896,7 +884,7 @@ pub(crate) async fn execute_add_columns(
     )
     .await?;
     if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate)
-        && prepared.conversions.iter().any(|rate| rate.inherit_owner_rate)
+        && prepared.recipe_columns.iter().any(|column| column.exchange_rate.as_ref().is_some_and(|rate| !rate.owner_rate_column.is_empty()))
     {
         crate::column_types::inherited_rate::validate(tx, table_def.id).await?;
     }

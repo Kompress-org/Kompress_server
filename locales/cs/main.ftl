@@ -2655,14 +2655,13 @@ server-conversion-no-rate-pair = { $v0 } nelze přepočítat na { $v1 }: jedna z
 server-conversion-generated = '{ $v0 }' vyplňuje server při uložení řádku.
 server-conversion-no-date = '{ $v0 }' potřebuje k přepočtu datum v '{ $v1 }'.
 server-conversion-replacement-unavailable = Pro { $v0 } není dostupný nový kurz. Původní přepočet byl zachován.
-server-conversion-group = Každý sdílený kurz musí mít vlastní název. Částky s kurzem „{ $v0 }“ musí mít stejný měnový pár, sloupec data a nastavení vlastníka.
+server-conversion-group = Zkontrolujte kurz „{ $v0 }“. Vyberte zdrojovou a cílovou měnu a datum nebo kurz vlastníka. Všechny částky musí používat stejnou zdrojovou měnu.
 server-conversion-inherited = Chcete-li převzít kurz „{ $v0 }“, použijte stejný měnový pár jako vlastník a nastavte kurz u vlastníka.
 server-conversion-dependent = Zděděný kurz v tabulce „{ $v0 }“ používá skript nebo zápis do evidence. Po změně kurzu by výsledek už nebyl aktuální.
 server-conversion-calculation = Uložení kurzu by změnilo hodnotu ve sloupci „{ $v0 }“ poté, co ji použil skript nebo zápis do evidence. Použijte ve výpočtu původní částku nebo vypočítejte výsledek na samostatném řádku.
 server-conversion-aggregate-waiting = Související částka v tabulce „{ $v0 }“ čeká na směnný kurz. Před výpočtem výsledku uložte chybějící přepočet.
 server-conversion-restore-children = Obnovte příslušné položky společně s jejich vlastníkem, aby se jejich směnné kurzy shodovaly.
-server-conversion-group-removal = Před odstraněním částky, která určuje kurz „{ $v0 }“, odstraňte ostatní částky používající tento kurz.
-server-conversion-removal = '{ $v0 }' nelze odstranit: závisí na něm přepočet sloupce '{ $v1 }'.
+server-conversion-removal = Sloupec „{ $v0 }“ nelze odstranit, dokud na něm závisí sloupec „{ $v1 }“.
 server-conversion-final = Pro { $v0 } už je uložen přepočet. Před uložením zkontrolujte a potvrďte navrhovanou změnu.
 server-conversion-close-without-rate = { $v0 } řádků do konce období stále nemá kurz: { $v1 }. Před uzavřením jim zvolte kurz.
 

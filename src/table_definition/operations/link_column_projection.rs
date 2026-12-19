@@ -11,7 +11,7 @@ use common::field_type::FieldType;
 use crate::table_definition::models::{ColumnDeclaration, TableDefinitionRequest, field_type_sql};
 
 use super::add_table_columns::{
-    ChildReferenceCreation, execute_add_columns, prepare_typed_add_columns,
+    ChildReferenceCreation, execute_add_columns, prepare_with_rate_targets,
 };
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
@@ -91,7 +91,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
         || !column.currency.trim().is_empty()
-        || column.conversion.is_some()
+        || column.conversion.is_some() || column.exchange_rate.is_some()
         || column.boolean_ledger != 0
         || column.accounting.is_some()
     {
@@ -132,7 +132,7 @@ pub(crate) async fn post_table_definition(
     policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
     if policy.as_ref().is_none_or(|policy| policy.owner_link_column.is_none())
-        && definition.columns.iter().any(|column| column.conversion.as_ref().is_some_and(|rate| rate.inherit_owner_rate))
+        && definition.columns.iter().any(|column| column.exchange_rate.as_ref().is_some_and(|rate| !rate.owner_rate_column.is_empty()))
     {
         return Err(crate::table_definition::lifecycle_policy::invalid_owner());
     }
@@ -289,7 +289,18 @@ pub(crate) async fn execute_add_table_columns_with_projections(
         request.columns.push(item.column.clone());
         resolved.push(item);
     }
-    let mut prepared = prepare_typed_add_columns(request)?;
+    let mut targets = std::collections::HashMap::new();
+    if request.columns.iter().any(|column| column.conversion.is_some()) {
+        for (alias, target) in sqlx::query_as::<_, (String, String)>(
+            "SELECT selection.display_name, rate.target_currency
+             FROM table_definition_rates rate
+             JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+             WHERE selection.table_definition_id = $1",
+        ).bind(source.table_definition_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)? {
+            targets.insert(canonical_alias(&alias), target);
+        }
+    }
+    let mut prepared = prepare_with_rate_targets(request, targets)?;
     prepared.recipe_columns = recipe_columns;
     prepared.child_reference_creation = child_reference_creation;
     prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
@@ -562,6 +573,7 @@ async fn resolve_source_column(
                 }
             }),
             conversion: None,
+            exchange_rate: None,
             ledger_postings: Vec::new(),
             accounting: None,
         },

@@ -2655,14 +2655,13 @@ server-conversion-no-rate-pair = A(z) { $v0 } nem váltható át { $v1 } pénzne
 server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor mentésekor.
 server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
 server-conversion-replacement-unavailable = Nincs új árfolyam ehhez a mezőhöz: { $v0 }. A korábbi átváltás megmaradt.
-server-conversion-group = Minden közös árfolyamnak külön neve legyen. A(z) „{ $v0 }” árfolyamhoz tartozó összegek devizapárja, dátumoszlopa és tulajdonosi beállítása legyen azonos.
+server-conversion-group = Ellenőrizze a(z) „{ $v0 }” árfolyamot. Válasszon forrásdevizát, céldevizát és dátumot vagy a tulajdonos árfolyamát. Minden összegnek azonos forrásdevizát kell használnia.
 server-conversion-inherited = A(z) „{ $v0 }” árfolyam örökléséhez használja a tulajdonos devizapárját, és a tulajdonosnál adja meg az árfolyamot.
 server-conversion-dependent = A(z) „{ $v0 }” táblában örökölt árfolyamot egy szkript vagy egy nyilvántartási bejegyzés használja. Az árfolyam módosítása után az eredmény elavult lenne.
 server-conversion-calculation = Az árfolyam mentése módosítaná a(z) „{ $v0 }” értékét, amelyet egy szkript vagy egy nyilvántartási bejegyzés már felhasznált. Használja az eredeti összeget a számításhoz, vagy számítsa ki az eredményt egy külön sorban.
 server-conversion-aggregate-waiting = A(z) „{ $v0 }” táblában egy kapcsolódó összeg árfolyamra vár. A számítás előtt mentse a hiányzó átváltást.
 server-conversion-restore-children = Az érintett tételeket a tulajdonosukkal együtt állítsa vissza, hogy az árfolyamok megegyezzenek.
-server-conversion-group-removal = A(z) „{ $v0 }” árfolyamot meghatározó összeg törlése előtt törölje a többi, ezt az árfolyamot használó összeget.
-server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.
+server-conversion-removal = A(z) „{ $v0 }” oszlop nem távolítható el, amíg a(z) „{ $v1 }” oszlop használja.
 server-conversion-final = A(z) { $v0 } átváltását már mentette. Mentés előtt ellenőrizze és erősítse meg a javasolt módosítást.
 server-conversion-close-without-rate = Az időszak végéig { $v0 } sornak még nincs árfolyama: { $v1 }. Zárás előtt válasszon nekik árfolyamot.
 

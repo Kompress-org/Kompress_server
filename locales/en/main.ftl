@@ -2655,14 +2655,13 @@ server-conversion-no-rate-pair = { $v0 } cannot convert to { $v1 }: one of them 
 server-conversion-generated = '{ $v0 }' is filled by the server when the row is saved.
 server-conversion-no-date = '{ $v0 }' needs a date in '{ $v1 }' to convert.
 server-conversion-replacement-unavailable = No replacement rate is available for { $v0 }. The previous conversion was kept.
-server-conversion-group = Give each shared rate a distinct name. Amounts using '{ $v0 }' must share the same currency pair, date column and owner setting.
+server-conversion-group = Check the exchange rate '{ $v0 }'. Choose one source currency, a target currency and either a date or an owner rate. All amounts must use its source currency.
 server-conversion-inherited = To inherit '{ $v0 }', use the same currency pair as the owner's named rate and select the rate on the owner.
 server-conversion-dependent = An inherited rate in '{ $v0 }' feeds a script or ledger posting. Updating it would leave the result out of date.
 server-conversion-calculation = Saving this rate would change '{ $v0 }' after a script or ledger posting used it. Change the calculation to use the original amount or calculate the result on a separate row.
 server-conversion-aggregate-waiting = A related amount in '{ $v0 }' is waiting for an exchange rate. Save the missing conversion before calculating the result.
 server-conversion-restore-children = Restore the affected items together with their owner to keep their exchange rates in sync.
-server-conversion-group-removal = Remove all amounts using '{ $v0 }' before removing the amount that defines its exchange rate.
-server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.
+server-conversion-removal = Cannot remove '{ $v0 }' while '{ $v1 }' depends on it.
 server-conversion-final = { $v0 } already has a saved conversion. Review and confirm the proposed change before saving.
 server-conversion-close-without-rate = { $v0 } row(s) up to the period end still have no exchange rate: { $v1 }. Choose a rate for them before closing.
 

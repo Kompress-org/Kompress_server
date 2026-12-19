@@ -2,7 +2,7 @@
 
 use common::proto::kompress::common::{CellValue, cell_value::Kind};
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, ConversionDefinition, PostTableDefinitionRequest,
+    ColumnDefinition, ConversionDefinition, ExchangeRateDefinition, LinkMode, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{
@@ -35,16 +35,25 @@ fn quote_date() -> ColumnDefinition {
     }
 }
 
-fn converted_price(currency: &str, target: &str) -> ColumnDefinition {
+fn rate(name: &str) -> ColumnDefinition {
     ColumnDefinition {
-        currency: currency.into(),
+        link_mode: LinkMode::Copied.into(),
+        exchange_rate: Some(ExchangeRateDefinition {
+            source_currency: "USD".into(), target_currency: "EUR".into(),
+            date_column: "Quote date".into(), ..Default::default()
+        }),
+        ..column(name, "link(rate_evidence)")
+    }
+}
+
+fn amount(name: &str, rate_column: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        currency: "USD".into(),
         conversion: Some(ConversionDefinition {
             column: String::new(),
-            target_currency: target.into(),
-            date_column: "Quote date".into(),
-            ..Default::default()
+            rate_column: rate_column.into(),
         }),
-        ..column("Price", "money")
+        ..column(name, "money")
     }
 }
 
@@ -199,16 +208,10 @@ async fn portable_conversion_round_trip_and_copy() {
         plan_profile_blueprint_import,
     };
     let fixture = Fixture::new().await;
-    let grouped = |name: &str| {
-        let mut amount = converted_price("USD", "EUR");
-        amount.name = name.into();
-        amount.conversion.as_mut().unwrap().rate_group = "Invoice".into();
-        amount
-    };
-    fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR"), grouped("Net"), grouped("Tax")])
-        .await
-        .unwrap();
+    fixture.create("quotes", vec![
+        quote_date(), amount("Price", "Purchase"), rate("Purchase"), rate("Invoice"),
+        amount("Net", "Invoice"), amount("Tax", "Invoice"), rate("Reporting"),
+    ]).await.unwrap();
     let exported = export_profile_blueprint(
         &fixture.pool,
         ExportProfileBlueprintRequest {
@@ -232,9 +235,11 @@ async fn portable_conversion_round_trip_and_copy() {
         .iter()
         .find(|column| column["name"] == "Price")
         .unwrap();
-    assert_eq!(price["conversion"]["date_column"], "Quote date");
+    assert_eq!(price["conversion"]["rate_column"], "Purchase");
+    let reporting = table["columns"].as_array().unwrap().iter().find(|c| c["name"] == "Reporting").unwrap();
+    assert_eq!(reporting["exchange_rate"]["date_column"], "Quote date");
     assert_eq!(table["columns"].as_array().unwrap().iter()
-        .filter(|column| column["conversion"]["rate_group"] == "Invoice").count(), 2);
+        .filter(|column| column["conversion"]["rate_column"] == "Invoice").count(), 2);
     let imported = crate::common::unique_profile_name();
     let copied = crate::common::unique_profile_name();
     let plan = plan_profile_blueprint_import(
@@ -283,7 +288,7 @@ async fn portable_conversion_round_trip_and_copy() {
         };
         let rate = crate::common::saved_rate_fixture(&target.pool, &target.profile, "2026-11-02", "USD", "1.10").await;
         let mut row = quote_row("110.00");
-        row.extend([("Price in EUR rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }), ("Price in EUR rate", crate::common::link_cell(rate))]);
+        row.extend([("Purchase rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }), ("Purchase rate", crate::common::link_cell(rate))]);
         row.extend([("Net", money_cell("55.00", "USD")), ("Tax", money_cell("11.00", "USD")),
             ("Invoice rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }),
             ("Invoice rate", crate::common::link_cell(rate))]);
@@ -315,7 +320,7 @@ async fn portable_conversion_round_trip_and_copy() {
             link.unwrap()
         );
     }
-    for mutation in ["missing", "optional", "text", "currency", "mixed_group", "row_currency"] {
+    for mutation in ["missing", "optional", "text", "currency", "wrong_rate", "row_currency", "absent_rate", "legacy"] {
         let mut invalid = blueprint.clone();
         let table = invalid["tables"]
             .as_array_mut()
@@ -332,12 +337,16 @@ async fn portable_conversion_round_trip_and_copy() {
                 .unwrap()
         }
         match mutation {
-            "missing" => column(table, "Price")["conversion"]["date_column"] = "missing".into(),
+            "missing" => column(table, "Purchase")["exchange_rate"]["date_column"] = "missing".into(),
             "optional" => column(table, "Quote date")["required"] = false.into(),
             "text" => column(table, "Quote date")["field_type"] = "text".into(),
             // Neither side is the accounting currency.
-            "currency" => column(table, "Price")["conversion"]["target_currency"] = "CZK".into(),
-            "mixed_group" => column(table, "Tax")["currency"] = "CZK".into(),
+            "currency" => column(table, "Purchase")["exchange_rate"]["target_currency"] = "CZK".into(),
+            "absent_rate" => column(table, "Price")["conversion"]["rate_column"] = "missing".into(),
+            "legacy" => column(table, "Price")["conversion"] = serde_json::json!({
+                "target_currency": "EUR", "date_column": "Quote date"
+            }),
+            "wrong_rate" => column(table, "Tax")["currency"] = "CZK".into(),
             "row_currency" => {
                 let tax = column(table, "Tax");
                 tax.as_object_mut().unwrap().remove("currency");
@@ -373,4 +382,49 @@ async fn portable_conversion_round_trip_and_copy() {
             "{mutation}"
         );
     }
+}
+
+#[tokio::test]
+#[serial(db)]
+async fn removing_the_first_amount_preserves_the_renamed_rate_and_its_other_consumers() {
+    use common::proto::kompress::table_definition::{
+        AddTableColumnsRequest, GetProfileDetailsRequest, PutTableDefinitionRequest,
+    };
+    use server::table_definition::{add_table_columns, get_profile_details, put_table_definition};
+    use crate::common::{SingleColumnAliasChange, set_single_column_alias, superadmin_request};
+
+    let f = Fixture::new().await;
+    f.create("quotes", vec![quote_date(), rate("Invoice")]).await.unwrap();
+    let add = |columns| AddTableColumnsRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), columns, ..Default::default()
+    };
+    add_table_columns(&f.pool, add(vec![amount("Net", "Invoice"), amount("VAT", "Invoice")])).await.unwrap();
+    set_single_column_alias(&f.pool, SingleColumnAliasChange {
+        profile_name: f.profile.clone(), table_name: "quotes".into(),
+        old_column_name: "Invoice".into(), new_column_name: "Order quote".into(),
+    }).await.unwrap();
+    assert!(add_table_columns(&f.pool, add(vec![amount("Fee", "Invoice")])).await.is_err());
+    add_table_columns(&f.pool, add(vec![amount("Fee", "Order quote")])).await.unwrap();
+    let details = || superadmin_request(GetProfileDetailsRequest { profile_name: f.profile.clone() });
+    let profile = get_profile_details(&f.pool, details()).await.unwrap().into_inner();
+    let table = profile.tables.iter().find(|table| table.name == "quotes").unwrap();
+    let rate_id = table.column_behaviors["Order quote"].column_id;
+    assert!(table.column_behaviors["Order quote"].read_only);
+    assert_eq!(table.column_behaviors["Invoice rate mode"].generated_from, "Order quote");
+    let remove = |name: &str| PutTableDefinitionRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), new_table_name: "quotes".into(),
+        expected_row_version: table.row_version,
+        remove_column_ids: table.column_behaviors.iter()
+            .filter(|(alias, behavior)| alias.as_str() == name || behavior.generated_from == name)
+            .map(|(_, behavior)| behavior.column_id).collect(),
+        ..Default::default()
+    };
+    assert!(put_table_definition(&f.pool, remove("Order quote")).await.is_err());
+    put_table_definition(&f.pool, remove("Net")).await.unwrap();
+    let profile = get_profile_details(&f.pool, details()).await.unwrap().into_inner();
+    let table = profile.tables.iter().find(|table| table.name == "quotes").unwrap();
+    assert_eq!(table.column_behaviors["Order quote"].column_id, rate_id);
+    assert!(!table.column_behaviors.contains_key("Net"));
+    assert_eq!(table.columns.iter().filter_map(|column| column.conversion.as_ref())
+        .filter(|conversion| conversion.rate_column == "Order quote").count(), 2);
 }

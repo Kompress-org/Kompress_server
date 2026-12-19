@@ -11,7 +11,7 @@ use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::kompress::table_definition::{
     AccountingDefinition, BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias,
-    LinkedValueDefinition, ConversionDefinition, LedgerPostingDefinition, MoneyRounding,
+    LinkedValueDefinition, ConversionDefinition, ExchangeRateDefinition, LedgerPostingDefinition, MoneyRounding,
     PostTableDefinitionRequest, RowCurrencyDefinition, LinkMode,
 };
 
@@ -137,6 +137,9 @@ pub struct ColumnDeclaration {
     /// What a request asks for. A stored declaration leaves this out: the
     /// conversion lives in `table_definition_conversions`.
     pub conversion: Option<ConversionDefinition>,
+    /// An independent selection. Stored by stable column IDs in table_definition_rates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange_rate: Option<ExchangeRateDefinition>,
     /// What a request asks for. A stored declaration leaves this out: the
     /// postings live in `table_definition_ledger_postings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +167,7 @@ impl ColumnDeclaration {
             linked_value: None,
             row_currency: None,
             conversion: None,
+            exchange_rate: None,
             ledger_postings: Vec::new(),
             accounting: None,
         }
@@ -200,6 +204,7 @@ impl ColumnDeclaration {
             linked_value: column.linked_value,
             row_currency: column.row_currency,
             conversion: column.conversion,
+            exchange_rate: column.exchange_rate,
             ledger_postings: column.ledger_postings,
             accounting: column.accounting,
         })
@@ -220,6 +225,7 @@ impl ColumnDeclaration {
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
             conversion: self.conversion.clone(),
+            exchange_rate: self.exchange_rate.clone(),
             ledger_postings: self.ledger_postings.clone(),
             child_reference: None,
             accounting: self.accounting.clone(),
@@ -606,7 +612,22 @@ pub(crate) fn expand_generated_columns_with_modules(
     aliases: &GeneratedAliases,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<Vec<ExpandedColumn>, Status> {
+    expand_with_rate_targets(columns, aliases, modules, HashMap::new())
+}
+
+/// A batch being added to a table can refer to rates declared before this batch.
+pub(crate) fn expand_with_rate_targets(
+    columns: Vec<ColumnDeclaration>,
+    aliases: &GeneratedAliases,
+    modules: &crate::capabilities::CapabilityRegistry,
+    mut targets: HashMap<String, String>,
+) -> Result<Vec<ExpandedColumn>, Status> {
     modules.validate_declarations(&columns)?;
+    for column in &columns {
+        if let Some(rate) = &column.exchange_rate {
+            targets.insert(canonical_alias(&column.name), rate.target_currency.clone());
+        }
+    }
     let selected_modules = modules.ids();
     let requested_names = columns
         .iter()
@@ -614,7 +635,6 @@ pub(crate) fn expand_generated_columns_with_modules(
         .collect::<HashSet<_>>();
     let mut generated_names = HashSet::new();
     let mut expanded = Vec::with_capacity(columns.len());
-    let mut rate_groups = HashSet::new();
     let column_types = crate::column_types::registry::column_type_catalog();
     // The generated columns this request really produces, under the names the
     // backend gives them. An alias for anything not in here is a mistake.
@@ -652,20 +672,11 @@ pub(crate) fn expand_generated_columns_with_modules(
             expanded.extend(domain_columns);
             continue;
         }
-        let conversion = column.conversion.clone();
+        let conversion_fields = crate::column_types::conversion::expand(
+            &column, &targets, aliases, &requested_names, &mut generated_names, &mut claimed,
+        )?;
         expanded.push(ExpandedColumn::declared(column));
-        if let Some(conversion) = conversion {
-            expanded.extend(crate::column_types::conversion::expand(
-                &source_name,
-                &field_type,
-                &conversion,
-                conversion.rate_group.is_empty() || rate_groups.insert(conversion.rate_group.clone()),
-                aliases,
-                &requested_names,
-                &mut generated_names,
-                &mut claimed,
-            )?);
-        }
+        expanded.extend(conversion_fields);
         let companions = match field_type {
             FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
             FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
@@ -733,6 +744,10 @@ fn expand_row_currencies(
     generated_names: &mut HashSet<String>,
     claimed: &mut HashSet<String>,
 ) -> Result<(), Status> {
+    let declared_currencies = expanded.iter()
+        .filter(|column| column.definition.field_type == FieldType::Currency)
+        .map(|column| canonical_alias(&column.definition.name))
+        .collect::<HashSet<_>>();
     let mut currency_columns: Vec<(RowCurrencyDefinition, Option<String>)> = Vec::new();
     for column in expanded.iter_mut() {
         let declaration = &mut column.definition;
@@ -768,6 +783,12 @@ fn expand_row_currencies(
             Some(_) => {}
             None => {
                 let canonical = canonical_alias(&definition.column);
+                if declared_currencies.contains(&canonical)
+                    && definition.fill == common::proto::kompress::common::CurrencyFill::Manual as i32
+                    && definition.source_link_column.is_empty() && definition.source_column.is_empty()
+                {
+                    continue;
+                }
                 if requested_names.contains(&canonical) || !generated_names.insert(canonical) {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,

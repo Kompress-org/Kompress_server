@@ -120,7 +120,7 @@ pub async fn put_table_definition(
         if additions
             .columns
             .iter()
-            .any(super::link_column_projection::has_linked_value)
+            .any(|column| super::link_column_projection::has_linked_value(column) || column.conversion.is_some())
         {
             Some(PreparedPutAdditions::WithProjections(additions))
         } else {

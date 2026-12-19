@@ -2655,14 +2655,13 @@ server-conversion-no-rate-pair = { $v0 } sa nedá prepočítať na { $v1 }: jedn
 server-conversion-generated = '{ $v0 }' vypĺňa server pri uložení riadka.
 server-conversion-no-date = '{ $v0 }' potrebuje na prepočet dátum v '{ $v1 }'.
 server-conversion-replacement-unavailable = Pre { $v0 } nie je dostupný nový kurz. Pôvodný prepočet sa zachoval.
-server-conversion-group = Každý spoločný kurz musí mať vlastný názov. Sumy s kurzom „{ $v0 }“ musia mať rovnaký menový pár, stĺpec dátumu a nastavenie vlastníka.
+server-conversion-group = Skontrolujte kurz „{ $v0 }“. Vyberte zdrojovú a cieľovú menu a dátum alebo kurz vlastníka. Všetky sumy musia používať rovnakú zdrojovú menu.
 server-conversion-inherited = Ak chcete prevziať kurz „{ $v0 }“, použite rovnaký menový pár ako vlastník a nastavte kurz u vlastníka.
 server-conversion-dependent = Zdedený kurz v tabuľke „{ $v0 }“ používa skript alebo zápis do evidencie. Po zmene kurzu by výsledok už nebol aktuálny.
 server-conversion-calculation = Uloženie kurzu by zmenilo hodnotu v stĺpci „{ $v0 }“ po tom, čo ju použil skript alebo zápis do evidencie. Použite vo výpočte pôvodnú sumu alebo vypočítajte výsledok v samostatnom riadku.
 server-conversion-aggregate-waiting = Súvisiaca suma v tabuľke „{ $v0 }“ čaká na výmenný kurz. Pred výpočtom výsledku uložte chýbajúci prepočet.
 server-conversion-restore-children = Obnovte príslušné položky spolu s ich vlastníkom, aby sa ich výmenné kurzy zhodovali.
-server-conversion-group-removal = Pred odstránením sumy, ktorá určuje kurz „{ $v0 }“, odstráňte ostatné sumy používajúce tento kurz.
-server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.
+server-conversion-removal = Stĺpec „{ $v0 }“ nemožno odstrániť, kým od neho závisí stĺpec „{ $v1 }“.
 server-conversion-final = Pre { $v0 } už je uložený prepočet. Pred uložením skontrolujte a potvrďte navrhovanú zmenu.
 server-conversion-close-without-rate = { $v0 } riadkov do konca obdobia stále nemá kurz: { $v1 }. Pred uzavretím im zvoľte kurz.
 

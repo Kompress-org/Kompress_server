@@ -137,6 +137,18 @@ pub(crate) async fn store_field_validation(
         ));
     }
     if requirement_changed {
+        // A rate's date must always be present. Its accepted quote can be
+        // absent while awaiting a publication or in the target currency.
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM table_definition_rates
+                            WHERE ($2 AND rate_column_id = $1) OR (NOT $2 AND date_column_id = $1))",
+        ).bind(column_id).bind(validation.required).fetch_one(&mut **tx).await.map_err(crate::error::internal)? {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                if validation.required { "server-conversion-generated" } else { "server-template-bb9239aef9bc" },
+                &[("v0", alias)],
+            ));
+        }
         let restrictions = crate::capabilities::registry()
             .column_restrictions(&mut **tx, table_id)
             .await?;

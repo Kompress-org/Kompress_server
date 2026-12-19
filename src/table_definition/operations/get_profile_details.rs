@@ -394,31 +394,34 @@ pub async fn get_profile_details(
         }
     }
 
-    // The stored column JSON never carries a conversion: it lives in its own table.
-    let conversion_rows = sqlx::query_as::<_, (i64, String, String, Option<String>, String, String, bool)>(
-        "SELECT amount.table_definition_id, amount.display_name AS amount, converted.display_name AS converted,
-                converted.currency, date_column.display_name AS date_column, conversion.rate_group, conversion.inherit_owner_rate
+    // Resolve physical references back to their current public aliases.
+    let rates_by_column = sqlx::query_as::<_, (i64, String, String, String, String, String, String)>(
+        "SELECT selection.table_definition_id, selection.display_name, rate.target_currency,
+                COALESCE(rate.source_currency, ''), COALESCE(source.display_name, rate.source_currency_field, ''),
+                COALESCE(basis.display_name, ''), COALESCE(owner.display_name, '')
+         FROM table_definition_rates rate
+         JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+         LEFT JOIN table_definition_columns source ON source.id = rate.source_currency_column_id
+         LEFT JOIN table_definition_columns basis ON basis.id = rate.date_column_id
+         LEFT JOIN table_definition_columns owner ON owner.id = rate.owner_rate_column_id
+         WHERE selection.table_definition_id = ANY($1::bigint[])",
+    ).bind(visible_table_ids.as_slice()).fetch_all(db_pool).await.map_err(crate::error::internal)?
+        .into_iter().map(|(table_id, name, target_currency, source_currency, source_currency_column, date_column, owner_rate_column)| {
+            ((table_id, name), common::proto::kompress::table_definition::ExchangeRateDefinition {
+                target_currency, source_currency, source_currency_column, date_column, owner_rate_column,
+            })
+        }).collect::<HashMap<_, _>>();
+    let conversions_by_column = sqlx::query_as::<_, (i64, String, String, String)>(
+        "SELECT amount.table_definition_id, amount.display_name, converted.display_name, selection.display_name
          FROM table_definition_conversions conversion
          JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
-         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
+         JOIN table_definition_columns selection ON selection.id = conversion.rate_column_id
          WHERE amount.table_definition_id = ANY($1::bigint[])",
-    )
-    .bind(visible_table_ids.as_slice())
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load conversions: {error}")))?;
-    let mut conversions_by_column = HashMap::new();
-    for (table_id, amount, converted, currency, date_column, rate_group, inherit_owner_rate) in conversion_rows {
-        conversions_by_column.insert(
-            (table_id, amount),
-            common::proto::kompress::table_definition::ConversionDefinition {
-                column: converted,
-                target_currency: currency.unwrap_or_default(),
-                date_column, rate_group, inherit_owner_rate,
-            },
-        );
-    }
+    ).bind(visible_table_ids.as_slice()).fetch_all(db_pool).await.map_err(crate::error::internal)?
+        .into_iter().map(|(table_id, name, column, rate_column)| {
+            ((table_id, name), common::proto::kompress::table_definition::ConversionDefinition { column, rate_column })
+        }).collect::<HashMap<_, _>>();
 
     let rate_companion_rows = sqlx::query!(
         r#"SELECT table_definition_id, display_name, generated_role AS "generated_role!"
@@ -471,6 +474,7 @@ pub async fn get_profile_details(
                     ))
                 })?;
             for column in &mut columns {
+                column.exchange_rate = rates_by_column.get(&(rec.id, column.name.clone())).cloned();
                 column.conversion = conversions_by_column
                     .get(&(rec.id, column.name.clone()))
                     .cloned();
@@ -484,12 +488,13 @@ pub async fn get_profile_details(
             let mut column_semantics_by_name = columns
                 .iter()
                 .map(|column| {
-                    let semantics = column_semantics(
+                    let mut semantics = column_semantics(
                         &column.field_type,
                         generated_from
                             .and_then(|parents| parents.get(&column.name))
                             .map(String::as_str),
                     );
+                    if column.exchange_rate.is_some() { semantics.read_only = true; }
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
@@ -497,9 +502,9 @@ pub async fn get_profile_details(
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
                     semantics.read_only = matches!(role.as_str(), "converted" | "conversion")
-                        || conversions_by_column
+                        || rates_by_column
                             .get(&(rec.id, semantics.generated_from.clone()))
-                            .is_some_and(|conversion| conversion.inherit_owner_rate);
+                            .is_some_and(|rate| !rate.owner_rate_column.is_empty());
                 }
             }
             for (column_name, metadata) in module_semantics_by_table

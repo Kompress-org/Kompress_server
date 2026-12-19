@@ -61,6 +61,7 @@ pub(crate) fn typed_linked_value(
             ..Default::default()
         }),
         conversion: None,
+        exchange_rate: None,
         ledger_postings: Vec::new(),
         accounting: None,
     }
@@ -246,6 +247,13 @@ pub(crate) async fn record_reordered(
     save(tx, table_id, &recipe).await
 }
 
+pub(crate) fn rate_targets(columns: &[ColumnDeclaration]) -> HashMap<String, String> {
+    columns.iter().filter_map(|column| {
+        let rate = column.exchange_rate.as_ref()?;
+        Some((canonical_alias(&column.name), rate.target_currency.clone()))
+    }).collect()
+}
+
 fn replace(name: &mut String, old: &str, new: &str) {
     if canonical_alias(name) == canonical_alias(old) {
         *name = new.to_owned();
@@ -276,6 +284,15 @@ fn rename(
     modules: &CapabilityRegistry,
     linked: Option<&LinkedSource>,
 ) -> Result<(), Status> {
+    for column in &mut recipe.columns {
+        if let Some(rate) = &mut column.exchange_rate {
+            replace(&mut rate.date_column, old, new);
+            replace(&mut rate.source_currency_column, old, new);
+        }
+        if let Some(conversion) = &mut column.conversion {
+            replace(&mut conversion.rate_column, old, new);
+        }
+    }
     if let Some(index) = recipe.columns.iter().position(|column| {
         canonical_alias(&column.name) == canonical_alias(old)
     }) {
@@ -293,9 +310,6 @@ fn rename(
                 if let Some(date) = &mut posting.date_column {
                     replace(date, old, new);
                 }
-            }
-            if let Some(conversion) = &mut column.conversion {
-                replace(&mut conversion.date_column, old, new);
             }
             if let Some(currency) = &mut column.row_currency {
                 replace(&mut currency.column, old, new);
@@ -320,10 +334,8 @@ fn rename(
                     )));
                 }
             };
-            models::expand_generated_columns_with_modules(
-                vec![made],
-                &GeneratedAliases::default(),
-                modules,
+            models::expand_with_rate_targets(
+                vec![made], &GeneratedAliases::default(), modules, rate_targets(&recipe.columns),
             )
         };
         let old_columns = expand(&before)?;
@@ -423,6 +435,19 @@ pub(crate) async fn record_renamed(
         rename(&mut recipe, old, new, modules, linked.as_ref())?;
         save(tx, table_id, &recipe).await?;
     }
+    let inheritors = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT child.table_definition_id
+         FROM table_definition_rates rate JOIN table_definition_columns child ON child.id = rate.rate_column_id
+         WHERE rate.owner_rate_column_id = $1",
+    ).bind(column_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    for child in inheritors {
+        if let Some(mut recipe) = load_for_update(tx, child).await? {
+            for rate in recipe.columns.iter_mut().filter_map(|column| column.exchange_rate.as_mut()) {
+                replace(&mut rate.owner_rate_column, old, new);
+            }
+            save(tx, child, &recipe).await?;
+        }
+    }
     for (source_id, link) in incoming_links(tx, table_id).await? {
         if let Some(mut recipe) = load_for_update(tx, source_id).await? {
             rename_source(&mut recipe, &link, old, new);
@@ -499,27 +524,34 @@ mod tests {
                 source: CurrencySource { link_column: "Date".into(), source_column: "Date".into() },
             },
         });
-        amount.conversion = Some(ConversionDeclaration {
-            column: String::new(), target_currency: "EUR".into(), date_column: "Date".into(),
-            rate_group: String::new(), inherit_owner_rate: false,
+        let mut rate = ColumnDeclaration::new("Invoice", FieldType::Link("rate_evidence".into()));
+        rate.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
+        rate.exchange_rate = Some(common::blueprint::ExchangeRateDeclaration {
+            source_currency: String::new(), source_currency_column: "Date".into(),
+            target_currency: "EUR".into(), date_column: "Date".into(), owner_rate_column: String::new(),
         });
+        amount.conversion = Some(ConversionDeclaration { column: String::new(), rate_column: "Invoice".into() });
         amount.ledger_postings.push(LedgerPostingDeclaration {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
             direction: Default::default(),
         });
         let mut recipe = TableRecipe {
-            columns: vec![ColumnDeclaration::new("Date", FieldType::Date), amount, linked("Value", "Date", "Date")],
+            columns: vec![ColumnDeclaration::new("Date", FieldType::Date), amount, linked("Value", "Date", "Date"), rate],
             ..Default::default()
         };
         rename(&mut recipe, "date", "Changed", &crate::capabilities::registry(), None).unwrap();
         let amount = &recipe.columns[1];
         assert_eq!(recipe.columns[0].name, "Changed");
         assert_eq!(amount.row_currency.as_ref().unwrap().column, "Changed");
-        assert_eq!(amount.conversion.as_ref().unwrap().date_column, "Changed");
+        assert_eq!(recipe.columns[3].exchange_rate.as_ref().unwrap().date_column, "Changed");
+        assert_eq!(recipe.columns[3].exchange_rate.as_ref().unwrap().source_currency_column, "Changed");
         assert_eq!(amount.ledger_postings[0].link_column, "Changed");
         assert_eq!(amount.ledger_postings[0].date_column.as_deref(), Some("Changed"));
         assert_eq!(amount.ledger_postings[0].target_column, "Date");
         assert_eq!(recipe.columns[2].linked_value.as_ref().unwrap().source_column, "Date");
+        rename(&mut recipe, "Invoice", "Sale", &crate::capabilities::registry(), None).unwrap();
+        assert_eq!(recipe.columns[1].conversion.as_ref().unwrap().rate_column, "Sale");
+        assert_eq!(recipe.generated_aliases["Sale rate"], "Invoice rate");
         rename_source(&mut recipe, "Other link", "Date", "Ignored");
         assert_eq!(recipe.columns[1].ledger_postings[0].target_column, "Date");
         rename_source(&mut recipe, "Changed", "Date", "Remote");

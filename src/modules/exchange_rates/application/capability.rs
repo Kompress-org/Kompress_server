@@ -38,7 +38,7 @@ impl Capability for ExchangeRatesCapability {
 
     fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {
         request.columns.iter().any(|column| {
-            column.conversion.is_some()
+            column.conversion.is_some() || column.exchange_rate.is_some()
                 || self
                     .column_types()
                     .iter()

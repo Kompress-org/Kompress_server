@@ -73,13 +73,22 @@ pub(crate) struct ProjectionContract {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-pub(crate) struct ConversionContract {
-    pub amount_physical_column: String,
-    pub converted_physical_column: String,
-    pub link_physical_column: String,
-    pub date_physical_column: String,
-    pub rate_group: String,
-    pub inherit_owner_rate: bool,
+pub(crate) enum ConversionContract {
+    Rate {
+        rate_physical_column: String,
+        source_currency: Option<String>,
+        source_currency_column: Option<String>,
+        source_currency_field: Option<String>,
+        target_currency: String,
+        date_physical_column: Option<String>,
+        owner_rate_physical_column: Option<String>,
+    },
+    Amount {
+        amount_physical_column: String,
+        converted_physical_column: String,
+        link_physical_column: String,
+        rate_physical_column: String,
+    },
 }
 
 /// A column posting into a ledger column of the table one of its links
