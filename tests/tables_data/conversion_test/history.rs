@@ -72,7 +72,7 @@ impl Fixture {
     }
 
     async fn refresh(&self, id: i64, revision: i64) -> i64 {
-        let request = self.review(id, revision, vec![], &["Price"]);
+        let request = self.review(id, revision, vec![], &["Sale"]);
         let preview = self.preview(&request).await.unwrap();
         self.apply(request, preview).await.unwrap()
     }
@@ -133,16 +133,16 @@ async fn restore_changes_only_the_observation_and_never_reuses_a_proof() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn restoring_a_group_keeps_a_new_members_amount_on_the_historical_quote() {
+async fn restoring_a_rate_applies_the_historical_quote_to_a_later_amount() {
     let f = Fixture::new().await;
     f.grant_rates().await;
-    f.create("quotes", vec![quote_date(), inherited::grouped("USD", "Sale", false)])
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")])
         .await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
     let revision = f.refresh(id, revision).await;
-    let mut tax = inherited::grouped("USD", "Sale", false);
+    let mut tax = converted_price("USD", "Sale");
     tax.name = "Tax".into();
     server::table_definition::add_table_columns(
         &f.pool,
@@ -181,8 +181,8 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
         "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
          WHERE s.name = $1 AND t.table_name = 'quotes'",
     ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
-    let mode = "Price in EUR rate mode";
-    let rate = "Price in EUR rate";
+    let mode = "Sale rate mode";
+    let rate = "Sale rate";
     for (target, script) in [
         (mode, r#"(if #true "rate" "none")"#.to_owned()),
         (rate, format!(r#"(decimal "{automatic}")"#)),
@@ -210,7 +210,7 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("25"));
     let error = f.put("quotes", id, revision, vec![(rate, reset_cell())]).await.unwrap_err();
     assert_eq!(message_key(&error), "server-link-review-required");
-    let request = f.review(id, revision, vec![(rate, reset_cell())], &["Price"]);
+    let request = f.review(id, revision, vec![(rate, reset_cell())], &["Sale"]);
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().custom_rate_version, Some(2));
@@ -220,7 +220,7 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
     let revision = f.apply(request, preview).await.unwrap();
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
     f.put("custom_rates", automatic, 1, vec![("foreign_units", crate::common::decimal_cell("1.10"))]).await.unwrap();
-    let request = f.review(id, revision, vec![(rate, automatic_cell())], &["Price"]);
+    let request = f.review(id, revision, vec![(rate, automatic_cell())], &["Sale"]);
     let preview = f.preview(&request).await.unwrap();
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_version, Some(2));
     f.apply(request, preview).await.unwrap();
@@ -236,8 +236,8 @@ async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let mut row = quote_row("110.00");
     row.extend([
-        ("Price in EUR rate mode", text("rate")),
-        ("Price in EUR rate", link(rate)),
+        ("Sale rate mode", text("rate")),
+        ("Sale rate", link(rate)),
     ]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     f.put(
@@ -287,7 +287,7 @@ async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "4.40").await;
     let mut copy = f.duplicate_request(id, restored.row_revision);
     copy.data
-        .insert("Price in EUR rate mode".into(), text("none"));
+        .insert("Sale rate mode".into(), text("none"));
     let preview = f.duplicate_preview(&copy).await.unwrap();
     let after = preview.rows[0].conversions[0].after.as_ref().unwrap();
     assert!(after.custom_rate_record_id.is_none());
@@ -342,12 +342,12 @@ async fn restore_waiting_clears_the_receipt_without_accepting_the_now_available_
 #[serial_test::serial(db)]
 async fn duplicate_reprices_changed_selection_and_rejects_stale_refresh_and_generated_inputs() {
     let f = Fixture::new().await;
-    let mut price = converted_price("", "EUR");
+    let mut price = converted_price("", "Sale");
     price.row_currency = Some(RowCurrencyDefinition {
         fill: CurrencyFill::Manual as i32,
         ..Default::default()
     });
-    f.create("quotes", vec![quote_date(), price]).await.unwrap();
+    f.create("quotes", vec![quote_date(), rate("Sale", "", "EUR"), price]).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let mut row = quote_row("110.00");
     row.push(("currency", text("USD")));
@@ -361,7 +361,8 @@ async fn duplicate_reprices_changed_selection_and_rejects_stale_refresh_and_gene
     for (name, value) in [
         ("Price in EUR", money_cell("1.00", "EUR")),
         ("Price in EUR conversion", link(1)),
-        ("Price in EUR rate date", temporal_cell("2026-10-30")),
+        ("Sale", link(1)),
+        ("Sale rate date", temporal_cell("2026-10-30")),
     ] {
         request.data = f.row("quotes", vec![(name, value)]).data;
         assert_eq!(
@@ -377,8 +378,8 @@ async fn duplicate_reprices_changed_selection_and_rejects_stale_refresh_and_gene
         (vec![("Quote date", temporal_cell("2026-11-03"))], "25"),
         (
             vec![
-                ("Price in EUR rate mode", text("date")),
-                ("Price in EUR rate date", temporal_cell("2026-11-02")),
+                ("Sale rate mode", text("date")),
+                ("Sale rate date", temporal_cell("2026-11-02")),
             ],
             "25",
         ),
@@ -425,14 +426,14 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
     publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
     let mut row = quote_row("110.00");
     row.extend([
-        ("Price in EUR rate mode", text("date")),
-        ("Price in EUR rate date", temporal_cell("2026-11-02")),
+        ("Sale rate mode", text("date")),
+        ("Sale rate date", temporal_cell("2026-11-02")),
     ]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let edit = f.review(
         id,
         revision,
-        vec![("Price in EUR rate mode", text("none"))],
+        vec![("Sale rate mode", text("none"))],
         &[],
     );
     let preview = f.preview(&edit).await.unwrap();
@@ -443,7 +444,7 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
         crate::common::SingleColumnAliasChange {
             profile_name: f.profile.clone(),
             table_name: "quotes".into(),
-            old_column_name: "Price in EUR rate mode".into(),
+            old_column_name: "Sale rate mode".into(),
             new_column_name: "Selection".into(),
         },
     )
@@ -466,13 +467,13 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn restoring_or_duplicating_lines_cannot_keep_a_stale_owner_aggregate() {
-    use super::inherited::{grouped, line, owned};
+    use super::inherited::{from_owner, line, owned};
     use super::scripts::{script, total};
     let f = Fixture::new().await;
     f.grant_rates().await;
-    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false), total()])
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), total()])
         .await.unwrap();
-    owned(&f, "items", grouped("USD", "Sale", true)).await.unwrap();
+    owned(&f, "items", from_owner("Sale", "USD", "Sale")).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
     let (item, _) = f.post("items", line(id, "55.00")).await.unwrap();
@@ -497,13 +498,13 @@ async fn restoring_or_duplicating_lines_cannot_keep_a_stale_owner_aggregate() {
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn owner_restore_requires_its_items_and_a_duplicate_follows_its_new_owner() {
-    use super::inherited::{grouped, line, owned};
+    use super::inherited::{from_owner, line, owned};
     let f = Fixture::new().await;
     f.grant_rates().await;
-    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false)])
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")])
         .await
         .unwrap();
-    owned(&f, "items", grouped("USD", "Sale", true))
+    owned(&f, "items", from_owner("Sale", "USD", "Sale"))
         .await
         .unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;

@@ -7,7 +7,7 @@ use common::proto::kompress::common::{
     CellValue, CurrencyFill, cell_value::Kind,
 };
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, ConversionDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
+    ColumnDefinition, ConversionDefinition, ExchangeRateDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
     RowCurrencyDefinition,
 };
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
@@ -51,14 +51,26 @@ fn quote_date() -> ColumnDefinition {
     }
 }
 
-fn converted_price(currency: &str, target: &str) -> ColumnDefinition {
+fn rate(name: &str, source: &str, target: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        link_mode: common::proto::kompress::table_definition::LinkMode::Copied.into(),
+        exchange_rate: Some(ExchangeRateDefinition {
+            source_currency: source.into(),
+            source_currency_column: if source.is_empty() { "currency".into() } else { String::new() },
+            target_currency: target.into(),
+            date_column: "Quote date".into(),
+            owner_rate_column: String::new(),
+        }),
+        ..column(name, "link(rate_evidence)")
+    }
+}
+
+fn converted_price(currency: &str, rate_column: &str) -> ColumnDefinition {
     ColumnDefinition {
         currency: currency.into(),
         conversion: Some(ConversionDefinition {
             column: String::new(),
-            target_currency: target.into(),
-            date_column: "Quote date".into(),
-            ..Default::default()
+            rate_column: rate_column.into(),
         }),
         ..column("Price", "money")
     }
@@ -313,7 +325,9 @@ fn link(id: i64) -> CellValue {
 
 impl Fixture {
     async fn quotes(&self) {
-        self.create("quotes", vec![quote_date(), column("Note", "text"), converted_price("USD", "EUR")]).await.unwrap();
+        self.create("quotes", vec![
+            quote_date(), rate("Sale", "USD", "EUR"), column("Note", "text"), converted_price("USD", "Sale"),
+        ]).await.unwrap();
     }
 
     async fn custom(&self, date: &str, currency: &str, units: &str) -> i64 {
@@ -328,7 +342,7 @@ impl Fixture {
     async fn used_date(&self, id: i64) -> String {
         self.service.get_table_data(authorized(self.actor, GetTableDataRequest {
             profile_name: self.profile.clone(), table_name: "quotes".into(), id,
-        })).await.unwrap().into_inner().data["Price in EUR rate date"].clone()
+        })).await.unwrap().into_inner().data["Sale rate date"].clone()
     }
 }
 
@@ -347,9 +361,9 @@ async fn every_mode_converts_and_keeps_the_actual_rate_date() {
         ("date_and_rate", Some("2026-11-02"), Some(rate), "100", "2026-11-02"),
     ] {
         let mut row = quote_row("110.00");
-        row.push(("Price in EUR rate mode", text(mode)));
-        if let Some(date) = date { row.push(("Price in EUR rate date", temporal_cell(date))); }
-        if let Some(rate) = rate_id { row.push(("Price in EUR rate", link(rate))); }
+        row.push(("Sale rate mode", text(mode)));
+        if let Some(date) = date { row.push(("Sale rate date", temporal_cell(date))); }
+        if let Some(rate) = rate_id { row.push(("Sale rate", link(rate))); }
         let (id, revision) = f.post("quotes", row).await.unwrap();
         let stored = f.stored("quotes", id).await;
         assert_eq!(stored.0.as_deref(), Some(expected), "{mode}");
@@ -362,15 +376,11 @@ async fn every_mode_converts_and_keeps_the_actual_rate_date() {
 
 #[tokio::test]
 #[serial(db)]
-async fn adding_a_missing_group_amount_keeps_the_accepted_official_observation() {
+async fn filling_an_empty_amount_keeps_the_accepted_official_observation() {
     let f = Fixture::new().await;
-    let amount = |name: &str| {
-        let mut column = converted_price("USD", "EUR");
-        column.name = name.into();
-        column.conversion.as_mut().unwrap().rate_group = "Invoice".into();
-        column
-    };
-    f.create("quotes", vec![quote_date(), amount("Tax"), amount("Price")]).await.unwrap();
+    let price = converted_price("USD", "Invoice");
+    let tax = ColumnDefinition { name: "Tax".into(), ..price.clone() };
+    f.create("quotes", vec![quote_date(), rate("Invoice", "USD", "EUR"), tax, price]).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
     let original = f.stored("quotes", id).await;
@@ -391,8 +401,8 @@ async fn missing_publications_wait_and_retry_on_each_save() {
     f.quotes().await;
     for mode in ["none", "date"] {
         let mut row = quote_row("110");
-        row.push(("Price in EUR rate mode", text(mode)));
-        if mode == "date" { row.push(("Price in EUR rate date", temporal_cell("2026-11-02"))); }
+        row.push(("Sale rate mode", text(mode)));
+        if mode == "date" { row.push(("Sale rate date", temporal_cell("2026-11-02"))); }
         let (id, revision) = f.post("quotes", row).await.unwrap();
         assert_eq!(f.stored("quotes", id).await, (None, None));
         let revision = f.put("quotes", id, revision, vec![("Note", text("still waiting"))]).await.unwrap();
@@ -417,7 +427,7 @@ async fn company_acceptance_reviews_a_waiting_conversion_and_keeps_a_manual_copy
     enable_profile_modules(&f.pool, &f.profile, &["company_directory"]).await;
     f.grant_rates().await;
     f.create("quotes", vec![
-        quote_date(), converted_price("USD", "EUR"), column("Supplier", "link(company_directory)"),
+        quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), column("Supplier", "link(company_directory)"),
         ColumnDefinition {
             name: "Supplier name".into(),
             linked_value: Some(LinkedValueDefinition {
@@ -474,11 +484,11 @@ async fn company_acceptance_reviews_a_waiting_conversion_and_keeps_a_manual_copy
 
 #[tokio::test]
 #[serial(db)]
-async fn switching_a_waiting_group_to_automatic_clears_the_disabled_date() {
+async fn switching_a_waiting_rate_to_automatic_clears_the_disabled_date() {
     let f = Fixture::new().await;
-    let price = inherited::grouped("USD", "Sale", false);
+    let price = converted_price("USD", "Sale");
     let tax = ColumnDefinition { name: "Tax".into(), ..price.clone() };
-    f.create("quotes", vec![quote_date(), tax, price]).await.unwrap();
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), tax, price]).await.unwrap();
     let mut row = quote_row("110.00");
     row.extend([("Sale rate mode", text("date")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
@@ -515,9 +525,9 @@ async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
         ("date_and_rate", Some("2026-10-30"), Some(rate), "server-conversion-choice-date-mismatch"),
     ] {
         let mut row = quote_row("110");
-        row.push(("Price in EUR rate mode", text(mode)));
-        if let Some(date) = date { row.push(("Price in EUR rate date", temporal_cell(date))); }
-        if let Some(rate) = rate_id { row.push(("Price in EUR rate", link(rate))); }
+        row.push(("Sale rate mode", text(mode)));
+        if let Some(date) = date { row.push(("Sale rate date", temporal_cell(date))); }
+        if let Some(rate) = rate_id { row.push(("Sale rate", link(rate))); }
         let error = f.post("quotes", row).await.unwrap_err();
         assert_eq!(message_key(&error), key, "{mode}: {error}");
     }
@@ -537,7 +547,7 @@ async fn reading_a_saved_custom_quote_or_its_evidence_requires_the_custom_table(
     f.grant_rates().await;
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let mut row = quote_row("110.00");
-    row.extend([("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate))]);
+    row.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
     let (id, _) = f.post("quotes", row).await.unwrap();
     let service = ExchangeRateServiceImpl { db_pool: f.pool.pool().clone() };
     let lookup = ListConversionEvidenceRequest {
@@ -573,24 +583,24 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let other = f.custom("2026-10-30", "USD", "1.10").await;
     let mut row = quote_row("110");
-    row.extend([("Price in EUR rate mode", text("date_and_rate")),
-        ("Price in EUR rate date", temporal_cell("2026-11-02")), ("Price in EUR rate", link(rate))]);
+    row.extend([("Sale rate mode", text("date_and_rate")),
+        ("Sale rate date", temporal_cell("2026-11-02")), ("Sale rate", link(rate))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let stored = f.stored("quotes", id).await;
     for change in [
         ("Price", money_cell("220", "USD")),
         ("Quote date", temporal_cell("2026-11-03")),
-        ("Price in EUR rate mode", text("rate")),
-        ("Price in EUR rate date", temporal_cell("2026-10-30")),
+        ("Sale rate mode", text("rate")),
+        ("Sale rate date", temporal_cell("2026-10-30")),
     ] {
         let error = f.put("quotes", id, revision, vec![change]).await.unwrap_err();
         assert_eq!(message_key(&error), "server-conversion-final");
         assert_eq!(f.stored("quotes", id).await, stored);
     }
-    let error = f.put("quotes", id, revision, vec![("Price in EUR rate", link(other))]).await.unwrap_err();
+    let error = f.put("quotes", id, revision, vec![("Sale rate", link(other))]).await.unwrap_err();
     assert_eq!(message_key(&error), "server-link-review-required");
     f.grant_rates().await;
-    let request = f.review(id, revision, vec![("Price in EUR rate", link(other))], &[]);
+    let request = f.review(id, revision, vec![("Sale rate", link(other))], &[]);
     let error = f.preview(&request).await.unwrap_err();
     assert_eq!(message_key(&error), "server-conversion-choice-date-mismatch");
     assert_eq!(f.stored("quotes", id).await, stored);
@@ -600,8 +610,8 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
     let revision = f.apply(request, preview).await.unwrap();
     assert_eq!(f.stored("quotes", id).await, stored);
     let request = f.review(id, revision, vec![
-        ("Price in EUR rate", link(other)), ("Price in EUR rate mode", text("rate")),
-        ("Price in EUR rate date", CellValue { kind: Some(Kind::Empty(Default::default())) }),
+        ("Sale rate", link(other)), ("Sale rate mode", text("rate")),
+        ("Sale rate date", CellValue { kind: Some(Kind::Empty(Default::default())) }),
     ], &[]);
     let preview = f.preview(&request).await.unwrap();
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_record_id, Some(other));
@@ -610,7 +620,7 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
     assert_ne!(f.stored("quotes", id).await.1, stored.1);
 
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let request = f.review(id, revision, vec![("Price in EUR rate mode", text("none"))], &[]);
+    let request = f.review(id, revision, vec![("Sale rate mode", text("none"))], &[]);
     let preview = f.preview(&request).await.unwrap();
     let after = preview.conversions[0].after.as_ref().unwrap();
     assert_eq!(after.custom_rate_record_id, None);
@@ -668,16 +678,17 @@ async fn reviewed_amount_edits_keep_the_original_quote_and_preserve_even_a_recen
 
 #[tokio::test]
 #[serial(db)]
-async fn refresh_resolves_only_original_amount_aliases_and_binds_the_whole_group_quote() {
+async fn refresh_resolves_only_the_public_rate_alias_and_binds_all_its_amounts() {
     let f = Fixture::new().await;
     f.grant_rates().await;
-    let member = |name: &str| {
-        let mut amount = converted_price("USD", "EUR");
-        amount.name = name.to_owned();
-        amount.conversion.as_mut().unwrap().rate_group = "Invoice".into();
-        amount
+    let member = |name: &str| ColumnDefinition {
+        name: name.into(),
+        ..converted_price("USD", "Invoice")
     };
-    f.create("quotes", vec![quote_date(), member("Net"), member("Tax"), converted_price("USD", "EUR")]).await.unwrap();
+    f.create("quotes", vec![
+        quote_date(), rate("Invoice", "USD", "EUR"), member("Net"), member("Tax"),
+        rate("Payment", "USD", "EUR"), converted_price("USD", "Payment"),
+    ]).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let mut row = quote_row("110.00");
     row.extend([("Net", money_cell("110.00", "USD")), ("Tax", money_cell("22.00", "USD"))]);
@@ -687,9 +698,12 @@ async fn refresh_resolves_only_original_amount_aliases_and_binds_the_whole_group
     let renamed = &names["Quote date"];
     crate::common::set_single_column_alias(&f.pool, crate::common::SingleColumnAliasChange {
         profile_name: f.profile.clone(), table_name: "quotes".into(),
-        old_column_name: "Net".into(), new_column_name: renamed.clone(),
+        old_column_name: "Invoice".into(), new_column_name: renamed.clone(),
     }).await.unwrap();
-    for aliases in [&["unknown"][..], &["Net"], &[names["Net"].as_str()], &["Quote date"], &["Tax in EUR"], &["Invoice rate"], &["Tax", "TAX"]] {
+    for aliases in [
+        &["unknown"][..], &["Invoice"], &[names["Invoice"].as_str()], &["Net"], &["Tax"],
+        &["Quote date"], &["Tax in EUR"], &["Invoice rate"], &["Payment", "PAYMENT"],
+    ] {
         let invalid = f.review(id, revision, vec![], aliases);
         assert_eq!(f.preview(&invalid).await.unwrap_err().code(), Code::InvalidArgument);
     }
@@ -697,12 +711,12 @@ async fn refresh_resolves_only_original_amount_aliases_and_binds_the_whole_group
     let no_change = f.preview(&request).await.unwrap();
     assert_eq!(no_change.conversions.len(), 2);
     assert!(no_change.conversions.iter().all(|change| change.before == change.after));
-    let other = f.review(id, revision, vec![], &["Tax"]);
+    let other = f.review(id, revision, vec![], &["Payment"]);
     assert_eq!(f.apply(other, no_change).await.unwrap_err().code(), Code::Aborted);
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
     let stale = f.preview(&request).await.unwrap();
     assert_eq!(stale.conversions.len(), 2);
-    assert!(stale.conversions.iter().all(|change| change.rate_group == "Invoice"));
+    assert!(stale.conversions.iter().all(|change| change.rate_column == renamed.as_str()));
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "4.40").await;
     assert_eq!(f.apply(request.clone(), stale).await.unwrap_err().code(), Code::Aborted);
     assert_eq!(f.conversion_count().await, 3);
@@ -722,14 +736,14 @@ async fn refreshing_a_copied_rate_accepts_its_current_version_but_never_a_forged
     f.grant_rates().await;
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let mut row = quote_row("110.00");
-    row.extend([("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate))]);
+    row.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let tampered = f.review(id, revision, vec![
-        ("Price in EUR rate date", temporal_cell("2026-10-30")), ("Note", text("wrong date")),
+        ("Sale rate date", temporal_cell("2026-10-30")), ("Note", text("wrong date")),
     ], &[]);
     assert_eq!(message_key(&f.preview(&tampered).await.unwrap_err()), "server-conversion-generated");
     let cleared = f.review(id, revision, vec![
-        ("Price in EUR rate date", CellValue { kind: Some(Kind::Empty(Default::default())) }),
+        ("Sale rate date", CellValue { kind: Some(Kind::Empty(Default::default())) }),
     ], &[]);
     let preview = f.preview(&cleared).await.unwrap();
     assert!(preview.conversions.is_empty());
@@ -738,7 +752,7 @@ async fn refreshing_a_copied_rate_accepts_its_current_version_but_never_a_forged
     f.put("custom_rates", rate, 1, vec![("foreign_units", CellValue {
         kind: Some(Kind::Decimal("2.20".into())),
     })]).await.unwrap();
-    let request = f.review(id, revision, vec![], &["Price"]);
+    let request = f.review(id, revision, vec![], &["Sale"]);
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().custom_rate_version, Some(1));
@@ -756,7 +770,7 @@ async fn an_empty_review_can_accept_a_missing_publication_only_after_it_is_previ
     f.quotes().await;
     f.grant_rates().await;
     let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
-    let refresh = f.review(id, revision, vec![], &["Price"]);
+    let refresh = f.review(id, revision, vec![], &["Sale"]);
     let preview = f.preview(&refresh).await.unwrap();
     assert!(preview.conversions[0].waiting);
     assert!(preview.conversions[0].after.is_none());
@@ -782,13 +796,13 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
     };
     // No such date column.
     refused(
-        fixture.create("a", vec![converted_price("USD", "EUR")]).await,
+        fixture.create("a", vec![rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")]).await,
         "server-conversion-date",
     );
     // The date is optional, so a row could have no rate date.
     refused(
         fixture
-            .create("b", vec![column("Quote date", "date"), converted_price("USD", "EUR")])
+            .create("b", vec![column("Quote date", "date"), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")])
             .await,
         "server-conversion-date",
     );
@@ -799,7 +813,7 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
                 "c",
                 vec![
                     ColumnDefinition { required: true, ..column("Quote date", "text") },
-                    converted_price("USD", "EUR"),
+                    rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"),
                 ],
             )
             .await,
@@ -808,7 +822,7 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
     // One side must be the accounting currency.
     refused(
         fixture
-            .create("d", vec![quote_date(), converted_price("USD", "CZK")])
+            .create("d", vec![quote_date(), rate("Sale", "USD", "CZK"), converted_price("USD", "Sale")])
             .await,
         "server-conversion-target",
     );
@@ -819,7 +833,8 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
                 "e",
                 vec![
                     quote_date(),
-                    ColumnDefinition { field_type: "text".into(), ..converted_price("", "EUR") },
+                    rate("Sale", "USD", "EUR"),
+                    ColumnDefinition { field_type: "text".into(), ..converted_price("", "Sale") },
                 ],
             )
             .await,
@@ -832,7 +847,9 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
 async fn the_columns_of_a_conversion_cannot_be_removed_from_under_it() {
     let fixture = Fixture::new().await;
     fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
+        .create("quotes", vec![
+            column("Note", "text"), quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"),
+        ])
         .await
         .unwrap();
     let ids: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
@@ -868,11 +885,14 @@ async fn the_columns_of_a_conversion_cannot_be_removed_from_under_it() {
         let refused = remove(vec![ids[name]], 1).await.unwrap_err();
         assert_eq!(message_key(&refused), "server-template-bd9e8dec00e8", "{name}: {refused:?}");
     }
-    // All of it together is fine, and frees the date.
-    remove(vec![ids["Price"], ids["Price in EUR"], ids["Price in EUR conversion"], ids["Price in EUR rate mode"], ids["Price in EUR rate date"], ids["Price in EUR rate"]], 1)
-        .await
-        .unwrap();
-    remove(vec![ids["Quote date"]], 2).await.unwrap();
+    let selection = vec![ids["Sale"], ids["Sale rate mode"], ids["Sale rate date"], ids["Sale rate"]];
+    let refused = remove(selection.clone(), 1).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-conversion-removal");
+    remove(vec![ids["Price"], ids["Price in EUR"], ids["Price in EUR conversion"]], 1).await.unwrap();
+    let refused = remove(vec![ids["Quote date"]], 2).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-conversion-removal");
+    remove(selection, 2).await.unwrap();
+    remove(vec![ids["Quote date"]], 3).await.unwrap();
 }
 
 #[tokio::test]
@@ -890,7 +910,7 @@ async fn a_conversion_needs_the_exchange_rates_module_and_keeps_it_on() {
     let definition = PostTableDefinitionRequest {
         profile_name: profile.clone(),
         table_name: "quotes".into(),
-        columns: vec![quote_date(), converted_price("USD", "EUR")],
+        columns: vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")],
         ..Default::default()
     };
     let refused = post_table_definition(&fixture.pool, definition.clone()).await.unwrap_err();
@@ -931,7 +951,7 @@ async fn a_conversion_needs_the_exchange_rates_module_and_keeps_it_on() {
 async fn an_imported_row_converts_like_a_saved_one() {
     let fixture = Fixture::new().await;
     fixture
-        .create("quotes", vec![quote_date(), converted_price("USD", "EUR")])
+        .create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")])
         .await
         .unwrap();
     publish_ecb_rate(&fixture.pool, "2026-10-30", "USD", "1.10").await;
@@ -1019,12 +1039,12 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
     use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
 
     let fixture = Fixture::new().await;
-    fixture.create("quotes", vec![quote_date(), converted_price("USD", "EUR")]).await.unwrap();
+    fixture.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")]).await.unwrap();
     let (waiting_id, revision) = fixture.post("quotes", quote_row("110.00")).await.unwrap();
     assert_eq!(fixture.stored("quotes", waiting_id).await, (None, None));
     let rate = fixture.custom("2026-11-02", "USD", "1.10").await;
     let mut filled = quote_row("220.00");
-    filled.extend([("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate))]);
+    filled.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
     let (filled_id, _) = fixture.post("quotes", filled).await.unwrap();
     let service = ExchangeRateServiceImpl { db_pool: fixture.pool.pool().clone() };
     let request = || authorized(fixture.actor, WaitingConversionsRequest { profile_name: fixture.profile.clone() });
@@ -1037,6 +1057,7 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
     assert_eq!(row.table_name, "quotes");
     assert_eq!(row.record_id, waiting_id);
     assert_ne!(row.record_id, filled_id);
+    assert_eq!(row.rate_column, "Sale");
     assert_eq!(row.amount_column_name, "Price");
     assert_eq!(row.amount.as_ref().unwrap().amount, "110.00");
     assert_eq!(row.amount.as_ref().unwrap().currency, "USD");
@@ -1078,13 +1099,13 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
 #[serial(db)]
 async fn changing_written_row_currency_requires_a_review_and_a_matching_pair() {
     let f = Fixture::new().await;
-    let mut price = converted_price("", "EUR");
+    let mut price = converted_price("", "Sale");
     price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
-    f.create("quotes", vec![quote_date(), price]).await.unwrap();
+    f.create("quotes", vec![quote_date(), rate("Sale", "", "EUR"), price]).await.unwrap();
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let (id, revision) = f.post("quotes", vec![
         ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("110", "USD")), ("currency", text("USD")),
-        ("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate)),
+        ("Sale rate mode", text("rate")), ("Sale rate", link(rate)),
     ]).await.unwrap();
     let before = f.stored("quotes", id).await;
     let error = f.put("quotes", id, revision, vec![("Price", money_cell("110", "CZK")), ("currency", text("CZK"))]).await.unwrap_err();
@@ -1096,7 +1117,7 @@ async fn changing_written_row_currency_requires_a_review_and_a_matching_pair() {
     ], &[]);
     assert_eq!(message_key(&f.preview(&request).await.unwrap_err()), "server-conversion-choice-pair");
     let czk = f.custom("2026-11-02", "CZK", "25").await;
-    request.update.as_mut().unwrap().data.insert("Price in EUR rate".into(), link(czk));
+    request.update.as_mut().unwrap().data.insert("Sale rate".into(), link(czk));
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().original.as_ref().unwrap().currency, "USD");
@@ -1113,11 +1134,11 @@ async fn rate_companions_keep_their_roles_under_public_aliases() {
     let f = Fixture::new().await;
     post_table_definition(&f.pool, PostTableDefinitionRequest {
         profile_name: f.profile.clone(), table_name: "quotes".into(),
-        columns: vec![quote_date(), converted_price("USD", "EUR")],
+        columns: vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")],
         generated_aliases: vec![
-            GeneratedColumnAlias { generated_name: "Price in EUR rate mode".into(), alias: "11".into() },
-            GeneratedColumnAlias { generated_name: "Price in EUR rate date".into(), alias: "Publication".into() },
-            GeneratedColumnAlias { generated_name: "Price in EUR rate".into(), alias: "Saved quote".into() },
+            GeneratedColumnAlias { generated_name: "Sale rate mode".into(), alias: "11".into() },
+            GeneratedColumnAlias { generated_name: "Sale rate date".into(), alias: "Publication".into() },
+            GeneratedColumnAlias { generated_name: "Sale rate".into(), alias: "Saved quote".into() },
         ],
         ..Default::default()
     }).await.unwrap();
@@ -1130,7 +1151,7 @@ async fn rate_companions_keep_their_roles_under_public_aliases() {
         assert_eq!(column.generated_role, role as i32);
         assert!(column.generated);
         assert!(!column.read_only);
-        assert_eq!(column.generated_from, "Price");
+        assert_eq!(column.generated_from, "Sale");
     }
     let mut row = quote_row("110");
     row.extend([("11", text("date")), ("Publication", temporal_cell("2026-11-03"))]);
@@ -1143,11 +1164,11 @@ async fn rate_companions_keep_their_roles_under_public_aliases() {
 #[serial(db)]
 async fn saved_rates_convert_in_the_reverse_direction_too() {
     let f = Fixture::new().await;
-    f.create("quotes", vec![quote_date(), converted_price("EUR", "USD")]).await.unwrap();
+    f.create("quotes", vec![quote_date(), rate("Sale", "EUR", "USD"), converted_price("EUR", "Sale")]).await.unwrap();
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let (id, _) = f.post("quotes", vec![
         ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("100", "EUR")),
-        ("Price in USD rate mode", text("rate")), ("Price in USD rate", link(rate)),
+        ("Sale rate mode", text("rate")), ("Sale rate", link(rate)),
     ]).await.unwrap();
     let stored = f.stored_as("quotes", id, "Price in USD").await;
     assert_eq!(stored.0.as_deref(), Some("110"));
@@ -1158,9 +1179,9 @@ async fn saved_rates_convert_in_the_reverse_direction_too() {
 #[serial(db)]
 async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
     let f = Fixture::new().await;
-    let mut price = converted_price("", "EUR");
+    let mut price = converted_price("", "Sale");
     price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
-    f.create("quotes", vec![quote_date(), price]).await.unwrap();
+    f.create("quotes", vec![quote_date(), rate("Sale", "", "EUR"), price]).await.unwrap();
     let (id, revision) = f.post("quotes", vec![
         ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("950", "EUR")), ("currency", text("EUR")),
     ]).await.unwrap();
@@ -1174,7 +1195,7 @@ async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
 async fn nobody_writes_the_generated_value_or_proof() {
     let f = Fixture::new().await;
     f.quotes().await;
-    for change in [("Price in EUR", money_cell("1", "EUR")), ("Price in EUR conversion", link(1))] {
+    for change in [("Price in EUR", money_cell("1", "EUR")), ("Price in EUR conversion", link(1)), ("Sale", link(1))] {
         let mut row = quote_row("110");
         row.push(change);
         let error = f.post("quotes", row).await.unwrap_err();
@@ -1193,7 +1214,7 @@ async fn empty_save_settlement_preserves_a_copied_conversion_automatically() {
         PostTableDefinitionRequest {
             profile_name: f.profile.clone(),
             table_name: "quotes".into(),
-            columns: vec![quote_date(), converted_price("USD", "EUR")],
+            columns: vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")],
             row_display_columns: vec!["Price in EUR".into()],
             ..Default::default()
         },

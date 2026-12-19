@@ -511,10 +511,18 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     definition.columns.extend([
         ColumnDefinition { name: "Quote date".into(), field_type: "date".into(), required: true, ..Default::default() },
         ColumnDefinition {
+            name: "Sale".into(), field_type: "link(rate_evidence)".into(),
+            link_mode: common::proto::kompress::table_definition::LinkMode::Copied.into(),
+            exchange_rate: Some(common::proto::kompress::table_definition::ExchangeRateDefinition {
+                source_currency: "USD".into(), target_currency: "EUR".into(), date_column: "Quote date".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ColumnDefinition {
             name: "Price".into(), field_type: "money".into(), currency: "USD".into(),
             conversion: Some(common::proto::kompress::table_definition::ConversionDefinition {
-                column: String::new(), target_currency: "EUR".into(), date_column: "Quote date".into(),
-                ..Default::default()
+                column: String::new(), rate_column: "Sale".into(),
             }),
             ..Default::default()
         },
@@ -527,8 +535,8 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     request.data.extend([
         ("Quote date".into(), temporal("2026-08-13")),
         ("Price".into(), money_cell("100", "USD")),
-        ("Price in EUR rate mode".into(), text("rate")),
-        ("Price in EUR rate".into(), crate::common::link_cell(first_rate)),
+        ("Sale rate mode".into(), text("rate")),
+        ("Sale rate".into(), crate::common::link_cell(first_rate)),
     ]);
     let posted = post_accounting_table_data_idempotent_for_timezone(
         &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
@@ -541,7 +549,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let update = PutTableDataRequest {
         profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
         expected_revision: posted.row_revision,
-        data: HashMap::from([("Price in EUR rate".into(), crate::common::link_cell(second_rate))]),
+        data: HashMap::from([("Sale rate".into(), crate::common::link_cell(second_rate))]),
     };
     let writer = crate::common::data_writer(&f.pool, &f.profile_name).await;
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')")
@@ -576,7 +584,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let second_proof: i64 = read.data["Price in EUR conversion"].parse().unwrap();
     assert_ne!(first_proof, second_proof);
     assert_eq!(read.data["Price in EUR"], "25.00");
-    assert_eq!(read.data["Price in EUR rate date"], "2026-08-11");
+    assert_eq!(read.data["Sale rate date"], "2026-08-11");
     assert_eq!(read.data["row_revision"], updated.row_revision.to_string());
     assert!(f.conversion_exists(first_proof).await);
     assert!(f.conversion_exists(second_proof).await);

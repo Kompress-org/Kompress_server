@@ -3,7 +3,7 @@ use common::proto::kompress::exchange_rates::{
     CustomRateUsageState as State, ListCustomRateUsageRequest, ListCustomRateUsageResponse,
     exchange_rate_service_server::ExchangeRateService,
 };
-use inherited::{grouped, line, owned};
+use inherited::{from_owner, line, owned};
 use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
 use server::tables_data::{freeze_row, retire_row, seal_row};
 
@@ -28,13 +28,13 @@ async fn list(
 }
 
 async fn shared(f: &Fixture) {
-    let mut tax = grouped("USD", "Sale", false);
+    let mut tax = converted_price("USD", "Sale");
     tax.name = "Tax".into();
     f.create(
         "quotes",
         vec![
             quote_date(),
-            grouped("USD", "Sale", false),
+            rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"),
             tax,
             column("Note", "text"),
         ],
@@ -99,12 +99,12 @@ async fn shared_proofs_follow_the_accepted_rate_only_after_confirmation() {
         assert_eq!((row.record_id, row.row_revision), (id, revision));
         assert_eq!(row.state(), State::Editable);
         let [price, tax] = row.amounts.as_slice() else {
-            panic!("the group was split")
+            panic!("the amounts sharing a rate were split")
         };
         assert_eq!(&price.amount_column, alias);
         assert_eq!(tax.amount_column, "Tax");
         for amount in [price, tax] {
-            assert_eq!(amount.rate_group, "Sale");
+            assert_eq!(amount.rate_column, "Sale");
             assert!(amount.refreshable && !amount.inherit_owner_rate);
             assert_eq!(amount.custom_rate_version, accepted);
         }
@@ -128,7 +128,7 @@ async fn shared_proofs_follow_the_accepted_rate_only_after_confirmation() {
     let changed = list(&f, rate, ("", 0)).await.unwrap();
     assert_eq!(changed.current_rate_version, 2);
     check(&changed, 1, revision);
-    let request = f.review(id, revision, vec![], &[alias]);
+    let request = f.review(id, revision, vec![], &["Sale"]);
     let preview = f.preview(&request).await.unwrap();
     assert_eq!(preview.conversions.len(), 2);
     assert_eq!(list(&f, rate, ("", 0)).await.unwrap(), changed);
@@ -192,7 +192,7 @@ async fn inherited_proofs_follow_owner_locks_seals_and_retirement() {
     let f = Fixture::new().await;
     f.grant_rates().await;
     shared(&f).await;
-    owned(&f, "items", grouped("USD", "Sale", true))
+    owned(&f, "items", from_owner("Sale", "USD", "Sale"))
         .await
         .unwrap();
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
@@ -328,13 +328,16 @@ async fn locking_one_proof_blocks_the_shared_selector_only() {
 
     let f = Fixture::new().await;
     f.grant_rates().await;
-    let mut tax = grouped("USD", "Sale", false);
+    let mut tax = converted_price("USD", "Sale");
     tax.name = "Tax".into();
-    let mut fee = converted_price("USD", "EUR");
+    let mut fee = converted_price("USD", "Payment");
     fee.name = "Fee".into();
     f.create(
         "quotes",
-        vec![quote_date(), grouped("USD", "Sale", false), tax, fee],
+        vec![
+            quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), tax,
+            rate("Payment", "USD", "EUR"), fee,
+        ],
     )
     .await
     .unwrap();
@@ -342,8 +345,8 @@ async fn locking_one_proof_blocks_the_shared_selector_only() {
     let mut data = sale(rate);
     data.extend([
         ("Fee", money_cell("5.00", "USD")),
-        ("Fee in EUR rate mode", text("rate")),
-        ("Fee in EUR rate", link(rate)),
+        ("Payment rate mode", text("rate")),
+        ("Payment rate", link(rate)),
     ]);
     let (id, _) = f.post("quotes", data).await.unwrap();
     let names = load_display_to_physical_map(&f.pool, &f.profile, "quotes").await;
