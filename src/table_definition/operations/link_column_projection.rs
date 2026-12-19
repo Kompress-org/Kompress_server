@@ -437,6 +437,9 @@ async fn resolve_source_column(
     source_table: String,
     _source_schema: String,
 ) -> Result<ResolvedProjection, Status> {
+    if common::alias::canonical_table_name(&source_table) == common::company_registry::DIRECTORY_TABLE {
+        projection.mode = common::proto::kompress::table_definition::LinkMode::Copied;
+    }
     projection.source_column =
         resolve_stored_display_name(tx, target_table_id, &projection.source_column)
             .await?

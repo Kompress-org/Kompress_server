@@ -27,6 +27,8 @@ pub(super) use notifications::{Pending, watch};
 
 struct Link {
     column_id: i64,
+    directory: i64,
+    version_column: String,
     schema_id: i64,
     table_id: i64,
     relation: String,
@@ -65,10 +67,20 @@ async fn resolve(
     if modules.contains(companies_cz::MODULE) {
         sources.push(CompanySource::CzechAres as i32);
     }
+    let (directory, version_column): (i64, String) = sqlx::query_as(
+        "SELECT linked_table_id, version_column_name FROM table_definition_links
+         WHERE column_id = $1 AND mode = $2
+           AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1)",
+    ).bind(column.id).bind(common::proto::kompress::table_definition::LinkMode::Copied as i16)
+        .fetch_optional(&mut *connection).await.map_err(db)?
+        .ok_or_else(|| Status::failed_precondition("Expected a versioned company reference"))?;
+    let storage = table_source::load(connection, id).await?;
     Ok(Link {
+        directory,
+        version_column,
         schema_id: table.schema_id,
         table_id: id,
-        relation: table_source::load(connection, id).await?.read_sql(),
+        relation: format!("(SELECT * FROM {} WHERE {})", storage.physical_relation(), storage.scope_predicate()),
         column: physical.to_owned(),
         column_id: column.id,
         sources,
@@ -79,7 +91,11 @@ async fn resolve(
 struct Saved {
     id: i64,
     revision: i64,
-    snapshot: i64,
+    company_id: i64,
+    accepted: i64,
+    latest: i64,
+    latest_hash: String,
+    refused: bool,
     key: CompanyKey,
     hash: String,
     current: CompanyDetails,
@@ -128,8 +144,18 @@ async fn read_page(
     limit: usize,
 ) -> Result<Vec<Saved>, Status> {
     let sql = format!(
-        "SELECT r.id AS record_id, r.row_revision AS revision, d.*
+        "SELECT r.id AS record_id, r.row_revision AS revision, d.version AS latest_version,
+                d.content_hash AS latest_hash, accepted.*,
+                EXISTS (
+                    SELECT 1 FROM company_update_refusals f
+                    WHERE f.column_id = $9 AND f.row_id = r.id AND f.company_id = d.id
+                      AND f.accepted_version = r.{version} AND f.proposed_version = d.version
+                ) AS refused
         FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
+        LEFT JOIN table_row_versions v ON v.table_definition_id = $8 AND v.source_row_id = d.id
+            AND v.version_number = r.{version}
+        CROSS JOIN LATERAL jsonb_populate_record(NULL::company_directory,
+            CASE WHEN d.version = r.{version} THEN to_jsonb(d) ELSE v.snapshot END) accepted
         WHERE NOT r.deleted AND NOT d.deleted AND d.source = ANY($2)
           AND r.id > $3 AND ($4::bigint[] IS NULL OR r.id = ANY($4))
           AND NOT EXISTS (
@@ -138,7 +164,7 @@ async fn read_page(
                 AND (held.lock_level IN ('frozen', 'sealed') OR $7 = ANY(held.locked_columns))
           )
         ORDER BY r.id LIMIT $5",
-        link.relation, quote_identifier(&link.column)
+        link.relation, quote_identifier(&link.column), version = quote_identifier(&link.version_column)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(link.schema_id)
@@ -148,6 +174,8 @@ async fn read_page(
         .bind(limit as i64)
         .bind(link.table_id)
         .bind(&link.column)
+        .bind(link.directory)
+        .bind(link.column_id)
         .fetch_all(connection)
         .await
         .map_err(db)?;
@@ -157,13 +185,18 @@ async fn read_page(
             source: row.try_get("source").map_err(db)?,
             id: row.try_get("source_id").map_err(db)?,
         };
+        let current = details(&row)?;
         saved.push(Saved {
             id: row.try_get("record_id").map_err(db)?,
             revision: row.try_get("revision").map_err(db)?,
-            snapshot: row.try_get("id").map_err(db)?,
+            company_id: row.try_get("id").map_err(db)?,
+            accepted: row.try_get("version").map_err(db)?,
+            latest: row.try_get("latest_version").map_err(db)?,
+            latest_hash: row.try_get("latest_hash").map_err(db)?,
+            refused: row.try_get("refused").map_err(db)?,
             key,
-            hash: row.try_get("content_hash").map_err(db)?,
-            current: details(&row)?,
+            hash: content_hash(&current)?,
+            current,
         });
     }
     Ok(saved)
@@ -332,15 +365,22 @@ fn preview(
     let outcome = match lookup {
         Some(Lookup::Found(company)) => {
             let hash = content_hash(company)?;
-            if hash == row.hash {
+            if row.refused || hash == row.hash {
                 return Ok(None);
+            }
+            if hash != row.latest_hash || row.latest <= row.accepted {
+                // A provider change raced the scan. Never offer an unversioned value.
+                update.outcome = CompanyCheckOutcome::Unavailable.into();
+                return Ok(Some(update));
             }
             update.changed_fields = changed_fields(&row.current, company);
             update.proposed = Some(company.clone());
             update.proposal = Some(CompanyUpdateProposal {
                 row_id: row.id,
                 expected_revision: row.revision,
-                expected_snapshot_id: row.snapshot,
+                company_id: row.company_id,
+                accepted_version: row.accepted,
+                proposed_version: row.latest,
                 proposed_content_hash: hash,
                 column_id,
             });
@@ -430,7 +470,6 @@ impl Writer<'_> {
         }
     }
 
-    // A competing snapshot insert can invalidate the serializable snapshot.
     // Reopen the transaction and recheck the link and revision on every attempt.
     async fn save_attempt(
         &self,
@@ -450,22 +489,40 @@ impl Writer<'_> {
             return Ok(None);
         }
         let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {} r WHERE r.id = $1 AND NOT r.deleted AND r.row_revision = $2 AND r.{} = $3)",
-            link.relation, quote_identifier(&link.column)
+            "SELECT r.id FROM {} r JOIN company_directory d ON d.id = r.{} AND d.schema_id = $1
+             WHERE r.id = $2 AND NOT r.deleted AND r.row_revision = $3 AND d.id = $4
+               AND r.{} = $5 AND d.version = $6 AND d.content_hash = $7 AND NOT d.deleted
+               AND NOT EXISTS (SELECT 1 FROM table_row_locks held
+                   WHERE held.table_definition_id = $9 AND held.row_id = r.id
+                     AND (held.lock_level IN ('frozen', 'sealed') OR $10 = ANY(held.locked_columns)))
+               AND NOT EXISTS (SELECT 1 FROM company_update_refusals f
+                   WHERE f.column_id = $8 AND f.row_id = r.id AND f.company_id = d.id
+                     AND f.accepted_version = $5 AND f.proposed_version = $6)
+             FOR UPDATE OF r FOR SHARE OF d",
+            link.relation, quote_identifier(&link.column), quote_identifier(&link.version_column),
         );
-        let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(row.id)
-            .bind(row.revision)
-            .bind(row.snapshot)
-            .fetch_one(batch.connection())
-            .await
-            .map_err(db)?;
-        if !matches {
+        let matches = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(link.schema_id).bind(row.id).bind(row.revision).bind(row.company_id)
+            .bind(row.accepted).bind(row.latest).bind(content_hash(company)?).bind(column_id)
+            .bind(link.table_id).bind(&link.column)
+            .fetch_optional(batch.connection()).await.map_err(db)?;
+        if matches.is_none() {
             return Ok(None);
         }
-        let id = store_snapshot(batch.connection(), link.schema_id, &row.key, company).await?;
+        let id = row.company_id;
+        if approval.keep_current {
+            sqlx::query(
+                "INSERT INTO company_update_refusals (column_id, row_id, company_id, accepted_version, proposed_version)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (column_id, row_id) DO UPDATE SET company_id = EXCLUDED.company_id,
+                     accepted_version = EXCLUDED.accepted_version, proposed_version = EXCLUDED.proposed_version",
+            ).bind(column_id).bind(row.id).bind(id).bind(row.accepted).bind(row.latest)
+                .execute(batch.connection()).await.map_err(db)?;
+            batch.commit().await?;
+            return Ok(Some(id));
+        }
         let value = CellValue {
-            kind: Some(cell_value::Kind::Link(LinkValue { id, version: None })),
+            kind: Some(cell_value::Kind::Link(LinkValue { id, version: Some(row.latest) })),
         };
         let update = PutTableDataRequest {
             profile_name: self.target.profile_name.clone(),
@@ -572,8 +629,14 @@ pub(super) async fn apply(
                 match writer.save(approval, row, company, link.column_id).await {
                     Ok(None) => CompanyApplyOutcome::Stale,
                     Ok(Some(id)) => {
-                        result.snapshot_id = id;
-                        CompanyApplyOutcome::Applied
+                        result.company_id = id;
+                        if approval.keep_current {
+                            result.version = row.accepted;
+                            CompanyApplyOutcome::Kept
+                        } else {
+                            result.version = row.latest;
+                            CompanyApplyOutcome::Applied
+                        }
                     }
                     Err(error) => {
                         result.error_message = error.message().to_owned();
@@ -602,7 +665,8 @@ mod tests {
         let mut page = RegistryPage::default();
         page.companies.insert(key.clone(), Lookup::Found(CompanyDetails::default()));
         let plain = Saved {
-            id: 1, revision: 1, snapshot: 1, key, hash: String::new(), current: CompanyDetails::default(),
+            id: 1, revision: 1, company_id: 1, accepted: 1, latest: 1, latest_hash: String::new(),
+            refused: false, key, hash: String::new(), current: CompanyDetails::default(),
         };
         let mut saved = plain.clone();
         saved.current.tax_id = "123".into();
@@ -634,10 +698,14 @@ mod tests {
             status: CompanyStatus::Active.into(),
             ..Default::default()
         };
-        let row = Saved {
+        let mut row = Saved {
             id: 12,
             revision: 3,
-            snapshot: 45,
+            company_id: 45,
+            accepted: 2,
+            latest: 3,
+            latest_hash: String::new(),
+            refused: false,
             key: CompanyKey {
                 source: CompanySource::CzechAres.into(),
                 id: current.registration_number.clone(),
@@ -652,6 +720,7 @@ mod tests {
             ..current
         };
         let hash = content_hash(&updated).unwrap();
+        row.latest_hash = hash.clone();
         let change = preview(4, &row, Some(&Lookup::Found(updated)))
             .unwrap()
             .unwrap();

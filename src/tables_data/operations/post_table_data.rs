@@ -776,8 +776,10 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    let mut link_writes =
-        super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None).await?;
+    let accepted = super::link_projections::extract_accepted_versions(&mut data, &stored_columns)?;
+    let mut link_writes = super::link_projections::resolve_writes_with_versions(
+        &mut *tx, table_def.id, &data, None, &accepted,
+    ).await?;
     if let Some(plan) = restore_terms {
         plan.prepare(&mut link_writes, &data, &data)?;
     }

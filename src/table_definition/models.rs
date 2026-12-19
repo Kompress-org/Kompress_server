@@ -632,6 +632,10 @@ pub(crate) fn expand_generated_columns_with_modules(
                 &[("v0", format!("{}", column.field_type))],
             ));
         }
+        let mut column = column;
+        if crate::modules::company_directory::is_company_link(&column.field_type) {
+            column.link_mode = LinkMode::Copied;
+        }
         let field_type = column.field_type.clone();
         let source_name = column.name.clone();
         if let Some(domain_columns) = modules.expand_column(

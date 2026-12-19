@@ -169,6 +169,19 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let unchanged_revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
         .bind(response.id).fetch_one(&pool).await.unwrap();
     assert_eq!(unchanged_revision, revision);
+    // A delayed provider response cannot replace a newer ARES observation.
+    let key = selection.key.as_ref().unwrap();
+    let original = response.details.as_ref().unwrap();
+    let renamed = CompanyDetails { name: "Newer ARES name".into(), ..original.clone() };
+    let schema = sqlx::query_scalar("SELECT schema_id FROM company_directory WHERE id = $1")
+        .bind(response.id).fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let changed = store_company(&mut tx, "company_test", schema, key, &renamed, Some(1)).await.unwrap();
+    assert_eq!(changed, (response.id, 2));
+    assert_eq!(store_company(&mut tx, "company_test", schema, key, &renamed, Some(1)).await.unwrap(), changed);
+    let stale = store_company(&mut tx, "company_test", schema, key, original, Some(1)).await.unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::Aborted);
+    tx.commit().await.unwrap();
     for (directory, source, id, country) in [
         (
             CompanyDirectory::Cz,

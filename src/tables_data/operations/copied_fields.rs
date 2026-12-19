@@ -514,6 +514,7 @@ pub(super) async fn restore(
             return Err(unsupported());
         }
         let root_changed = previous != current;
+        let company = crate::modules::company_directory::is_company_link(&link.field_type);
         if root.mode == LinkMode::Copied && root_changed {
             plan.changed.insert(root.column.clone());
             let details = |position: &LinkPosition| source_details(position, "", None, None);
@@ -525,7 +526,12 @@ pub(super) async fn restore(
                 // A retained field may have inherited the current link's
                 // default. Give it its own pin before replacing that default.
                 plan.retained.insert(term.output.clone(), manual.get(&term.output).cloned());
-                let retained = if root_changed {
+                let retained = if root_changed && company {
+                    // New fields follow the restored company as a unit.
+                    // A kept incompatible field requires keeping its link too.
+                    if keep.contains(&term.output_id) { return Err(unsupported()) }
+                    None
+                } else if root_changed {
                     if current.map(|p| p.id) != target { return Err(unsupported()) }
                     term.position(&live).map(|p| term.own_position(p))
                 } else {
@@ -653,6 +659,14 @@ pub(crate) async fn run(
     let before = table.read(&mut tx, id).await?;
     let mut required = HashSet::new();
     for field in &fields {
+        // Registry facts are accepted as one company version. Manual overrides
+        // live on the referring row and can still be edited independently.
+        if common::alias::canonical_table_name(&field.target_name) == common::company_registry::DIRECTORY_TABLE
+            && matches!(choices.get(&field.output),
+                Some(CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride))
+        {
+            return Err(unsupported());
+        }
         let Some(target_id) = before.values.get(&field.link).and_then(Cell::link_id) else { continue };
         if authorized.insert(field.target) {
             let target = resolve_visible_table(&mut *tx, &request.profile_name, &field.target_name).await?;
