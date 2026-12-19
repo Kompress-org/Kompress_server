@@ -17,7 +17,7 @@ pub(crate) const CAPABILITY: super::companies::CompaniesCapability =
 pub(crate) const MODULE: &str = "companies_sk";
 
 const SELECT: &str = "SELECT r.rpo_id, r.ico, r.name, r.address, r.street, r.postal_code, r.city, r.legal_form,
-        r.established_on, r.terminated_on, r.registration_authority,
+        r.established_on, r.terminated_on, r.registration_authority, r.parse_error IS NULL AS parsed,
         COALESCE(v.vat_id, '') AS vat_id, COALESCE(t.tax_id, '') AS tax_id
     FROM sk_registry r
     LEFT JOIN sk_vat v ON v.ico = r.ico
@@ -73,16 +73,29 @@ pub(crate) async fn tax_feeds_ready(pool: &sqlx::PgPool) -> Result<(bool, bool),
     .map_err(unavailable)
 }
 
+/// Omit removed records. A present but unreadable entry keeps its key so
+/// synchronization can leave the last confirmed directory state alone.
 pub(crate) async fn refresh_details(pool: &sqlx::PgPool, ids: &[i64]) -> Result<Vec<CompanySuggestion>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{SELECT} WHERE r.rpo_id = ANY($1) AND r.removed_on IS NULL AND r.parse_error IS NULL
-            AND r.name IS NOT NULL AND r.ico IS NOT NULL"
+        "{SELECT} WHERE r.rpo_id = ANY($1) AND r.removed_on IS NULL"
     )))
     .bind(ids)
     .fetch_all(pool)
     .await
     .map_err(unavailable)?;
-    rows.iter().map(suggestion).collect()
+    rows.iter().map(|row| {
+        if row.try_get::<bool, _>("parsed").map_err(crate::error::internal)?
+            && row.try_get::<Option<&str>, _>("name").map_err(crate::error::internal)?.is_some()
+            && row.try_get::<Option<&str>, _>("ico").map_err(crate::error::internal)?.is_some()
+        {
+            return suggestion(row);
+        }
+        let id: i64 = row.try_get("rpo_id").map_err(crate::error::internal)?;
+        Ok(CompanySuggestion {
+            key: Some(CompanyKey { source: CompanySource::SlovakRpo.into(), id: id.to_string() }),
+            details: None,
+        })
+    }).collect()
 }
 
 /// The data database could not be read; the company field shows it as unavailable.

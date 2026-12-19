@@ -273,6 +273,15 @@ pub(crate) async fn check_company_sources(
         if chosen.is_none() {
             continue;
         }
+        // The source is immutable for a given company. Advancing an existing
+        // link only needs the directory, even if the provider was disabled.
+        if let Some(row) = previous
+            && let Some(id) = value(parent).and_then(Cell::link_id)
+            && row.get(parent).and_then(Cell::link_id) == Some(id)
+            && read_source(row.get(companion))? == chosen
+        {
+            continue;
+        }
         resolve_source(chosen, None, &enabled)?;
         let linked = match value(parent) {
             None | Some(Cell::Empty) => None,

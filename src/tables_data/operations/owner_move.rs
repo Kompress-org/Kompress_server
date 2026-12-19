@@ -28,12 +28,17 @@ use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::models::companion_role;
 
 pub(crate) fn stale() -> Status {
-    crate::i18n::status(Code::Aborted, "server-owner-move-stale")
+    let mut status = crate::i18n::status(Code::Aborted, "server-owner-move-stale");
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::ROW_STALE_REASON),
+    );
+    status
 }
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct ReviewLink {
-    physical_name: String,
+    pub(crate) physical_name: String,
     pub(crate) display_name: String,
     linked_table_id: i64,
 }
@@ -111,6 +116,13 @@ pub(super) async fn guard_replacements(
     Ok(())
 }
 
+pub(crate) async fn begin_review(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Status> {
+    let mut tx = pool.begin().await.map_err(internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx).await.map_err(internal)?;
+    Ok(tx)
+}
+
 pub(crate) async fn run(
     pool: &PgPool,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -121,14 +133,34 @@ pub(crate) async fn run(
     confirmed: bool,
     affected: &[String],
     options: Option<RowOptions>,
+    review: OwnerMoveReview,
+    apply: bool,
+) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
+    run_locked(
+        begin_review(pool).await?, pool, indexer, request, actor, timezone, phone_country,
+        confirmed, affected, options, ComputedValues::Supplied, review, apply,
+    ).await
+}
+
+/// A caller with additional preconditions can lock and verify them in the same
+/// transaction that computes the effects and verifies the confirmation.
+pub(crate) async fn run_locked(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    request: PutTableDataRequest,
+    actor: Uuid,
+    timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+    affected: &[String],
+    options: Option<RowOptions>,
+    computed: ComputedValues,
     mut review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
     let confirmation = std::mem::take(&mut review.preview_token);
     if apply == confirmation.is_empty() { return Err(stale()) }
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
         .bind(actor).fetch_one(&mut *tx).await.map_err(internal)?;
     let profile = request.profile_name.clone();
@@ -147,7 +179,8 @@ pub(crate) async fn run(
         Some((parent, old, destination.id, destination.revision))
     } else { None };
     let mut proof = serde_json::to_vec(&(
-        "move", actor, &profile, table.id, table.revision, id, request.expected_revision,
+        match computed { ComputedValues::Supplied => "move", ComputedValues::Server => "computed-move" },
+        actor, &profile, table.id, table.revision, id, request.expected_revision,
         owner,
         request.data.iter().collect::<BTreeMap<_, _>>(),
         review.expected_values.iter().collect::<BTreeMap<_, _>>(),
@@ -156,7 +189,7 @@ pub(crate) async fn run(
     let mut effects = Effects::new(&role, &profile);
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
-        options.clone(), Some(actor), ComputedValues::Supplied, Some(&mut tx),
+        options.clone(), Some(actor), computed, Some(&mut tx),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;
     if let Some(options) = options {
