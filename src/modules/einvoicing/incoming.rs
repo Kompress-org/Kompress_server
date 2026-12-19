@@ -4,11 +4,12 @@ use common::proto::kompress::accounting::{JournalLineInput, JournalSide, PostJou
 use common::proto::kompress::einvoicing as api;
 use prost::Message;
 use rust_decimal::Decimal;
-use sqlx::{Postgres, Transaction, types::Json};
+use sqlx::{FromRow, Postgres, Row, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::incoming_snapshot::{InvoiceV1, Stored};
 use super::{incoming_invoice, service, storage};
 use crate::column_types::money::read_money_proto_in;
 use crate::db::DatabaseContext;
@@ -47,11 +48,11 @@ pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
     Ok(())
 }
 
-pub(super) fn project(receipt: &storage::Claimed) -> Result<api::ReceivedInvoice, Status> {
+pub(super) fn project(receipt: &storage::Claimed) -> Result<InvoiceV1, Status> {
     let invoice = incoming_invoice::parse(&receipt.xml)?;
     // GetReceivedDocument also carries the original XML. Leave space for
     // receipt metadata within the service's 110 MiB response limit.
-    if receipt.xml.len() + invoice.encoded_len() > 109 * 1024 * 1024 {
+    if receipt.xml.len() + invoice.to_proto().encoded_len() > 109 * 1024 * 1024 {
         return Err(Status::resource_exhausted(
             "Invoice too large for interactive review.",
         ));
@@ -79,55 +80,12 @@ pub(super) fn project(receipt: &storage::Claimed) -> Result<api::ReceivedInvoice
     Ok(invoice)
 }
 
-/// Scope the supplier's document number by kind and date. The partial
-/// unique index spans every receiving channel in the same profile.
-pub(super) fn identity(invoice: &api::ReceivedInvoice) -> Result<String, Status> {
-    let key = serde_json::to_vec(&(
-        invoice.supplier_id.to_ascii_lowercase(),
-        invoice.kind,
-        invoice.number.trim(),
-        &invoice.issue_date,
-    ))
-    .map_err(crate::error::internal)?;
-    Ok(sha256_hex(&key))
-}
-
-/// Bind the frozen review data to its source and duplicate key. A future
-/// parser change must not reinterpret a document someone already approved.
-pub(super) fn projection_digest(
-    xml_sha256: &str,
-    identity: Option<&str>,
-    invoice: &api::ReceivedInvoice,
-) -> Result<String, Status> {
-    let encoded =
-        serde_json::to_vec(&(xml_sha256, identity, invoice)).map_err(crate::error::internal)?;
-    Ok(sha256_hex(&encoded))
-}
-
-pub(super) fn projection_matches(
-    xml_sha256: &str,
-    key: Option<&str>,
-    invoice: Option<&api::ReceivedInvoice>,
-    expected: Option<&str>,
-) -> Result<bool, Status> {
-    let (Some(key), Some(invoice), Some(expected)) = (key, invoice, expected) else {
-        return Ok(false);
-    };
-    Ok(identity(invoice)? == key && projection_digest(xml_sha256, Some(key), invoice)? == expected)
-}
-
-#[derive(sqlx::FromRow)]
 struct Review {
     review_status: State,
     decided_by: Option<Uuid>,
     rejection_reason: String,
-    invoice: Option<Json<api::ReceivedInvoice>>,
-    invoice_identity: Option<String>,
-    invoice_sha256: Option<String>,
+    invoice: Box<InvoiceV1>,
     journal_request_sha256: Option<String>,
-    xml: String,
-    xml_sha256: String,
-    settled: bool,
 }
 
 async fn lock_review(
@@ -136,42 +94,43 @@ async fn lock_review(
     name: &str,
     id: i64,
     expected: &str,
+    expected_snapshot: &str,
 ) -> Result<(i64, storage::Channel, Review), Status> {
     let schema_id = service::require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, name).await?;
-    let review = sqlx::query_as::<_, Review>(
-        "SELECT review_status, decided_by, rejection_reason, invoice, invoice_identity, invoice_sha256,
-                journal_request_sha256,
+    let row = sqlx::query(
+        "SELECT review_status, decided_by, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
+                invoice_number, decided_snapshot_sha256, review_error, journal_request_sha256,
                 xml, xml_sha256, settled_at IS NOT NULL AS settled
          FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(schema_id).bind(channel.id).bind(id)
     .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
-    if !review.settled {
+    if !row.get::<bool, _>("settled") {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-13dc91c81ccd",
         ));
     }
-    verify_xml(&review.xml, &review.xml_sha256)?;
-    if review.xml_sha256 != expected {
-        return Err(Status::failed_precondition(
-            "Review the current invoice before continuing.",
-        ));
+    let xml_sha256 = row.get("xml_sha256");
+    verify_xml(row.get("xml"), xml_sha256)?;
+    let review_status = row.try_get("review_status").map_err(crate::error::internal)?;
+    let evidence = Stored::from_row(&row).map_err(crate::error::internal)?;
+    let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again");
+    let invoice = evidence.verify(xml_sha256, review_status)
+        .map_err(|error| error.status())?
+        .ok_or_else(stale)?;
+    if xml_sha256 != expected || evidence.invoice_sha256.as_deref() != Some(expected_snapshot) {
+        return Err(stale());
     }
-    if review.review_status != State::Blocked
-        && !projection_matches(
-            &review.xml_sha256,
-            review.invoice_identity.as_deref(),
-            review.invoice.as_ref().map(|value| &value.0),
-            review.invoice_sha256.as_deref(),
-        )?
-    {
-        return Err(crate::error::data_loss(
-            "Received invoice projection digest mismatch",
-        ));
-    }
+    let review = Review {
+        review_status,
+        decided_by: row.get("decided_by"),
+        rejection_reason: row.get("rejection_reason"),
+        invoice,
+        journal_request_sha256: row.get("journal_request_sha256"),
+    };
     Ok((schema_id, channel, review))
 }
 
@@ -210,6 +169,7 @@ pub(super) async fn decide(
         &request.channel,
         request.id,
         &request.xml_sha256,
+        &request.snapshot_sha256,
     )
     .await?;
     if review.review_status == next
@@ -218,14 +178,14 @@ pub(super) async fn decide(
     {
         return commit(tx, &channel, request.id).await;
     }
-    if review.review_status != State::Pending || review.invoice.is_none() {
+    if review.review_status != State::Pending {
         return Err(Status::failed_precondition(
             "Only a pending, readable invoice can be decided.",
         ));
     }
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, decided_by = $5, decided_at = CURRENT_TIMESTAMP,
-                            rejection_reason = $6
+                            rejection_reason = $6, decided_snapshot_sha256 = invoice_sha256
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
     .bind(schema_id)
@@ -340,6 +300,7 @@ pub(super) async fn create_journal(
         &request.channel,
         request.id,
         &request.xml_sha256,
+        &request.snapshot_sha256,
     )
     .await?;
     let relations =
@@ -359,10 +320,7 @@ pub(super) async fn create_journal(
             "Only an approved invoice without a journal can be posted.",
         ));
     }
-    let invoice = review
-        .invoice
-        .ok_or_else(|| crate::error::data_loss("Missing approved invoice"))?;
-    let post = journal(&invoice.0, request)?;
+    let post = journal(&review.invoice.to_proto(), request)?;
     let id = posting::post_journal_in_transaction(&mut tx, post, Some(actor)).await?;
     // Per-line currency conversion can round differently from the total.
     let balanced: bool = sqlx::query_scalar(
@@ -486,18 +444,23 @@ mod tests {
             receiver: "0245:2020654321".into(),
             archive: false,
         };
-        let mut invoice = project(&receipt).unwrap();
-        let key = identity(&invoice).unwrap();
-        let hash = projection_digest(&receipt.xml_sha256, Some(&key), &invoice).unwrap();
-        let matches = |value: &api::ReceivedInvoice| {
-            projection_matches(&receipt.xml_sha256, Some(&key), Some(value), Some(&hash)).unwrap()
-        };
-        assert!(matches(&invoice));
-        invoice.gross = amount("1.00");
-        assert!(!matches(&invoice));
-        assert_eq!(identity(&invoice).unwrap(), key);
-        invoice.kind = api::ReceivedKind::CreditNote.into();
-        assert_ne!(identity(&invoice).unwrap(), key);
+        use super::super::incoming_snapshot::{Amount, Kind, Unreadable};
+
+        let seal = |invoice| Stored::seal(&receipt.xml_sha256, Some(invoice), "").unwrap();
+        let original = seal(project(&receipt).unwrap());
+        let invoice = original.verify(&receipt.xml_sha256, State::Pending).unwrap().unwrap();
+        assert_eq!(invoice.to_proto(), project(&receipt).unwrap().to_proto());
+        assert!(matches!(original.verify("another XML", State::Pending), Err(Unreadable::Damaged)));
+        let mut invoice = *invoice;
+        invoice.gross = Amount(read_money_proto_in(amount("1.00").as_ref(), "EUR").unwrap());
+        let mut changed = seal(invoice);
+        assert_eq!(changed.invoice_identity, original.invoice_identity);
+        assert_ne!(changed.invoice_sha256, original.invoice_sha256);
+        changed.invoice_sha256 = original.invoice_sha256;
+        assert!(matches!(changed.verify(&receipt.xml_sha256, State::Pending), Err(Unreadable::Damaged)));
+        let mut credit = project(&receipt).unwrap();
+        credit.kind = Kind::CreditNote;
+        assert_ne!(seal(credit).invoice_identity, original.invoice_identity);
         for field in ["senderParticipantId", "receiverParticipantId"] {
             receipt.metadata = serde_json::json!({ (field): "0245:1111111111" });
             assert!(project(&receipt).is_err());

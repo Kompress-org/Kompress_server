@@ -17,6 +17,7 @@ mod format;
 pub mod grpc;
 mod incoming;
 mod incoming_invoice;
+mod incoming_snapshot;
 mod presets;
 mod protocol;
 mod providers;

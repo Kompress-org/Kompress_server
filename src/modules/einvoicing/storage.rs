@@ -977,7 +977,7 @@ pub(crate) struct Settled<'a> {
     pub channel_id: i64,
     pub id: i64,
     pub xml_sha256: &'a str,
-    pub invoice: Option<&'a api::ReceivedInvoice>,
+    pub invoice: Option<super::incoming_snapshot::InvoiceV1>,
     pub review_error: &'a str,
     pub archive_id: Option<i64>,
 }
@@ -988,20 +988,19 @@ pub(crate) async fn settle_received(
     settled: Settled<'_>,
 ) -> Result<(), Status> {
     let state = if settled.invoice.is_some() { State::Pending } else { State::Blocked };
-    let identity = settled.invoice.map(super::incoming::identity).transpose()?;
-    let digest = settled.invoice.map(|invoice| {
-        super::incoming::projection_digest(settled.xml_sha256, identity.as_deref(), invoice)
-    }).transpose()?;
+    let evidence = super::incoming_snapshot::Stored::seal(
+        settled.xml_sha256, settled.invoice, settled.review_error,
+    )?;
     let result = sqlx::query(
         "UPDATE e_inbox
-         SET invoice = $4, invoice_identity = $5, review_status = $6, review_error = $7,
-             archive_id = $8, invoice_sha256 = $9, settled_at = CURRENT_TIMESTAMP
+         SET invoice_snapshot = $4, invoice_identity = $5, review_status = $6, review_error = $7,
+             archive_id = $8, invoice_sha256 = $9, invoice_number = $11, settled_at = CURRENT_TIMESTAMP
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND xml_sha256 = $10 AND settled_at IS NULL",
     )
     .bind(settled.schema_id).bind(settled.channel_id).bind(settled.id)
-    .bind(settled.invoice.map(sqlx::types::Json)).bind(identity).bind(state)
-    .bind(settled.review_error).bind(settled.archive_id)
-    .bind(digest).bind(settled.xml_sha256)
+    .bind(evidence.invoice_snapshot).bind(evidence.invoice_identity).bind(state)
+    .bind(evidence.review_error).bind(settled.archive_id)
+    .bind(evidence.invoice_sha256).bind(settled.xml_sha256).bind(evidence.invoice_number)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -1012,7 +1011,7 @@ pub(crate) async fn settle_received(
 }
 
 const RECEIVED_COLUMNS: &str =
-    "id, provider_document_id, metadata, invoice->>'number' AS invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+    "id, provider_document_id, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
      import_id, record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled,
      review_status, review_error, decided_by, decided_at, rejection_reason, journal_id, journaled_by, journaled_at,
      (SELECT kept.problem_count FROM xml_imports kept WHERE kept.id = import_id) AS problem_count";
@@ -1049,6 +1048,8 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         settled: row.get("settled"),
         status: state.proto().into(),
         review_error: row.get("review_error"),
+        snapshot_sha256: String::new(),
+        validation: api::ReceivedValidation::Unspecified.into(),
         decided_by: actor("decided_by"),
         decided_at: timestamp("decided_at"),
         rejection_reason: row.get("rejection_reason"),
@@ -1087,7 +1088,7 @@ pub(crate) async fn received_with_xml(
     id: i64,
 ) -> Result<Option<api::GetReceivedDocumentResponse>, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS}, xml, invoice, invoice_identity, invoice_sha256
+        "SELECT {RECEIVED_COLUMNS}, xml, invoice_snapshot, invoice_identity, invoice_sha256, decided_snapshot_sha256
          FROM e_inbox WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
@@ -1099,17 +1100,34 @@ pub(crate) async fn received_with_xml(
     let mut document = received_document(channel, &row)?;
     let xml: String = row.get("xml");
     super::incoming::verify_xml(&xml, &document.xml_sha256)?;
-    let mut invoice = row.try_get::<Option<sqlx::types::Json<api::ReceivedInvoice>>, _>("invoice")
-        .ok().flatten().map(|value| value.0);
-    if document.settled && document.status() != api::ReceivedStatus::Blocked
-        && !super::incoming::projection_matches(
-            &document.xml_sha256, row.get("invoice_identity"), invoice.as_ref(), row.get("invoice_sha256"),
-        )?
-    {
-        // Preserve access to the verified original even if its projection is damaged.
-        document.status = api::ReceivedStatus::Blocked.into();
-        document.review_error = "The stored invoice no longer matches the original receipt.".into();
-        invoice = None;
+    let mut invoice = None;
+    if document.settled {
+        use super::incoming_snapshot::{Stored, Unreadable};
+        use api::ReceivedValidation;
+        use sqlx::FromRow;
+
+        let evidence = Stored::from_row(&row).map_err(crate::error::internal)?;
+        let state = row.try_get("review_status").map_err(crate::error::internal)?;
+        match evidence.verify(&document.xml_sha256, state) {
+            Ok(review) => {
+                document.snapshot_sha256 = evidence.invoice_sha256.unwrap_or_default();
+                document.validation = if review.is_some() {
+                    ReceivedValidation::V1Passed
+                } else {
+                    ReceivedValidation::V1Blocked
+                }.into();
+                invoice = review.map(|invoice| invoice.to_proto());
+            }
+            Err(error) => {
+                // Keep the original and the recorded decision visible. No action
+                // can proceed without a verified review, including a retry.
+                document.validation = match error {
+                    Unreadable::UnsupportedVersion => ReceivedValidation::UnsupportedVersion,
+                    Unreadable::Damaged => ReceivedValidation::Damaged,
+                }.into();
+                document.review_error = crate::i18n::text(error.message_key());
+            }
+        }
     }
     Ok(Some(api::GetReceivedDocumentResponse { document: Some(document), xml, invoice }))
 }

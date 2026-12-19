@@ -4,14 +4,13 @@
 use std::collections::{HashMap, HashSet};
 
 use common::iso_money::{
-    IsoMoney, can_pad_to_currency, format_decimal, money_from_decimal, money_to_proto,
-    optional_money_to_proto, parse_decimal_exact,
+    IsoMoney, can_pad_to_currency, format_decimal, money_from_decimal, parse_decimal_exact,
 };
-use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
 use tonic::Status;
 
+use super::incoming_snapshot::{Amount, InvoiceV1, Kind, LineV1, VatV1};
 use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::{self, XmlElement, invalid_document};
 
@@ -239,7 +238,7 @@ fn vat_total<'a>(
     root: Node<'a>,
     net: IsoMoney,
     mut taxable: HashMap<Vat<'a>, IsoMoney>,
-) -> Result<(IsoMoney, Vec<api::ReceivedVat>), Status> {
+) -> Result<(IsoMoney, Vec<VatV1>), Status> {
     let currency = net.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, net.currency());
     let mut accounting = root.optional_value("TaxCurrencyCode")?;
@@ -285,11 +284,11 @@ fn vat_total<'a>(
         check("VAT category tax", amount, vat.expected_tax(base)?)?;
         sum_net = add(sum_net, base)?;
         sum_tax = add(sum_tax, amount)?;
-        breakdown.push(api::ReceivedVat {
+        breakdown.push(VatV1 {
             category: vat.category.into(),
             rate: vat.rate_text(),
-            taxable: Some(money_to_proto(&base)),
-            tax: Some(money_to_proto(&amount)),
+            taxable: Amount(base),
+            tax: Amount(amount),
         });
     }
     if breakdown.is_empty() || !taxable.is_empty() {
@@ -300,7 +299,7 @@ fn vat_total<'a>(
     Ok((tax, breakdown))
 }
 
-pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
+pub(super) fn parse(xml: &str) -> Result<InvoiceV1, Status> {
     let document = xml::parse(xml)?;
     let root = Node(&document);
     let (kind, line_name, quantity_name) = match (
@@ -313,7 +312,7 @@ pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
                 && root.children(CAC, "CreditNoteLine").next().is_none() =>
         {
             (
-                api::ReceivedKind::Invoice,
+                Kind::Invoice,
                 "InvoiceLine",
                 "InvoicedQuantity",
             )
@@ -324,7 +323,7 @@ pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
                 && root.children(CAC, "InvoiceLine").next().is_none() =>
         {
             (
-                api::ReceivedKind::CreditNote,
+                Kind::CreditNote,
                 "CreditNoteLine",
                 "CreditedQuantity",
             )
@@ -366,12 +365,12 @@ pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
         let amount = line.amount("LineExtensionAmount", currency)?;
         line_total = add(line_total, amount)?;
         vat.record(&mut taxable, amount)?;
-        lines.push(api::ReceivedLine {
+        lines.push(LineV1 {
             id: id.into(),
             description,
             quantity: format_decimal(&quantity.decimal()?),
             unit: quantity.attribute("unitCode")?.into(),
-            net: Some(money_to_proto(&amount)),
+            net: Amount(amount),
             vat_rate: vat.rate_text(),
         });
     }
@@ -437,8 +436,8 @@ pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
         let previous = reference.one(CAC, "InvoiceDocumentReference")?;
         prior_invoice_numbers.push(previous.value("ID")?.to_owned());
     }
-    Ok(api::ReceivedInvoice {
-        kind: kind as i32,
+    Ok(InvoiceV1 {
+        kind,
         number: root.value("ID")?.into(),
         issue_date: date(root.value("IssueDate")?)?.to_string(),
         due_date: due_date(root)?,
@@ -446,14 +445,13 @@ pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
         supplier_id,
         customer,
         customer_id,
-        currency: currency.into(),
-        net: Some(money_to_proto(&net)),
-        tax: Some(money_to_proto(&tax)),
-        gross: Some(money_to_proto(&gross)),
-        payable: Some(money_to_proto(&payable)),
+        net: Amount(net),
+        tax: Amount(tax),
+        gross: Amount(gross),
+        payable: Amount(payable),
         lines,
-        prepaid: optional_money_to_proto(prepaid.as_ref()),
-        rounding: optional_money_to_proto(rounding.as_ref()),
+        prepaid: prepaid.map(Amount),
+        rounding: rounding.map(Amount),
         buyer_reference: root
             .optional_value("BuyerReference")?
             .unwrap_or_default()
@@ -466,19 +464,21 @@ pub(super) fn parse(xml: &str) -> Result<api::ReceivedInvoice, Status> {
             .into(),
         prior_invoice_numbers,
         vat_breakdown,
-        allowances: optional_money_to_proto(allowances.as_ref()),
-        charges: optional_money_to_proto(charges.as_ref()),
+        allowances: allowances.map(Amount),
+        charges: charges.map(Amount),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::iso_money::money_to_proto;
+    use common::proto::kompress::einvoicing as api;
     use crate::modules::einvoicing::tests::database::{EXPECTED, FULL_CREDIT_NOTE, FULL_INVOICE};
 
     #[test]
     fn reviews_original_references_lines_and_document_currency_totals() {
-        let invoice = parse(FULL_INVOICE).unwrap();
+        let invoice = parse(FULL_INVOICE).unwrap().to_proto();
         assert_eq!(invoice.kind(), api::ReceivedKind::Invoice);
         assert_eq!(invoice.number, "INV-7");
         assert_eq!(invoice.issue_date, "2027-01-10");
@@ -514,7 +514,7 @@ mod tests {
         let xml = FULL_CREDIT_NOTE
             .replace("cbc:", "basic:")
             .replace("xmlns:cbc=", "xmlns:basic=");
-        let credit = parse(&xml).unwrap();
+        let credit = parse(&xml).unwrap().to_proto();
         assert_eq!(credit.kind(), api::ReceivedKind::CreditNote);
         assert_eq!(credit.number, "CN-7");
         assert_eq!(credit.due_date, "2027-02-20");
@@ -615,7 +615,7 @@ mod tests {
         let exempt = zero_rate
             .replace(">34.50<", ">0<")
             .replace(">184.50<", ">150<");
-        assert_eq!(parse(&exempt).unwrap().tax.unwrap().amount, "0.00");
+        assert_eq!(parse(&exempt).unwrap().to_proto().tax.unwrap().amount, "0.00");
     }
 
     #[test]

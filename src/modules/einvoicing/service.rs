@@ -773,7 +773,7 @@ impl Inbox<'_> {
                 channel_id: channel.id,
                 id,
                 xml_sha256: &claimed.xml_sha256,
-                invoice: invoice.as_ref(),
+                invoice,
                 review_error: &review_error,
                 archive_id,
             },
