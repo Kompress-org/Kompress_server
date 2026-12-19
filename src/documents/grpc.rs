@@ -233,12 +233,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, pdf } = request.into_inner();
+        let FinalizeDocumentRequest { revision, pdf, invoice_xml } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
-        let finalized_at = repo::finalize_document(
-            &self.db_pool, request.into(), actor, pdf,
+        let finalized_at = repo::finalize_with_outputs(
+            &self.db_pool, request.into(), actor, pdf, invoice_xml,
         ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
@@ -383,7 +383,7 @@ impl DocumentDataServiceImpl {
         rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await
     }
 
-    async fn require_document(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<repo::DocumentDataSnapshotRow, Status> {
+    pub(crate) async fn require_document(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<repo::DocumentDataSnapshotRow, Status> {
         let snapshot = repo::get_snapshot_version_for_run(&self.db_pool, profile, run, Some(revision))
             .await
             .map_err(repo::status)?
@@ -469,6 +469,7 @@ fn snapshot_to_document(
         draft_version: snapshot.draft_version,
         document_version: snapshot.document_version,
         history: snapshot.history,
+        invoice_xml: snapshot.invoice_xml,
         created_at: snapshot.created_at.to_string(),
         updated_at: snapshot.updated_at.to_string(),
         template_version_id: snapshot.template_version_id,

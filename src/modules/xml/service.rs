@@ -14,8 +14,9 @@ use super::infer::{Inferred, infer};
 use super::path::Path;
 use super::read::{Misfits, extract, parse};
 use super::storage::{self, Catalog};
-pub(crate) use super::template::Template;
-use super::write::render;
+pub(crate) use super::mapping::{Mapping, Source};
+pub(crate) use super::template::{Slot, Template};
+pub(crate) use super::write::{Record, render};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::operations::post_table_definition::{
@@ -113,9 +114,17 @@ pub(crate) async fn template(
 ) -> Result<Template, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
-    let (_, template) = storage::load(&mut tx, &mut Catalog::new(schema_id), name).await?;
+    let (_, template) = mapping_on(&mut tx, schema_id, name).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(template)
+}
+
+pub(crate) async fn mapping_on(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    name: &str,
+) -> Result<(Mapping, Template), Status> {
+    storage::load(connection, &mut Catalog::new(schema_id), name).await
 }
 
 /// Renders one record through a mapping, on the caller's connection.
@@ -137,7 +146,7 @@ pub(crate) async fn export_record_on(
     mapping: &str,
     record_id: i64,
 ) -> Result<(String, i64), Status> {
-    let (_, template) = storage::load(connection, &mut Catalog::new(schema_id), mapping).await?;
+    let (_, template) = mapping_on(connection, schema_id, mapping).await?;
     render_record_on(connection, &template, record_id).await
 }
 
