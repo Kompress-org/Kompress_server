@@ -493,9 +493,18 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
     ], &[]);
     let preview = f.preview(&request).await.unwrap();
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_record_id, Some(other));
-    f.apply(request, preview).await.unwrap();
+    let revision = f.apply(request, preview).await.unwrap();
     assert_eq!(f.used_date(id).await, "2026-10-30");
     assert_ne!(f.stored("quotes", id).await.1, stored.1);
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let request = f.review(id, revision, vec![("Price in EUR rate mode", text("none"))], &[]);
+    let preview = f.preview(&request).await.unwrap();
+    let after = preview.conversions[0].after.as_ref().unwrap();
+    assert_eq!(after.custom_rate_record_id, None);
+    assert_eq!(after.converted.as_ref().unwrap().amount, "50.00");
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
 }
 
 #[tokio::test]

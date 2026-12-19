@@ -798,6 +798,19 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     let current_row_data =
         read_stored_row(&current_row, &required_columns, &logical_types, &column_mappings)?;
+    // A partial mode edit can omit the now-disabled custom selector. Clear
+    // its COPIED link through the same review path as an explicit removal.
+    if matches!(purpose, UpdatePurpose::Edit) {
+        for column in &conversions {
+            if !column.inherit_owner_rate && !data.contains_key(&column.rate)
+                && current_row_data.get(&column.rate).and_then(Cell::link_id).is_some()
+                && let Some(Cell::Text(mode)) = data.get(&column.rate_mode)
+                && matches!(RateMode::parse(mode), Ok(RateMode::None | RateMode::Date))
+            {
+                data.insert(column.rate.clone(), Cell::Empty);
+            }
+        }
+    }
     let rate_review = match (purpose, &review, effects_review.as_deref_mut()) {
         (UpdatePurpose::Restore { snapshot, .. }, _, _) => Some(RateReview {
             restore: Some(snapshot),
