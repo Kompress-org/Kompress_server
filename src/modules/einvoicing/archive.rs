@@ -3,7 +3,7 @@
 //! kept, described as a send or a receive asking for the archive describes it.
 
 use common::proto::kompress::einvoicing as api;
-use sqlx::Row;
+use sqlx::{FromRow, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -125,10 +125,11 @@ pub(crate) async fn archive_inbox_entry(
     legal_archive::service::require_enabled(&mut tx, profile).await?;
     let row = sqlx::query(
         "SELECT channel.name AS channel, inbox.provider_document_id, inbox.metadata, inbox.xml,
-                inbox.record_id, inbox.import_error, inbox.archive_id,
+                inbox.xml_sha256, inbox.receiver, inbox.archive_requested AS archive,
+                inbox.invoice->>'number' AS invoice_number, inbox.review_error, inbox.archive_id,
                 inbox.settled_at IS NOT NULL AS settled
          FROM e_inbox inbox
-         JOIN einvoicing_channels channel ON channel.id = inbox.channel_id
+         JOIN einvoicing_channels channel ON channel.id = inbox.channel_id AND channel.schema_id = inbox.schema_id
          WHERE inbox.schema_id = $1 AND inbox.id = $2
          FOR UPDATE OF inbox",
     )
@@ -152,44 +153,15 @@ pub(crate) async fn archive_inbox_entry(
         ));
     }
     let channel = storage::load_channel(&mut tx, schema_id, row.get("channel")).await?;
-    let provider_document_id: String = row.get("provider_document_id");
-    let metadata: serde_json::Value = row.get("metadata");
-    let xml: String = row.get("xml");
-    let record_id: Option<i64> = row.get("record_id");
-    let import_error: String = row.get("import_error");
-    let document_id = metadata["documentId"]
-        .as_str()
-        .unwrap_or(&provider_document_id);
-    let archive_id = legal_archive::service::store_on(
-        &mut tx,
-        schema_id,
-        legal_archive::service::Store {
-            kind: legal_archive::EntryKind::Xml,
-            title: format!("{} {document_id}", channel.name),
-            media_type: "application/xml".into(),
-            content: xml.into_bytes(),
-            search_text: String::new(),
-            source: channel
-                .inbound
-                .as_ref()
-                .map(|(_, table_id)| *table_id)
-                .zip(record_id),
-            metadata: serde_json::json!({
-                "channel": channel.name,
-                "direction": "received",
-                "endpoint": channel.endpoint,
-                "protocol": channel.protocol.as_str(),
-                "provider_document_id": provider_document_id,
-                "routing": metadata,
-                "import_error": import_error,
-            }),
-            archived_by: actor,
-        },
+    let claimed = storage::Claimed::from_row(&row).map_err(crate::error::internal)?;
+    let archive_id = store_received(
+        &mut tx, schema_id, &channel, inbox_id, &claimed, row.get("invoice_number"), row.get("review_error"), actor,
     )
     .await?;
-    sqlx::query("UPDATE e_inbox SET archive_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE e_inbox SET archive_id = $2 WHERE id = $1 AND schema_id = $3")
         .bind(inbox_id)
         .bind(archive_id)
+        .bind(schema_id)
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
@@ -198,4 +170,47 @@ pub(crate) async fn archive_inbox_entry(
         archive_id,
         already_archived: false,
     })
+}
+
+/// Archive the receipt itself, independently of any mutable XML mappings.
+pub(super) async fn store_received(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    channel: &storage::Channel,
+    inbox_id: i64,
+    claimed: &storage::Claimed,
+    number: Option<&str>,
+    review_error: &str,
+    actor: Option<Uuid>,
+) -> Result<i64, Status> {
+    super::incoming::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
+    let table_id = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema_id, super::RECEIVED_TABLE)
+        .await.map_err(crate::error::internal)?
+        .ok_or_else(inbox_entry_not_found)?;
+    let document_id = number.or_else(|| claimed.metadata["documentId"].as_str())
+        .unwrap_or(&claimed.provider_document_id);
+    legal_archive::service::store_on(
+        tx,
+        schema_id,
+        legal_archive::service::Store {
+            kind: legal_archive::EntryKind::Xml,
+            title: format!("{} {document_id}", channel.name),
+            media_type: "application/xml".into(),
+            content: claimed.xml.as_bytes().to_vec(),
+            search_text: String::new(),
+            source: Some((table_id, inbox_id)),
+            metadata: serde_json::json!({
+                "channel": channel.name,
+                "direction": "received",
+                "endpoint": channel.endpoint,
+                "protocol": channel.protocol.as_str(),
+                "provider_document_id": claimed.provider_document_id,
+                "routing": claimed.metadata,
+                "receiver": claimed.receiver,
+                "review_error": review_error,
+            }),
+            archived_by: actor,
+        },
+    )
+    .await
 }

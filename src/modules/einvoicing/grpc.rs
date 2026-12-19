@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
@@ -7,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, presets, providers, service, storage};
+use super::{archive, incoming, presets, providers, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -69,19 +67,6 @@ impl EinvoicingService {
             .map_err(crate::error::internal)?
             .date();
         Ok((actor, today))
-    }
-
-    /// Importing through a mapping takes `import` on every table it fills.
-    async fn authorize_import<T>(
-        &self,
-        request: &Request<T>,
-        profile: &str,
-        tables: BTreeSet<&str>,
-    ) -> Result<(), Status> {
-        for table in tables {
-            authorize_table_action(&self.db_pool, request, profile, table, action::IMPORT).await?;
-        }
-        Ok(())
     }
 
     /// The inbox is its own table, apart from what the channel sends.
@@ -242,10 +227,7 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
-    /// Receiving loads documents into the inbox, so it takes `import` there,
-    /// and on the inbound mapping's tables when the channel has one. A
-    /// document of another kind is read by another mapping into the same
-    /// table; only those whose tables the user imports into may be used.
+    /// Receiving stores only inbox records, independently of business mappings.
     async fn receive_documents(
         &self,
         request: Request<ReceiveDocumentsRequest>,
@@ -254,33 +236,7 @@ impl Einvoicing for EinvoicingService {
         let actor = self
             .authorize_inbox(&request, &input.profile_name, action::IMPORT)
             .await?;
-        let mut importable = BTreeSet::new();
-        if let Some(mapping) =
-            service::inbound_mapping(&self.db_pool, &input.profile_name, &input.channel).await?
-        {
-            let templates = crate::modules::xml::service::templates_for(
-                &self.db_pool,
-                &input.profile_name,
-                &mapping,
-            )
-            .await?;
-            for (position, template) in templates.into_iter().enumerate() {
-                let tables = template.write_tables();
-                match self
-                    .authorize_import(&request, &input.profile_name, tables)
-                    .await
-                {
-                    Ok(()) => {
-                        importable.insert(template.name.clone());
-                    }
-                    // The channel's own mapping is required; another one
-                    // only decides whether its kind of document is imported.
-                    Err(status)
-                        if position > 0 && status.code() == tonic::Code::PermissionDenied => {}
-                    Err(status) => return Err(status),
-                }
-            }
-        }
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
         // A document an earlier receive was asked to archive is archived when
         // it is finished, so whether the user may archive is known even when
         // this receive does not ask to.
@@ -305,21 +261,8 @@ impl Einvoicing for EinvoicingService {
             }
             Err(status) => return Err(status),
         };
-        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let writer = crate::modules::xml::Writer {
-            actor,
-            timezone: preferences.timezone,
-        };
         Ok(Response::new(
-            service::receive_documents(
-                &self.db_pool,
-                &self.indexer_tx,
-                &writer,
-                &importable,
-                may_archive,
-                input,
-            )
-            .await?,
+            service::receive_documents(&self.db_pool, actor, may_archive, input).await?,
         ))
     }
 
@@ -344,6 +287,28 @@ impl Einvoicing for EinvoicingService {
             .await?;
         Ok(Response::new(
             service::get_received(&self.db_pool, input).await?,
+        ))
+    }
+
+    async fn decide_received_document(
+        &self,
+        request: Request<DecideReceivedDocumentRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
+        Ok(Response::new(incoming::decide(&self.db_pool, actor, input).await?))
+    }
+
+    async fn create_received_journal(
+        &self,
+        request: Request<CreateReceivedJournalRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        let actor = self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        rbac::authorize_journal(&self.db_pool, &request, &input.profile_name, action::INSERT).await?;
+        Ok(Response::new(
+            incoming::create_journal(&self.db_pool, &self.indexer_tx, actor, input).await?,
         ))
     }
 

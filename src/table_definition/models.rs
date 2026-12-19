@@ -1518,19 +1518,29 @@ mod tests {
             name_column: "C.dokladu".into(),
             tax_point_date_column: "Datum".into(),
         });
-        let expanded = expand_generated_columns(
-            vec![
-                column("C.dokladu", FieldType::Link("Doklady".into())),
-                column("Datum", FieldType::Date),
-                accounting,
-            ],
-            &GeneratedAliases::default(),
-        )
-        .unwrap();
-        let names = expanded
-            .iter()
-            .map(|entry| entry.definition.name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(names, vec!["C.dokladu", "Datum", "debit", "credit", "account"]);
+        let columns = vec![
+            column("C.dokladu", FieldType::Link("Doklady".into())),
+            column("Datum", FieldType::Date),
+            accounting,
+        ];
+        let expand = |selected: &[String]| {
+            let modules = crate::capabilities::registry().selected(selected).unwrap();
+            super::expand_generated_columns_with_modules(
+                columns.clone(),
+                &GeneratedAliases::default(),
+                &modules,
+            )
+            .unwrap()
+        };
+        let without_rates = expand(&["accounting".into()]);
+        assert_eq!(names(&without_rates), ["C.dokladu", "Datum", "debit", "credit", "account"]);
+        let with_rates = expand(&["accounting".into(), "exchange_rates".into()]);
+        assert_eq!(
+            names(&with_rates),
+            [
+                "C.dokladu", "Datum", "debit", "credit", "account",
+                "conversion", "rate mode", "rate date", "rate",
+            ]
+        );
     }
 }
