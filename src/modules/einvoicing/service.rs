@@ -1,12 +1,9 @@
 //! What the module does, independent of transport.
 
-use std::collections::BTreeSet;
-
 use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
 use sqlx::{PgConnection, Postgres, Transaction};
-use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -20,7 +17,6 @@ use super::{credential_missing, invalid_channel, provider_failed, review, transp
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
 use crate::modules::{legal_archive, xml};
-use crate::search::IndexCommand;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -525,29 +521,11 @@ pub(crate) async fn test_channel(
     }
 }
 
-/// The channel's inbound mapping, for authorization.
-pub(crate) async fn inbound_mapping(
-    db: &DatabaseContext,
-    profile: &str,
-    channel: &str,
-) -> Result<Option<String>, Status> {
-    let (_, channel) = load_channel(db, profile, channel).await?;
-    Ok(channel.inbound.map(|(mapping, _)| mapping))
-}
-
-/// Fetches the documents waiting at the channel's endpoint. Each is kept,
-/// then imported through the inbound mapping and archived when asked in one
-/// transaction, and acknowledged only after that. A document a receive kept
-/// but did not finish is finished by the next one; one another receive is
-/// finishing right now is left to it. Whatever fails stays waiting at the
-/// endpoint and is reported. A document only `importable` mappings can
-/// read is kept but not imported. A document asked to be archived is
-/// finished only by a writer who `may_archive`.
+/// Keep the provider payload before parsing. Acknowledge it only after
+/// the review data or error and any requested original archive have committed.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
-    indexer: &mpsc::Sender<IndexCommand>,
-    writer: &xml::Writer,
-    importable: &BTreeSet<String>,
+    actor: Uuid,
     may_archive: bool,
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
@@ -571,9 +549,7 @@ pub(crate) async fn receive_documents(
     let sapi = sapi_of(&channel)?;
     let inbox = Inbox {
         db,
-        indexer,
-        writer,
-        importable,
+        actor,
         profile,
         schema_id,
         channel: &channel,
@@ -620,10 +596,7 @@ enum Taken {
 /// One receive on a channel.
 struct Inbox<'a> {
     db: &'a DatabaseContext,
-    indexer: &'a mpsc::Sender<IndexCommand>,
-    writer: &'a xml::Writer,
-    /// Mappings whose tables the writer may import into.
-    importable: &'a BTreeSet<String>,
+    actor: Uuid,
     profile: &'a str,
     schema_id: i64,
     channel: &'a Channel,
@@ -652,23 +625,23 @@ impl Inbox<'_> {
                     .fetch(&self.channel.participant_id, id)
                     .await
                     .map_err(|failure| failure.message)?;
-                let mut connection = self
-                    .db
-                    .acquire()
-                    .await
+                let mut tx = self.db.begin().await
                     .map_err(|error| message(crate::error::internal(error)))?;
+                storage::lock_receiver(&mut tx, self.schema_id, self.channel)
+                    .await.map_err(message)?;
                 let received = NewReceived {
                     schema_id: self.schema_id,
                     channel_id: self.channel.id,
+                    receiver: &self.channel.participant_id,
                     provider_document_id: id,
                     metadata: &metadata,
                     xml: &xml,
                     archive: self.archive,
                 };
-                storage::keep_received(&mut connection, received)
+                storage::keep_received(&mut tx, received)
                     .await
                     .map_err(message)?;
-                drop(connection);
+                tx.commit().await.map_err(|error| message(crate::error::internal(error)))?;
                 // A receive running at the same time may have kept it first.
                 match self.progress(id).await.map_err(message)? {
                     Progress::Kept(kept) => kept,
@@ -686,16 +659,11 @@ impl Inbox<'_> {
         }
     }
 
-    /// Imports and archives a kept document and settles it, all in one
-    /// transaction, so it is done completely or not at all. None: it is
-    /// settled already or another receive holds it.
+    /// Claim one receipt until review preparation and optional archival commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let channel = self.channel;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
-        // This transaction may insert owned rows while another writer deletes their owner.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *tx).await.map_err(crate::error::internal)?;
-        let Some(claimed) = storage::claim_received(&mut tx, id, self.archive).await? else {
+        let Some(claimed) = storage::claim_received(&mut tx, self.schema_id, channel.id, id, self.archive).await? else {
             tx.rollback().await.map_err(crate::error::internal)?;
             return Ok(None);
         };
@@ -709,115 +677,39 @@ impl Inbox<'_> {
                 ));
             }
         }
-        // A document that is not the channel's, or that the mappings cannot
-        // read, is kept all the same, with what went wrong; a document the
-        // import refuses stays in the XML import history too.
-        let (kept, import_error) = match (&channel.inbound, misdirected(channel, &claimed.xml)) {
-            (_, Some(error)) => (None, error),
-            (None, None) => (None, String::new()),
-            (Some((mapping, _)), None) => {
-                match xml::service::template_for(&mut tx, self.schema_id, mapping, &claimed.xml)
-                    .await
-                {
-                    Ok(template) if !self.importable.contains(&template.name) => (
-                        None,
-                        format!(
-                            "the document is read by the mapping '{}', whose tables you may not import into",
-                            template.name
-                        ),
-                    ),
-                    Ok(template) => {
-                        let kept = xml::service::import_kept_on(
-                            self.db,
-                            &mut tx,
-                            self.indexer,
-                            self.writer,
-                            self.profile,
-                            &template,
-                            &claimed.xml,
-                        )
-                        .await?;
-                        let error = kept.error.clone();
-                        (Some(kept), error)
-                    }
-                    Err(status) if status.code() == tonic::Code::Internal => return Err(status),
-                    Err(status) => (None, status.message().to_string()),
-                }
-            }
+        super::incoming::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
+        let (invoice, review_error) = match super::incoming::project(&claimed) {
+            Ok(invoice) => (Some(invoice), String::new()),
+            Err(status) if status.code() == tonic::Code::Internal => return Err(status),
+            Err(status) => (None, status.message().to_string()),
         };
-        let import_id = kept.as_ref().map(|kept| kept.import_id);
-        let pending = kept.and_then(|kept| kept.pending);
-        let record_id = pending.as_ref().map(|pending| pending.record_id());
         let archive_id = if claimed.archive {
-            let document_id = claimed.metadata["documentId"]
-                .as_str()
-                .unwrap_or(&claimed.provider_document_id);
-            Some(
-                legal_archive::service::store_on(
-                    &mut tx,
-                    self.schema_id,
-                    legal_archive::service::Store {
-                        kind: legal_archive::EntryKind::Xml,
-                        title: format!("{} {document_id}", channel.name),
-                        media_type: "application/xml".into(),
-                        content: claimed.xml.clone().into_bytes(),
-                        search_text: String::new(),
-                        source: channel
-                            .inbound
-                            .as_ref()
-                            .map(|(_, table_id)| *table_id)
-                            .zip(record_id),
-                        metadata: serde_json::json!({
-                            "channel": channel.name,
-                            "direction": "received",
-                            "endpoint": channel.endpoint,
-                            "protocol": channel.protocol.as_str(),
-                            "provider_document_id": claimed.provider_document_id,
-                            "routing": claimed.metadata,
-                            "import_error": import_error,
-                        }),
-                        archived_by: Some(self.writer.actor),
-                    },
-                )
-                .await?,
-            )
+            Some(super::archive::store_received(
+                &mut tx, self.schema_id, channel, id, &claimed,
+                invoice.as_ref().map(|value| value.number.as_str()), &review_error, Some(self.actor),
+            ).await?)
         } else {
             None
         };
         storage::settle_received(
             &mut tx,
             storage::Settled {
+                schema_id: self.schema_id,
+                channel_id: channel.id,
                 id,
-                import_id,
-                record_id,
-                import_error: &import_error,
+                xml_sha256: &claimed.xml_sha256,
+                invoice: invoice.as_ref(),
+                review_error: &review_error,
                 archive_id,
             },
         )
         .await?;
-        let (document, _) = storage::received_with_xml(&mut tx, channel, id)
+        let document = storage::received_with_xml(&mut tx, channel, id)
             .await?
+            .and_then(|found| found.document)
             .ok_or_else(|| crate::error::internal("the received document is missing"))?;
-        tx.commit().await.map_err(crate::error::database)?;
-        if let Some(pending) = pending {
-            pending.notify(self.indexer, self.profile);
-        }
+        tx.commit().await.map_err(crate::error::internal)?;
         Ok(Some(document))
-    }
-}
-
-/// Why a received document is not for the channel: it is addressed to
-/// another participant. None when it is the channel's, or cannot be read,
-/// which the import reports.
-fn misdirected(channel: &Channel, xml: &str) -> Option<String> {
-    let document = xml::parse(xml).ok()?;
-    match sapi::participant(&document, "AccountingCustomerParty") {
-        Ok(receiver) if receiver.eq_ignore_ascii_case(&channel.participant_id) => None,
-        Ok(receiver) => Some(format!(
-            "the document is addressed to {receiver}, but the channel receives for {}",
-            channel.participant_id
-        )),
-        Err(error) => Some(format!("the document names no receiver: {error}")),
     }
 }
 
@@ -864,12 +756,7 @@ pub(crate) async fn get_received(
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
     let found = storage::received_with_xml(&mut tx, &channel, request.id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    let (document, xml) =
-        found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
-    Ok(api::GetReceivedDocumentResponse {
-        document: Some(document),
-        xml,
-    })
+    found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))
 }
 
 pub(crate) async fn list_deliveries(

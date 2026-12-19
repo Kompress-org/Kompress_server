@@ -76,9 +76,8 @@ CREATE UNIQUE INDEX einvoicing_issued_send_idx
 CREATE INDEX einvoicing_channels_inbound_mapping_idx ON einvoicing_channels (inbound_mapping_id);
 
 -- Documents received on a channel, kept as received. A document is settled
--- once it is imported (or its import failed) and archived when that was
--- asked; only then is it acknowledged, so a receive that stops halfway
--- finishes it next time.
+-- once its review data or error and any requested archive are durable.
+-- Provider acknowledgement is independent of the later human decision.
 CREATE TABLE e_inbox (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
@@ -87,10 +86,23 @@ CREATE TABLE e_inbox (
     metadata JSONB NOT NULL,
     xml TEXT NOT NULL,
     xml_sha256 TEXT NOT NULL,
+    receiver TEXT NOT NULL,
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
     record_id BIGINT,
     import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
     import_error TEXT NOT NULL DEFAULT '',
+    invoice JSONB,
+    invoice_identity TEXT,
+    invoice_sha256 TEXT,
+    review_status TEXT NOT NULL DEFAULT 'pending',
+    review_error TEXT NOT NULL DEFAULT '',
+    decided_by UUID,
+    decided_at TIMESTAMPTZ,
+    rejection_reason TEXT NOT NULL DEFAULT '',
+    journal_id BIGINT,
+    journal_request_sha256 TEXT,
+    journaled_by UUID,
+    journaled_at TIMESTAMPTZ,
     archive_id BIGINT,
     received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     settled_at TIMESTAMPTZ
@@ -98,6 +110,9 @@ CREATE TABLE e_inbox (
 
 -- Two receives running at once must not keep a document twice.
 CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
+-- Preserve every provider receipt. Only one can be approved for this supplier document.
+CREATE UNIQUE INDEX einvoicing_approved_invoice_key ON e_inbox (schema_id, invoice_identity)
+    WHERE review_status IN ('approved', 'journaled');
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
 

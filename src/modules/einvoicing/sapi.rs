@@ -214,6 +214,11 @@ fn json_body(request: RequestBuilder, body: &Value) -> RequestBuilder {
         .body(body.to_string())
 }
 
+// Lossy decoding would change the original XML before its digest is recorded.
+fn inbox_body(bytes: Vec<u8>) -> Result<String, Failure> {
+    String::from_utf8(bytes).map_err(|_| Failure::local("the inbox answer is not UTF-8"))
+}
+
 /// Tokens by base URL and credentials, shared by every request.
 fn tokens() -> MutexGuard<'static, HashMap<TokenKey, Token>> {
     static TOKENS: OnceLock<Mutex<HashMap<TokenKey, Token>>> = OnceLock::new();
@@ -391,7 +396,12 @@ impl<'a> Sapi<'a> {
                 renewed = true;
                 continue;
             }
-            let body = response.text().await.map_err(Failure::unreachable)?;
+            let body = if method == Method::GET && status.is_success() {
+                let bytes = response.bytes().await.map_err(Failure::unreachable)?;
+                inbox_body(bytes.into())?
+            } else {
+                response.text().await.map_err(Failure::unreachable)?
+            };
             return Ok((status, body));
         }
     }
@@ -570,5 +580,18 @@ impl<'a> Sapi<'a> {
             token_seconds,
             inbox_readable: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inbox_body;
+
+    #[test]
+    fn inbox_preserves_utf8_and_rejects_malformed_bytes_before_parsing_json() {
+        let valid = "{\"payload\":\"<Invoice>Žilina \u{fffd}</Invoice>\"}";
+        assert_eq!(inbox_body(valid.as_bytes().to_vec()).unwrap(), valid);
+        let malformed = b"{\"payload\":\"<Invoice>\xff</Invoice>\"}";
+        assert!(inbox_body(malformed.to_vec()).is_err());
     }
 }
