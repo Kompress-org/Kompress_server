@@ -35,6 +35,7 @@ async fn linked_tables() -> LinkedTables {
         linked_value: None,
         row_currency: None,
         conversion: None,
+        exchange_rate: None,
         ledger_postings: Vec::new(),
         child_reference: None,
         accounting: None,
