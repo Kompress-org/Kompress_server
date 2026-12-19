@@ -26,6 +26,7 @@ use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
 };
 use crate::column_types::credit_card::validate_credit_card_values;
+use crate::column_types::conversion::RateReview;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
@@ -247,11 +248,12 @@ pub(super) async fn restore_row_in_transaction(
     manual_modes: &HashMap<String, bool>,
     copies: &super::copied_fields::Plan,
     owner_review: Option<OwnerMoveReview>,
+    snapshot: &serde_json::Value,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), ComputedValues::Server, Some(tx),
-        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes, copies }, owner_review, None,
+        UpdatePurpose::Restore { version: from_version, already_preserved, manual_modes, copies, snapshot }, owner_review, None,
     )).await
 }
 
@@ -469,6 +471,7 @@ pub(super) enum UpdatePurpose<'a> {
         already_preserved: bool,
         manual_modes: &'a HashMap<String, bool>,
         copies: &'a super::copied_fields::Plan,
+        snapshot: &'a serde_json::Value,
     },
     CorrectLedgers([crate::ledgers::TouchedTarget; 2]),
 }
@@ -1271,6 +1274,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     ).await?;
     // Combined corrections validate their own preview for the entire transaction.
     let reviewed_owner = review.as_ref().and_then(|approval| approval.owner.as_ref());
+    let rate_review = match purpose {
+        UpdatePurpose::Restore { snapshot, .. } => Some(RateReview {
+            restore: Some(snapshot), inherited: reviewed_owner.is_some(), ..Default::default()
+        }),
+        _ => None,
+    };
     if owner_version.is_some() && reviewed_owner.is_none() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-move-review-required"));
     }
@@ -1440,7 +1449,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         let has_waiting_conversion = saved_conversions
             .iter()
             .any(crate::column_types::conversion::SavedConversion::is_waiting);
-        if has_waiting_conversion {
+        if has_waiting_conversion || (rate_review.is_some() && !conversions.is_empty()) {
             let save_context = crate::column_types::conversion::SaveContext {
                 profile_name: &profile_name,
                 table_definition_id: table_def.id,
@@ -1455,7 +1464,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 &sources,
                 &save_context,
                 Some(&saved_conversions),
-                None,
+                rate_review.as_ref(),
             )
             .await?;
             if !plan.is_empty() {
@@ -1759,7 +1768,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         &sources,
         &save_context,
         Some(&saved_conversions),
-        None,
+        rate_review.as_ref(),
     )
     .await?;
     #[cfg(feature = "custom_eshop")]

@@ -159,6 +159,7 @@ struct Member {
 
 struct Edit {
     member: Member,
+    snapshot: serde_json::Value,
     before: row_history::Live,
     update: PutTableDataRequest,
     copies: copied_fields::Plan,
@@ -756,7 +757,7 @@ async fn prepare(
     role: &str,
     profile: &str,
     member: Member,
-    snapshot: &serde_json::Value,
+    snapshot: serde_json::Value,
     proof: &mut Vec<u8>,
     decisions: &mut HashSet<RowRestoreKeepCurrent>,
     response: &mut RowRestoreResponse,
@@ -773,7 +774,7 @@ async fn prepare(
     for value in [table_id, table.schema_revision, id, member.version, before.version, before.revision] {
         proof.extend_from_slice(&value.to_be_bytes());
     }
-    let historic = row_history::saved_fields(snapshot, &table.columns, &table.visibility)?
+    let historic = row_history::saved_fields(&snapshot, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let posting_inputs = member.slot.is_none().then_some(&table.posting_inputs);
@@ -803,7 +804,7 @@ async fn prepare(
     }
     if unresolved { return Ok(None) }
     let copies = copied_fields::restore(
-        tx, table_id, Some(id), snapshot, &table.source, &table.columns, &table.copies, &kinds.keys().copied().collect(),
+        tx, table_id, Some(id), &snapshot, &table.source, &table.columns, &table.copies, &kinds.keys().copied().collect(),
     ).await?;
     let pins = &copies.changed;
     copied_fields::authorize_restore(tx, role, table_id, pins).await?;
@@ -858,7 +859,7 @@ async fn prepare(
                 restored_value(column, &after)?
             };
             if let Cell::Link { id, .. } = &cell {
-                let (target, key, revision) = review_link(tx, role, column, *id, snapshot).await?;
+                let (target, key, revision) = review_link(tx, role, column, *id, &snapshot).await?;
                 for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
             }
             data.insert(column.display_name.clone(), cell.to_proto());
@@ -914,7 +915,7 @@ async fn prepare(
         table_name: target.table_name.clone(),
         id, expected_revision: before.revision, data,
     };
-    Ok(Some(Edit { member, before, update, copies, expected, manual_before, manual_modes }))
+    Ok(Some(Edit { member, snapshot, before, update, copies, expected, manual_before, manual_modes }))
 }
 
 pub(crate) async fn run(
@@ -983,7 +984,7 @@ pub(crate) async fn run(
             ).await?;
         }
         if let Some(edit) = prepare(
-            &mut tx, role, &request.profile_name, member, &snapshot, &mut proof, &mut decisions, &mut response,
+            &mut tx, role, &request.profile_name, member, snapshot, &mut proof, &mut decisions, &mut response,
         ).await? {
             if let Some(slot) = edit.member.slot {
                 let item = &mut response.items[slot];
@@ -1039,7 +1040,7 @@ pub(crate) async fn run(
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
-            already_preserved, &edit.manual_modes, &edit.copies, owner_review,
+            already_preserved, &edit.manual_modes, &edit.copies, owner_review, &edit.snapshot,
         ).await?;
     }
 
