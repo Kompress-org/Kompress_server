@@ -492,6 +492,10 @@ pub(super) async fn restore(
         let Some(link) = columns.iter().find(|c| c.physical_name == root.column) else {
             return Err(unsupported());
         };
+        // Settlement records its own proof and version on the restored row.
+        if link.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION) {
+            continue;
+        }
         if !restore_field(link.id) {
             // A retained projection can itself be the parent of more
             // copies. An ancestor write rebuilds the entire position tree.

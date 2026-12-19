@@ -24,6 +24,7 @@ use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_colu
 use crate::catalog::shared::option_aliases::{OutputAliases, load_output_aliases};
 use crate::catalog::shared::table_resolution::{ResolvedTable, require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
+use crate::column_types::conversion::SavedConversion;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::{
@@ -33,7 +34,7 @@ use crate::tables_data::row_locks::{self, RowMutationKind};
 
 const MAX_ITEMS: usize = 1_000;
 
-fn incomplete() -> Status {
+pub(super) fn incomplete() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-row-restore-incomplete")
 }
 
@@ -100,6 +101,7 @@ struct Table {
     policy: TableLifecyclePolicy,
     columns: Vec<TableColumnMapping>,
     copies: Vec<copied_fields::Term>,
+    rates: super::rate_history::Rates,
     dependencies: Vec<RestoreDependency>,
     aliases: OutputAliases,
     visibility: crate::capabilities::ColumnVisibility,
@@ -125,6 +127,7 @@ impl Table {
         let policy = load_table_lifecycle_policy(&mut **tx, id).await?;
         let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
         let copies = copied_fields::terms(tx, id).await?;
+        let rates = super::rate_history::Rates::load(tx, id, &columns).await?;
         let dependencies = restore_dependencies(&columns, &copies)?;
         let visibility = crate::capabilities::for_table_on(tx, id).await?
             .column_visibility(&target.table_name, &columns)?;
@@ -136,7 +139,7 @@ impl Table {
             posting_inputs.extend(posting.row_columns().map(str::to_owned));
         }
         Ok(Arc::new(Self {
-            target, source, schema_revision, policy, columns, copies, dependencies,
+            target, source, schema_revision, policy, columns, copies, rates, dependencies,
             aliases, visibility, ignored, posting_inputs,
             posts: super::ledger_review::can_post(tx, id).await?,
         }))
@@ -163,6 +166,8 @@ struct Edit {
     before: row_history::Live,
     update: PutTableDataRequest,
     copies: copied_fields::Plan,
+    rates_before: Vec<SavedConversion>,
+    quote_changed: bool,
     manual_before: BTreeMap<String, bool>,
     manual_modes: HashMap<String, bool>,
     expected: BTreeMap<i64, Cell>,
@@ -170,7 +175,7 @@ struct Edit {
 
 impl Edit {
     fn writes(&self) -> bool {
-        !self.update.data.is_empty() || !self.copies.changed.is_empty() || !self.manual_modes.is_empty()
+        self.quote_changed || !self.update.data.is_empty() || !self.copies.changed.is_empty() || !self.manual_modes.is_empty()
     }
 
     /// Show actual effective values, including script outputs and overrides.
@@ -209,7 +214,7 @@ impl Edit {
             }
             let manual_before = self.manual_before.get(&before.physical).copied();
             let manual_after = modes.get(&before.physical).copied();
-            if common::system_column::is_system_column(&before.physical)
+            if common::system_column::is_system_column(&before.physical) || table.rates.proof(&before.physical)
                 || (!source_changed && manual_before == manual_after && before.value == now.value && before.currency == now.currency)
             {
                 continue;
@@ -592,7 +597,8 @@ async fn recreate(
             continue;
         }
         if (table.ignored.contains(name) && !manual)
-            || (!column.accepts_record_input() && !column.field_type.is_currency()) { continue }
+            || (!column.accepts_record_input() && !column.field_type.is_currency()
+                && !table.rates.restore_input(name, &original)?) { continue }
         let cell = restored_value(column, &old.value)?;
         if let Some(id) = cell.link_id() {
             let (target, key, revision) = review_link(tx, role, column, id, &original).await?;
@@ -613,7 +619,7 @@ async fn recreate(
     copied_fields::authorize_restore(tx, role, table_id, &terms.changed).await?;
     let inserted = insert_row_in_transaction(pool, tx, TransactionalInsert {
         profile_name: request.profile_name.clone(), table_name: table.target.table_name.clone(),
-        row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), terms: &terms },
+        row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), terms: &terms, snapshot: &original },
         computed: super::computed_value::ComputedValues::Server, actor,
         user_timezone: "UTC".into(), phone_country: Some(phone_country.to_owned()),
     }, indexer, &mut LinkDisplayCache::default()).await?;
@@ -625,8 +631,12 @@ async fn recreate(
         return Err(incomplete());
     }
     let item = &mut response.items[member.slot.ok_or_else(incomplete)?];
+    let restored = table.rates.read(tx, &table.source, id).await?;
+    item.conversions = table.rates.review(
+        tx, role, &request.profile_name, &table.target.table_name, &table.visibility, member.id, &[], &restored, proof,
+    ).await?;
     for field in after.fields {
-        if common::system_column::is_system_column(&field.physical) { continue }
+        if common::system_column::is_system_column(&field.physical) || table.rates.proof(&field.physical) { continue }
         // The parent index already names this link. The preview's generated
         // primary key will be different when the confirmed transaction runs.
         if node.parent.is_some() && &field.physical == owner_column { continue }
@@ -757,7 +767,7 @@ async fn prepare(
     role: &str,
     profile: &str,
     member: Member,
-    snapshot: serde_json::Value,
+    mut snapshot: serde_json::Value,
     proof: &mut Vec<u8>,
     decisions: &mut HashSet<RowRestoreKeepCurrent>,
     response: &mut RowRestoreResponse,
@@ -803,8 +813,33 @@ async fn prepare(
         response.conflicts = conflicts;
     }
     if unresolved { return Ok(None) }
+    // Only a compatible field captured under the same physical identity can
+    // provide a quote. Keep all members of a retained selector together.
+    let compatible = historic.values().filter(|field| !kinds.contains_key(&field.id))
+        .map(|field| (field.physical.as_str(), field)).collect::<HashMap<_, _>>();
+    let mut retained = HashSet::new();
+    for column in &table.rates.columns {
+        for key in [&column.amount, &column.date, &column.rate_mode, &column.rate_date, &column.rate, &column.link, &column.converted] {
+            if !compatible.contains_key(key.as_str()) {
+                retained.insert(&column.rate_mode);
+            }
+        }
+    }
+    for column in &table.rates.columns {
+        if retained.contains(&column.rate_mode) {
+            snapshot.as_object_mut().ok_or_else(incomplete)?.remove(&column.link);
+        }
+    }
+    let rates_before = table.rates.read(tx, &table.source, id).await?;
+    let quote_changed = table.rates.quote_changed(tx, profile, &snapshot, &compatible, &rates_before).await?;
+    let mut keep = kinds.keys().copied().collect::<HashSet<_>>();
+    for column in table.rates.columns.iter().filter(|column| retained.contains(&column.rate_mode)) {
+        if let Some(rate) = compatible.get(column.rate.as_str()) {
+            keep.insert(rate.id);
+        }
+    }
     let copies = copied_fields::restore(
-        tx, table_id, Some(id), &snapshot, &table.source, &table.columns, &table.copies, &kinds.keys().copied().collect(),
+        tx, table_id, Some(id), &snapshot, &table.source, &table.columns, &table.copies, &keep,
     ).await?;
     let pins = &copies.changed;
     copied_fields::authorize_restore(tx, role, table_id, pins).await?;
@@ -844,7 +879,8 @@ async fn prepare(
             continue;
         }
         let move_owner = member.destination.is_some() && table.policy.owner_link_column.as_ref() == Some(name);
-        let editable = column.accepts_record_input() && (move_owner || !table.ignored.contains(name));
+        let editable = (column.accepts_record_input() || table.rates.restore_input(name, &snapshot)?)
+            && (move_owner || !table.ignored.contains(name));
         if !editable && !source_changed && !script_input { continue }
         if script_input {
             manual_modes.insert(name.clone(), saved_mode.ok_or_else(incomplete)?);
@@ -884,7 +920,7 @@ async fn prepare(
     if issue == RowRestoreIssue::Unspecified && !pins.iter().all(|key| physical.contains(key)) {
         return Err(incomplete());
     }
-    if member.slot.is_none() || !data.is_empty() || !pins.is_empty() || !manual_modes.is_empty() {
+    if member.slot.is_none() || quote_changed || !data.is_empty() || !pins.is_empty() || !manual_modes.is_empty() {
         let allowed = async {
             rbac::authorize_catalogue_on(tx, role, table_id, action::UPDATE).await?;
             row_locks::guard_stored_owners(tx, &table.source, table_id, &table.policy, id).await?;
@@ -915,7 +951,7 @@ async fn prepare(
         table_name: target.table_name.clone(),
         id, expected_revision: before.revision, data,
     };
-    Ok(Some(Edit { member, snapshot, before, update, copies, expected, manual_before, manual_modes }))
+    Ok(Some(Edit { member, snapshot, before, update, copies, rates_before, quote_changed, expected, manual_before, manual_modes }))
 }
 
 pub(crate) async fn run(
@@ -1099,12 +1135,27 @@ pub(crate) async fn run(
     let mut final_revision = None;
     for edit in &edits {
         let (after, changes) = edit.actual_changes(&mut tx).await?;
+        let table = &edit.member.table;
+        let rates = table.rates.read(&mut tx, &table.source, edit.member.id).await?;
+        let conversions = table.rates.review(
+            &mut tx, role, &request.profile_name, &table.target.table_name, &table.visibility, edit.member.id,
+            &edit.rates_before, &rates, &mut proof,
+        ).await?;
+        if !conversions.is_empty() {
+            super::rate_cascade::validate_restored_children(
+                &mut tx, &request.profile_name, table.target.table_definition_id, edit.member.id, actor, role,
+            ).await?;
+        }
         match edit.member.slot {
-            Some(slot) => response.items[slot].changes = changes,
+            Some(slot) => {
+                response.items[slot].changes = changes;
+                response.items[slot].conversions = conversions;
+            }
             None => {
                 if after.version <= edit.before.version { return Err(stale()) }
                 final_revision = Some((after.version, after.revision));
                 response.changes = changes;
+                response.conversions = conversions;
             }
         }
     }

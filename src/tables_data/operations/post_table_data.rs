@@ -332,6 +332,7 @@ pub(crate) enum IncomingRow<'a> {
     Restore {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
         terms: &'a super::copied_fields::Plan,
+        snapshot: &'a serde_json::Value,
     },
     /// A row a server-side module built, already keyed by physical column.
     Physical(crate::catalog::shared::row_data::PhysicalRow<Cell>),
@@ -563,6 +564,7 @@ async fn post_table_data_attempt(
     value_bindings.add_input_names(&mut column_names)?;
     let mut duplicate_terms = None;
     let mut restore_terms = None;
+    let mut rate_review = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut script_modes = HashMap::new();
@@ -589,8 +591,11 @@ async fn post_table_data_attempt(
             duplicate_review = Some(review);
             data
         }
-        IncomingRow::Restore { data, terms } => {
+        IncomingRow::Restore { data, terms, snapshot } => {
             restore_terms = Some(terms);
+            rate_review = Some(crate::column_types::conversion::RateReview {
+                restore: Some(snapshot), ..Default::default()
+            });
             data
         }
         IncomingRow::Physical(data) => data,
@@ -1379,7 +1384,7 @@ async fn post_table_data_attempt(
             record_id: inserted_id,
             actor: selected_by_user_id,
         },
-        None,
+        rate_review.as_ref(),
     )
     .await?;
 

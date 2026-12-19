@@ -16,6 +16,7 @@ pub(crate) mod lookup_restore;
 pub(crate) mod owned_history;
 pub mod post_table_data;
 pub mod put_table_data;
+pub(crate) mod rate_history;
 pub(crate) mod record_duplicate;
 pub(crate) mod row_batch;
 pub(crate) mod row_history;

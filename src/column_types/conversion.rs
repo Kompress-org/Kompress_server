@@ -749,13 +749,14 @@ pub(crate) async fn plan_settlement<'a>(
     // A selector belongs to one amount or one named group. Index the previous
     // proof before iterating, since the first member can be empty or newly added.
     let inherited = super::inherited_rate::resolve(tx, context, conversions, &current).await?;
-    let restoring = review.is_some_and(|review| review.restore.is_some());
+    let snapshot = review.and_then(|review| review.restore);
     let mut previous_proofs = HashMap::new();
     let mut restored_proofs = HashMap::new();
     let mut refresh = HashSet::new();
     let mut active = HashSet::new();
     for (index, conversion) in conversions.iter().enumerate() {
         let key = conversion.rate_mode.as_str();
+        let historical = snapshot.and_then(|snapshot| snapshot.get(&conversion.link));
         if review.is_some_and(|review| review.refresh.contains(&conversion.amount)) {
             refresh.insert(key);
         }
@@ -763,14 +764,12 @@ pub(crate) async fn plan_settlement<'a>(
             let saved = &current[index];
             let applied = before.and_then(|rows| rows.get(index)).and_then(|row| row.rate_date);
             if saved.rate_mode != RateMode::None || saved.rate.is_some() || refresh.contains(key)
-                || (!restoring && saved.rate_date != applied)
+                || (historical.is_none() && saved.rate_date != applied)
             {
                 return Err(super::inherited_rate::invalid(&conversion.rate_group));
             }
         }
-        if let Some(snapshot) = review.and_then(|review| review.restore)
-            && let Some(id) = snapshot.get(&conversion.link).filter(|id| !id.is_null())
-        {
+        if let Some(id) = historical.filter(|id| !id.is_null()) {
             let proof = id.as_i64().ok_or_else(|| crate::error::internal("Invalid conversion proof in row history"))?;
             restored_proofs.insert(key, proof);
         }
@@ -782,7 +781,7 @@ pub(crate) async fn plan_settlement<'a>(
                 previous_proofs.insert(key, proof);
                 // Scripts can also write selector columns. An actual date is
                 // only replaced by the settlement that supplies its proof.
-                if !restoring && matches!(current[index].rate_mode, RateMode::None | RateMode::Rate)
+                if historical.is_none() && matches!(current[index].rate_mode, RateMode::None | RateMode::Rate)
                     && current[index].rate_date != previous.rate_date
                 {
                     return Err(status("server-conversion-generated", [context.names.alias(&conversion.rate_date)?.to_owned()]));
@@ -791,8 +790,7 @@ pub(crate) async fn plan_settlement<'a>(
                     Ok(crate::i18n::status_args(
                         Code::FailedPrecondition,
                         "server-conversion-final",
-                        &[("v0", context.names.alias(&conversion.amount)?.to_string()),
-                          ("v1", proof.to_string())],
+                        &[("v0", context.names.alias(&conversion.amount)?.to_string())],
                     ))
                 };
                 if !accounting_source && review.is_none() && previous.inputs_differ(&current[index]) {
@@ -808,6 +806,12 @@ pub(crate) async fn plan_settlement<'a>(
         let previous = before.and_then(|before| before.get(index));
         let key = conversion.rate_mode.as_str();
         let refresh_requested = refresh.contains(key);
+        // A missing physical key means this conversion was not part of the
+        // restored schema. Only a captured null represents a waiting amount.
+        let restoring = snapshot.is_some_and(|snapshot| snapshot.get(&conversion.link).is_some());
+        if snapshot.is_some() && !restoring && previous.is_some_and(|old| !old.inputs_differ(saved)) {
+            continue;
+        }
         let restore = restored_proofs.get(key).copied();
         let old_proof = previous_proofs.get(key).copied();
         let selection_changed = previous.is_some_and(|old| old.selection_differs(saved));
@@ -818,7 +822,7 @@ pub(crate) async fn plan_settlement<'a>(
             continue;
         }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
-        let rate_date = if (old_proof.is_some() || restore.is_some()) && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+        let rate_date = if (old_proof.is_some() || restoring) && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
             None
         } else { saved.rate_date };
         let options = if conversion.inherit_owner_rate {
@@ -1010,9 +1014,9 @@ pub(crate) async fn settle(
     conversions: &[ConversionColumn],
     currency_sources: &CurrencySources,
     context: SaveContext<'_>,
-    before: Option<Vec<SavedConversion>>,
+    review: Option<&RateReview<'_>>,
 ) -> Result<(), Status> {
-    let plan = plan_settlement(tx, conversions, currency_sources, &context, before.as_deref(), None).await?;
+    let plan = plan_settlement(tx, conversions, currency_sources, &context, None, review).await?;
     apply_settlement(tx, plan, &context).await
 }
 
